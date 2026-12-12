@@ -22,6 +22,7 @@ from decimal import Decimal
 
 from .qr import qr_svg_data_uri
 from .tafqeet import amount_in_words
+from core.numbering import display_number
 
 MONEY = Decimal("0.01")
 
@@ -192,7 +193,7 @@ def build_sales_invoice(invoice, company, template: str) -> dict:
     doc = _base(
         company,
         "sales_invoice",
-        f"فاتورة بيع رقم {invoice.number or invoice.pk}",
+        f"فاتورة بيع رقم {display_number(invoice)}",
         invoice.branch,
         currency,
         template,
@@ -240,7 +241,7 @@ def build_sales_quotation(quotation, company, template: str) -> dict:
     doc = _base(
         company,
         "sales_quotation",
-        f"عرض سعر رقم {quotation.number or quotation.pk}",
+        f"عرض سعر رقم {display_number(quotation)}",
         quotation.branch,
         company.currency,
         template,
@@ -280,7 +281,7 @@ def build_sales_order(order, company, template: str) -> dict:
     doc = _base(
         company,
         "sales_order",
-        f"أمر بيع رقم {order.number or order.pk}",
+        f"أمر بيع رقم {display_number(order)}",
         order.branch,
         company.currency,
         template,
@@ -321,7 +322,7 @@ def build_sales_return(sales_return, company, template: str) -> dict:
     doc = _base(
         company,
         "sales_return",
-        f"مردود بيع رقم {sales_return.number or sales_return.pk}",
+        f"مردود بيع رقم {display_number(sales_return)}",
         sales_return.branch,
         company.currency,
         template,
@@ -364,7 +365,7 @@ def build_customer_receipt(receipt, company, template: str) -> dict:
     doc = _base(
         company,
         "customer_receipt",
-        f"سند قبض رقم {receipt.number or receipt.pk}",
+        f"سند قبض رقم {display_number(receipt)}",
         receipt.branch,
         company.currency,
         template,
@@ -399,7 +400,7 @@ def build_purchase_order(order, company, template: str) -> dict:
     doc = _base(
         company,
         "purchase_order",
-        f"أمر شراء رقم {order.number or order.pk}",
+        f"أمر شراء رقم {display_number(order)}",
         order.branch,
         company.currency,
         template,
@@ -437,7 +438,7 @@ def build_goods_receipt(receipt, company, template: str) -> dict:
     doc = _base(
         company,
         "goods_receipt",
-        f"إذن استلام رقم {receipt.number or receipt.pk}",
+        f"إذن استلام رقم {display_number(receipt)}",
         receipt.branch,
         company.currency,
         template,
@@ -473,7 +474,7 @@ def build_purchase_return(purchase_return, company, template: str) -> dict:
     doc = _base(
         company,
         "purchase_return",
-        f"مردود شراء رقم {purchase_return.number or purchase_return.pk}",
+        f"مردود شراء رقم {display_number(purchase_return)}",
         purchase_return.branch,
         company.currency,
         template,
@@ -513,7 +514,7 @@ def build_supplier_payment(payment, company, template: str) -> dict:
     doc = _base(
         company,
         "supplier_payment",
-        f"سند صرف رقم {payment.number or payment.pk}",
+        f"سند صرف رقم {display_number(payment)}",
         payment.branch,
         company.currency,
         template,
@@ -575,7 +576,7 @@ def build_subcontractor_certificate(certificate, company, template: str) -> dict
     doc = _base(
         company,
         "subcontractor_certificate",
-        f"مستخلص مقاول باطن رقم {certificate.number or certificate.pk}",
+        f"مستخلص مقاول باطن رقم {display_number(certificate)}",
         branch,
         company.currency,
         template,
@@ -611,7 +612,7 @@ def build_waybill(waybill, company, template: str) -> dict:
     doc = _base(
         company,
         "waybill",
-        f"بوليصة نقل رقم {waybill.number or waybill.pk}",
+        f"بوليصة نقل رقم {display_number(waybill)}",
         waybill.branch,
         company.currency,
         template,

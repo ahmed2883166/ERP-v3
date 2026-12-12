@@ -171,7 +171,7 @@ class WarehouseTransfer(models.Model):
         verbose_name="إلى مخزن",
         related_name="transfers_in",
     )
-    number = models.CharField("رقم التحويل", max_length=32)
+    number = models.CharField("رقم التحويل", max_length=32, blank=True)
     transfer_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -192,7 +192,11 @@ class WarehouseTransfer(models.Model):
     class Meta:
         verbose_name = "تحويل مخازن"
         verbose_name_plural = "تحويلات المخازن"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_warehouse_transfer_number"
+            ),
+        ]
         ordering = ["-transfer_date", "-id"]
 
     def __str__(self):

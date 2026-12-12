@@ -9,6 +9,7 @@
 from django.db.models import Q
 
 from .models import Company
+from rest_framework.exceptions import ValidationError as DRFValidationError
 
 
 def company_from_request(request):
@@ -412,10 +413,31 @@ class CompanyWideWriteMixin:
         super().perform_destroy(instance)
 
 
+def assert_draft_only_delete(instance):
+    """قاعدة النظام: الحذف للمسودات وحدها.
+
+    المستند الذي خرج من المسودة (له رقم) لا يُحذف: القيد وحركات المخزون
+    تبقى معلّقة بلا مستند يفسرها. التصحيح بقيد عكسي أو إلغاء.
+    """
+    number = (getattr(instance, "number", "") or "").strip()
+    if number:
+        raise DRFValidationError(
+            {
+                "detail": f"لا يمكن حذف المستند {number} — المستندات التي خرجت من المسودة لا تُحذف. "
+                "صحّحها بقيد عكسي أو إلغاء، والحذف للمسودات وحدها."
+            }
+        )
+
+
 class CompanyScopedMixin:
     """ViewSet يقتصر على شركة المستخدم (أو ?company= للمشرف)."""
 
     company_field = "company"
+
+    def perform_destroy(self, instance):
+        # الحذف للمسودات وحدها — المستند المرقّم (الخارج من المسودة) يُعكس أو يُلغى.
+        assert_draft_only_delete(instance)
+        super().perform_destroy(instance)
 
     def get_company(self):
         return company_from_request(self.request)

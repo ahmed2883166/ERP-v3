@@ -17,6 +17,7 @@ from .models import (
     PurchaseServiceAcceptance,
     SupplierRefund,
 )
+from core.numbering import display_number
 from .serializers import (
     CustomerRefundSerializer,
     LandedCostDocumentSerializer,
@@ -95,7 +96,7 @@ class PurchaseRequisitionViewSet(_ProcurementViewSet):
             resource_type="purchase_requisition",
             object_id=req.pk,
             branch=getattr(req, "branch", None),
-            label=req.number,
+            label=display_number(req),
             details={"department": req.department},
         )
 
@@ -177,7 +178,7 @@ class LandedCostViewSet(_ProcurementViewSet):
             resource_type="landed_cost",
             object_id=doc.pk,
             branch=getattr(doc, "branch", None),
-            label=doc.number,
+            label=display_number(doc),
             details={"total": str(doc.total_amount)},
         )
 
@@ -225,7 +226,7 @@ class CustomerRefundViewSet(_ProcurementViewSet):
             resource_type="customer_refund",
             object_id=ref.pk,
             branch=getattr(ref, "branch", None),
-            label=ref.number,
+            label=display_number(ref),
             details={"amount": str(ref.amount)},
         )
 
@@ -273,7 +274,7 @@ class SupplierRefundViewSet(_ProcurementViewSet):
             resource_type="supplier_refund",
             object_id=ref.pk,
             branch=getattr(ref, "branch", None),
-            label=ref.number,
+            label=display_number(ref),
             details={"amount": str(ref.amount)},
         )
 
@@ -324,7 +325,7 @@ class PurchaseServiceAcceptanceViewSet(_ProcurementViewSet):
             resource_type="service_acceptance",
             object_id=acc.pk,
             branch=getattr(acc, "branch", None),
-            label=acc.number,
+            label=display_number(acc),
             details={"order": acc.purchase_order.number},
         )
 

@@ -55,6 +55,7 @@ from accounting.services import (
 )
 from audit.services import log_action
 from core.permissions import assert_treasury_in_branch
+from core.numbering import assign_number
 from core.services import assert_not_self_approval, next_number
 from retail.models import Product, SalesInvoice, SalesReturn
 from retail.serializers import SalesInvoiceSerializer
@@ -251,6 +252,9 @@ def transition_waybill(
     }
     if target not in allowed.get(waybill.status, set()):
         raise ValueError(f"لا يمكن نقل البوليصة من {waybill.get_status_display()} إلى {target}.")
+    if waybill.status == Waybill.Status.DRAFT and target != Waybill.Status.CANCELLED:
+        # أول خروج من المسودة (تأكيد): هنا يُولَّد رقم البوليصة لا عند إنشائها.
+        assign_number(waybill, "waybill_counter", "WB")
     if target in (Waybill.Status.CONFIRMED, Waybill.Status.DELIVERED):
         if waybill.client_price <= 0 or waybill.owner_price <= 0:
             raise ValueError("سعر الشركة وسعر صاحب العربية يجب أن يكونا أكبر من صفر قبل التأكيد/التسليم.")

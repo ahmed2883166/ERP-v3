@@ -16,6 +16,7 @@ from core.models import Branch, Company, Currency, FiscalYear, Period
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
 from core.confirmations import budget_overrun_confirmed, negative_treasury_confirmed
+from core.numbering import display_number, assert_posting_date_not_before_last
 from core.services import next_number
 from cost_centers.models import CostCenter
 
@@ -939,6 +940,16 @@ def post_journal(
         if budget_warnings and not budget_confirmed:
             raise BudgetOverrunConfirmationRequired(budget_warnings)
 
+    # تاريخ الترحيل لا يسبق آخر قيد مرحّل: ترتيب الأرقام يطابق ترتيب
+    # التواريخ، فلا يُدسّ قيد قديم برقم أحدث.
+    assert_posting_date_not_before_last(
+        model=JournalEntry,
+        company=company,
+        date_field="entry_date",
+        posting_date=entry_date,
+        label="القيد",
+        posted_statuses=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+    )
     number = next_number(company, "journal_counter", "JE")
 
     entry = JournalEntry.objects.create(
@@ -976,7 +987,7 @@ def post_journal(
         action="post",
         resource_type="journal_entry",
         object_id=entry.pk,
-        label=entry.number,
+        label=display_number(entry),
         details={"description": description},
     )
     if negative_warnings:
@@ -988,7 +999,7 @@ def post_journal(
             action="confirm_negative_treasury",
             resource_type="journal_entry",
             object_id=entry.pk,
-            label=entry.number,
+            label=display_number(entry),
             details={
                 "warnings": [
                     {
@@ -1009,7 +1020,7 @@ def post_journal(
             action="confirm_budget_overrun",
             resource_type="journal_entry",
             object_id=entry.pk,
-            label=entry.number,
+            label=display_number(entry),
             details={"warnings": [{k: str(v) for k, v in w.items()} for w in budget_warnings]},
         )
         _notify_budget_overrun(company, entry, budget_warnings, created_by)
@@ -1305,7 +1316,7 @@ def reverse_journal(
         action="reverse",
         resource_type="journal_entry",
         object_id=entry.pk,
-        label=entry.number,
+        label=display_number(entry),
         details={"reversed_by": new_entry.number},
     )
     return new_entry

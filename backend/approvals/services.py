@@ -22,6 +22,7 @@ from django.utils import timezone
 from audit.services import audit_values, log_action, log_model_change
 
 from .models import DiscountApprovalPolicy, FinancialApprovalRequest
+from core.numbering import DRAFT_NUMBER_LABEL, display_number
 
 CENT = Decimal("0.01")
 DOC = FinancialApprovalRequest.DocType
@@ -463,7 +464,7 @@ def create_approval_request(
         company=company,
         doc_type=doc_type,
         document_id=document_id,
-        document_number=snapshot.get("number") or str(document_id),
+        document_number=snapshot.get("number") or DRAFT_NUMBER_LABEL.format(document_id),
         requested_amount=(_to_cents(requested_amount) if requested_amount is not None else total),
         discount_pct=pct,
         discount_amount=amount,
@@ -477,7 +478,7 @@ def create_approval_request(
         action="create",
         resource_type="financial_approval_request",
         object_id=req.pk,
-        label=req.document_number,
+        label=display_number(req),
         details={"doc_type": doc_type, "amount": str(req.requested_amount)},
     )
     return req
@@ -498,7 +499,7 @@ def log_approval_request_update(req: FinancialApprovalRequest, *, user=None, bef
         resource_type="financial_approval_request",
         user=user,
         company=req.company,
-        label=req.document_number,
+        label=display_number(req),
         before=before,
         details={"doc_type": req.doc_type},
     )
@@ -521,7 +522,7 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
         resource_type="financial_approval_request",
         user=user,
         company=req.company,
-        label=req.document_number,
+        label=display_number(req),
         details={
             "doc_type": req.doc_type,
             "document_id": req.document_id,
@@ -548,7 +549,7 @@ def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
         action="submit",
         resource_type="financial_approval_request",
         object_id=req.pk,
-        label=req.document_number,
+        label=display_number(req),
         details={"doc_type": req.doc_type},
     )
     return req
@@ -594,7 +595,7 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
         action="approve",
         resource_type="financial_approval_request",
         object_id=req.pk,
-        label=req.document_number,
+        label=display_number(req),
         details={"doc_type": req.doc_type, "amount": str(req.requested_amount)},
     )
     _sync_request(original, req)
@@ -625,7 +626,7 @@ def reject_approval_request(req: FinancialApprovalRequest, *, user=None, reason=
         action="reject",
         resource_type="financial_approval_request",
         object_id=req.pk,
-        label=req.document_number,
+        label=display_number(req),
         details={"reason": req.rejection_reason},
     )
     _sync_request(original, req)

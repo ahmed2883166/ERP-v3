@@ -725,11 +725,10 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
 
     def create(self, validated_data):
         from django.db import transaction
-        from .services import next_waybill_number
 
         with transaction.atomic():
+            # البوليصة مسودة بلا رقم؛ رقمها يُولَّد عند التأكيد.
             wb = Waybill(**validated_data)
-            wb.number = next_waybill_number(wb.company)
             refresh_waybill_snapshots(wb)
             wb.save()
             return wb

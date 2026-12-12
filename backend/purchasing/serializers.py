@@ -8,7 +8,6 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import default_branch_for_create, write_branch_from_request
-from core.services import next_number
 
 from .models import (
     BranchPurchasePolicy,
@@ -108,7 +107,6 @@ class PurchaseOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
 
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_order_counter", "PO")
         order = PurchaseOrder.objects.create(**validated_data)
         lines = []
         for d in lines_data:
@@ -375,7 +373,6 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     def create(self, validated_data):
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_invoice_counter", "PI")
         # تاريخ الاستحقاق من شرط سداد المورّد إن لم يُرسل صراحةً.
         if "due_date" not in validated_data:
             from partners.services import due_date_for
@@ -560,7 +557,6 @@ class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_return_counter", "PR")
         pr = PurchaseReturn.objects.create(**validated_data)
         lines = [PurchaseReturnLine(purchase_return=pr, **d) for d in lines_data]
         for line in lines:
@@ -733,7 +729,6 @@ class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("الطلب يحتاج بندًا واحدًا على الأقل.")
-        validated_data["number"] = next_number(validated_data["company"], "rfq_counter", "RFQ")
         rfq = SupplierRFQ.objects.create(**validated_data)
         for d in lines_data:
             SupplierRFQLine.objects.create(rfq=rfq, **d)

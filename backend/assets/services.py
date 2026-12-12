@@ -34,6 +34,7 @@ from accounting.services import (
     post_journal,
     reverse_journal,
 )
+from core.numbering import display_number
 from audit.services import log_action
 from core.services import assert_not_self_approval, next_number
 from treasury.models import TreasuryAccount, TreasuryTransaction
@@ -3445,7 +3446,7 @@ def create_asset_movement(
         action="create",
         resource_type="asset",
         object_id=asset.pk,
-        label=f"نقل أصل {asset.code} ({movement.document_number})",
+        label=f"نقل أصل {asset.code} ({display_number(movement)})",
         details={"to_branch": to_branch_id_or_none(to_branch), "reason": reason or ""},
     )
     return movement
@@ -3496,7 +3497,7 @@ def complete_asset_movement(movement, user=None, branch=None):
         action="post",
         resource_type="asset",
         object_id=asset.pk,
-        label=f"إكمال نقل {asset.code} ({movement.document_number})",
+        label=f"إكمال نقل {asset.code} ({display_number(movement)})",
         details={"branch": asset.branch_id, "custodian": asset.custodian, "location": asset.location},
     )
     return movement
@@ -3517,7 +3518,7 @@ def cancel_asset_movement(movement, user=None, branch=None):
         action="create",
         resource_type="asset",
         object_id=movement.asset_id,
-        label=f"إلغاء نقل {movement.asset.code} ({movement.document_number})",
+        label=f"إلغاء نقل {movement.asset.code} ({display_number(movement)})",
         details={},
     )
     return movement
@@ -3558,11 +3559,10 @@ def create_physical_inventory(company, count_date, branch=None, user=None, notes
     count_date = _as_date(count_date, "تاريخ الجرد")
     if branch is not None and branch.company_id != company.id:
         raise ValueError("الفرع لا يتبع الشركة.")
+    # جرد الأصول مسودة بلا رقم؛ رقمه يُولَّد عند إكماله (لا عند إنشائه).
     inventory = AssetPhysicalInventory.objects.create(
-        company=company, document_number="TMP", branch=branch, count_date=count_date, notes=notes or "", created_by=user
+        company=company, branch=branch, count_date=count_date, notes=notes or "", created_by=user
     )
-    inventory.document_number = f"APC-{inventory.pk:05d}"
-    inventory.save(update_fields=["document_number"])
     assets = Asset.objects.filter(company=company, status=Asset.Status.ACTIVE, acquisition_journal__isnull=False)
     if branch is not None:
         assets = assets.filter(branch=branch)
@@ -3590,7 +3590,7 @@ def create_physical_inventory(company, count_date, branch=None, user=None, notes
         resource_type="asset_physical_inventory",
         object_id=inventory.pk,
         branch=inventory.branch,
-        label=f"جرد أصول فعلي {inventory.document_number} ({count_date})",
+        label=f"جرد أصول فعلي {display_number(inventory)} ({count_date})",
         details={
             "count_date": str(count_date),
             "lines": len(created_lines),
@@ -3686,8 +3686,9 @@ def complete_physical_inventory(inventory, user=None):
             line.resolved = True
             line.resolution = AssetPhysicalInventoryLine.Resolution.NONE
         line.save(update_fields=["result", "resolved", "resolution"])
+    inventory.document_number = f"APC-{inventory.pk:05d}"
     inventory.status = AssetPhysicalInventory.Status.COMPLETED
-    inventory.save(update_fields=["status"])
+    inventory.save(update_fields=["status", "document_number"])
     summary = physical_inventory_summary(inventory)
     log_action(
         user=user,
@@ -3695,7 +3696,7 @@ def complete_physical_inventory(inventory, user=None):
         action="post",
         resource_type="asset",
         object_id=inventory.pk,
-        label=f"جرد أصول فعلي {inventory.document_number} ({inventory.count_date})",
+        label=f"جرد أصول فعلي {display_number(inventory)} ({inventory.count_date})",
         details={"missing": summary["missing_codes"], "moved": summary["moved_codes"]},
     )
     return summary

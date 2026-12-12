@@ -467,8 +467,7 @@ class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, Company
 
     def perform_create(self, serializer):
         self.assert_scope_branch(serializer.validated_data)
-        number = serializer.validated_data.get("number") or _next_number(self.get_company(), "billing_counter", "BILL")
-        serializer.save(company=self.get_company(), number=number)
+        serializer.save(company=self.get_company())
         self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
@@ -718,10 +717,7 @@ class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin,
         branch = serializer.validated_data["branch"]
         if project.branch_id is not None and project.branch_id != branch.pk:
             raise DRFValidationError({"project": "المشروع تابع لفرع آخر غير فرع الصرفية."})
-        number = serializer.validated_data.get("number") or _next_number(
-            self.get_company(), "material_issue_counter", "MI"
-        )
-        serializer.save(company=self.get_company(), number=number)
+        serializer.save(company=self.get_company())
         self.log_audit("create", serializer.instance)
 
     def perform_update(self, serializer):

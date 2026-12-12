@@ -10,6 +10,7 @@ from audit.serializers import AuditLogSerializer
 from audit.services import audit_values, log_action, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Branch
+from core.numbering import display_number, assign_number
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -596,7 +597,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             resource_type="sales_invoice",
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
-            label=invoice.number,
+            label=display_number(invoice),
             details={"total": str(invoice.total)},
         )
 
@@ -622,7 +623,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
                 branch=getattr(invoice, "branch", None),
-                label=invoice.number,
+                label=display_number(invoice),
                 details={"changes": changes},
             )
 
@@ -869,7 +870,7 @@ class AuditedDocumentMixin:
             user=user or self.request.user,
             company=obj.company,
             object_id=object_id,
-            label=label if label is not None else obj.number,
+            label=label if label is not None else display_number(obj),
             before=before,
             details=details,
         )
@@ -939,6 +940,8 @@ class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScop
                 status=status.HTTP_400_BAD_REQUEST,
             )
         previous = quotation.status
+        # أول خروج من المسودة: الرقم يُولَّد هنا لا عند الإنشاء.
+        assign_number(quotation, "quotation_counter", "QUOT")
         quotation.status = SalesQuotation.Status.SENT
         quotation.save(update_fields=["status"])
         self.audit_status_change(quotation, "send", previous)
@@ -1046,6 +1049,8 @@ class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMi
                 status=status.HTTP_400_BAD_REQUEST,
             )
         previous = order.status
+        # الرقم يُولَّد عند تأكيد الأمر لا عند إنشائه — المسودة بلا رقم.
+        assign_number(order, "sales_order_counter", "SO")
         order.status = SalesOrder.Status.CONFIRMED
         order.save(update_fields=["status"])
         self.audit_status_change(order, "confirm", previous)
@@ -1176,7 +1181,7 @@ class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             resource_type="customer_receipt",
             object_id=receipt.pk,
             branch=getattr(receipt, "branch", None),
-            label=receipt.number,
+            label=display_number(receipt),
             details={"amount": str(receipt.amount), "customer": receipt.customer.name if receipt.customer_id else ""},
         )
 
@@ -1397,7 +1402,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             action="create",
             resource_type="stock_transfer",
             user=self.request.user,
-            label=transfer.number,
+            label=display_number(transfer),
             details={"lines": _transfer_snapshot(transfer)["lines"]},
         )
 
@@ -1421,7 +1426,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
                 resource_type="stock_transfer",
                 object_id=transfer.pk,
                 branch=getattr(transfer, "branch", None),
-                label=transfer.number,
+                label=display_number(transfer),
                 details={"changes": changes},
             )
 
@@ -1577,7 +1582,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             action="create",
             resource_type="stock_adjustment",
             user=self.request.user,
-            label=adjustment.number,
+            label=display_number(adjustment),
             details={"lines": _adjustment_snapshot(adjustment)["lines"]},
         )
 
@@ -1599,7 +1604,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 resource_type="stock_adjustment",
                 object_id=adjustment.pk,
                 branch=getattr(adjustment, "branch", None),
-                label=adjustment.number,
+                label=display_number(adjustment),
                 details={"changes": changes},
             )
 
@@ -1866,7 +1871,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             action="create",
             resource_type="stock_count_session",
             user=self.request.user,
-            label=session.number,
+            label=display_number(session),
             details={"lines": _count_session_snapshot(session)["lines"]},
         )
 
@@ -1888,7 +1893,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
                 resource_type="stock_count_session",
                 object_id=session.pk,
                 branch=getattr(session, "branch", None),
-                label=session.number,
+                label=display_number(session),
                 details={"changes": changes},
             )
 
@@ -1951,7 +1956,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             resource_type="stock_count_session",
             object_id=session.pk,
             branch=getattr(session, "branch", None),
-            label=session.number,
+            label=display_number(session),
             details={
                 "changes": [
                     {
@@ -2112,7 +2117,7 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             resource_type="customer_advance",
             object_id=advance.pk,
             branch=getattr(advance, "branch", None),
-            label=advance.number,
+            label=display_number(advance),
             details={"amount": str(advance.amount), "customer": advance.customer.name},
         )
 

@@ -450,7 +450,7 @@ class SalesInvoice(models.Model):
         verbose_name="أمر البيع",
         related_name="invoices",
     )
-    number = models.CharField("رقم الفاتورة", max_length=32)
+    number = models.CharField("رقم الفاتورة", max_length=32, blank=True)
     invoice_date = models.DateField("التاريخ")
     # تاريخ الاستحقاق — من شرط سداد العميل عند الإنشاء (قابل للتجاوز).
     due_date = models.DateField("تاريخ الاستحقاق", null=True, blank=True)
@@ -550,7 +550,11 @@ class SalesInvoice(models.Model):
     class Meta:
         verbose_name = "فاتورة مبيعات"
         verbose_name_plural = "فواتير المبيعات"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_sales_invoice_number"
+            ),
+        ]
         ordering = ["-invoice_date", "-id"]
         indexes = [models.Index(fields=["company", "branch", "invoice_date"])]
 
@@ -705,7 +709,7 @@ class SalesQuotation(models.Model):
         verbose_name="العميل",
         related_name="sales_quotations",
     )
-    number = models.CharField("رقم العرض", max_length=32)
+    number = models.CharField("رقم العرض", max_length=32, blank=True)
     quotation_date = models.DateField("التاريخ")
     valid_until = models.DateField("صالح حتى", null=True, blank=True)
     price_list = models.ForeignKey(
@@ -739,7 +743,11 @@ class SalesQuotation(models.Model):
     class Meta:
         verbose_name = "عرض سعر"
         verbose_name_plural = "عروض الأسعار"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_sales_quotation_number"
+            ),
+        ]
         ordering = ["-quotation_date", "-id"]
 
     def __str__(self):
@@ -814,7 +822,7 @@ class SalesOrder(models.Model):
         verbose_name="عرض السعر",
         related_name="orders",
     )
-    number = models.CharField("رقم الأمر", max_length=32)
+    number = models.CharField("رقم الأمر", max_length=32, blank=True)
     order_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(
         "price_lists.PriceList",
@@ -847,7 +855,11 @@ class SalesOrder(models.Model):
     class Meta:
         verbose_name = "أمر بيع"
         verbose_name_plural = "أوامر البيع"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_sales_order_number"
+            ),
+        ]
         ordering = ["-order_date", "-id"]
 
     def __str__(self):
@@ -938,7 +950,7 @@ class SalesReturn(models.Model):
         verbose_name="حساب رد المبلغ",
         related_name="sales_returns",
     )
-    number = models.CharField("رقم المرتجع", max_length=32)
+    number = models.CharField("رقم المرتجع", max_length=32, blank=True)
     return_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -976,7 +988,11 @@ class SalesReturn(models.Model):
     class Meta:
         verbose_name = "مرتجع مبيعات"
         verbose_name_plural = "مرتجعات المبيعات"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_sales_return_number"
+            ),
+        ]
         ordering = ["-return_date", "-id"]
 
     def __str__(self):
@@ -1076,7 +1092,7 @@ class CustomerReceipt(models.Model):
         verbose_name="حركة الخزينة",
         related_name="customer_receipt",
     )
-    number = models.CharField("رقم الإيصال", max_length=32)
+    number = models.CharField("رقم الإيصال", max_length=32, blank=True)
     receipt_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     # جزء المستحق الأصلي بالأساسي الذي أُقفل فعلًا (يختلف عن النقد
@@ -1115,7 +1131,11 @@ class CustomerReceipt(models.Model):
     class Meta:
         verbose_name = "إيصال تحصيل"
         verbose_name_plural = "إيصالات التحصيل"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_customer_receipt_number"
+            ),
+        ]
         ordering = ["-receipt_date", "-id"]
 
     def __str__(self):
@@ -1162,7 +1182,7 @@ class StockTransfer(models.Model):
         verbose_name="إلى فرع",
         related_name="transfers_in",
     )
-    number = models.CharField("رقم التحويل", max_length=32)
+    number = models.CharField("رقم التحويل", max_length=32, blank=True)
     transfer_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -1216,7 +1236,11 @@ class StockTransfer(models.Model):
     class Meta:
         verbose_name = "تحويل مخزون"
         verbose_name_plural = "تحويلات المخزون"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_stock_transfer_number"
+            ),
+        ]
         ordering = ["-transfer_date", "-id"]
 
     def __str__(self):
@@ -1300,7 +1324,7 @@ class StockAdjustment(models.Model):
         related_name="stock_adjustments",
     )
     kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.COUNT)
-    number = models.CharField("رقم التسوية", max_length=32)
+    number = models.CharField("رقم التسوية", max_length=32, blank=True)
     adjustment_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -1329,7 +1353,11 @@ class StockAdjustment(models.Model):
     class Meta:
         verbose_name = "تسوية مخزون"
         verbose_name_plural = "تسويات المخزون"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_stock_adjustment_number"
+            ),
+        ]
         ordering = ["-adjustment_date", "-id"]
 
     def __str__(self):
@@ -1627,7 +1655,7 @@ class DeliveryNote(models.Model):
         verbose_name="مستودع الصرف",
         related_name="delivery_notes",
     )
-    number = models.CharField("رقم الإذن", max_length=32)
+    number = models.CharField("رقم الإذن", max_length=32, blank=True)
     delivery_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -1656,7 +1684,11 @@ class DeliveryNote(models.Model):
     class Meta:
         verbose_name = "إذن تسليم"
         verbose_name_plural = "أذونات التسليم"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_delivery_note_number"
+            ),
+        ]
         ordering = ["-delivery_date", "-id"]
 
     def __str__(self):
@@ -1745,7 +1777,7 @@ class StockCountSession(models.Model):
         verbose_name="الفرع",
         related_name="stock_count_sessions",
     )
-    number = models.CharField("رقم الجلسة", max_length=32)
+    number = models.CharField("رقم الجلسة", max_length=32, blank=True)
     count_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -1774,7 +1806,11 @@ class StockCountSession(models.Model):
     class Meta:
         verbose_name = "جلسة جرد"
         verbose_name_plural = "جلسات الجرد"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_stock_count_session_number"
+            ),
+        ]
         ordering = ["-count_date", "-id"]
 
     def __str__(self):
@@ -1909,7 +1945,7 @@ class InventoryValuationAssessment(models.Model):
         verbose_name="المنتج",
         related_name="nrv_assessments",
     )
-    number = models.CharField("رقم التقييم", max_length=32)
+    number = models.CharField("رقم التقييم", max_length=32, blank=True)
     assessment_date = models.DateField("تاريخ التقييم")
     nrv_per_unit = models.DecimalField("صافي القيمة البيعية للوحدة", max_digits=14, decimal_places=4)
     # لقطة الترحيل: الكمية والقيمة الدفترية قبل/بعد ومبلغ التخفيض.
@@ -1949,7 +1985,13 @@ class InventoryValuationAssessment(models.Model):
     class Meta:
         verbose_name = "تقييم مخزون (NRV)"
         verbose_name_plural = "تقييمات المخزون (NRV)"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"),
+                condition=~models.Q(number=""),
+                name="uq_inventory_valuation_assessment_number",
+            ),
+        ]
         ordering = ["-assessment_date", "-id"]
 
     def __str__(self):
@@ -1979,7 +2021,7 @@ class StockTransferReceipt(models.Model):
         verbose_name="التحويل",
         related_name="receipts",
     )
-    number = models.CharField("رقم الاستلام", max_length=32)
+    number = models.CharField("رقم الاستلام", max_length=32, blank=True)
     receipt_date = models.DateField("تاريخ الاستلام")
     received_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -2004,7 +2046,11 @@ class StockTransferReceipt(models.Model):
     class Meta:
         verbose_name = "استلام تحويل مخزون"
         verbose_name_plural = "استلامات تحويلات المخزون"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_stock_transfer_receipt_number"
+            ),
+        ]
         ordering = ["-receipt_date", "-id"]
 
     def __str__(self):
@@ -2084,7 +2130,7 @@ class CustomerAdvance(models.Model):
         verbose_name="حركة الخزينة",
         related_name="customer_advance",
     )
-    number = models.CharField("رقم الدفعة المقدمة", max_length=32)
+    number = models.CharField("رقم الدفعة المقدمة", max_length=32, blank=True)
     advance_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     recognized_amount = models.DecimalField("المعترف به إيرادًا", default=Decimal("0"), **MONEY)
@@ -2098,7 +2144,11 @@ class CustomerAdvance(models.Model):
     class Meta:
         verbose_name = "دفعة مقدمة من عميل"
         verbose_name_plural = "الدفعات المقدمة من العملاء"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_customer_advance_number"
+            ),
+        ]
         ordering = ["-advance_date", "-id"]
 
     def __str__(self):

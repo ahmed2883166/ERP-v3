@@ -83,7 +83,7 @@ class JournalEntry(models.Model):
         verbose_name="الفرع",
         related_name="journal_entries",
     )
-    number = models.CharField("رقم القيد", max_length=32)
+    number = models.CharField("رقم القيد", max_length=32, blank=True)
     entry_date = models.DateField("تاريخ القيد")
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
     description = models.CharField("البيان", max_length=500, blank=True)
@@ -129,7 +129,6 @@ class JournalEntry(models.Model):
     class Meta:
         verbose_name = "قيد يومية"
         verbose_name_plural = "القيود اليومية"
-        unique_together = [("company", "number")]
         ordering = ["-entry_date", "-id"]
         # فهرس التقارير الساخن: الشركة + الحالة + التاريخ يغطي
         # effective_journal_lines + ميزان المراجعة + القوائم المالية.
@@ -138,6 +137,9 @@ class JournalEntry(models.Model):
             models.Index(fields=["company", "branch", "entry_date"], name="acc_je_branch_date_idx"),
         ]
         constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_journal_entry_number"
+            ),
             # عكس واحد لكل قيد أصلي على مستوى البيانات أيضًا، لا
             # بفحص الخدمة وحده (أي مسار آخر قد ينشئ عكسًا ثانيًا).
             models.UniqueConstraint(

@@ -72,7 +72,7 @@ class PurchaseRequisition(models.Model):
         verbose_name="الفرع",
         related_name="purchase_requisitions",
     )
-    number = models.CharField("رقم الطلب", max_length=32)
+    number = models.CharField("رقم الطلب", max_length=32, blank=True)
     requisition_date = models.DateField("التاريخ")
     department = models.CharField("القسم", max_length=120)
     purpose = models.TextField("الغرض من الشراء")
@@ -129,7 +129,11 @@ class PurchaseRequisition(models.Model):
     class Meta:
         verbose_name = "طلب شراء داخلي"
         verbose_name_plural = "طلبات الشراء الداخلية"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_purchase_requisition_number"
+            ),
+        ]
         ordering = ["-requisition_date", "-id"]
 
     def __str__(self):
@@ -209,7 +213,7 @@ class LandedCostDocument(models.Model):
         verbose_name="المستحق له (المورّد/الناقل)",
         related_name="landed_cost_documents",
     )
-    number = models.CharField("رقم المستند", max_length=32)
+    number = models.CharField("رقم المستند", max_length=32, blank=True)
     document_date = models.DateField("التاريخ")
     allocation_basis = models.CharField(
         "أساس التوزيع",
@@ -246,7 +250,11 @@ class LandedCostDocument(models.Model):
     class Meta:
         verbose_name = "مستند تكاليف إضافية"
         verbose_name_plural = "مستندات التكاليف الإضافية"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_landed_cost_document_number"
+            ),
+        ]
         ordering = ["-document_date", "-id"]
 
     def __str__(self):
@@ -407,7 +415,7 @@ class CustomerRefund(models.Model):
         verbose_name="حركة الخزينة",
         related_name="customer_refund",
     )
-    number = models.CharField("رقم الاسترداد", max_length=32)
+    number = models.CharField("رقم الاسترداد", max_length=32, blank=True)
     refund_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     status = models.CharField(
@@ -429,7 +437,11 @@ class CustomerRefund(models.Model):
     class Meta:
         verbose_name = "استرداد نقدي لعميل"
         verbose_name_plural = "استردادات نقدية للعملاء"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_customer_refund_number"
+            ),
+        ]
         ordering = ["-refund_date", "-id"]
 
     def __str__(self):
@@ -497,7 +509,7 @@ class SupplierRefund(models.Model):
         verbose_name="حركة الخزينة",
         related_name="supplier_refund",
     )
-    number = models.CharField("رقم الاسترداد", max_length=32)
+    number = models.CharField("رقم الاسترداد", max_length=32, blank=True)
     refund_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     status = models.CharField(
@@ -519,7 +531,11 @@ class SupplierRefund(models.Model):
     class Meta:
         verbose_name = "استرداد نقدي من مورّد"
         verbose_name_plural = "استردادات نقدية من الموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_supplier_refund_number"
+            ),
+        ]
         ordering = ["-refund_date", "-id"]
 
     def __str__(self):
@@ -571,7 +587,7 @@ class PurchaseServiceAcceptance(models.Model):
         verbose_name="أمر الشراء",
         related_name="service_acceptances",
     )
-    number = models.CharField("رقم الاستلام", max_length=32)
+    number = models.CharField("رقم الاستلام", max_length=32, blank=True)
     acceptance_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -601,7 +617,13 @@ class PurchaseServiceAcceptance(models.Model):
     class Meta:
         verbose_name = "استلام خدمة من مورّد"
         verbose_name_plural = "استلامات الخدمات من الموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"),
+                condition=~models.Q(number=""),
+                name="uq_purchase_service_acceptance_number",
+            ),
+        ]
         ordering = ["-acceptance_date", "-id"]
 
     def __str__(self):

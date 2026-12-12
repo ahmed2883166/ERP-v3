@@ -23,6 +23,7 @@ from accounting.services import (
 from audit.services import log_action, log_model_change
 from core.models import Branch
 from core.permissions import assert_document_branch
+from core.numbering import display_number, assert_posting_date_not_before_last, assign_number
 from core.services import assert_not_self_approval, next_number
 
 from .costing import (
@@ -1113,7 +1114,7 @@ def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     return invoice
@@ -1137,7 +1138,7 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     # إشعار بريد لمنشئ الفاتورة — بعد تثبيت المعاملة فقط (on_commit)،
@@ -1168,7 +1169,7 @@ def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> Sale
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"reason": invoice.rejection_reason},
     )
     _notify_invoice_creator(invoice, approved=False, reason=invoice.rejection_reason)
@@ -1181,15 +1182,15 @@ def _notify_invoice_creator(invoice: SalesInvoice, *, approved: bool, reason: st
     if creator is None or not (creator.email or "").strip():
         return
     if approved:
-        subject = f"تم اعتماد فاتورة البيع {invoice.number}"
+        subject = f"تم اعتماد فاتورة البيع {display_number(invoice)}"
         body = (
-            f"فاتورة البيع {invoice.number} بقيمة {invoice.total} "
+            f"فاتورة البيع {display_number(invoice)} بقيمة {invoice.total} "
             f"لعميل {invoice.customer.name if invoice.customer else '—'} تم اعتمادها."
         )
         event = "invoice_approved"
     else:
-        subject = f"تم رفض فاتورة البيع {invoice.number}"
-        body = f"فاتورة البيع {invoice.number} بقيمة {invoice.total} تم رفضها. السبب: {reason}"
+        subject = f"تم رفض فاتورة البيع {display_number(invoice)}"
+        body = f"فاتورة البيع {display_number(invoice)} بقيمة {invoice.total} تم رفضها. السبب: {reason}"
         event = "invoice_rejected"
     from notifications.services import send_notification_email
 
@@ -1236,7 +1237,7 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
                 branch=getattr(invoice, "branch", None),
-                label=invoice.number,
+                label=display_number(invoice),
                 details={
                     "credit_limit_override": True,
                     "outstanding_before": str(outstanding),
@@ -1284,6 +1285,17 @@ def post_sales_invoice(
             raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
     elif invoice.status != SalesInvoice.Status.APPROVED:
         raise ValueError("الفاتورة تحتاج اعتماد المدير قبل الترحيل.")
+    assert_posting_date_not_before_last(
+        model=SalesInvoice,
+        company=invoice.company,
+        date_field="invoice_date",
+        posting_date=invoice.invoice_date,
+        label="فاتورة البيع",
+        posted_statuses=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
+        exclude_pk=invoice.pk,
+    )
+    # الرقم يُولَّد وقت الترحيل لا وقت الإنشاء — المسودة بلا رقم.
+    assign_number(invoice, "invoice_counter", "INV")
     lines = list(invoice.lines.select_related("product").all())
     if not lines:
         raise ValueError("الفاتورة بلا بنود.")
@@ -1558,7 +1570,7 @@ def post_sales_invoice(
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     # بوالص النقل: الإيراد غير المفوتر يُعكس هنا (أُثبت عند التسليم)،
@@ -1640,7 +1652,7 @@ def delete_sales_invoice_draft(invoice, *, created_by=None):
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={
             "snapshot": {
                 "customer": invoice.customer_id,
@@ -1809,7 +1821,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     return invoice
@@ -2089,13 +2101,10 @@ def pos_sale(
         overriding = True
     if overriding and not can_override_price:
         raise ValueError("تعديل سعر الوحدة أو الضريبة أو الخصم في نقطة البيع يحتاج صلاحية الاعتماد.")
-    number = next_number(company, "invoice_counter", "INV")
-
     invoice = SalesInvoice.objects.create(
         company=company,
         branch=branch,
         customer=customer,
-        number=number,
         invoice_date=timezone.localdate(),
         payment_method=payment_method,
         treasury_account=treasury_account,
@@ -2135,7 +2144,7 @@ def pos_sale(
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={
             "total": str(invoice.total),
             "source": "pos",
@@ -2355,6 +2364,16 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     sales_return._state.fields_cache.clear()
     if sales_return.status != SalesReturn.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل مرتجع ليس مسودة.")
+    assert_posting_date_not_before_last(
+        model=SalesReturn,
+        company=sales_return.company,
+        date_field="return_date",
+        posting_date=sales_return.return_date,
+        label="مرتجع البيع",
+        posted_statuses=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
+        exclude_pk=sales_return.pk,
+    )
+    assign_number(sales_return, "sales_return_counter", "SR")
     # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
     # منسوخة من الفاتورة بعملتها، وترحيلها كأنها بالأساسي يرحّل
     # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
@@ -2648,7 +2667,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         action="post",
         resource_type="sales_return",
         object_id=sales_return.pk,
-        label=sales_return.number,
+        label=display_number(sales_return),
         details={"total": str(sales_return.total)},
     )
     return sales_return
@@ -2756,7 +2775,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
         action="reverse",
         resource_type="sales_return",
         object_id=sales_return.pk,
-        label=sales_return.number,
+        label=display_number(sales_return),
         details={"total": str(sales_return.total)},
     )
     return sales_return
@@ -2803,6 +2822,7 @@ def accept_quotation(quotation: SalesQuotation, *, created_by=None, branch=None)
         quotation.status = SalesQuotation.Status.EXPIRED
         quotation.save(update_fields=["status"])
         raise ValueError("انتهت صلاحية العرض.")
+    assign_number(quotation, "quotation_counter", "QUOT")
     quotation.status = SalesQuotation.Status.ACCEPTED
     quotation.save(update_fields=["status"])
     return quotation
@@ -2817,18 +2837,18 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None, br
     assert_document_branch(quotation, branch, label="عرض السعر")
     if quotation.status != SalesQuotation.Status.ACCEPTED:
         raise ValueError("لا يمكن تحويل عرض غير مقبول إلى أمر بيع.")
-    number = _next_number(quotation.company, "sales_order_counter", "SO")
     order = SalesOrder.objects.create(
         company=quotation.company,
         branch=quotation.branch,
         customer=quotation.customer,
         quotation=quotation,
-        number=number,
         order_date=timezone.localdate(),
         status=SalesOrder.Status.CONFIRMED,
         discount_total=quotation.discount_total,
         created_by=created_by,
     )
+    # الأمر يُنشأ مؤكدًا، فرقمه يُولَّد الآن (وقت التأكيد لا وقت الإنشاء).
+    assign_number(order, "sales_order_counter", "SO")
     for line in quotation.lines.all():
         SalesOrderLine.objects.create(
             order=order,
@@ -2880,13 +2900,11 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         discount_share = order_discount - prior_share
     else:
         discount_share = order_discount
-    number = _next_number(order.company, "invoice_counter", "INV")
     invoice = SalesInvoice.objects.create(
         company=order.company,
         branch=order.branch,
         customer=order.customer,
         sales_order=order,
-        number=number,
         invoice_date=invoice_date or order.order_date,
         payment_method=SalesInvoice.PaymentMethod.CREDIT,
         # أمر البيع بلا عملة أجنبية، فالفاتورة بالعملة الأساسية وحصة
@@ -2933,7 +2951,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total), "source": "sales_order", "order": order.number},
     )
     _refresh_order_status(order)
@@ -3163,7 +3181,7 @@ def create_customer_receipt(
         resource_type="customer_receipt",
         object_id=receipt.pk,
         branch=getattr(receipt, "branch", None),
-        label=receipt.number,
+        label=display_number(receipt),
         details={
             "amount": str(receipt.amount),
             "customer": customer.pk,
@@ -3229,6 +3247,16 @@ def post_stock_transfer(
     transfer._state.fields_cache.clear()
     if transfer.status != StockTransfer.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
+    assert_posting_date_not_before_last(
+        model=StockTransfer,
+        company=transfer.company,
+        date_field="transfer_date",
+        posting_date=transfer.transfer_date,
+        label="تحويل المخزون",
+        posted_statuses=(StockTransfer.Status.POSTED,),
+        exclude_pk=transfer.pk,
+    )
+    assign_number(transfer, "transfer_counter", "TRF")
     # مخزنا المستند المحفوظان إن لم يُمرَّرا صراحةً.
     if from_warehouse is None:
         from_warehouse = transfer.from_warehouse
@@ -3345,7 +3373,7 @@ def post_stock_transfer(
         resource_type="stock_transfer",
         object_id=transfer.pk,
         branch=getattr(transfer, "branch", None),
-        label=transfer.number,
+        label=display_number(transfer),
         details={"to_branch": transfer.to_branch.name, "status": transfer.status},
     )
     return transfer
@@ -3630,6 +3658,16 @@ def post_stock_adjustment(
     adjustment._state.fields_cache.clear()
     if adjustment.status != StockAdjustment.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تسوية ليست مسودة.")
+    assert_posting_date_not_before_last(
+        model=StockAdjustment,
+        company=adjustment.company,
+        date_field="adjustment_date",
+        posting_date=adjustment.adjustment_date,
+        label="تسوية المخزون",
+        posted_statuses=(StockAdjustment.Status.POSTED,),
+        exclude_pk=adjustment.pk,
+    )
+    assign_number(adjustment, "adjustment_counter", "ADJ")
     lines = list(adjustment.lines.select_related("product", "batch").all())
     if not lines:
         raise ValueError("التسوية بلا بنود.")
@@ -3824,7 +3862,7 @@ def post_stock_adjustment(
         action="post",
         resource_type="stock_adjustment",
         user=created_by,
-        label=adjustment.number,
+        label=display_number(adjustment),
         details={
             "kind": adjustment.kind,
             "reason": adjustment.notes,
@@ -4014,6 +4052,16 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
     note._state.fields_cache.clear()
     if note.status != DeliveryNote.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل إذن تسليم ليس مسودة.")
+    assert_posting_date_not_before_last(
+        model=DeliveryNote,
+        company=note.company,
+        date_field="delivery_date",
+        posting_date=note.delivery_date,
+        label="إذن التسليم",
+        posted_statuses=(DeliveryNote.Status.POSTED,),
+        exclude_pk=note.pk,
+    )
+    assign_number(note, "delivery_counter", "DN")
     order_line_ids = sorted(note.lines.values_list("order_line_id", flat=True))
     locked_order_lines = {
         line.pk: line
@@ -4126,7 +4174,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         action="post",
         resource_type="delivery_note",
         object_id=note.pk,
-        label=note.number,
+        label=display_number(note),
         details={"total": str(delivered_value)},
     )
     return note
@@ -4218,7 +4266,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
         action="cancel",
         resource_type="delivery_note",
         object_id=note.pk,
-        label=note.number,
+        label=display_number(note),
         details={},
     )
     return note
@@ -4261,6 +4309,7 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
     session.status = locked.status
     if session.status != StockCountSession.Status.DRAFT:
         raise ValueError("لا يمكن بدء جلسة ليست مسودة.")
+    assign_number(session, "count_counter", "CNT")
     if _open_count_session_for_branch(session.company, session.branch, exclude_pk=session.pk) is not None:
         raise ValueError("توجد جلسة جرد مفتوحة أخرى لهذا الفرع.")
     if not session.lines.exists():
@@ -4317,7 +4366,7 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
         action="start",
         resource_type="stock_count_session",
         user=created_by,
-        label=session.number,
+        label=display_number(session),
         details={"reason": session.notes, "lines": _count_lines_audit(session)},
     )
     return session
@@ -4356,7 +4405,7 @@ def save_counted_quantities(session: StockCountSession, *, counts, user=None) ->
         resource_type="stock_count_session",
         object_id=session.pk,
         branch=getattr(session, "branch", None),
-        label=session.number,
+        label=display_number(session),
         details={
             "event": "blind_count_entered",
             "lines": len(counts),
@@ -4385,7 +4434,7 @@ def submit_count_session(session: StockCountSession, *, created_by=None, branch=
         action="submit",
         resource_type="stock_count_session",
         user=created_by,
-        label=session.number,
+        label=display_number(session),
         details={"reason": session.notes, "lines": _count_lines_audit(session)},
     )
     return session
@@ -4458,7 +4507,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
             action="approve",
             resource_type="stock_count_session",
             user=created_by,
-            label=session.number,
+            label=display_number(session),
             details={
                 "adjustment": "",
                 "reason": reason or session.notes,
@@ -4506,7 +4555,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
         action="approve",
         resource_type="stock_count_session",
         user=created_by,
-        label=session.number,
+        label=display_number(session),
         details={
             "adjustment": adjustment.number,
             "reason": reason or session.notes,
@@ -4538,7 +4587,7 @@ def cancel_count_session(session: StockCountSession, *, created_by=None, branch=
         action="cancel",
         resource_type="stock_count_session",
         user=created_by,
-        label=session.number,
+        label=display_number(session),
         details={
             "from_status": from_status,
             "reason": session.notes,
@@ -4687,6 +4736,16 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
     transfer._state.fields_cache.clear()
     if transfer.status != StockTransfer.Status.DRAFT:
         raise ValueError("لا يمكن شحن تحويل ليس مسودة.")
+    assert_posting_date_not_before_last(
+        model=StockTransfer,
+        company=transfer.company,
+        date_field="transfer_date",
+        posting_date=transfer.transfer_date,
+        label="تحويل المخزون",
+        posted_statuses=(StockTransfer.Status.POSTED,),
+        exclude_pk=transfer.pk,
+    )
+    assign_number(transfer, "transfer_counter", "TRF")
     lines = list(transfer.lines.select_related("product").all())
     if not lines:
         raise ValueError("التحويل بلا بنود.")
@@ -4801,7 +4860,7 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
         resource_type="stock_transfer",
         object_id=transfer.pk,
         branch=getattr(transfer, "branch", None),
-        label=transfer.number,
+        label=display_number(transfer),
         details={"to_branch": transfer.to_branch.name},
     )
     return transfer
@@ -5004,7 +5063,7 @@ def receive_stock_transfer(
         resource_type="stock_transfer",
         object_id=transfer.pk,
         branch=getattr(transfer, "branch", None),
-        label=transfer.number,
+        label=display_number(transfer),
         details={"receipt": receipt.number, "status": transfer.status},
     )
     return receipt
@@ -5028,6 +5087,16 @@ def post_nrv_assessment(
     assessment._state.fields_cache.clear()
     if assessment.status != InventoryValuationAssessment.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تقييم NRV ليس مسودة.")
+    assert_posting_date_not_before_last(
+        model=InventoryValuationAssessment,
+        company=assessment.company,
+        date_field="assessment_date",
+        posting_date=assessment.assessment_date,
+        label="تقييم NRV",
+        posted_statuses=(InventoryValuationAssessment.Status.POSTED, InventoryValuationAssessment.Status.REVERSED),
+        exclude_pk=assessment.pk,
+    )
+    assign_number(assessment, "nrv_counter", "NRV")
     if assessment.product.company_id != assessment.company_id:
         raise ValueError("المنتج لا ينتمي إلى شركة التقييم.")
     if assessment.warehouse_id and assessment.warehouse.branch_id != assessment.branch_id:
@@ -5087,7 +5156,7 @@ def post_nrv_assessment(
         action="post",
         resource_type="nrv_assessment",
         object_id=assessment.pk,
-        label=assessment.number,
+        label=display_number(assessment),
         details={"adjustment": str(assessment.adjustment_amount)},
     )
     return assessment
@@ -5124,7 +5193,7 @@ def reverse_nrv_assessment(
         action="reverse",
         resource_type="nrv_assessment",
         object_id=assessment.pk,
-        label=assessment.number,
+        label=display_number(assessment),
         details={"adjustment": str(assessment.adjustment_amount)},
     )
     return assessment
@@ -5215,7 +5284,7 @@ def create_customer_advance(
         resource_type="customer_advance",
         object_id=advance.pk,
         branch=getattr(advance, "branch", None),
-        label=advance.number,
+        label=display_number(advance),
         details={"amount": str(amount), "customer_id": customer.pk, "branch_id": branch.pk},
     )
     return advance
@@ -5283,7 +5352,7 @@ def recognize_customer_advance(
         resource_type="customer_advance",
         object_id=advance.pk,
         branch=getattr(advance, "branch", None),
-        label=advance.number,
+        label=display_number(advance),
         details={
             "amount": str(amount),
             "recognized_amount": str(advance.recognized_amount),
@@ -5303,7 +5372,7 @@ def _log_advance_recognition_reversal(recognition, advance, created_by):
         resource_type="customer_advance",
         object_id=advance.pk,
         branch=getattr(advance, "branch", None),
-        label=advance.number,
+        label=display_number(advance),
         details={
             "amount": str(recognition.amount),
             "recognized_amount": str(advance.recognized_amount),
@@ -5393,7 +5462,7 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
         resource_type="customer_advance",
         object_id=advance.pk,
         branch=getattr(advance, "branch", None),
-        label=advance.number,
+        label=display_number(advance),
         details={"amount": str(advance.amount), "customer_id": advance.customer_id, "branch_id": advance.branch_id},
     )
     return advance
@@ -5449,7 +5518,7 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
         resource_type="customer_receipt",
         object_id=receipt.pk,
         branch=getattr(receipt, "branch", None),
-        label=receipt.number,
+        label=display_number(receipt),
         details={"amount": str(receipt.amount), "reversal_entry": reversal.number},
     )
     return receipt

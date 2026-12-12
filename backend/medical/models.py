@@ -222,6 +222,11 @@ class Visit(models.Model):
     class Meta:
         verbose_name = "زيارة"
         verbose_name_plural = "الزيارات"
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_visit_number"
+            ),
+        ]
         ordering = ["-visit_date", "-id"]
 
     def __str__(self):
@@ -442,6 +447,11 @@ class VisitInvoice(models.Model):
     class Meta:
         verbose_name = "فاتورة زيارة"
         verbose_name_plural = "فواتير الزيارات"
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_visit_invoice_number"
+            ),
+        ]
         ordering = ["-id"]
 
     def __str__(self):
@@ -654,6 +664,11 @@ class InsuranceClaim(models.Model):
     class Meta:
         verbose_name = "مطالبة تأمين"
         verbose_name_plural = "مطالبات التأمين"
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_insurance_claim_number"
+            ),
+        ]
         ordering = ["-id"]
 
     def save(self, *args, **kwargs):

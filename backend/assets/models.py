@@ -1135,7 +1135,7 @@ class AssetMovement(models.Model):
         verbose_name="الأصل",
         related_name="movements",
     )
-    document_number = models.CharField("رقم المستند", max_length=32)
+    document_number = models.CharField("رقم المستند", max_length=32, blank=True)
     movement_date = models.DateField("تاريخ النقل")
     from_branch = models.ForeignKey(
         "core.Branch",
@@ -1189,9 +1189,13 @@ class AssetMovement(models.Model):
     class Meta:
         verbose_name = "نقل أصل"
         verbose_name_plural = "نقل الأصول"
-        unique_together = [("company", "document_number")]
         ordering = ["-movement_date", "-id"]
         constraints = [
+            models.UniqueConstraint(
+                fields=("company", "document_number"),
+                condition=~models.Q(document_number=""),
+                name="uq_asset_movement_number",
+            ),
             # نقل مفتوح واحد فقط لكل أصل في أي لحظة.
             models.UniqueConstraint(fields=["asset"], condition=Q(status="OPEN"), name="uq_asset_one_open_movement"),
         ]
@@ -1233,7 +1237,7 @@ class AssetPhysicalInventory(models.Model):
         verbose_name="الشركة",
         related_name="asset_physical_inventories",
     )
-    document_number = models.CharField("رقم الجرد", max_length=32)
+    document_number = models.CharField("رقم الجرد", max_length=32, blank=True)
     branch = models.ForeignKey(
         "core.Branch",
         on_delete=models.CASCADE,
@@ -1257,7 +1261,13 @@ class AssetPhysicalInventory(models.Model):
     class Meta:
         verbose_name = "جرد أصول فعلي"
         verbose_name_plural = "جرد الأصول الفعلي"
-        unique_together = [("company", "document_number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "document_number"),
+                condition=~models.Q(document_number=""),
+                name="uq_asset_physical_inventory_number",
+            ),
+        ]
         ordering = ["-count_date", "-id"]
 
     def __str__(self):

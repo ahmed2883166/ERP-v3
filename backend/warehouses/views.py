@@ -13,6 +13,7 @@ from core.permissions import (
     can_view_all_branches,
     fill_branch,
 )
+from core.numbering import display_number
 from retail.models import Product
 
 from audit.services import log_action, log_model_change
@@ -413,7 +414,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
             action="create",
             resource_type="warehouse_transfer",
             user=self.request.user,
-            label=transfer.number,
+            label=display_number(transfer),
             details={"lines": _warehouse_transfer_snapshot(transfer)["lines"]},
         )
 
@@ -436,7 +437,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
                 resource_type="warehouse_transfer",
                 object_id=transfer.pk,
                 branch=getattr(transfer, "branch", None),
-                label=transfer.number,
+                label=display_number(transfer),
                 details={"changes": changes},
             )
 

@@ -18,6 +18,7 @@ from accounting.services import (
 )
 from audit.services import log_action
 from core.models import Company, Currency
+from core.numbering import display_number
 
 CENT = Decimal("0.01")
 
@@ -318,7 +319,7 @@ def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, u
         action="post",
         resource_type="fx_revaluation",
         object_id=entry.pk,
-        label=entry.number,
+        label=display_number(entry),
         details={
             "currency": currency.code,
             "rate": preview["rate"],

@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.decorators import audited
+from core.numbering import assert_posting_date_not_before_last, assign_number
 from core.services import assert_not_self_approval, next_number
 from retail.costing import (
     assert_stock_not_restored,
@@ -260,7 +261,6 @@ def create_subcontractor_certificate(
     certificate = SubcontractorCertificate.objects.create(
         company=company,
         contract=contract,
-        number=_next_number(company, "subcontractor_certificate_counter", "SCT"),
         certificate_date=certificate_date,
         amount=amount,
         notes=notes,
@@ -305,6 +305,16 @@ def approve_subcontractor_certificate(
     _require_branch_scope(certificate.contract.project.branch, branch_scope, "شهادة الأعمال")
     if certificate.status != SubcontractorCertificate.Status.DRAFT:
         raise ValueError("الشهادة ليست مسودة.")
+    assert_posting_date_not_before_last(
+        model=SubcontractorCertificate,
+        company=certificate.company,
+        date_field="certificate_date",
+        posting_date=certificate.certificate_date,
+        label="شهادة أعمال مقاول الباطن",
+        posted_statuses=(SubcontractorCertificate.Status.APPROVED,),
+        exclude_pk=certificate.pk,
+    )
+    assign_number(certificate, "subcontractor_certificate_counter", "SCT")
     assert_not_self_approval(certificate.company_id, certificate.created_by_id, actor)
     if certificate.amount > subcontractor_outstanding(certificate.company, certificate.contract):
         raise ValueError(
@@ -739,6 +749,16 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         ProgressBilling.Status.SUBMITTED,
     ):
         raise ValueError("لا يمكن اعتماد مستخلص في هذه الحالة.")
+    assert_posting_date_not_before_last(
+        model=ProgressBilling,
+        company=billing.company,
+        date_field="billing_date",
+        posting_date=billing.billing_date,
+        label="المستخلص",
+        posted_statuses=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+        exclude_pk=billing.pk,
+    )
+    assign_number(billing, "billing_counter", "BILL")
     assert_not_self_approval(billing.company_id, billing.created_by_id, actor)
     lines = list(billing.lines.select_related("boq_item"))
     if not lines:
@@ -1164,6 +1184,16 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
     _require_project_branch(issue.branch, issue.project, "فرع الصرفية")
     if issue.status != MaterialIssue.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل صرفية ليست مسودة.")
+    assert_posting_date_not_before_last(
+        model=MaterialIssue,
+        company=issue.company,
+        date_field="issue_date",
+        posting_date=issue.issue_date,
+        label="صرفية المواد",
+        posted_statuses=(MaterialIssue.Status.POSTED, MaterialIssue.Status.REVERSED),
+        exclude_pk=issue.pk,
+    )
+    assign_number(issue, "material_issue_counter", "MI")
     if issue.quantity <= 0:
         raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
     total_cost, breakdown = consume_stock_detail(

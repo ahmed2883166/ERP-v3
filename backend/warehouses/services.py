@@ -13,6 +13,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.db.models import Sum
 
+from core.numbering import display_number, assert_posting_date_not_before_last, assign_number
 from retail.costing import transfer_stock
 
 from audit.services import log_action, log_model_change
@@ -372,6 +373,16 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
     transfer._state.fields_cache.clear()
     if transfer.status != WarehouseTransfer.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
+    assert_posting_date_not_before_last(
+        model=WarehouseTransfer,
+        company=transfer.company,
+        date_field="transfer_date",
+        posting_date=transfer.transfer_date,
+        label="تحويل المخازن",
+        posted_statuses=(WarehouseTransfer.Status.POSTED,),
+        exclude_pk=transfer.pk,
+    )
+    assign_number(transfer, "warehouse_transfer_counter", "WHT")
     if transfer.from_warehouse_id == transfer.to_warehouse_id:
         raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
     if transfer.from_warehouse.branch_id != transfer.branch_id:
@@ -490,7 +501,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         action="post",
         resource_type="warehouse_transfer",
         user=created_by,
-        label=transfer.number,
+        label=display_number(transfer),
         details={
             "total_value": str(total_all),
             "lines": [
@@ -532,7 +543,7 @@ def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -
         action="cancel",
         resource_type="warehouse_transfer",
         user=created_by,
-        label=transfer.number,
+        label=display_number(transfer),
         details={"from_status": WarehouseTransfer.Status.DRAFT},
     )
     return transfer

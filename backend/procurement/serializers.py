@@ -19,7 +19,6 @@ from .models import (
     SupplierRefund,
 )
 from .services import (
-    _next_number,
     customer_refunded_total,
     supplier_refunded_total,
 )
@@ -87,7 +86,6 @@ class PurchaseRequisitionSerializer(CompanyScopedRelatedFieldsMixin, serializers
         if request is not None and getattr(request, "user", None) is not None and request.user.is_authenticated:
             # مقدِّم الطلب هو المنشئ فعلًا — لا انتحال يلتف على فصل المهام.
             validated_data["requester"] = request.user
-        validated_data["number"] = _next_number(validated_data["company"], "requisition")
         req = PurchaseRequisition.objects.create(**validated_data)
         for d in lines_data:
             PurchaseRequisitionLine(requisition=req, **d).save()
@@ -184,7 +182,6 @@ class LandedCostDocumentSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         cost_lines = validated_data.pop("cost_lines")
         if validated_data.get("supplier") is None:
             validated_data["supplier"] = validated_data["purchase_invoice"].supplier
-        validated_data["number"] = _next_number(validated_data["company"], "landed_cost")
         doc = LandedCostDocument.objects.create(**validated_data)
         total = Decimal("0")
         for d in cost_lines:
@@ -258,7 +255,6 @@ class CustomerRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         return str(remaining)
 
     def create(self, validated_data):
-        validated_data["number"] = _next_number(validated_data["company"], "customer_refund")
         return CustomerRefund.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
@@ -314,7 +310,6 @@ class SupplierRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         return str(remaining)
 
     def create(self, validated_data):
-        validated_data["number"] = _next_number(validated_data["company"], "supplier_refund")
         return SupplierRefund.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
@@ -377,7 +372,6 @@ class PurchaseServiceAcceptanceSerializer(CompanyScopedRelatedFieldsMixin, seria
         request = self.context.get("request")
         if request is not None and getattr(request, "user", None) is not None and request.user.is_authenticated:
             validated_data["created_by"] = request.user
-        validated_data["number"] = _next_number(validated_data["company"], "service_acceptance")
         acc = PurchaseServiceAcceptance.objects.create(**validated_data)
         for d in lines_data:
             PurchaseServiceAcceptanceLine(acceptance=acc, **d).save()

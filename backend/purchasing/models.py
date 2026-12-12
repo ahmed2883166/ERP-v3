@@ -34,7 +34,7 @@ class PurchaseOrder(models.Model):
         verbose_name="المورّد",
         related_name="purchase_orders",
     )
-    number = models.CharField("رقم الأمر", max_length=32)
+    number = models.CharField("رقم الأمر", max_length=32, blank=True)
     order_date = models.DateField("التاريخ")
     rfq = models.ForeignKey(
         "SupplierRFQ",
@@ -74,7 +74,11 @@ class PurchaseOrder(models.Model):
     class Meta:
         verbose_name = "أمر شراء"
         verbose_name_plural = "أوامر الشراء"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_purchase_order_number"
+            ),
+        ]
         ordering = ["-order_date", "-id"]
 
     def __str__(self):
@@ -156,7 +160,7 @@ class PurchaseInvoice(models.Model):
         verbose_name="إذن استلام البضاعة",
         related_name="invoices",
     )
-    number = models.CharField("رقم الفاتورة", max_length=32)
+    number = models.CharField("رقم الفاتورة", max_length=32, blank=True)
     invoice_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(
         "price_lists.PriceList",
@@ -229,7 +233,11 @@ class PurchaseInvoice(models.Model):
     class Meta:
         verbose_name = "فاتورة شراء"
         verbose_name_plural = "فواتير الشراء"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_purchase_invoice_number"
+            ),
+        ]
         ordering = ["-invoice_date", "-id"]
         indexes = [models.Index(fields=["company", "branch", "invoice_date"])]
 
@@ -352,7 +360,7 @@ class PurchaseReturn(models.Model):
         verbose_name="فاتورة الشراء",
         related_name="returns",
     )
-    number = models.CharField("رقم المرتجع", max_length=32)
+    number = models.CharField("رقم المرتجع", max_length=32, blank=True)
     return_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -384,7 +392,11 @@ class PurchaseReturn(models.Model):
     class Meta:
         verbose_name = "مرتجع مورّد"
         verbose_name_plural = "مرتجعات الموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_purchase_return_number"
+            ),
+        ]
         ordering = ["-return_date", "-id"]
 
     def __str__(self):
@@ -489,7 +501,7 @@ class SupplierPayment(models.Model):
         verbose_name="حركة الخزينة",
         related_name="supplier_payment",
     )
-    number = models.CharField("رقم الدفعة", max_length=32)
+    number = models.CharField("رقم الدفعة", max_length=32, blank=True)
     payment_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     # جزء المستحق الأصلي بالأساسي الذي أُقفل فعلًا (يختلف عن النقد
@@ -513,7 +525,11 @@ class SupplierPayment(models.Model):
     class Meta:
         verbose_name = "دفعة مورّد"
         verbose_name_plural = "مدفوعات الموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_supplier_payment_number"
+            ),
+        ]
         ordering = ["-payment_date", "-id"]
 
     def __str__(self):
@@ -548,7 +564,7 @@ class SupplierRFQ(models.Model):
         verbose_name="الفرع",
         related_name="supplier_rfqs",
     )
-    number = models.CharField("رقم الطلب", max_length=32)
+    number = models.CharField("رقم الطلب", max_length=32, blank=True)
     title = models.CharField("العنوان", max_length=200)
     rfq_date = models.DateField("التاريخ")
     needed_by = models.DateField("مطلوب قبل", null=True, blank=True)
@@ -571,7 +587,11 @@ class SupplierRFQ(models.Model):
     class Meta:
         verbose_name = "طلب عرض أسعار"
         verbose_name_plural = "طلبات عروض الأسعار"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_supplier_r_f_q_number"
+            ),
+        ]
         ordering = ["-rfq_date", "-id"]
 
     def __str__(self):
@@ -767,7 +787,7 @@ class GoodsReceiptNote(models.Model):
         verbose_name="مخزن الاستلام",
         related_name="goods_receipts",
     )
-    number = models.CharField("رقم إذن الاستلام", max_length=32)
+    number = models.CharField("رقم إذن الاستلام", max_length=32, blank=True)
     receipt_date = models.DateField("تاريخ الاستلام")
     received_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -800,7 +820,11 @@ class GoodsReceiptNote(models.Model):
     class Meta:
         verbose_name = "إذن استلام بضاعة"
         verbose_name_plural = "أذونات استلام البضاعة"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_goods_receipt_note_number"
+            ),
+        ]
         ordering = ["-receipt_date", "-id"]
 
     def __str__(self):
@@ -926,7 +950,7 @@ class SupplierAdvance(models.Model):
         verbose_name="حركة الخزينة",
         related_name="supplier_advance",
     )
-    number = models.CharField("رقم الدفعة المقدمة", max_length=32)
+    number = models.CharField("رقم الدفعة المقدمة", max_length=32, blank=True)
     advance_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     consumed_amount = models.DecimalField("المستهلك على فواتير", default=Decimal("0"), **MONEY)
@@ -940,7 +964,11 @@ class SupplierAdvance(models.Model):
     class Meta:
         verbose_name = "دفعة مقدمة لمورّد"
         verbose_name_plural = "الدفعات المقدمة للموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_supplier_advance_number"
+            ),
+        ]
         ordering = ["-advance_date", "-id"]
 
     def __str__(self):

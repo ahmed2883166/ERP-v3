@@ -25,6 +25,7 @@ from accounting.models import JournalEntry
 from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
 from audit.decorators import audited
 from audit.services import log_action
+from core.numbering import display_number, assign_number
 from core.services import next_number
 from retail.costing import consume_stock
 from retail.models import Stock
@@ -744,7 +745,6 @@ def create_visit_invoice(
             company=company,
             branch=branch,
             visit=visit,
-            number=_next_number(company, "medical_invoice_counter", "MINV"),
             invoice_date=invoice_date,
             examination_fee=examination_fee,
             notes=notes,
@@ -994,7 +994,7 @@ def reverse_visit_invoice(
             action="medicine_writeoff",
             resource_type="visit_invoice",
             object_id=invoice.pk,
-            label=f"شطب أدوية مصروفة — فاتورة {invoice.number}",
+            label=f"شطب أدوية مصروفة — فاتورة {display_number(invoice)}",
             details={
                 "reason": reason,
                 "amount": str(dispensed_cost),
@@ -1182,7 +1182,7 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
                 action="update",
                 resource_type="insurance_claim",
                 object_id=claim.pk,
-                label=f"إعادة فتح مطالبة التأمين {claim.number} بعد عكس تحصيلها",
+                label=f"إعادة فتح مطالبة التأمين {display_number(claim)} بعد عكس تحصيلها",
                 details={
                     "status_from": InsuranceClaim.Status.SETTLED,
                     "status_to": reopened,
@@ -1233,12 +1233,12 @@ def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim
         claim = InsuranceClaim.objects.create(
             company=invoice.company,
             invoice=invoice,
-            number=_next_number(invoice.company, "insurance_claim_counter", "CLM"),
             insurance_company=patient.insurance_company,
             policy_number=patient.insurance_policy_number,
             created_by=actor,
         )
     claim.claimed_amount = invoice.insurance_share
+    assign_number(claim, "insurance_claim_counter", "CLM")
     claim.status = InsuranceClaim.Status.SUBMITTED
     claim.submitted_date = timezone.localdate()
     claim.save(update_fields=("claimed_amount", "status", "submitted_date"))

@@ -154,6 +154,20 @@ interface ServiceReport {
     subscription_covered: boolean;
   }[];
   unbilled_total: string;
+  fixed_under_subscription_label: string;
+  fixed_under_subscription: {
+    id: number;
+    title: string;
+    customer_name: string | null;
+    contract: number | null;
+    contract_title: string;
+    amount: string;
+    completed_at: string | null;
+    period: string;
+    period_start: string;
+    period_end: string;
+  }[];
+  fixed_under_subscription_total: string;
 }
 
 interface WarehouseOption {
@@ -1608,6 +1622,31 @@ export function ServiceReportsPage() {
     { key: "completed_at", header: "تاريخ التنفيذ", render: (row) => fmtDateDMY(row.completed_at) },
     { key: "estimated_amount", header: "القيمة التقديرية", numeric: true, render: (row) => money(row.estimated_amount) },
   ];
+  const fixedUnderSubscriptionColumns: DataTableColumn<
+    ServiceReport["fixed_under_subscription"][number]
+  >[] = [
+    {
+      key: "title",
+      header: "أمر الشغل",
+      text: true,
+      render: (row) => <div style={TEXT_CELL_STYLE}>{row.title || "—"}</div>,
+    },
+    {
+      key: "customer_name",
+      header: "العميل",
+      text: true,
+      render: (row) => (
+        <div style={TEXT_CELL_STYLE}>
+          {row.customer_name || "—"}
+          <div className="muted small">{row.contract_title || "—"}</div>
+        </div>
+      ),
+    },
+    { key: "period", header: "الفترة", numeric: true, render: (row) => monthLabel(row.period) },
+    { key: "period_start", header: "من", render: (row) => fmtDateDMY(row.period_start) },
+    { key: "period_end", header: "إلى", render: (row) => fmtDateDMY(row.period_end) },
+    { key: "amount", header: "القيمة الثابتة", numeric: true, render: (row) => money(row.amount) },
+  ];
 
   return (
     <div>
@@ -1743,6 +1782,23 @@ export function ServiceReportsPage() {
                   <td>الإجمالي</td>
                   <td colSpan={3}>{fmtCount(unbilled.length)} أمر</td>
                   <td className="num">{money(unbilledAmount)}</td>
+                </tr>
+              }
+            />
+          </Card>
+
+          <Card title="فواتير ثابتة تحت الاشتراك">
+            <p className="muted">{data.fixed_under_subscription_label}</p>
+            <DataTable
+              columns={fixedUnderSubscriptionColumns}
+              rows={data.fixed_under_subscription}
+              rowKey={(row) => row.id}
+              emptyMessage="لا توجد أوامر ثابتة معلّقة تحت اشتراك شهري."
+              footer={
+                <tr>
+                  <td>إجمالي المعلّق تحت الاشتراك</td>
+                  <td colSpan={4}>{fmtCount(data.fixed_under_subscription.length)} أمر</td>
+                  <td className="num">{money(data.fixed_under_subscription_total)}</td>
                 </tr>
               }
             />

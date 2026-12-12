@@ -77,6 +77,60 @@ class IntegrationSettingsView(APIView):
         return Response(serializer.data)
 
 
+class CsidRegistrationView(APIView):
+    """تسجيل CSID عند ZATCA: امتثال ثم إنتاج، بالـOTP وبلا إعادة أسرار في الرد."""
+
+    permission_map = {"post": TAX_MANAGE}
+
+    def post(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        assert_company_wide_admin(request.user, company, action="تسجيل شهادة الربط (CSID)")
+        settings_obj = get_settings(company)
+        if settings_obj.authority != "zatca":
+            return Response({"detail": "تسجيل CSID يخصّ الربط السعودي (ZATCA) فقط."}, status=status.HTTP_400_BAD_REQUEST)
+        otp = str(request.data.get("otp") or "").strip()
+        if not otp:
+            return Response({"detail": "أدخل رمز التحقق (OTP) من بوابة فاتورة."}, status=status.HTTP_400_BAD_REQUEST)
+        if not settings_obj.private_key:
+            return Response(
+                {"detail": "أدخل المفتاح الخاص أولًا — يُستخدم لتوليد طلب الشهادة (CSR)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        compliance = bool(request.data.get("compliance", True))
+        from .clients import TransportError, ZatcaClient, generate_csr
+        from .crypto import CryptoError
+
+        try:
+            csr = generate_csr(
+                settings_obj.private_key,
+                common_name=settings_obj.device_id or settings_obj.tax_registration_number or company.name,
+                organization=company.name or "Admrail",
+            )
+            result = ZatcaClient(settings_obj).request_csid(csr, otp=otp, compliance=compliance)
+        except CryptoError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except TransportError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        # تُحفظ الشهادة والسرّ مشفّرين؛ الرد يعيد الحالة فقط بلا أي سر.
+        settings_obj.certificate = result["certificate"]
+        settings_obj.client_secret = result["secret"]
+        settings_obj.save(update_fields=["certificate", "client_secret", "updated_at"])
+        return Response(
+            {
+                "status": "ok",
+                "compliance": compliance,
+                "request_id": result.get("request_id", ""),
+                "has_certificate": bool(settings_obj.certificate),
+                "ready_to_submit": settings_obj.ready_to_submit,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
 class EInvoiceRecordViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     """سجلات الفاتورة الإلكترونية — نطاق الشركة والفرع معًا.
 

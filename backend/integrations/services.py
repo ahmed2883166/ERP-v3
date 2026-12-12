@@ -20,6 +20,9 @@ from django.utils import timezone
 
 from core.services import assert_not_self_approval
 
+from . import crypto
+from .clients import EtaClient, SubmissionRejected, TransportError, ZatcaClient
+
 from .models import (
     AttendanceSettings,
     EInvoiceRecord,
@@ -274,26 +277,46 @@ class IntegrationUnavailable(Exception):
 
 
 class EtaAdapter:
+    """إرسال ETA الفعلي: ختم إلكتروني بالمفتاح الخاص ثم OAuth2 ثم الإرسال."""
+
     authority = IntegrationSettings.Authority.ETA
 
     def build_payload(self, invoice, record):
         return json.dumps(build_eta_payload(invoice, record), ensure_ascii=False)
 
-    def submit(self, settings_obj, payload):
-        raise IntegrationUnavailable(
-            "إرسال ETA الفعلي يحتاج بيانات اعتماد المنظومة وشهادة التوقيع الإلكتروني من مصلحة الضرائب."
-        )
+    def submit(self, settings_obj, payload, record=None):
+        if not settings_obj.private_key or not settings_obj.certificate:
+            raise IntegrationUnavailable(
+                "إرسال ETA الفعلي يحتاج الشهادة والمفتاح الخاص للختم الإلكتروني من مصلحة الضرائب."
+            )
+        document = json.loads(payload)
+        seal = crypto.eta_seal(document, settings_obj.private_key)
+        return EtaClient(settings_obj).submit_document(document, seal)
 
 
 class ZatcaAdapter:
+    """إرسال ZATCA الفعلي: ختم UBL بالمفتاح الخاص ثم إخلاء/إبلاغ بالـCSID."""
+
     authority = IntegrationSettings.Authority.ZATCA
 
     def build_payload(self, invoice, record):
         return build_zatca_payload(invoice, record)
 
-    def submit(self, settings_obj, payload):
-        raise IntegrationUnavailable(
-            "إرسال ZATCA الفعلي يحتاج شهادة الربط (CSID) والمفتاح الخاص من هيئة الزكاة والضريبة والجمارك."
+    def submit(self, settings_obj, payload, record=None):
+        if not settings_obj.private_key or not settings_obj.certificate:
+            raise IntegrationUnavailable(
+                "إرسال ZATCA الفعلي يحتاج شهادة الربط (CSID) والمفتاح الخاص من هيئة الزكاة والضريبة والجمارك."
+            )
+        signed_xml = crypto.stamp_zatca_invoice(payload, settings_obj.private_key, settings_obj.certificate)
+        invoice_hash = crypto.zatca_invoice_hash(payload)
+        # فاتورة B2B (مشتري برقم ضريبي) تُخلَّى، وفاتورة B2C تُبلَّغ.
+        clearance = bool(getattr(record, "buyer_tax_number", ""))
+        return ZatcaClient(settings_obj).submit_signed_invoice(
+            signed_xml,
+            invoice_hash=invoice_hash,
+            invoice_uuid=getattr(record, "uuid", ""),
+            secret=settings_obj.client_secret,
+            clearance=clearance,
         )
 
 
@@ -388,7 +411,28 @@ def process_submission(submission):
         if not settings_obj.ready_to_submit:
             raise IntegrationUnavailable("الربط غير مفعّل أو بيانات الاعتماد ناقصة.")
         adapter = ADAPTERS[submission.record.authority]
-        response = adapter.submit(settings_obj, submission.request_payload)
+        response = adapter.submit(settings_obj, submission.request_payload, submission.record)
+    except SubmissionRejected as exc:
+        # رفض من الجهة نفسها: إعادة الإرسال كما هو لا تُغيّر النتيجة.
+        submission.status = EInvoiceSubmission.Status.REJECTED
+        submission.error = str(exc)
+        submission.next_retry_at = None
+        submission.save(update_fields=["status", "error", "next_retry_at", "updated_at"])
+        submission.record.status = EInvoiceRecord.Status.REJECTED
+        submission.record.last_error = str(exc)
+        submission.record.save(update_fields=["status", "last_error", "updated_at"])
+        return submission
+    except TransportError as exc:
+        # فشل شبكة/خدمة: يُعاد تلقائيًا إن كان قابلًا، وإلا يبقى فاشلًا بلا موعد.
+        submission.status = EInvoiceSubmission.Status.FAILED
+        submission.error = str(exc)
+        submission.next_retry_at = (
+            timezone.now() + timedelta(minutes=min(60, 5 * submission.attempts)) if exc.retryable else None
+        )
+        submission.save(update_fields=["status", "error", "next_retry_at", "updated_at"])
+        submission.record.last_error = str(exc)
+        submission.record.save(update_fields=["last_error", "updated_at"])
+        return submission
     except IntegrationUnavailable as exc:
         submission.status = EInvoiceSubmission.Status.FAILED
         submission.error = str(exc)

@@ -43,6 +43,7 @@ from .models import (
     TransportInvoiceAdjustment,
     TransportInvoiceAdjustmentItem,
     Trip,
+    TripExpense,
     Vehicle,
     Waybill,
     WaybillExtraCharge,
@@ -60,6 +61,7 @@ from .serializers import (
     ShipmentSerializer,
     TransportInvoiceAdjustmentItemSerializer,
     TransportInvoiceAdjustmentSerializer,
+    TripExpenseSerializer,
     TripSerializer,
     VehicleSerializer,
     WaybillExtraChargeSerializer,
@@ -80,8 +82,12 @@ from .services import (
     reverse_owner_advance,
     reverse_owner_claim,
     reverse_owner_settlement,
+    reverse_trip_expense,
     transition_waybill,
+    trip_expense_default_account,
+    trip_profitability_report,
     unbilled_revenue_report,
+    vehicle_alerts,
 )
 
 READ = ("logistics", "view")
@@ -655,6 +661,99 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     def reverse(self, request, pk=None):
         release = reverse_insurance_release(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(release).data)
+
+
+class TripExpenseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """مصروفات الرحلات — الإنشاء عبر الخدمة (قيد + خزينة) والعكس صريح."""
+
+    queryset = TripExpense.objects.select_related(
+        "branch", "trip", "vehicle", "account", "treasury_account", "journal_entry"
+    ).all()
+    serializer_class = TripExpenseSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": POST,
+        "reverse": REVERSE,
+        "defaults": READ,
+    }
+    filter_backends = [SearchFilter]
+    search_fields = ["description", "vehicle__plate_number", "trip__origin", "trip__destination"]
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, field="expense_date")
+        for param, field in (("trip", "trip_id"), ("vehicle", "vehicle_id"), ("kind", "kind")):
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{field: value})
+        return qs
+
+    @_err
+    def create(self, request, *args, **kwargs):
+        # الإنشاء يمر بخدمة post_trip_expense: القيد وحركة الخزينة وتحديث
+        # العدّاد في معاملة واحدة، وأخطاء القواعد تصل 400 برسالتها.
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        expense = serializer.save()
+        return Response(self.get_serializer(expense).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def reverse(self, request, pk=None):
+        expense = reverse_trip_expense(self.get_object().pk, company=self.get_company(), actor=request.user)
+        return Response(self.get_serializer(expense).data)
+
+    @action(detail=False, methods=["get"])
+    def defaults(self, request):
+        """الحساب الافتراضي لمصروف الرحلة (ربط «مصروفات الرحلات») للواجهة."""
+        company = self.get_company()
+        account = trip_expense_default_account(company) if company else None
+        return Response(
+            {
+                "account": (
+                    {"id": account.pk, "code": account.code, "name": account.name_ar} if account is not None else None
+                ),
+                "kinds": [{"value": value, "label": label} for value, label in TripExpense.Kind.choices],
+                "payment_sources": [
+                    {"value": value, "label": label} for value, label in TripExpense.PaymentSource.choices
+                ],
+            }
+        )
+
+
+class TripProfitabilityView(CompanyScopedMixin, APIView):
+    """ربحية الرحلات: إيراد كل رحلة مقابل مصروفاتها المرحّلة، وتكلفة الكيلومتر."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            trip_profitability_report(
+                company,
+                branch=branch_from_request(request),
+                date_from=_date(request.query_params.get("date_from"), "date_from"),
+                date_to=_date(request.query_params.get("date_to"), "date_to"),
+            )
+        )
+
+
+class VehicleAlertsView(CompanyScopedMixin, APIView):
+    """تنبيهات رخصة/تأمين/صيانة العربيات — محسوبة عند القراءة."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        alerts = vehicle_alerts(company, branch=branch_from_request(request))
+        return Response({"count": len(alerts), "alerts": alerts})
 
 
 class LogisticsReportsView(CompanyScopedMixin, APIView):

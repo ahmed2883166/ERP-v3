@@ -42,12 +42,32 @@ class Vehicle(models.Model):
     vehicle_type = models.CharField("النوع", max_length=64, blank=True)
     capacity_kg = models.DecimalField("الحمولة (كجم)", max_digits=10, decimal_places=2, default=Decimal("0"))
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    # متابعة مستندات العربية: رخصة وتأمين وصيانة دورية. لا تُرحَّل قيودًا،
+    # تنبيهات قراءة فقط (alerts.services) — المصروف نفسه يُسجَّل في
+    # TripExpense بحسابه وقيوده.
+    license_expiry = models.DateField("انتهاء رخصة المركبة", null=True, blank=True)
+    insurance_policy_no = models.CharField("رقم بوليصة التأمين", max_length=128, blank=True)
+    insurance_expiry = models.DateField("انتهاء التأمين", null=True, blank=True)
+    odometer_km = models.DecimalField("قراءة العداد (كم)", max_digits=12, decimal_places=1, default=Decimal("0"))
+    maintenance_interval_km = models.DecimalField(
+        "دورية الصيانة (كم)", max_digits=12, decimal_places=1, default=Decimal("0")
+    )
+    last_maintenance_km = models.DecimalField(
+        "قراءة العداد عند آخر صيانة (كم)", max_digits=12, decimal_places=1, default=Decimal("0")
+    )
 
     class Meta:
         verbose_name = "مركبة"
         verbose_name_plural = "المركبات"
         unique_together = [("company", "plate_number")]
         ordering = ["plate_number"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(odometer_km__gte=0), name="ck_vehicle_odometer_nonneg"),
+            models.CheckConstraint(
+                condition=models.Q(maintenance_interval_km__gte=0) & models.Q(last_maintenance_km__gte=0),
+                name="ck_vehicle_maintenance_nonneg",
+            ),
+        ]
 
     def __str__(self):
         return self.plate_number
@@ -176,15 +196,132 @@ class Trip(models.Model):
     destination = models.CharField("إلى", max_length=128)
     trip_date = models.DateField("تاريخ الرحلة", null=True, blank=True)
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.PLANNED)
+    # الإيراد المتفق عليه على الرحلة والمسافة المقطوعة: أساس ربحية الرحلة
+    # وتكلفة الكيلومتر. الإيراد رقم إداري على مستند الرحلة (الفاتورة الضريبية
+    # تُصدر من المبيعات ولا تُكرَّر هنا)، والمصروفات وحدها هي التي تُرحَّل قيودًا.
+    customer = models.ForeignKey(
+        "partners.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="trips",
+    )
+    revenue = models.DecimalField("إيراد الرحلة", **MONEY, default=Decimal("0"))
+    distance_km = models.DecimalField("مسافة الرحلة (كم)", max_digits=10, decimal_places=1, default=Decimal("0"))
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
         verbose_name = "رحلة"
         verbose_name_plural = "الرحلات"
         ordering = ["-id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(revenue__gte=0), name="ck_trip_revenue_nonneg"),
+            models.CheckConstraint(condition=models.Q(distance_km__gte=0), name="ck_trip_distance_nonneg"),
+        ]
 
     def __str__(self):
         return f"{self.origin} → {self.destination} ({self.vehicle})"
+
+
+class TripExpense(models.Model):
+    """مصروف رحلة (وقود/صيانة/إطارات/رسوم طريق/سائق/أخرى) بقيوده.
+
+    المصروف مصروف نقل حقيقي يُرحَّل على حساب المصروف الذي يختاره المستخدم
+    (يفترض أن يكون الحساب المربوط «مصروفات الرحلات»):
+    - من الخزينة: حركة صرف خزينة (مدين المصروف / دائن الخزينة) فتظهر في
+      كشف الخزينة وفي المصروفات التحليلية معًا.
+    - مستحق دفعه السائق/صاحب العربية: مدين المصروف / دائن «المصروفات
+      المستحقة» المربوط للشركة، ثم يُسدد من مسار التسوية أو الخزينة.
+    العكس يردّ القيد وحركة الخزينة معًا ويترك المصروف معكوسًا ظاهرًا.
+    """
+
+    class Kind(models.TextChoices):
+        FUEL = "FUEL", "وقود"
+        MAINTENANCE = "MAINTENANCE", "صيانة"
+        TIRES = "TIRES", "إطارات"
+        TOLLS = "TOLLS", "رسوم طريق"
+        DRIVER = "DRIVER", "سائق"
+        OTHER = "OTHER", "أخرى"
+
+    class PaymentSource(models.TextChoices):
+        TREASURY = "TREASURY", "من الخزينة"
+        ACCRUED = "ACCRUED", "مستحق (دفعه السائق/صاحب العربية)"
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="trip_expenses")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="trip_expenses",
+    )
+    trip = models.ForeignKey(Trip, on_delete=models.PROTECT, verbose_name="الرحلة", related_name="expenses")
+    vehicle = models.ForeignKey(Vehicle, on_delete=models.PROTECT, verbose_name="المركبة", related_name="trip_expenses")
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.FUEL)
+    description = models.CharField("البيان", max_length=255, blank=True)
+    amount = models.DecimalField("المبلغ", **MONEY)
+    expense_date = models.DateField("التاريخ")
+    odometer_km = models.DecimalField("قراءة العداد (كم)", max_digits=12, decimal_places=1, null=True, blank=True)
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب المصروف",
+        related_name="trip_expenses",
+    )
+    payment_source = models.CharField(
+        "طريقة الدفع", max_length=12, choices=PaymentSource.choices, default=PaymentSource.TREASURY
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="trip_expenses",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="trip_expense",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="القيد المحاسبي",
+        related_name="trip_expenses",
+    )
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="trip_expenses"
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    updated_at = models.DateTimeField("تاريخ التحديث", auto_now=True)
+
+    class Meta:
+        verbose_name = "مصروف رحلة"
+        verbose_name_plural = "مصروفات الرحلات"
+        ordering = ["-expense_date", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="ck_trip_expense_amount_positive"),
+            models.CheckConstraint(
+                condition=models.Q(odometer_km__isnull=True) | models.Q(odometer_km__gte=0),
+                name="ck_trip_expense_odometer_nonneg",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} — {self.amount} — {self.trip}"
 
 
 class ShipperProfile(models.Model):

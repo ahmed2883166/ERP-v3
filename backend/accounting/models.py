@@ -339,6 +339,14 @@ class AccountingSettings(models.Model):
         verbose_name="حساب المصروفات المستحقة",
         related_name="settings_accrued_expense",
     )
+    trip_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروفات الرحلات",
+        related_name="settings_trip_expense",
+    )
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     # نوع الحساب المتوقع لكل ربط — يُفحص عند الحفظ وعند الربط من الواجهة.
@@ -348,6 +356,7 @@ class AccountingSettings(models.Model):
         "transport_cost_account": ChartOfAccount.Kind.EXPENSE,
         "owner_payable_account": ChartOfAccount.Kind.LIABILITY,
         "accrued_expense_account": ChartOfAccount.Kind.LIABILITY,
+        "trip_expense_account": ChartOfAccount.Kind.EXPENSE,
     }
 
     class Meta:

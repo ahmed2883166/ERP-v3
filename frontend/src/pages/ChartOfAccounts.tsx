@@ -11,6 +11,7 @@ type AccountSettings = {
   transport_cost_account: number | null;
   owner_payable_account: number | null;
   accrued_expense_account: number | null;
+  trip_expense_account: number | null;
 };
 
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
@@ -20,6 +21,7 @@ const LINK_FIELDS: { key: keyof AccountSettings & string; label: string; kind: s
   { key: "transport_cost_account", label: "تكلفة النقل", kind: "expense" },
   { key: "owner_payable_account", label: "مستحق صاحب العربية", kind: "liability" },
   { key: "accrued_expense_account", label: "المصروفات المستحقة", kind: "liability" },
+  { key: "trip_expense_account", label: "مصروفات الرحلات", kind: "expense" },
 ];
 
 const KIND_LABELS: Record<string, string> = {

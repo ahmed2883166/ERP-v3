@@ -41,6 +41,7 @@ DOCUMENT_SCOPES = {
     "logistics.ownerclaim": DocumentScope("company", "branch", "logistics"),
     # إضافة البوليصة ليس عليها حقل شركة ولا فرع — نطاقها نطاق بوليصتها.
     "logistics.waybillextracharge": DocumentScope("waybill__company", "waybill__branch", "logistics"),
+    "logistics.tripexpense": DocumentScope("company", "branch", "logistics"),
 }
 
 # إرفاق ملف بالمستند تغيير عليه: يكفي أي صلاحية كتابة على موديوله.

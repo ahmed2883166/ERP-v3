@@ -369,6 +369,21 @@ def collect_alerts(company, branch=None, today=None):
             )
         )
 
+    # 6ب) عربيات النقل: رخصة أو تأمين ينتهي، وصيانة دورية مستحقة بالعداد.
+    #     تُحسب في خدمات النقل (مصدر واحد للقواعد) وتُعرض هنا بالرابط نفسه.
+    from logistics.services import vehicle_alerts
+
+    for item in vehicle_alerts(company, branch=branch, today=today):
+        alerts.append(
+            _alert(
+                item["kind"],
+                item["severity"],
+                item["title"],
+                item["detail"],
+                "/logistics/trips",
+            )
+        )
+
     # 7) عملاء تجاوزوا حد الائتمان أو اقتربوا منه.
     for customer in Customer.objects.filter(company=company, is_active=True, credit_limit__gt=0):
         outstanding = customer_outstanding(company, customer)

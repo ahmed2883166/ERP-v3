@@ -90,6 +90,10 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     accrued_expense_account_name = serializers.CharField(
         source="accrued_expense_account.name_ar", read_only=True, default=None
     )
+    trip_expense_account_code = serializers.CharField(source="trip_expense_account.code", read_only=True, default=None)
+    trip_expense_account_name = serializers.CharField(
+        source="trip_expense_account.name_ar", read_only=True, default=None
+    )
 
     class Meta:
         model = AccountingSettings
@@ -111,6 +115,9 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "accrued_expense_account",
             "accrued_expense_account_code",
             "accrued_expense_account_name",
+            "trip_expense_account",
+            "trip_expense_account_code",
+            "trip_expense_account_name",
             "updated_at",
         ]
         read_only_fields = ["company", "updated_at"]

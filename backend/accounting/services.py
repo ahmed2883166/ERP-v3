@@ -358,6 +358,7 @@ ACCOUNT_SETTING_LABELS = {
     "transport_cost_account": "تكلفة النقل",
     "owner_payable_account": "مستحق صاحب العربية",
     "accrued_expense_account": "المصروفات المستحقة",
+    "trip_expense_account": "مصروفات الرحلات",
 }
 
 

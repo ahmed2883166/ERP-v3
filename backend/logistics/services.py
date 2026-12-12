@@ -36,13 +36,14 @@
 - صرف التأمين/الادخار: مدين 2320 / دائن الخزينة.
 """
 
+import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from accounting.models import JournalEntry
+from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     branch_line_q,
     effective_journal_lines,
@@ -73,6 +74,9 @@ from .models import (
     ShipperProfile,
     TransportInvoiceAdjustment,
     TransportInvoiceAdjustmentItem,
+    Trip,
+    TripExpense,
+    Vehicle,
     Waybill,
     WaybillExtraCharge,
 )
@@ -1887,3 +1891,425 @@ def unbilled_revenue_report(company, *, as_of_date=None, branch=None):
         "totals": {**{key: str(value) for key, value in totals.items()}, "waybills": len(rows)},
         "gl": gl,
     }
+
+
+# ---------------------------------------------------------------------------
+# مصروفات الرحلات وربحيتها
+# ---------------------------------------------------------------------------
+TRIP_EXPENSE_SOURCE = "trip_expense"
+MAINTENANCE_SOON_KM = Decimal("500")
+VEHICLE_SOON_DAYS = 30
+
+
+def trip_expense_default_account(company):
+    """حساب المصروف الافتراضي: الربط «مصروفات الرحلات» للشركة إن وُجد وساريًا."""
+    from accounting.services import accounting_settings
+
+    account = accounting_settings(company).trip_expense_account
+    if account is not None and account.company_id == company.pk and account.is_active:
+        return account
+    return None
+
+
+def _check_expense_account(company, account):
+    if account.company_id != company.pk:
+        raise ValueError("حساب المصروف يتبع شركة أخرى — اختر حسابًا من دليل حسابات الشركة.")
+    if account.kind != ChartOfAccount.Kind.EXPENSE:
+        raise ValueError(
+            f"الحساب {account.code} ({account.name_ar}) نوعه {account.get_kind_display()} — "
+            "مصروف الرحلة يُرحَّل على حساب مصروفات."
+        )
+    if not account.is_active:
+        raise ValueError(f"حساب المصروف {account.code} غير نشط — اختر حسابًا نشطًا.")
+
+
+def _refresh_vehicle_reading(vehicle, *, odometer_km, kind):
+    """تحديث عدّاد العربية وآخر صيانة من قراءة المصروف.
+
+    العدّاد لا ينزل أبدًا: إيصال قديم بتاريخ أسبق يحمل قراءة أقل من قراءة
+    العربية الحالية يبقى مسجلًا على المصروف ولا يُرجع عدّاد العربية للخلف.
+    """
+    fields = []
+    if odometer_km is not None and odometer_km > vehicle.odometer_km:
+        vehicle.odometer_km = odometer_km
+        fields.append("odometer_km")
+    if kind == TripExpense.Kind.MAINTENANCE and odometer_km is not None and odometer_km > vehicle.last_maintenance_km:
+        vehicle.last_maintenance_km = odometer_km
+        fields.append("last_maintenance_km")
+    if fields:
+        vehicle.save(update_fields=fields)
+
+
+@transaction.atomic
+def post_trip_expense(
+    *,
+    company,
+    branch,
+    trip,
+    kind,
+    amount,
+    expense_date,
+    account=None,
+    payment_source=TripExpense.PaymentSource.TREASURY,
+    treasury_account=None,
+    description="",
+    odometer_km=None,
+    notes="",
+    actor=None,
+):
+    """تسجيل مصروف رحلة وترحيل قيده (خزينة أو مستحق) في معاملة واحدة."""
+    amount = money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ المصروف يجب أن يكون أكبر من صفر.")
+    if trip is None or trip.company_id != company.pk:
+        raise ValueError("الرحلة لا تتبع هذه الشركة.")
+    if kind not in TripExpense.Kind.values:
+        raise ValueError("نوع المصروف غير صحيح.")
+    if payment_source not in TripExpense.PaymentSource.values:
+        raise ValueError("طريقة الدفع غير صحيحة.")
+    expense_date = expense_date or timezone.localdate()
+    if isinstance(expense_date, str):
+        expense_date = datetime.date.fromisoformat(expense_date)
+    if odometer_km in ("", None):
+        odometer_km = None
+    else:
+        odometer_km = Decimal(str(odometer_km)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        if odometer_km < 0:
+            raise ValueError("قراءة العداد لا تكون سالبة.")
+    # فرع المصروف هو فرع الرحلة: مصروف على فرع بغير رحلة فرعه يفصل
+    # المستند عن تكلفته في تقارير الفرع.
+    branch_id = getattr(branch, "pk", branch)
+    if trip.branch_id and branch_id and branch_id != trip.branch_id:
+        raise ValueError("فرع المصروف لا يطابق فرع الرحلة — سجّل المصروف على فرع الرحلة.")
+    branch = trip.branch
+    account = account or trip_expense_default_account(company)
+    if account is None:
+        raise ValueError(
+            "حساب «مصروفات الرحلات» غير مربوط لهذه الشركة — اربطه من دليل الحسابات ← "
+            "ربط الحسابات المحاسبية، أو اختر حساب المصروف من الدليل."
+        )
+    _check_expense_account(company, account)
+    if payment_source == TripExpense.PaymentSource.TREASURY:
+        if treasury_account is None:
+            raise ValueError("اختر حساب الخزينة الذي دُفع منه المصروف.")
+        assert_treasury_in_branch(treasury_account, branch)
+    else:
+        treasury_account = None
+
+    expense = TripExpense.objects.create(
+        company=company,
+        branch=branch,
+        trip=trip,
+        vehicle=trip.vehicle,
+        kind=kind,
+        description=description or "",
+        amount=amount,
+        expense_date=expense_date,
+        odometer_km=odometer_km,
+        account=account,
+        payment_source=payment_source,
+        treasury_account=treasury_account,
+        notes=notes or "",
+        created_by=actor,
+    )
+    label = expense.get_kind_display()
+    description_text = (
+        f"مصروف رحلة — {label}"
+        f"{(' — ' + description) if description else ''} — عربية {trip.vehicle.plate_number}"
+        f" — {trip.origin} → {trip.destination}"
+    )
+    if payment_source == TripExpense.PaymentSource.TREASURY:
+        expense.treasury_transaction = post_treasury_transaction(
+            company=company,
+            treasury_account=treasury_account,
+            kind="PAYMENT",
+            amount=amount,
+            transaction_date=expense_date,
+            description=description_text,
+            counterpart_account=account,
+            created_by=actor,
+            branch=branch,
+            journal_source_type=TRIP_EXPENSE_SOURCE,
+            journal_source_id=str(expense.pk),
+        )
+        expense.journal_entry = expense.treasury_transaction.journal_entry
+        expense.save(update_fields=["treasury_transaction", "journal_entry", "updated_at"])
+    else:
+        expense.journal_entry = post_journal(
+            company=company,
+            entry_date=expense_date,
+            description=description_text,
+            lines=[
+                {"account": account, "debit": amount},
+                {"account": linked_account(company, "accrued_expense_account"), "credit": amount},
+            ],
+            source_type=TRIP_EXPENSE_SOURCE,
+            source_id=str(expense.pk),
+            created_by=actor,
+            branch=branch,
+        )
+        expense.save(update_fields=["journal_entry", "updated_at"])
+    _refresh_vehicle_reading(trip.vehicle, odometer_km=odometer_km, kind=kind)
+    _log(
+        actor,
+        company,
+        "create",
+        "trip_expense",
+        expense,
+        str(amount),
+        {"trip": trip.pk, "kind": kind, "payment_source": payment_source},
+    )
+    return expense
+
+
+@transaction.atomic
+def reverse_trip_expense(expense_id, *, company, actor=None):
+    """عكس مصروف رحلة: قيد عكسي يردّ أثر المصروف (والخزينة إن كان مدفوعًا منها)."""
+    expense = (
+        TripExpense.objects.select_for_update(of=("self",))
+        .select_related("journal_entry", "trip", "vehicle")
+        .get(pk=expense_id, company=company)
+    )
+    if expense.status == TripExpense.Status.REVERSED:
+        raise ValueError("مصروف الرحلة معكوس بالفعل — لا يمكن عكسه مرة أخرى.")
+    if expense.journal_entry_id is None:
+        raise ValueError("مصروف الرحلة بلا قيد مرحّل — لا يوجد قيد لعكسه.")
+    reverse_journal(expense.journal_entry, created_by=actor, entry_date=expense.expense_date)
+    expense.status = TripExpense.Status.REVERSED
+    expense.save(update_fields=["status", "updated_at"])
+    _log(actor, company, "reverse", "trip_expense", expense, str(expense.amount), {"trip": expense.trip_id})
+    return expense
+
+
+def _ratio(numerator, denominator):
+    if not denominator:
+        return None
+    return (Decimal(numerator) / Decimal(denominator)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def trip_profitability_report(company, *, branch=None, date_from=None, date_to=None):
+    """ربحية الرحلات: الإيراد المسجّل مقابل المصروفات المرحّلة، لكل رحلة ولكل عربية.
+
+    - الإيراد: إيراد الرحلة المسجّل على مستندها (رقم إداري — الفاتورة
+      الضريبية تُصدر من المبيعات، فلا يُرحَّل هنا ولا يتكرر في الدفاتر).
+    - المصروفات: مصروفات الرحلات المرحّلة فقط؛ المعكوس لا يُحسب.
+    - شريحة الفترة: الرحلة بتاريخ رحلتها، والمصروف بتاريخ مصروفه. في جدول
+      الرحلات تُحسب كل مصروفات الرحلة المختارة حتى لو تجاوز تاريخها الفترة،
+      فرحلة واحدة لا تظهر بربح ناقص.
+    """
+    trips_qs = Trip.objects.filter(company=company).select_related("vehicle", "driver", "customer", "branch")
+    if branch is not None:
+        trips_qs = trips_qs.filter(branch=branch)
+    if date_from:
+        trips_qs = trips_qs.filter(trip_date__gte=date_from)
+    if date_to:
+        trips_qs = trips_qs.filter(trip_date__lte=date_to)
+    trips = list(trips_qs.order_by("trip_date", "id"))
+
+    period_expenses = TripExpense.objects.filter(company=company, status=TripExpense.Status.POSTED)
+    if branch is not None:
+        period_expenses = period_expenses.filter(branch=branch)
+    if date_from:
+        period_expenses = period_expenses.filter(expense_date__gte=date_from)
+    if date_to:
+        period_expenses = period_expenses.filter(expense_date__lte=date_to)
+    period_expenses = list(period_expenses.select_related("trip", "vehicle"))
+
+    expenses_by_trip = {}
+    for expense in period_expenses:
+        expenses_by_trip.setdefault(expense.trip_id, []).append(expense)
+    all_trip_expenses = {}
+    trip_ids = [trip.pk for trip in trips]
+    if trip_ids:
+        for expense in TripExpense.objects.filter(
+            company=company, status=TripExpense.Status.POSTED, trip_id__in=trip_ids
+        ).select_related("trip", "vehicle"):
+            all_trip_expenses.setdefault(expense.trip_id, []).append(expense)
+
+    def kind_totals(expenses):
+        totals = {kind: ZERO for kind in TripExpense.Kind.values}
+        for expense in expenses:
+            totals[expense.kind] = money(totals[expense.kind] + money(expense.amount))
+        return {kind: str(value) for kind, value in totals.items()}
+
+    by_trip = []
+    for trip in trips:
+        expenses = all_trip_expenses.get(trip.pk, [])
+        expenses_total = money(sum((money(e.amount) for e in expenses), ZERO))
+        revenue = money(trip.revenue)
+        profit = money(revenue - expenses_total)
+        distance = Decimal(trip.distance_km or 0)
+        by_trip.append(
+            {
+                "id": trip.pk,
+                "trip_date": str(trip.trip_date) if trip.trip_date else "",
+                "vehicle_id": trip.vehicle_id,
+                "vehicle_plate": trip.vehicle.plate_number,
+                "driver_name": trip.driver.name if trip.driver_id else (trip.driver_name or ""),
+                "customer_name": trip.customer.name if trip.customer_id else "",
+                "route": f"{trip.origin} → {trip.destination}",
+                "status": trip.status,
+                "status_display": trip.get_status_display(),
+                "revenue": str(revenue),
+                "expenses_total": str(expenses_total),
+                "expenses_by_kind": kind_totals(expenses),
+                "profit": str(profit),
+                "margin_percent": str(_ratio(profit * Decimal("100"), revenue)) if revenue > 0 else None,
+                "distance_km": str(distance),
+                "cost_per_km": str(_ratio(expenses_total, distance)) if distance > 0 else None,
+                "revenue_per_km": str(_ratio(revenue, distance)) if distance > 0 else None,
+                "expenses_count": len(expenses),
+            }
+        )
+
+    # تجميع العربية: من رحلات الفترة ومصروفات الفترة معًا، فمصروف بلا رحلة
+    # في الفترة لا يختفي من تكلفة العربية.
+    vehicles = {}
+    for trip in trips:
+        row = vehicles.setdefault(
+            trip.vehicle_id,
+            {
+                "vehicle_id": trip.vehicle_id,
+                "plate_number": trip.vehicle.plate_number,
+                "model": trip.vehicle.model,
+                "trips": 0,
+                "revenue": ZERO,
+                "expenses_total": ZERO,
+                "distance_km": ZERO,
+                "expenses_by_kind": {kind: ZERO for kind in TripExpense.Kind.values},
+            },
+        )
+        row["trips"] += 1
+        row["revenue"] += money(trip.revenue)
+        row["distance_km"] += Decimal(trip.distance_km or 0)
+    for expense in period_expenses:
+        row = vehicles.setdefault(
+            expense.vehicle_id,
+            {
+                "vehicle_id": expense.vehicle_id,
+                "plate_number": expense.vehicle.plate_number,
+                "model": expense.vehicle.model,
+                "trips": 0,
+                "revenue": ZERO,
+                "expenses_total": ZERO,
+                "distance_km": ZERO,
+                "expenses_by_kind": {kind: ZERO for kind in TripExpense.Kind.values},
+            },
+        )
+        row["expenses_total"] += money(expense.amount)
+        row["expenses_by_kind"][expense.kind] += money(expense.amount)
+    by_vehicle = []
+    for row in sorted(vehicles.values(), key=lambda r: r["plate_number"]):
+        revenue = money(row["revenue"])
+        expenses_total = money(row["expenses_total"])
+        profit = money(revenue - expenses_total)
+        distance = Decimal(row["distance_km"] or 0)
+        by_vehicle.append(
+            {
+                "vehicle_id": row["vehicle_id"],
+                "plate_number": row["plate_number"],
+                "model": row["model"],
+                "trips": row["trips"],
+                "revenue": str(revenue),
+                "expenses_total": str(expenses_total),
+                "profit": str(profit),
+                "margin_percent": str(_ratio(profit * Decimal("100"), revenue)) if revenue > 0 else None,
+                "distance_km": str(distance),
+                "cost_per_km": str(_ratio(expenses_total, distance)) if distance > 0 else None,
+                "revenue_per_km": str(_ratio(revenue, distance)) if distance > 0 else None,
+                "fuel_cost_per_km": (
+                    str(_ratio(row["expenses_by_kind"][TripExpense.Kind.FUEL], distance)) if distance > 0 else None
+                ),
+                "expenses_by_kind": {kind: str(value) for kind, value in row["expenses_by_kind"].items()},
+            }
+        )
+
+    total_revenue = money(sum((Decimal(row["revenue"]) for row in by_trip), ZERO))
+    total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_trip), ZERO))
+    total_distance = sum((Decimal(row["distance_km"]) for row in by_trip), ZERO)
+    total_profit = money(total_revenue - total_expenses)
+    return {
+        "date_from": str(date_from) if date_from else "",
+        "date_to": str(date_to) if date_to else "",
+        "totals": {
+            "trips": len(by_trip),
+            "vehicles": len(by_vehicle),
+            "revenue": str(total_revenue),
+            "expenses_total": str(total_expenses),
+            "profit": str(total_profit),
+            "margin_percent": str(_ratio(total_profit * Decimal("100"), total_revenue)) if total_revenue > 0 else None,
+            "distance_km": str(total_distance),
+            "cost_per_km": str(_ratio(total_expenses, total_distance)) if total_distance > 0 else None,
+        },
+        "by_trip": by_trip,
+        "by_vehicle": by_vehicle,
+    }
+
+
+def vehicle_alerts(company, *, branch=None, today=None):
+    """تنبيهات مستندات العربيات: رخصة، تأمين، صيانة دورية (قراءة فقط)."""
+    today = today or timezone.localdate()
+    soon = today + datetime.timedelta(days=VEHICLE_SOON_DAYS)
+    qs = Vehicle.objects.filter(company=company).exclude(status=Vehicle.Status.INACTIVE)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    rows = []
+
+    def add(vehicle, kind, severity, title, detail, due=None, remaining_km=None):
+        rows.append(
+            {
+                "kind": kind,
+                "severity": severity,
+                "vehicle_id": vehicle.pk,
+                "plate_number": vehicle.plate_number,
+                "title": title,
+                "detail": detail,
+                "due_date": str(due) if due else "",
+                "remaining_km": str(remaining_km) if remaining_km is not None else None,
+            }
+        )
+
+    for vehicle in qs.order_by("plate_number"):
+        if vehicle.license_expiry is not None and vehicle.license_expiry <= soon:
+            expired = vehicle.license_expiry < today
+            add(
+                vehicle,
+                "vehicle_license_expiry",
+                "danger" if expired else "warning",
+                f"رخصة عربية {'منتهية' if expired else 'تنتهي قريبًا'}: {vehicle.plate_number}",
+                f"تنتهي {vehicle.license_expiry}",
+                vehicle.license_expiry,
+            )
+        if vehicle.insurance_expiry is not None and vehicle.insurance_expiry <= soon:
+            expired = vehicle.insurance_expiry < today
+            add(
+                vehicle,
+                "vehicle_insurance_expiry",
+                "danger" if expired else "warning",
+                f"تأمين عربية {'منتهٍ' if expired else 'ينتهي قريبًا'}: {vehicle.plate_number}",
+                f"بوليصة {vehicle.insurance_policy_no or '—'} — تنتهي {vehicle.insurance_expiry}",
+                vehicle.insurance_expiry,
+            )
+        interval = Decimal(vehicle.maintenance_interval_km or 0)
+        if interval > 0:
+            due_at = Decimal(vehicle.last_maintenance_km or 0) + interval
+            remaining = due_at - Decimal(vehicle.odometer_km or 0)
+            if remaining <= 0:
+                add(
+                    vehicle,
+                    "vehicle_maintenance_due",
+                    "danger",
+                    f"صيانة دورية مستحقة: {vehicle.plate_number}",
+                    f"العداد {vehicle.odometer_km} كم — استحقت عند {due_at} كم",
+                    remaining_km=remaining,
+                )
+            elif remaining <= MAINTENANCE_SOON_KM:
+                add(
+                    vehicle,
+                    "vehicle_maintenance_soon",
+                    "warning",
+                    f"صيانة دورية قريبة: {vehicle.plate_number}",
+                    f"العداد {vehicle.odometer_km} كم — المتبقي {remaining} كم",
+                    remaining_km=remaining,
+                )
+    return rows

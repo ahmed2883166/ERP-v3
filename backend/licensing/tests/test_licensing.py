@@ -27,6 +27,11 @@ from licensing.verify import (
 )
 
 
+def _local_today():
+    # تاريخ المنطقة المحلية للمشروع (لا تاريخ الخادم) — يطابق حارس tests_fixes25g7.
+    return dj_timezone.localdate()
+
+
 def _keypair():
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -40,7 +45,7 @@ PARTS = {"uuid": "aaaaaaaaaaaa", "board": "bbbbbbbbbbbb", "guid": "cccccccccccc"
 
 
 def _document(private, *, expires_in=365, grace=7, parts=None, threshold=2, issued=None):
-    issued = issued or date.today()
+    issued = issued or _local_today()
     payload = {
         "lic_id": "LIC-TEST-1",
         "customer": "عميل تجريبي",
@@ -159,7 +164,7 @@ class EvaluateTests(SimpleTestCase):
 
     def _evaluate(self, **kwargs):
         info = verify_document(_document(self.private, **kwargs), self.public)
-        return info, evaluate(info, today=date.today(), current_parts=PARTS)
+        return info, evaluate(info, today=_local_today(), current_parts=PARTS)
 
     def test_fresh_license_is_ok(self):
         _, evaluation = self._evaluate()
@@ -174,18 +179,18 @@ class EvaluateTests(SimpleTestCase):
 
     def test_expired_inside_grace_still_runs(self):
         info = verify_document(_document(self.private, expires_in=3, grace=10), self.public)
-        evaluation = evaluate(info, today=date.today() + timedelta(days=5), current_parts=PARTS)
+        evaluation = evaluate(info, today=_local_today() + timedelta(days=5), current_parts=PARTS)
         self.assertTrue(evaluation.ok)
 
     def test_expired_beyond_grace_blocks(self):
         info = verify_document(_document(self.private, expires_in=3, grace=10), self.public)
-        evaluation = evaluate(info, today=date.today() + timedelta(days=20), current_parts=PARTS)
+        evaluation = evaluate(info, today=_local_today() + timedelta(days=20), current_parts=PARTS)
         self.assertFalse(evaluation.ok)
         self.assertEqual(evaluation.reason, "expired")
 
     def test_other_machine_blocks(self):
         info = verify_document(_document(self.private), self.public)
-        evaluation = evaluate(info, today=date.today(), current_parts={"uuid": "111111111111", "board": "222222222222"})
+        evaluation = evaluate(info, today=_local_today(), current_parts={"uuid": "111111111111", "board": "222222222222"})
         self.assertFalse(evaluation.ok)
         self.assertEqual(evaluation.reason, "fingerprint")
 
@@ -193,9 +198,9 @@ class EvaluateTests(SimpleTestCase):
         info = verify_document(_document(self.private), self.public)
         evaluation = evaluate(
             info,
-            today=date.today() - timedelta(days=10),
+            today=_local_today() - timedelta(days=10),
             current_parts=PARTS,
-            last_seen=date.today(),
+            last_seen=_local_today(),
         )
         self.assertFalse(evaluation.ok)
         self.assertEqual(evaluation.reason, "clock")

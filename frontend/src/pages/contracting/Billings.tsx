@@ -228,7 +228,7 @@ export default function BillingsPage() {
   };
 
   const remove = async (b: ProgressBilling) => {
-    if (!window.confirm(`حذف المستخلص ${b.number}؟`)) return;
+    if (!window.confirm(`حذف المستخلص ${b.display_number ?? b.number}؟`)) return;
     try {
       await contractingApi.billings.remove(b.id);
       if (selected?.id === b.id) setSelected(null);
@@ -287,7 +287,7 @@ export default function BillingsPage() {
   };
 
   const reverseCollection = async (c: BillingCollection) => {
-    if (!window.confirm(`عكس التحصيل ${c.number ?? c.id}؟`)) return;
+    if (!window.confirm(`عكس التحصيل ${c.display_number ?? c.number ?? c.id}؟`)) return;
     try {
       await contractingApi.billingCollections.reverse(c.id);
       if (selected) {
@@ -347,7 +347,7 @@ export default function BillingsPage() {
               <select value={contract} onChange={(e) => setContract(e.target.value)}>
                 <option value="">— بدون عقد —</option>
                 {projectContracts.map((c) => (
-                  <option key={c.id} value={String(c.id)}>{c.number} — {c.title}</option>
+                  <option key={c.id} value={String(c.id)}>{c.display_number ?? c.number} — {c.title}</option>
                 ))}
               </select>
             </label>
@@ -506,7 +506,7 @@ export default function BillingsPage() {
               <tbody>
                 {(list.data ?? []).map((b) => (
                   <tr key={b.id} className={selected?.id === b.id ? "row-selected" : undefined}>
-                    <td>{b.number}</td>
+                    <td>{b.display_number ?? b.number}</td>
                     <td>{b.project_name ?? "—"}</td>
                     <td>{fmtDateDMY(b.billing_date)}</td>
                     <td>{fmtMoney(b.amount)}</td>
@@ -549,7 +549,7 @@ export default function BillingsPage() {
       </Card>
 
       {selected && (
-        <Card title={`المستخلص ${selected.number} — ${selected.project_name ?? ""}`}>
+        <Card title={`المستخلص ${selected.display_number ?? selected.number} — ${selected.project_name ?? ""}`}>
           <div className="table-wrap">
             <table className="table">
               <tbody>
@@ -659,7 +659,7 @@ export default function BillingsPage() {
                 <tbody>
                   {(collections.data ?? []).map((c) => (
                     <tr key={c.id}>
-                      <td>{c.number ?? "—"}</td>
+                      <td>{c.display_number ?? c.number ?? "—"}</td>
                       <td>{fmtDateDMY(c.collection_date)}</td>
                       <td>{fmtMoney(c.amount)}</td>
                       <td><StatusPill status={c.status} labels={POSTED_STATUS_AR} /></td>

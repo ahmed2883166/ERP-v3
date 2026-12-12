@@ -19,6 +19,8 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models
 
+from core.document_numbers import DraftNumberMixin
+
 MONEY = {"max_digits": 15, "decimal_places": 2}
 QTY = {"max_digits": 12, "decimal_places": 3}
 
@@ -74,7 +76,7 @@ class Project(models.Model):
         return self.name
 
 
-class Contract(models.Model):
+class Contract(DraftNumberMixin, models.Model):
     """عقد مقاولات مرتبط بمشروع."""
 
     class Status(models.TextChoices):
@@ -95,7 +97,7 @@ class Contract(models.Model):
         verbose_name="المشروع",
         related_name="contracts",
     )
-    number = models.CharField("رقم العقد", max_length=64)
+    number = models.CharField("رقم العقد", max_length=64, blank=True, default="")
     title = models.CharField("عنوان العقد", max_length=255)
     amount = models.DecimalField("قيمة العقد", max_digits=15, decimal_places=2, default=Decimal("0"))
     retention_rate = models.DecimalField(
@@ -115,11 +117,17 @@ class Contract(models.Model):
     class Meta:
         verbose_name = "عقد مقاولات"
         verbose_name_plural = "عقود المقاولات"
-        unique_together = [("company", "number")]
         ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_contract_company_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number} — {self.title}"
+        return f"{self.display_number} — {self.title}"
 
 
 class BOQItem(models.Model):
@@ -193,7 +201,7 @@ class Subcontractor(models.Model):
         return self.name
 
 
-class SubcontractorContract(models.Model):
+class SubcontractorContract(DraftNumberMixin, models.Model):
     """عقد مقاول باطن — نطاقه بنود مقايسة من مشروع."""
 
     class Status(models.TextChoices):
@@ -220,7 +228,7 @@ class SubcontractorContract(models.Model):
         verbose_name="المشروع",
         related_name="subcontractor_contracts",
     )
-    number = models.CharField("رقم العقد", max_length=64)
+    number = models.CharField("رقم العقد", max_length=64, blank=True, default="")
     title = models.CharField("عنوان العقد", max_length=255)
     amount = models.DecimalField("قيمة العقد", max_digits=15, decimal_places=2, default=Decimal("0"))
     retention_rate = models.DecimalField(
@@ -248,11 +256,17 @@ class SubcontractorContract(models.Model):
     class Meta:
         verbose_name = "عقد مقاول باطن"
         verbose_name_plural = "عقود مقاولي الباطن"
-        unique_together = [("company", "number")]
         ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_subcontractor_contract_company_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number} — {self.title}"
+        return f"{self.display_number} — {self.title}"
 
 
 class SubcontractorContractLine(models.Model):
@@ -294,7 +308,7 @@ class SubcontractorContractLine(models.Model):
         return f"{self.description} — {self.total}"
 
 
-class SubcontractorCertificate(models.Model):
+class SubcontractorCertificate(DraftNumberMixin, models.Model):
     """شهادة أعمال معتمَدة لمقاول باطن — أساس الاستحقاق لتكلفة المشروع.
 
     قبل هذه الشهادة كانت تكلفة مقاول الباطن تُعترف بها عند الدفع
@@ -320,7 +334,7 @@ class SubcontractorCertificate(models.Model):
         verbose_name="العقد",
         related_name="certificates",
     )
-    number = models.CharField("رقم الشهادة", max_length=64)
+    number = models.CharField("رقم الشهادة", max_length=64, blank=True, default="")
     certificate_date = models.DateField("تاريخ الشهادة")
     amount = models.DecimalField("قيمة الأعمال المعتمَدة", **MONEY)
     retention_amount = models.DecimalField("محجوز الضمان المحتجَز", **MONEY, default=Decimal("0"))
@@ -350,14 +364,20 @@ class SubcontractorCertificate(models.Model):
     class Meta:
         verbose_name = "شهادة أعمال مقاول باطن"
         verbose_name_plural = "شهادات أعمال مقاولي الباطن"
-        unique_together = [("company", "number")]
         ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_subcontractor_certificate_company_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number} — {self.amount}"
+        return f"{self.display_number} — {self.amount}"
 
 
-class SubcontractorPayment(models.Model):
+class SubcontractorPayment(DraftNumberMixin, models.Model):
     """دفعة لمقاول باطن عبر الخزينة — تكلفة مشروع (6300) تُعترف بها عند الدفع."""
 
     class Status(models.TextChoices):
@@ -412,7 +432,7 @@ class SubcontractorPayment(models.Model):
         verbose_name="حركة العكس",
         related_name="subcontractor_payment_reversals",
     )
-    number = models.CharField("رقم الدفعة", max_length=64)
+    number = models.CharField("رقم الدفعة", max_length=64, blank=True, default="")
     payment_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ المدفوع نقدًا", **MONEY)
     retention_held = models.DecimalField("المحجوز من هذه الدفعة", **MONEY, default=Decimal("0"))
@@ -430,8 +450,14 @@ class SubcontractorPayment(models.Model):
     class Meta:
         verbose_name = "دفعة مقاول باطن"
         verbose_name_plural = "مدفوعات مقاولي الباطن"
-        unique_together = [("company", "number")]
         ordering = ["-payment_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_subcontractor_payment_company_number",
+            ),
+        ]
 
     @property
     def certified_amount(self) -> Decimal:
@@ -439,10 +465,10 @@ class SubcontractorPayment(models.Model):
         return self.amount + self.retention_held
 
     def __str__(self):
-        return f"{self.number} — {self.amount}"
+        return f"{self.display_number} — {self.amount}"
 
 
-class ProgressBilling(models.Model):
+class ProgressBilling(DraftNumberMixin, models.Model):
     """مستخلص أعمال (فاتورة مرحلية) لمشروع.
 
     amount = الإجمالي المنفَّذ (سعر البنود)، retention_amount = المحجوز،
@@ -476,7 +502,7 @@ class ProgressBilling(models.Model):
         verbose_name="العقد",
         related_name="billings",
     )
-    number = models.CharField("رقم المستخلص", max_length=64)
+    number = models.CharField("رقم المستخلص", max_length=64, blank=True, default="")
     billing_date = models.DateField("التاريخ")
     retention_rate = models.DecimalField(
         "نسبة محجوز الضمان %",
@@ -522,11 +548,17 @@ class ProgressBilling(models.Model):
     class Meta:
         verbose_name = "مستخلص"
         verbose_name_plural = "المستخلصات"
-        unique_together = [("company", "number")]
         ordering = ["-billing_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_progress_billing_company_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number} — {self.amount}"
+        return f"{self.display_number} — {self.amount}"
 
 
 class BillingLine(models.Model):
@@ -564,7 +596,7 @@ class BillingLine(models.Model):
         return f"{self.boq_item.code} × {self.executed_quantity}"
 
 
-class BillingCollection(models.Model):
+class BillingCollection(DraftNumberMixin, models.Model):
     """تحصيل من مستخلص عبر الخزينة — مقابل ذمم العميل (1100)."""
 
     class Status(models.TextChoices):
@@ -611,7 +643,7 @@ class BillingCollection(models.Model):
         verbose_name="حركة العكس",
         related_name="billing_collection_reversals",
     )
-    number = models.CharField("رقم التحصيل", max_length=64)
+    number = models.CharField("رقم التحصيل", max_length=64, blank=True, default="")
     collection_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     notes = models.TextField("ملاحظات", blank=True)
@@ -628,11 +660,17 @@ class BillingCollection(models.Model):
     class Meta:
         verbose_name = "تحصيل مستخلص"
         verbose_name_plural = "تحصيلات المستخلصات"
-        unique_together = [("company", "number")]
         ordering = ["-collection_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_billing_collection_company_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number} — {self.amount}"
+        return f"{self.display_number} — {self.amount}"
 
 
 class RetentionRelease(models.Model):
@@ -684,10 +722,10 @@ class RetentionRelease(models.Model):
         ordering = ["-release_date", "-id"]
 
     def __str__(self):
-        return f"إفراج {self.amount} — {self.billing.number}"
+        return f"إفراج {self.amount} — {self.billing.display_number}"
 
 
-class MaterialIssue(models.Model):
+class MaterialIssue(DraftNumberMixin, models.Model):
     """صرف مواد من المخزون لمشروع — بتكلفة محرك الجرد المستمر."""
 
     class Status(models.TextChoices):
@@ -734,7 +772,7 @@ class MaterialIssue(models.Model):
         verbose_name="القيد",
         related_name="material_issue",
     )
-    number = models.CharField("رقم الصرفية", max_length=64)
+    number = models.CharField("رقم الصرفية", max_length=64, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     created_by = models.ForeignKey(
@@ -749,14 +787,20 @@ class MaterialIssue(models.Model):
     class Meta:
         verbose_name = "صرفية مواد لمشروع"
         verbose_name_plural = "صرفيات مواد المشاريع"
-        unique_together = [("company", "number")]
         ordering = ["-issue_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_material_issue_company_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number} — {self.product.name} × {self.quantity}"
+        return f"{self.display_number} — {self.product.name} × {self.quantity}"
 
 
-class DirectExpense(models.Model):
+class DirectExpense(DraftNumberMixin, models.Model):
     """مصروف مباشر على مشروع — صرف خزينة مقابل تكاليف المشاريع (6300)."""
 
     class Status(models.TextChoices):
@@ -806,7 +850,7 @@ class DirectExpense(models.Model):
     description = models.CharField("البيان", max_length=500)
     amount = models.DecimalField("المبلغ", **MONEY)
     expense_date = models.DateField("التاريخ")
-    number = models.CharField("رقم المصروف", max_length=64)
+    number = models.CharField("رقم المصروف", max_length=64, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
     created_by = models.ForeignKey(
@@ -821,8 +865,14 @@ class DirectExpense(models.Model):
     class Meta:
         verbose_name = "مصروف مباشر لمشروع"
         verbose_name_plural = "مصروفات المشاريع المباشرة"
-        unique_together = [("company", "number")]
         ordering = ["-expense_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_direct_expense_company_number",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.description} — {self.amount}"

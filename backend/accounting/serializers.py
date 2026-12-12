@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
 
 from .models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
 
@@ -162,7 +162,7 @@ class JournalLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         ]
 
 
-class JournalEntrySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = JournalLineSerializer(many=True, read_only=True)
     total_debit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     total_credit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)

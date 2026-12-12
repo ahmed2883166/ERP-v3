@@ -22,7 +22,6 @@ class ContractDateOrderTests(TestCase):
     def _payload(self, **extra):
         data = {
             "project": self.project_id,
-            "number": "C-DATE",
             "title": "عقد التواريخ",
             "amount": "100000",
             "status": "ACTIVE",

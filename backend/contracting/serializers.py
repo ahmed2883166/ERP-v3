@@ -2,7 +2,8 @@ from decimal import Decimal, InvalidOperation
 
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.document_numbers import number_on_draft_exit
+from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
 
 from .models import (
     BillingCollection,
@@ -136,7 +137,9 @@ class ProjectSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMix
         return attrs
 
 
-class ContractSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class ContractSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     project_name = serializers.CharField(source="project.name", read_only=True)
 
     class Meta:
@@ -154,7 +157,7 @@ class ContractSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMi
             "end_date",
             "status",
         ]
-        read_only_fields = ["company"]
+        read_only_fields = ["company", "number"]
 
     def validate(self, attrs):
         """لا عقد ينتهي قبل أن يبدأ — الحقول اختيارية ولا خدمة تتحقق من الترتيب."""
@@ -163,6 +166,16 @@ class ContractSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMi
         if start and end and end < start:
             raise serializers.ValidationError({"end_date": "تاريخ النهاية لا يسبق تاريخ البداية."})
         return attrs
+
+    def create(self, validated_data):
+        contract = super().create(validated_data)
+        number_on_draft_exit(contract, "contract_counter", "CT")
+        return contract
+
+    def update(self, instance, validated_data):
+        contract = super().update(instance, validated_data)
+        number_on_draft_exit(contract, "contract_counter", "CT")
+        return contract
 
 
 class BOQItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -233,7 +246,10 @@ class SubcontractorContractLineSerializer(CompanyScopedRelatedFieldsMixin, seria
 
 
 class SubcontractorContractSerializer(
-    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+    DisplayNumberMixin,
+    CompanyCurrencyGuardMixin,
+    CompanyScopedRelatedFieldsMixin,
+    serializers.ModelSerializer,
 ):
     subcontractor_name = serializers.CharField(source="subcontractor.name", read_only=True)
     project_name = serializers.CharField(source="project.name", read_only=True)
@@ -259,8 +275,7 @@ class SubcontractorContractSerializer(
             "lines",
             "outstanding",
         ]
-        read_only_fields = ["company", "outstanding"]
-        extra_kwargs = {"number": {"required": False}}
+        read_only_fields = ["company", "outstanding", "number"]
 
     def validate(self, attrs):
         # مجموع بنود عقد مقاول الباطن يجب أن يطابق قيمة العقد:
@@ -301,6 +316,7 @@ class SubcontractorContractSerializer(
         contract = super().create(validated_data)
         for line in lines:
             SubcontractorContractLine.objects.create(contract=contract, **line)
+        number_on_draft_exit(contract, "subcontractor_contract_counter", "SC")
         return contract
 
     def update(self, instance, validated_data):
@@ -312,13 +328,17 @@ class SubcontractorContractSerializer(
             contract.lines.all().delete()
             for line in lines:
                 SubcontractorContractLine.objects.create(contract=contract, **line)
+        number_on_draft_exit(contract, "subcontractor_contract_counter", "SC")
         return contract
 
 
 class SubcontractorPaymentSerializer(
-    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+    DisplayNumberMixin,
+    CompanyCurrencyGuardMixin,
+    CompanyScopedRelatedFieldsMixin,
+    serializers.ModelSerializer,
 ):
-    contract_number = serializers.CharField(source="contract.number", read_only=True)
+    contract_number = serializers.CharField(source="contract.display_number", read_only=True)
     subcontractor_name = serializers.CharField(source="contract.subcontractor.name", read_only=True)
     certified_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
 
@@ -362,9 +382,12 @@ class SubcontractorPaymentSerializer(
 
 
 class SubcontractorCertificateSerializer(
-    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+    DisplayNumberMixin,
+    CompanyCurrencyGuardMixin,
+    CompanyScopedRelatedFieldsMixin,
+    serializers.ModelSerializer,
 ):
-    contract_number = serializers.CharField(source="contract.number", read_only=True)
+    contract_number = serializers.CharField(source="contract.display_number", read_only=True)
 
     class Meta:
         model = SubcontractorCertificate
@@ -417,10 +440,13 @@ class BillingLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
 
 
 class ProgressBillingSerializer(
-    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+    DisplayNumberMixin,
+    CompanyCurrencyGuardMixin,
+    CompanyScopedRelatedFieldsMixin,
+    serializers.ModelSerializer,
 ):
     project_name = serializers.CharField(source="project.name", read_only=True)
-    contract_number = serializers.CharField(source="contract.number", read_only=True)
+    contract_number = serializers.CharField(source="contract.display_number", read_only=True)
     lines = BillingLineSerializer(many=True, required=False)
     adjustments = serializers.ListField(child=serializers.DictField(), required=False, write_only=True)
     applied_adjustments = serializers.SerializerMethodField()
@@ -586,9 +612,12 @@ class ProgressBillingSerializer(
 
 
 class BillingCollectionSerializer(
-    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+    DisplayNumberMixin,
+    CompanyCurrencyGuardMixin,
+    CompanyScopedRelatedFieldsMixin,
+    serializers.ModelSerializer,
 ):
-    billing_number = serializers.CharField(source="billing.number", read_only=True)
+    billing_number = serializers.CharField(source="billing.display_number", read_only=True)
 
     class Meta:
         model = BillingCollection
@@ -636,7 +665,7 @@ class BillingCollectionSerializer(
 class RetentionReleaseSerializer(
     CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
-    billing_number = serializers.CharField(source="billing.number", read_only=True)
+    billing_number = serializers.CharField(source="billing.display_number", read_only=True)
 
     class Meta:
         model = RetentionRelease
@@ -654,7 +683,9 @@ class RetentionReleaseSerializer(
         extra_kwargs = {"release_date": {"required": False}}
 
 
-class MaterialIssueSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class MaterialIssueSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     project_name = serializers.CharField(source="project.name", read_only=True)
     product_name = serializers.CharField(source="product.name", read_only=True)
 
@@ -710,7 +741,9 @@ class MaterialIssueSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFie
         return attrs
 
 
-class DirectExpenseSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class DirectExpenseSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     project_name = serializers.CharField(source="project.name", read_only=True)
 
     class Meta:

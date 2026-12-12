@@ -575,7 +575,7 @@ def build_subcontractor_certificate(certificate, company, template: str) -> dict
     doc = _base(
         company,
         "subcontractor_certificate",
-        f"مستخلص مقاول باطن رقم {certificate.number or certificate.pk}",
+        f"مستخلص مقاول باطن رقم {certificate.display_number}",
         branch,
         company.currency,
         template,
@@ -583,7 +583,7 @@ def build_subcontractor_certificate(certificate, company, template: str) -> dict
     doc["meta"] = [
         {"label": "التاريخ", "value": _date(certificate.certificate_date)},
         {"label": "المشروع", "value": _text(project.name if project else "")},
-        {"label": "العقد", "value": _text(contract.number if hasattr(contract, "number") else "")},
+        {"label": "العقد", "value": _text(contract.display_number if hasattr(contract, "display_number") else "")},
         {
             "label": "مقاول الباطن",
             "value": _text(contract.subcontractor.name if getattr(contract, "subcontractor", None) else ""),

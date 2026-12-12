@@ -148,7 +148,7 @@ def _journal(instance):
 def certificate_created(before, after, result):
     return {
         "contract": result.contract_id,
-        "contract_number": result.contract.number,
+        "contract_number": result.contract.display_number,
         "amount": _money(result.amount),
         "status": result.status,
     }
@@ -157,7 +157,7 @@ def certificate_created(before, after, result):
 def certificate_approved(before, after, result):
     return {
         "contract": result.contract_id,
-        "contract_number": result.contract.number,
+        "contract_number": result.contract.display_number,
         "amount": _money(result.amount),
         "retention_amount": _money(result.retention_amount),
         "net_payable": _money(result.amount - (result.retention_amount or 0)),
@@ -168,7 +168,7 @@ def certificate_approved(before, after, result):
 def subcontractor_payment_created(before, after, result):
     return {
         "contract": result.contract_id,
-        "contract_number": result.contract.number,
+        "contract_number": result.contract.display_number,
         "certificate": result.certificate_id,
         "amount": _money(result.amount),
         "retention_held": _money(result.retention_held),
@@ -207,7 +207,7 @@ def billing_was_collected(before, after, result):
     billing_status_before = (before or {}).get("status")
     return {
         "billing": result.billing_id,
-        "billing_number": result.billing.number,
+        "billing_number": result.billing.display_number,
         "amount": _money(result.amount),
         "treasury_transaction": result.treasury_transaction_id,
         "billing_status_before": billing_status_before,
@@ -218,7 +218,7 @@ def billing_was_collected(before, after, result):
 def billing_collection_reversed(before, after, result):
     return {
         "billing": result.billing_id,
-        "billing_number": result.billing.number,
+        "billing_number": result.billing.display_number,
         "amount": _money(result.amount),
         "reversal_transaction": result.reversal_transaction_id,
     }
@@ -227,7 +227,7 @@ def billing_collection_reversed(before, after, result):
 def retention_release_created(before, after, result):
     return {
         "billing": result.billing_id,
-        "billing_number": result.billing.number,
+        "billing_number": result.billing.display_number,
         "amount": _money(result.amount),
         "retention_remaining": _money((result.billing.retention_amount or 0) - _released_total(result.billing)),
         "journal_entry": _journal(result),
@@ -248,7 +248,7 @@ def _released_total(billing):
 def retention_release_reversed(before, after, result):
     return {
         "billing": result.billing_id,
-        "billing_number": result.billing.number,
+        "billing_number": result.billing.display_number,
         "amount": _money(result.amount),
     }
 
@@ -304,4 +304,4 @@ def retention_release_label(before, after, result):
 
 
 def retention_release_doc_label(before, after, result):
-    return f"إفراج محجوز — مستخلص {result.billing.number}"
+    return f"إفراج محجوز — مستخلص {result.billing.display_number}"

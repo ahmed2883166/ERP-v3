@@ -6,6 +6,20 @@ from .models import Branch, Company, Currency, FiscalYear, Period, User
 from .password_policy import password_errors
 
 
+class DisplayNumberMixin:
+    """يضيف `display_number` لكل مسلسل مستند مُرقَّم.
+
+    المستند المسودة بلا رقم (نص فارغ، لا NULL)، فتُعرض باسم
+    «مسودة #<المعرّف>» في كل قوائم وعناوين الواجهة بدل خانة فارغة.
+    الحقل للقراءة فقط ويُحسب من النموذج، فلا يُكتب من العميل.
+    """
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields["display_number"] = serializers.CharField(read_only=True)
+        return fields
+
+
 class CompanyScopedRelatedFieldsMixin:
     """يضيّق كل حقل مرجعي إلى موديل يحمل company إلى شركة الطلب.
 

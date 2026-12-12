@@ -38,6 +38,7 @@ interface ContractForm {
   subcontractor: string;
   project: string;
   number: string;
+  display_number?: string;
   title: string;
   amount: string;
   retention_rate: string;
@@ -187,7 +188,6 @@ export default function SubContractsPage() {
       const body = {
         subcontractor: Number(form.subcontractor),
         project: Number(form.project),
-        number: form.number || undefined,
         title: form.title,
         amount: Number(form.amount || linesTotal),
         retention_rate: Number(form.retention_rate || 0),
@@ -212,7 +212,7 @@ export default function SubContractsPage() {
   };
 
   const remove = async (c: SubcontractorContract) => {
-    if (!window.confirm(`حذف العقد ${c.number} — ${c.title}؟`)) return;
+    if (!window.confirm(`حذف العقد ${c.display_number ?? c.number} — ${c.title}؟`)) return;
     try {
       await contractingApi.subContracts.remove(c.id);
       await refresh();
@@ -234,7 +234,7 @@ export default function SubContractsPage() {
       )}
 
       {(isNew || editing) && (canCreate || canEdit) && (
-        <Card title={editing ? `تعديل العقد ${editing.number}` : "بيانات العقد"}>
+        <Card title={editing ? `تعديل العقد ${editing.display_number ?? editing.number}` : "بيانات العقد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>مقاول الباطن *</span>
@@ -255,8 +255,8 @@ export default function SubContractsPage() {
               </select>
             </label>
             <label className="field">
-              <span>رقم العقد (فارغ = تلقائي)</span>
-              <input value={form.number} onChange={(e) => setF("number", e.target.value)} />
+              <span>رقم العقد</span>
+              <input value={editing ? editing.display_number ?? editing.number : "يُرقَّم عند تفعيل العقد"} readOnly disabled />
             </label>
             <label className="field">
               <span>عنوان العقد *</span>
@@ -407,7 +407,7 @@ export default function SubContractsPage() {
               <tbody>
                 {(list.data ?? []).map((c) => (
                   <tr key={c.id}>
-                    <td>{c.number}</td>
+                    <td>{c.display_number ?? c.number}</td>
                     <td>{c.title}</td>
                     <td>{c.subcontractor_name ?? "—"}</td>
                     <td>{c.project_name ?? "—"}</td>

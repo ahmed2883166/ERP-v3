@@ -148,6 +148,40 @@ try {
         $text = Get-Content -LiteralPath (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1") -Raw
         $text -like "*InvocationName -ne `".`"*"
     }
+    Write-Host "6) الشبكة المحلية وأكواد الخروج"
+    Check "المضيفون يشملون المحلي واسم الجهاز وعناوين الشبكة" {
+        $values = Get-ClientHostValues -Addresses @("192.168.1.5", "10.0.0.7") -Port 8000 -ComputerName "PC-ERP"
+        ($values.Hosts -like "*127.0.0.1*") -and ($values.Hosts -like "*pc-erp*") -and
+            ($values.Hosts -like "*192.168.1.5*") -and ($values.Hosts -like "*10.0.0.7*")
+    }
+    Check "الأصول تحمل المنفذ الفعلي" {
+        $values = Get-ClientHostValues -Addresses @("192.168.1.5") -Port 8100 -ComputerName "PC-ERP"
+        ($values.Origins -like "*http://192.168.1.5:8100*") -and ($values.Origins -like "*http://127.0.0.1:8100*")
+    }
+    Check "لا تكرار في المضيفين" {
+        $values = Get-ClientHostValues -Addresses @("192.168.1.5", "192.168.1.5") -Port 8000 -ComputerName "PC"
+        (($values.Hosts -split ",").Count -eq ($values.Hosts -split "," | Select-Object -Unique).Count)
+    }
+    Check "بلا عناوين: المحلي فقط" {
+        $values = Get-ClientHostValues -Addresses @() -Port 8000 -ComputerName ""
+        ($values.Hosts -eq "127.0.0.1,localhost") -and ($values.Origins -eq "http://127.0.0.1:8000")
+    }
+    Check "اسم قاعدة الجدار يحمل المنفذ" { (Get-ClientFirewallRuleName -Port 8000) -eq "ERP-v3 (TCP 8000)" }
+    Check "أكواد الخروج موحّدة" {
+        $codes = @(
+            (Get-ClientExitCode -ErrorRecord ([pscustomobject]@{ Exception = (New-ClientError "Config" "x") })),
+            (Get-ClientExitCode -ErrorRecord ([pscustomobject]@{ Exception = (New-ClientError "License" "x") })),
+            (Get-ClientExitCode -ErrorRecord ([pscustomobject]@{ Exception = (New-ClientError "Database" "x") })),
+            (Get-ClientExitCode -ErrorRecord ([pscustomobject]@{ Exception = (New-ClientError "Migrate" "x") })),
+            (Get-ClientExitCode -ErrorRecord ([pscustomobject]@{ Exception = (New-ClientError "Server" "x") })),
+            (Get-ClientExitCode -ErrorRecord ([pscustomobject]@{ Exception = (New-ClientError "Other" "x") }))
+        )
+        ($codes -join ",") -eq "1,2,3,4,5,9"
+    }
+    Check "ملف التشغيل يدعم الوضع الصامت بلا نافذة" {
+        $text = Get-ClientEntryCmdText
+        ($text -like "*/silent*") -and ($text -like "*-WindowStyle Hidden*")
+    }
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $packageRoot -Recurse -Force -ErrorAction SilentlyContinue

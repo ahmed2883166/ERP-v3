@@ -226,3 +226,37 @@ powershell -ExecutionPolicy Bypass -File tests\Test-ToolkitPostgres.ps1 -HostNam
 
 **لم يُنفَّذ بعد (الدفعة التالية):** الوضع الصامت بلا نافذة، فتح المنفذ في جدار
 حماية ويندوز، واكتشاف عنوان الشبكة المحلية لعرض رابط الموظفين.
+
+## الوضع الصامت والشبكة المحلية
+
+- `تشغيل البرنامج.cmd /silent` : بلا نافذة وبلا متصفح وبلا أي تفاعل، لوج في
+  `logs\`، وكود خروج واحد: 0 نجاح، 1 إعدادات، 2 ترخيص، 3 قاعدة بيانات،
+  4 ترحيلات، 5 خادم لم يرد، 9 غير معروف. للتثبيت على أجهزة كثيرة.
+- عند كل تشغيل يُحسب عنوان الشبكة المحلية (واجهة المسار الافتراضي أولًا، بلا
+  محولات وهمية مثل Hyper-V/VMware/Docker/WSL)، ويُكتب في `ALLOWED_HOSTS`
+  و`CORS_ALLOWED_ORIGINS` و`CSRF_TRUSTED_ORIGINS`، فلو تغيّر العنوان بـDHCP
+  يتصلح في التشغيل التالي.
+- أول مرة يُفتح المنفذ في جدار حماية ويندوز بقاعدة `ERP-v3 (TCP <port>)` على
+  بروفايل private/domain فقط، بموافقة مسؤول واحدة. لو رُفضت، البرنامج يعمل
+  محليًا ويقول السبب مرة واحدة، ويكمل.
+- العنوان الذي يكتبه الموظفون يُطبع آخر التشغيل، ويُكتب في `system\lan-address.txt`
+  وفي ملف «عنوان البرنامج.txt» على سطح المكتب.
+
+## خطوات بناء أول حزمة (ويندوز)
+
+```
+cd frontend
+npm ci
+npm run build
+cd ..\backend
+python manage.py collectstatic --noinput
+```
+
+ثم بناء الخلفية المترجمة بـNuitka (انظر `build\nuitka\README-AR.md`)، وبعدها:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\owner-toolkit\tests\Test-ToolkitClient.ps1
+```
+
+ثم `Owner-Toolkit-Console.cmd` ← الخيار 18 ← اسم العميل. الناتج في
+`dist-package\ERP-v3\`. انسخه على جهاز فيه PostgreSQL، ودوس «تشغيل البرنامج.cmd».

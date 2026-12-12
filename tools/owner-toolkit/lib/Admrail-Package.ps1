@@ -59,6 +59,10 @@ function Get-ClientEntryCmdText {
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
+if /i "%~1"=="/silent" (
+    powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0system\lib\Admrail-Client.ps1" %*
+    exit /b %ERRORLEVEL%
+)
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0system\lib\Admrail-Client.ps1" %*
 '@
 }

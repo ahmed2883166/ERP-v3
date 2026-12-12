@@ -405,9 +405,7 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
             buffer.getvalue(),
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        response["Content-Disposition"] = (
-            f'attachment; filename="employees-{timezone.localdate().isoformat()}.xlsx"'
-        )
+        response["Content-Disposition"] = f'attachment; filename="employees-{timezone.localdate().isoformat()}.xlsx"'
         return response
 
     def perform_create(self, serializer):

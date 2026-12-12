@@ -71,7 +71,7 @@ def _totals():
     return {section: {"budgeted": Decimal("0.00"), "actual": Decimal("0.00")} for section in SECTIONS}
 
 
-def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
+def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dict:
     """تقرير موازنة مقابل فعلي لسنة مالية.
 
     السطور: كل حساب له سطر موازنة (أي طبيعة)، زائد كل حساب مصروف أو إيراد
@@ -115,11 +115,17 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
         .annotate(amount=Sum("amount"))
         .order_by("account__code")
     )
+    actual_qs = effective_journal_lines(company)
+    if branch is not None:
+        # الفعلي بنطاق فرع المستخدم: الموازنة نفسها على مستوى الشركة (بلا
+        # فرع)، لكن نفقات/إيرادات الفروع الأخرى ليست من حقه في التقرير.
+        from django.db.models import Q
+
+        actual_qs = actual_qs.filter(Q(entry__branch=branch) | Q(entry__branch__isnull=True))
     actual_rows = {
         row["account__code"]: row
         for row in (
-            effective_journal_lines(company)
-            .filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
+            actual_qs.filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
             # قيود الإقفال تصفّر الإيراد/المصروف إلى حقوق الملكية؛
             # إدخالها في الفعلي يلغي أداء السنة، فتُستبعد (وعكسها يرث نوعها).
             .exclude(entry__source_type="closing")

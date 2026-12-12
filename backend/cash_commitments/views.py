@@ -12,7 +12,13 @@ from rest_framework.response import Response
 from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Currency
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    CompanyWideWriteMixin,
+    assert_treasury_in_branch,
+    branch_from_request,
+)
 from treasury.models import TreasuryAccount
 
 from .models import CashCommitment, CashCommitmentPayment
@@ -45,7 +51,7 @@ def _service_error(func):
     return wrapper
 
 
-class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class CashCommitmentViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = CashCommitment.objects.select_related("currency", "payable_account", "company").prefetch_related(
         "payments"
     )
@@ -76,6 +82,9 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         body: {type, title, description, amount, currency,
                exchange_rate, due_date, payable_account}
         """
+        # التزام نقدي على مستوى الشركة (الموديل بلا حقل فرع): إنشاؤه من فرع
+        # واحد يضيف سطورًا في خطة نقد الشركة كلها، فيحتاج نطاق الشركة.
+        self.assert_company_wide_write("إنشاء التزام نقدي يخص الشركة كلها")
         company = self.get_company()
         currency = None
         try:
@@ -126,11 +135,14 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
         return Response(CashCommitmentPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
+    @_service_error
     @action(detail=False, methods=["get"])
     def planning(self, request):
         """تقرير التخطيط النقدي الشهري — ?year=2027 (افتراضيًا السنة الحالية)."""
         company = self.get_company()
-        return Response(monthly_planning(company, year=request.query_params.get("year")))
+        return Response(
+            monthly_planning(company, year=request.query_params.get("year"), branch=branch_from_request(request))
+        )
 
 
 class CashCommitmentPaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):

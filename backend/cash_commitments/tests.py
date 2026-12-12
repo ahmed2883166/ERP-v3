@@ -53,7 +53,7 @@ class CashCommitmentTestBase(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
         create_fiscal_year(self.company, 2026)
-        create_fiscal_year(self.company, 2027)
+        create_fiscal_year(self.company, 2025)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.cash = TreasuryAccount.objects.create(
@@ -67,7 +67,7 @@ class CashCommitmentTestBase(TestCase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("100000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2025, 1, 1),
             description="تمويل الصندوق",
         )
         self.usd = Currency.objects.create(code="USD", name_ar="دولار أمريكي", name_en="US Dollar", symbol="$")
@@ -77,7 +77,7 @@ class CashCommitmentTestBase(TestCase):
         amount="12000",
         currency=None,
         rate=None,
-        due="2027-02-15",
+        due="2025-02-15",
         payable="2100",
         type="TAX",
         title="ضريبة مستحقة",
@@ -96,7 +96,7 @@ class CashCommitmentTestBase(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def _pay(self, commitment_id, amount, date="2027-02-10", rate=None):
+    def _pay(self, commitment_id, amount, date="2025-02-10", rate=None):
         body = {"amount": amount, "treasury_account": self.cash.pk, "payment_date": date}
         if rate is not None:
             body["exchange_rate"] = rate
@@ -121,7 +121,7 @@ class CashCommitmentCreateTests(CashCommitmentTestBase):
             title="إيجار بالدولار",
             type="RENT",
             payable="2120",
-            due="2027-03-01",
+            due="2025-03-01",
         )
         self.assertEqual(Decimal(data["exchange_rate"]), Decimal("50"))
         self.assertEqual(Decimal(data["amount_base"]), Decimal("50000"))
@@ -132,7 +132,7 @@ class CashCommitmentCreateTests(CashCommitmentTestBase):
             "title": "إيجار",
             "amount": "1000",
             "currency": self.usd.pk,
-            "due_date": "2027-03-01",
+            "due_date": "2025-03-01",
             "payable_account": get_account(self.company, "2120").pk,
         }
         resp = self.client.post("/api/cash_commitments/commitments/", body, format="json")
@@ -147,7 +147,7 @@ class CashCommitmentCreateTests(CashCommitmentTestBase):
                 "title": "x",
                 "amount": "100",
                 "currency": self.company.currency.pk,
-                "due_date": "2027-03-01",
+                "due_date": "2025-03-01",
                 "payable_account": get_account(self.company, "1000").pk,
             },
             format="json",
@@ -191,7 +191,7 @@ class CashCommitmentPayTests(CashCommitmentTestBase):
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_foreign_payment_uses_payment_date_rate(self):
-        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2027-03-01")
+        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2025-03-01")
         resp = self._pay(com["id"], "400", rate="52")
         self.assertEqual(resp.status_code, 201, resp.content)
         # نقد 400 × 52 = 20800؛ المستحق مدين بقيمته الدفترية
@@ -208,7 +208,7 @@ class CashCommitmentPayTests(CashCommitmentTestBase):
         # التزام 1000$ مسجل @50 = 50000، سداد @52 = 52000 نقدًا:
         # مدين المستحق 50000، مدين خسائر فروق عملة 2000،
         # دائن الخزينة 52000.
-        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2027-03-01")
+        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2025-03-01")
         resp = self._pay(com["id"], "1000", rate="52")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("50000"))
@@ -218,7 +218,7 @@ class CashCommitmentPayTests(CashCommitmentTestBase):
     def test_foreign_full_payment_rate_down_realized_gain(self):
         # سداد @48 = 48000: مدين المستحق 50000، دائن أرباح فروق
         # عملة 2000، دائن الخزينة 48000.
-        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2027-03-01")
+        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2025-03-01")
         resp = self._pay(com["id"], "1000", rate="48")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("50000"))
@@ -226,7 +226,7 @@ class CashCommitmentPayTests(CashCommitmentTestBase):
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("52000"))
 
     def test_reverse_foreign_payment_reverses_fx_line(self):
-        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2027-03-01")
+        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2025-03-01")
         payment = self._pay(com["id"], "1000", rate="52").data
         resp = self.client.post(f"/api/cash_commitments/payments/{payment['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -252,16 +252,16 @@ class CashCommitmentPayTests(CashCommitmentTestBase):
 
 class CashCommitmentPlanningTests(CashCommitmentTestBase):
     def test_monthly_planning(self):
-        self._create(amount="12000", due="2027-02-15", payable="2100")
-        self._create(amount="8000", due="2027-02-20", payable="2120", type="RENT", title="إيجار فبراير")
-        self._create(amount="5000", due="2027-03-05", payable="2200", type="PAYROLL", title="مرتبات مارس")
+        self._create(amount="12000", due="2025-02-15", payable="2100")
+        self._create(amount="8000", due="2025-02-20", payable="2120", type="RENT", title="إيجار فبراير")
+        self._create(amount="5000", due="2025-03-05", payable="2200", type="PAYROLL", title="مرتبات مارس")
         com = self.client.get("/api/cash_commitments/commitments/?company=%s&search=ضريبة" % self.company.pk).data[
             "results"
         ][0]
         self._pay(com["id"], "4000")
-        resp = self.client.get("/api/cash_commitments/commitments/planning/?company=%s&year=2027" % self.company.pk)
+        resp = self.client.get("/api/cash_commitments/commitments/planning/?company=%s&year=2025" % self.company.pk)
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.data["year"], 2027)
+        self.assertEqual(resp.data["year"], 2025)
         feb = resp.data["months"][1]
         self.assertEqual(Decimal(feb["due_base"]), Decimal("20000"))
         self.assertEqual(Decimal(feb["paid_base"]), Decimal("4000"))
@@ -276,8 +276,8 @@ class CashCommitmentPlanningTests(CashCommitmentTestBase):
         self.assertEqual(Decimal(resp.data["cash_available"]), Decimal("96000"))
 
     def test_planning_overdue_before_year(self):
-        self._create(amount="3000", due="2026-12-10", payable="2100", title="متأخر من 2026")
-        resp = self.client.get("/api/cash_commitments/commitments/planning/?company=%s&year=2027" % self.company.pk)
+        self._create(amount="3000", due="2024-12-10", payable="2100", title="متأخر من 2024")
+        resp = self.client.get("/api/cash_commitments/commitments/planning/?company=%s&year=2025" % self.company.pk)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(Decimal(resp.data["overdue_before_year_base"]), Decimal("3000"))
         self.assertEqual(resp.data["overdue_count"], 1)
@@ -285,15 +285,15 @@ class CashCommitmentPlanningTests(CashCommitmentTestBase):
 
 class CashCommitmentAlertTests(CashCommitmentTestBase):
     def test_overdue_and_due_soon_alerts(self):
-        self._create(amount="3000", due="2027-01-10", payable="2100", title="متأخر")
+        self._create(amount="3000", due="2025-01-10", payable="2100", title="متأخر")
         self._create(
             amount="4000",
-            due="2027-01-15",
+            due="2025-01-15",
             payable="2120",
             type="RENT",
             title="قريب",
         )
-        result = collect_alerts(self.company, today=datetime.date(2027, 1, 12))
+        result = collect_alerts(self.company, today=datetime.date(2025, 1, 12))
         kinds = [a["kind"] for a in result["alerts"]]
         self.assertIn("cash_commitment_overdue", kinds)
         self.assertIn("cash_commitment_due_soon", kinds)
@@ -302,9 +302,9 @@ class CashCommitmentAlertTests(CashCommitmentTestBase):
         self.assertEqual(overdue["link"], "/cash_commitments")
 
     def test_paid_commitment_produces_no_alert(self):
-        com = self._create(amount="3000", due="2027-01-10", payable="2100")
-        self._pay(com["id"], "3000", date="2027-01-09")
-        result = collect_alerts(self.company, today=datetime.date(2027, 1, 12))
+        com = self._create(amount="3000", due="2025-01-10", payable="2100")
+        self._pay(com["id"], "3000", date="2025-01-09")
+        result = collect_alerts(self.company, today=datetime.date(2025, 1, 12))
         kinds = [a["kind"] for a in result["alerts"]]
         self.assertNotIn("cash_commitment_overdue", kinds)
         self.assertNotIn("cash_commitment_due_soon", kinds)

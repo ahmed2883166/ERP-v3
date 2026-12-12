@@ -15,12 +15,17 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
     journal_entry_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
     reversal_entry_number = serializers.CharField(source="reversal_entry.number", read_only=True, default=None)
     is_overdue = serializers.BooleanField(read_only=True)
+    # فرع الشيك هو أساس عزله (views.py)، لكنه لم يكن في الحقول فالواجهة
+    # والتقارير لا تراه ولا تفلتر عليه. للقراءة فقط: الفرع يُملأ من الطلب.
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
 
     class Meta:
         model = Cheque
         fields = [
             "id",
             "company",
+            "branch",
+            "branch_name",
             "kind",
             "kind_display",
             "cheque_number",
@@ -52,6 +57,8 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
         read_only_fields = [
             "id",
             "company",
+            "branch",
+            "branch_name",
             "partner_name",
             "status",
             "status_display",

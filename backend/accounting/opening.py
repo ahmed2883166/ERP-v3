@@ -150,6 +150,9 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
     branch: اختياري — None يعني على مستوى الشركة (كل الفروع فقط).
     """
     scope_label = f"فرع «{branch.name}»" if branch is not None else "الشركة (بلا فرع)"
+    # قفل صف الشركة قبل الفحص: طلبان متزامنان كانا يمرّان معًا فيُنشأ
+    # قيدان افتتاحيان لنفس النطاق (لا قيد فريد على القيد الافتتاحي).
+    type(company).objects.select_for_update().get(pk=company.pk)
     if _active_opening_entry(company, branch) is not None:
         raise ValueError(
             f"يوجد قيد افتتاحي مرحّل بالفعل لنطاق {scope_label} — اعكس القيد القديم أولًا "

@@ -337,12 +337,15 @@ class VatReturnCompanyWideWriteTests(TestCase):
         vat.refresh_from_db()
         self.assertIsNone(vat.settlement_entry_id)
 
-    def test_branch_accountant_keeps_read_access(self):
+    def test_branch_accountant_has_no_read_access(self):
+        """قرار صاحب النظام (wave6): الإقرار مستند على مستوى الشركة كلها،
+        فمستخدم مربوط بفرع لا يقرأه ولا يمعاينه — كانت القراءة متاحة
+        بـtax:view وحدها، وصار الحارس على مستوى الشركة (لا دور فرع)."""
         vat = self._draft()
-        self.assertEqual(self.acc_client.get("/api/tax/vat-returns/").status_code, 200)
-        self.assertEqual(self.acc_client.get(f"/api/tax/vat-returns/{vat.pk}/").status_code, 200)
+        self.assertEqual(self.acc_client.get("/api/tax/vat-returns/").status_code, 403)
+        self.assertEqual(self.acc_client.get(f"/api/tax/vat-returns/{vat.pk}/").status_code, 403)
         resp = self.acc_client.get(
             "/api/tax/vat-returns/preview/",
             {"period_start": str(self.month_start), "period_end": str(self.month_end)},
         )
-        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.status_code, 403, resp.content)

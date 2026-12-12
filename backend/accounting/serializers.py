@@ -32,6 +32,17 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             kind = attrs.get("kind", self.instance.kind)
             if code != self.instance.code or kind != self.instance.kind:
                 raise serializers.ValidationError("لا يمكن تغيير كود أو نوع حساب عليه قيود مرحّلة.")
+            # تعطيل حساب عليه قيود أو تغيير أبيه يمر كان بلا فحص: التعطيل
+            # يمنع الترحيل عليه من الآن، وتغيير الأب يغيّر شجرة التقارير
+            # لحساب له أرصدة مرحّلة.
+            new_active = attrs.get("is_active", self.instance.is_active)
+            if new_active != self.instance.is_active:
+                raise serializers.ValidationError(
+                    {"is_active": "لا يمكن تعطيل حساب عليه قيود مرحّلة — أنشئ حسابًا بديلًا وارحّل عليه."}
+                )
+            new_parent = attrs.get("parent", self.instance.parent)
+            if getattr(new_parent, "pk", None) != self.instance.parent_id:
+                raise serializers.ValidationError({"parent": "لا يمكن تغيير الحساب الأب لحساب عليه قيود مرحّلة."})
         return attrs
 
     def validate_parent(self, value):

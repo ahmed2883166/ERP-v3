@@ -21,7 +21,7 @@ class AccrualInstallmentTests(AccrualsTestBase):
     def test_non_object_installment_is_validation_error(self):
         data = self._record_accrual(amount="12000")
 
-        resp = self._schedule(data["id"], ["2027-01-31"])
+        resp = self._schedule(data["id"], ["2025-01-31"])
 
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("كائن", str(resp.data))
@@ -30,7 +30,7 @@ class AccrualInstallmentTests(AccrualsTestBase):
     def test_installment_before_record_date_refused(self):
         data = self._record_accrual(amount="12000")
 
-        resp = self._schedule(data["id"], [{"due_date": "2027-01-05", "amount": "12000"}])
+        resp = self._schedule(data["id"], [{"due_date": "2025-01-05", "amount": "12000"}])
 
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("لا يمكن أن يسبق", str(resp.data))
@@ -41,22 +41,22 @@ class AccrualInstallmentTests(AccrualsTestBase):
         resp = self._schedule(
             data["id"],
             [
-                {"due_date": "2027-01-31", "amount": "5000"},
-                {"due_date": "2027-02-28", "amount": "6000"},
+                {"due_date": "2025-01-31", "amount": "5000"},
+                {"due_date": "2025-02-28", "amount": "6000"},
             ],
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         resp = self._schedule(
             data["id"],
             [
-                {"due_date": "2027-02-28", "amount": "7000"},
-                {"due_date": "2027-01-31", "amount": "5000"},
+                {"due_date": "2025-02-28", "amount": "7000"},
+                {"due_date": "2025-01-31", "amount": "5000"},
             ],
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         rows = resp.data["installments"]
         # مرتّبة بتاريخ الاستحقاق رغم ترتيب الإدخال.
-        self.assertEqual([r["due_date"] for r in rows], ["2027-01-31", "2027-02-28"])
+        self.assertEqual([r["due_date"] for r in rows], ["2025-01-31", "2025-02-28"])
         self.assertEqual([r["status"] for r in rows], ["OPEN", "OPEN"])
 
     def test_payments_allocate_oldest_first_and_reverse_reopens(self):
@@ -64,8 +64,8 @@ class AccrualInstallmentTests(AccrualsTestBase):
         self._schedule(
             data["id"],
             [
-                {"due_date": "2027-01-31", "amount": "5000"},
-                {"due_date": "2027-02-28", "amount": "7000"},
+                {"due_date": "2025-01-31", "amount": "5000"},
+                {"due_date": "2025-02-28", "amount": "7000"},
             ],
         )
         pay = self._pay(data["id"], "6000")
@@ -78,7 +78,7 @@ class AccrualInstallmentTests(AccrualsTestBase):
         self.assertEqual(rows[1]["remaining_balance"], "6000.00")
         self.assertEqual(rows[1]["status"], "PARTIALLY_PAID")
         # استبدال الجدول مع دفعات مرحّلة مرفوض.
-        resp = self._schedule(data["id"], [{"due_date": "2027-03-31", "amount": "12000"}])
+        resp = self._schedule(data["id"], [{"due_date": "2025-03-31", "amount": "12000"}])
         self.assertEqual(resp.status_code, 400, resp.content)
         # عكس الدفعة يعيد فتح القسطين.
         resp = self.client.post(f"/api/accruals/accrual-payments/{pay.data['id']}/reverse/", {}, format="json")
@@ -92,8 +92,8 @@ class AccrualInstallmentTests(AccrualsTestBase):
         resp = self._schedule(
             data["id"],
             [
-                {"due_date": "2027-01-31", "amount": "5000"},
-                {"due_date": "2027-02-28", "amount": "7000"},
+                {"due_date": "2025-01-31", "amount": "5000"},
+                {"due_date": "2025-02-28", "amount": "7000"},
             ],
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -106,15 +106,15 @@ class AccrualInstallmentTests(AccrualsTestBase):
         set_accrual_installments(
             accrual,
             [
-                {"due_date": datetime.date(2027, 1, 31), "amount": Decimal("5000")},
-                {"due_date": datetime.date(2027, 2, 28), "amount": Decimal("7000")},
+                {"due_date": datetime.date(2025, 1, 31), "amount": Decimal("5000")},
+                {"due_date": datetime.date(2025, 2, 28), "amount": Decimal("7000")},
             ],
             actor=self.user,
         )
-        rows = accrual_installment_rows(accrual, today=datetime.date(2027, 2, 15))
+        rows = accrual_installment_rows(accrual, today=datetime.date(2025, 2, 15))
         self.assertTrue(rows[0]["overdue"])
         self.assertFalse(rows[1]["overdue"])
-        result = collect_alerts(self.company, today=datetime.date(2027, 2, 15))
+        result = collect_alerts(self.company, today=datetime.date(2025, 2, 15))
         kinds = [a["kind"] for a in result["alerts"]]
         self.assertIn("accrual_installment_overdue", kinds)
         self.assertNotIn("accrual_overdue", kinds)

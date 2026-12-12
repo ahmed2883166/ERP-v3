@@ -256,6 +256,12 @@ class AlertsTests(TestCase):
         from modules.services import activate_core_modules, deactivate_module
 
         # setUp فعّل التجزئة؛ نلغيها أولًا لنختبر أن النواة وحدها لا تعيدها.
+        # موديولات تعتمد على retail تُوقف قبله (حارس الاعتماديات في
+        # deactivate_module)، والاختبار عن تفعيل النواة لا عن الإيقاف.
+        from modules.models import CompanyModule as _CM
+
+        for dependent in ("purchasing", "price_lists"):
+            _CM.objects.filter(company=self.company, module__code=dependent).update(is_active=False)
         deactivate_module(self.company, "retail")
         activate_core_modules(self.company)
         self.assertFalse(

@@ -78,7 +78,12 @@ def resolve_rate_for_invoice(company: Company, currency, on_date, explicit_rate=
     rate = get_rate_for_date(company, currency, on_date)
     if rate is None:
         raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {on_date} — أدخل سعر الصرف أولًا.")
-    return currency, Decimal(rate)
+    rate = Decimal(rate)
+    # السعر من الجدول يخضع لنفس شرط السعر الصريح: قيد القاعدة يمنع
+    # rate <= 0، وهذا فحص صريح في الخدمة لا يعتمد على القيد وحده.
+    if rate <= 0:
+        raise ValueError("سعر الصرف المسجَّل يجب أن يكون أكبر من صفر — صحّح السعر أولًا.")
+    return currency, rate
 
 
 def split_invoice_totals(company: Company, currency, rate, subtotal_fc, discount_fc, tax_fc, total_fc) -> dict:

@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 
 from accounting.services import get_account, post_journal, trial_balance
 from core.models import Branch, User
-from modules.services import deactivate_module
+from modules.services import activate_module, deactivate_module
 from partners.models import Customer, Supplier
 from partners.services import create_customer_with_opening, create_supplier_with_opening
 from permissions.services import assign_role, seed_default_roles
@@ -76,6 +76,10 @@ class Fixes23g5Tests(TestCase):
         client = APIClient()
         client.force_authenticate(user=viewer)
         self.assertEqual(client.get("/api/retail/products/").status_code, 200)
+        # لا يُوقف موديول تعتمد عليه موديولات نشطة (price_lists وpurchasing
+        # يعتمدان على retail) — تُقفل التابعة أولًا ثم retail.
+        for code in ("price_lists", "purchasing"):
+            deactivate_module(self.company, code)
         deactivate_module(self.company, "retail")
         # الوحدة المعطّلة لا تجيب رغم صلاحية retail:view.
         self.assertEqual(client.get("/api/retail/products/").status_code, 403)
@@ -87,6 +91,9 @@ class Fixes23g5Tests(TestCase):
         resp = admin_client.post("/api/modules/activate/", {"code": "retail"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(client.get("/api/retail/products/").status_code, 200)
+        # إعادة التابعة لحالتها بعد إعادة تفعيل retail.
+        for code in ("price_lists", "purchasing"):
+            activate_module(self.company, code)
 
     def test_live_trial_balance_includes_opening(self):
         cash = get_account(self.company, "1000")

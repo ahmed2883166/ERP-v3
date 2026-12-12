@@ -346,6 +346,11 @@ def cancel_visit(visit_id, *, company, actor=None) -> Visit:
     prescription = Prescription.objects.select_for_update().filter(visit=visit).first()
     if prescription is not None and prescription.lines.filter(dispensed=True).exists():
         raise ValueError("لا يمكن إلغاء زيارة صُرف لها دواء من المخزون — فوتر الزيارة أولًا.")
+    # فاتورة مسودة غير معكوسة تبقى قابلة للترحيل بعد الإلغاء، فيلزم
+    # عكسها أولًا — نفس قاعدة ensure_visit_accepts_prescription.
+    invoice = VisitInvoice.objects.select_for_update().filter(visit=visit).first()
+    if invoice is not None and invoice.status != VisitInvoice.Status.REVERSED:
+        raise ValueError("للزيارة فاتورة غير معكوسة — اعكس فاتورتها أولًا ثم ألغِ الزيارة.")
     visit.status = Visit.Status.CANCELLED
     visit.save(update_fields=("status",))
     return visit
@@ -534,6 +539,12 @@ def record_lab_result(order_id, result_text, attachment_ref="", *, company, acto
     order = LabOrder.objects.select_for_update().get(pk=order_id, company=company)
     if order.status != LabOrder.Status.ORDERED:
         raise ValueError("لا يمكن تسجيل نتيجة لفحص في هذه الحالة.")
+    # الفاتورة تلتقط الفحوصات ذات النتيجة وقت إنشائها فقط؛ نتيجة تُسجَّل بعد
+    # وجود فاتورة غير معكوسة لا تدخلها أبدًا — إيراد/تكلفة يضيع بصمت.
+    if order.visit_id is not None:
+        invoice = VisitInvoice.objects.select_for_update().filter(visit_id=order.visit_id).first()
+        if invoice is not None and invoice.status != VisitInvoice.Status.REVERSED:
+            raise ValueError("الزيارة مفوترة — اعكس فاتورتها وأعد إصدارها لتشمل نتيجة الفحص.")
     result_text = (result_text or "").strip() or (order.result_text or "").strip()
     attachment_ref = (attachment_ref or "").strip() or (order.attachment_ref or "").strip()
     if not result_text and not attachment_ref:
@@ -789,6 +800,12 @@ def create_visit_invoice(
 def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     """ترحيل فاتورة زيارة: مدين 1100 بحصة المريض + مدين 1120 بحصة التأمين
     / دائن 4310 بالإجمالي. نسبة التغطية من ملف المريض وقت الترحيل."""
+    # قفل الزيارة أولًا (ثم الفاتورة) بنفس ترتيب بقية المسارات، فلا يمرّ
+    # ترحيلٌ متزامن مع إلغاء الزيارة.
+    visit_id = VisitInvoice.objects.filter(pk=invoice_id, company=company).values_list("visit_id", flat=True).first()
+    if visit_id is None:
+        raise VisitInvoice.DoesNotExist("فاتورة الزيارة غير موجودة.")
+    visit = Visit.objects.select_for_update().get(pk=visit_id)
     invoice = (
         VisitInvoice.objects.select_for_update()
         .select_related(
@@ -799,6 +816,10 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     )
     if invoice.status != VisitInvoice.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
+    # زيارة أُلغيت بعد إنشاء فاتورتها المسودة: ترحيلها كان يرحّل إيرادًا
+    # لزيارة ملغاة ثم يمسح الإلغاء بحالة BILLED.
+    if visit.status == Visit.Status.CANCELLED:
+        raise ValueError("الزيارة ملغاة — لا تُرحَّل فاتورتها؛ أصدر زيارة جديدة بدلًا منها.")
     for adj in invoice.adjustments.select_related("item", "account").all():
         if (
             adj.item.patient_id != invoice.visit.patient_id

@@ -69,6 +69,20 @@ class RoleWriteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
         read_only_fields = ["company"]
 
     def validate(self, attrs):
+        # كود الدور الافتراضي معرّف نظامي لا اسم: حراسات مثل
+        # _holds_role_code(..., "admin") والبذر الافتراضي (seed_default_roles)
+        # تقرأه بالحرف، فتغييره يفتح بابًا لتحويل دور «admin» إلى دور عادي
+        # أو كسر البذر. الاسم الظاهر (name_ar) هو القابل للتعديل.
+        instance = self.instance
+        new_code = attrs.get("code")
+        if (
+            instance is not None
+            and instance.pk is not None
+            and getattr(instance, "is_default", False)
+            and new_code is not None
+            and new_code != instance.code
+        ):
+            raise serializers.ValidationError({"code": "كود الدور الافتراضي غير قابل للتعديل — عدّل الاسم بدلًا منه."})
         # حارس التصعيد على السيرفر: كتابة صلاحيات الدور (قديمها وجديدها)
         # لا تتجاوز صلاحيات من يكتبها. بلا هذا الحارس يكفي أن يعدّل
         # مستخدم دورًا يملكه ليضيف لنفسه صلاحية لا يملكها.

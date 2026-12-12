@@ -84,8 +84,19 @@ DEFAULT_CATEGORIES = [
 
 
 def _q(value) -> Decimal:
-    """تقريب مبلغ إلى قرشين (نصف لأعلى)."""
-    return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+    """تقريب مبلغ إلى قرشين (نصف لأعلى).
+
+    غير الرقمي وNaN/Infinity يُرفضان برسالة عربية: `Decimal(str(...))`
+    على نص غير رقمي يرفع InvalidOperation (500)، وNaN/Infinity يفسدان
+    الحساب أو القيد.
+    """
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("قيمة رقمية غير صحيحة.") from None
+    if not amount.is_finite():
+        raise ValueError("قيمة رقمية غير صحيحة.")
+    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _as_date(value, field_name="التاريخ"):
@@ -1563,7 +1574,15 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
     if asset.status != Asset.Status.ACTIVE or not asset.is_acquired:
         raise ValueError("الأصل غير نشط أو لم يُقتنَ بعد.")
     disposal_date = _as_date(disposal_date, "تاريخ الاستبعاد")
-    proceeds = Decimal(str(proceeds or "0"))
+    # فحص finiteness قبل المقارنة: NaN يفجّر `< 0` بـInvalidOperation (500)،
+    # وInfinity يمرّ إلى القيد.
+    try:
+        proceeds = Decimal(str(proceeds if proceeds is not None else "0").strip())
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("مبلغ البيع غير صحيح.") from None
+    if not proceeds.is_finite():
+        raise ValueError("مبلغ البيع غير صحيح.")
+    proceeds = _q(proceeds)
     if proceeds < 0:
         raise ValueError("متحصلات البيع لا يمكن أن تكون سالبة.")
     # بوابة على أبكر وحدة بدأت، لا الرئيسي وحده: مكوّن بدأ قبل
@@ -1673,7 +1692,15 @@ def dispose_component(
     if component.status != AssetComponent.Status.ACTIVE:
         raise ValueError("المكوّن غير نشط.")
     disposal_date = _as_date(disposal_date, "تاريخ الاستبعاد")
-    proceeds = Decimal(str(proceeds or "0"))
+    # فحص finiteness قبل المقارنة: NaN يفجّر `< 0` بـInvalidOperation (500)،
+    # وInfinity يمرّ إلى القيد.
+    try:
+        proceeds = Decimal(str(proceeds if proceeds is not None else "0").strip())
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("مبلغ البيع غير صحيح.") from None
+    if not proceeds.is_finite():
+        raise ValueError("مبلغ البيع غير صحيح.")
+    proceeds = _q(proceeds)
     if proceeds < 0:
         raise ValueError("متحصلات البيع لا يمكن أن تكون سالبة.")
     start = component.depreciation_start_date or asset.depreciation_start_date

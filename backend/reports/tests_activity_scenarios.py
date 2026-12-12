@@ -50,7 +50,10 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 from warehouses.models import Warehouse
 
-YEAR = 2027
+# السنة نسبية: السنة الماضية. كانت مثبتة على 2027 فصار كل تاريخ في
+# السيناريو مستقبليًا بعد إضافة حارس «تاريخ الدفع لا يكون في المستقبل»،
+# والسيناريو يسجّل دفعات — فتبقى السنة الماضية صالحة مع مرور الوقت.
+YEAR = timezone.localdate().year - 1
 JAN_1 = datetime.date(YEAR, 1, 1)
 DEC_31 = datetime.date(YEAR, 12, 31)
 NEXT_JAN_1 = datetime.date(YEAR + 1, 1, 1)
@@ -722,6 +725,11 @@ class HrPayrollScenarioTests(ActivityScenarioBase):
         ctx = self.make_company(opening="200000")
         seed_company_hr_defaults(ctx.company)
         ruleset = PayrollRuleSet.objects.get(company=ctx.company)
+        # القواعد المبذورة تبدأ من تاريخ اليوم، وسنة السيناريو نسبية
+        # (السنة الماضية) — تُوسَّع لتغطي دورات السيناريو.
+        ruleset.effective_from = datetime.date(YEAR - 1, 1, 1)
+        ruleset.effective_to = datetime.date(YEAR, 12, 31)
+        ruleset.save(update_fields=["effective_from", "effective_to"])
         employee = Employee.objects.create(
             company=ctx.company,
             code="SCN-E001",

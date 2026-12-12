@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -6,6 +8,13 @@ from .models import MenuItem, RestaurantOrder
 
 
 class MenuItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    price = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "سعر الصنف لا يكون سالبًا."},
+    )
+
     class Meta:
         model = MenuItem
         fields = ["id", "company", "name", "category", "price", "is_available"]
@@ -13,6 +22,13 @@ class MenuItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
 
 
 class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    total_amount = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "إجمالي الطلب لا يكون سالبًا."},
+    )
+
     # علامة صريحة في كل استجابة: هذا موديول مثال، وطلب الطاولة لا يُنشئ
     # قيدًا محاسبيًا (الحالة PAID حالة طلب فقط، لا ترحيل لدفتر الأستاذ).
     is_demo = serializers.SerializerMethodField()

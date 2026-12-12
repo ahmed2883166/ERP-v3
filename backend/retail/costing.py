@@ -140,6 +140,11 @@ def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
     المفتاح، فسباق get_or_create يرمي IntegrityError بدل تكرار الصف:
     يُعاد قراءة الصف القائم مقفولًا في نفس المعاملة.
     """
+    # المنتج من نفس الشركة: بقية المفاتيح متحققة (المخزن يمر على
+    # _resolve_warehouse الذي يفحص الشركة والفرع)، والمنتج كان يفلت —
+    # استدعاء خدمي مباشر بمنتج شركة أخرى يخلط رصيدين.
+    if getattr(product, "company_id", None) != getattr(company, "pk", None):
+        raise ValueError("المنتج لا يخص هذه الشركة.")
     qs = Stock.objects
     if lock:
         qs = qs.select_for_update()
@@ -699,6 +704,22 @@ def consume_stock_at_cost(
     return total
 
 
+def assert_stock_not_restored(*, company, source_type, source_id, kind):
+    """حارس مستوى المستند: يرفع ValueError لو الحركة أُعيدت للمخزون قبل كده.
+
+    يُستدعى مرة واحدة قبل حلقة أسطر المستند (عكس فاتورة، مرتجع، إلغاء
+    تسليم، عكس صرفية مواد). الاستدعاء داخل الحلقة كان يمنع أي مستند بأكثر
+    من سطر: السطر الأول يُنشئ حركة الاستعادة، والثاني يجدها بنفس المصدر
+    فيرفع — فالمستند كله يتراجع.
+    """
+    if not source_type or source_id in (None, ""):
+        return
+    if StockMovement.objects.filter(
+        company=company, source_type=source_type, source_id=str(source_id), kind=kind
+    ).exists():
+        raise ValueError("هذه الحركة أُعيدت إلى المخزون بالفعل — لا تُعاد مرتين.")
+
+
 @transaction.atomic
 def restore_stock_layers(
     *,
@@ -717,6 +738,10 @@ def restore_stock_layers(
     طبقتها حُذفت تعود كاستلام بتكلفتها الأصلية عبر receive_stock
     إلى مخزنها المحفوظ warehouse_id بعينه (لا الافتراضي)؛
     والتفصيل القديم بلا warehouse_id يبقى على السلوك الحالي.
+
+    حارس التكرار ليس هنا: يُستدعى `assert_stock_not_restored` مرة واحدة
+    قبل حلقة أسطر المستند، لأن الدالة تُنادى لكل سطر — والحارس بمفتاح
+    المصدر وحده كان يرفع على السطر الثاني بعد أن رجّع الأول مخزونه.
     """
     for chunk in breakdown:
         quantity = Decimal(str(chunk["quantity"]))

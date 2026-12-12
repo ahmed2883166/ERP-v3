@@ -40,6 +40,7 @@ from .permissions import (
 )
 from .serializers import (
     BranchSerializer,
+    assert_user_branch_within_actor,
     CompanySerializer,
     CurrencySerializer,
     FiscalYearSerializer,
@@ -665,6 +666,15 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         instance = serializer.instance
+        # فرع المستخدم: نفس شروط إجراء set-branch، فلا يكون تعديل البطاقة
+        # طريقًا لتجاوز حارس مبدّل الفروع (نقل النفس أو مستخدم لفرع آخر).
+        if "branch" in serializer.validated_data and serializer.validated_data["branch"] != instance.branch:
+            assert_user_branch_within_actor(
+                self.request.user,
+                instance.company,
+                serializer.validated_data.get("branch"),
+                target=instance,
+            )
         # الإيقاف مسار إغلاق حساب: يُحرس مثل الحذف تمامًا.
         new_active = serializer.validated_data.get("is_active", instance.is_active)
         if instance.is_active and not new_active:
@@ -885,7 +895,12 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"])
     def preview_close(self, request, pk=None):
-        """معاينة قيد الإقفال قبل تنفيذه (بلا ترحيل)."""
+        """معاينة قيد الإقفال قبل تنفيذه (بلا ترحيل).
+
+        نفس حارس `close`: المعاينة ترجع أرقام قيد الإقفال للشركة كلها،
+        فمحاسب فرع بصلاحية عرض محاسبي كان يقرأ إجماليات كل الفروع.
+        """
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إقفال السنة المالية")
         from accounting.closing import preview_close
 
         fy = self.get_object()

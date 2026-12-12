@@ -17,11 +17,11 @@
 
 import calendar
 import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from audit.services import log_action
@@ -35,10 +35,21 @@ ZERO = Decimal("0")
 
 
 def _money(value) -> Decimal:
+    """مبلغ من الطلب: غير الرقمي وNaN/Infinity يُرفضان، وحد منزلتين عشريتين.
+
+    نسخة cheques/services.py هي الحارس: `Decimal(str(...))` على نص غير
+    رقمي يرفع InvalidOperation (ليس ValueError)، وNaN يفجّر المقارنات،
+    وInfinity يمر إلى القاعدة.
+    """
     try:
-        return Decimal(str(value))
-    except Exception as exc:
-        raise ValidationError("المبلغ غير صحيح.") from exc
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValidationError("المبلغ غير صحيح — أدخل رقمًا.") from None
+    if not amount.is_finite():
+        raise ValidationError("المبلغ غير صحيح — أدخل رقمًا.")
+    if amount.as_tuple().exponent < -2:
+        raise ValidationError("المبلغ بمنزلتين عشريتين على الأكثر.")
+    return amount
 
 
 def _validate_payable_account(company, account):
@@ -139,6 +150,19 @@ def pay_commitment(
     amount = _money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ الدفعة يجب أن يكون أكبر من صفر.")
+    # تاريخ دفع في المستقبل يُرحّل حركة خزينة لتاريخ لم يأتِ — نفس قاعدة
+    # cheques وaccruals.
+    if payment_date is not None:
+        # الطلب يصل نصًا: يُطبَّع قبل المقارنة.
+        if isinstance(payment_date, str):
+            try:
+                payment_date = datetime.date.fromisoformat(payment_date.strip()[:10])
+            except ValueError:
+                raise ValidationError("تاريخ الدفع غير صحيح.") from None
+        elif not isinstance(payment_date, datetime.date):
+            raise ValidationError("تاريخ الدفع غير صحيح.")
+        if payment_date > timezone.localdate():
+            raise ValidationError("تاريخ الدفع لا يمكن أن يكون في المستقبل.")
     remaining = locked.remaining_amount
     if amount > remaining:
         raise ValidationError(f"الدفعة ({amount}) تتجاوز المتبقي من الالتزام ({remaining}).")
@@ -270,7 +294,7 @@ def reverse_payment(payment_id, *, actor=None, branch=None) -> CashCommitmentPay
     return payment
 
 
-def monthly_planning(company, year=None):
+def monthly_planning(company, year=None, branch=None):
     """تقرير التخطيط النقدي الشهري لسنة: التزامات كل شهر مقابل ما دُفع.
 
     كل شهر: مستحق (بالأساسي) + مدفوع (بالأساسي، مقابل التزامات
@@ -278,7 +302,12 @@ def monthly_planning(company, year=None):
     (مستحق قبل السنة ولم يُسدَّد) ورصيد النقدية المتاح في الخزائن.
     """
     today = timezone.localdate()
-    year = int(year or today.year)
+    try:
+        year = int(year or today.year)
+    except (TypeError, ValueError):
+        raise ValidationError("السنة غير صحيحة.") from None
+    if year < 1900 or year > 2999:
+        raise ValidationError("السنة خارج النطاق المسموح.")
     months = []
     for month in range(1, 13):
         start = datetime.date(year, month, 1)
@@ -308,13 +337,16 @@ def monthly_planning(company, year=None):
         status__in=(CashCommitment.Status.OPEN, CashCommitment.Status.PARTIALLY_PAID),
     )
     overdue_base = sum((c.remaining_base for c in overdue_qs), ZERO)
-    # رصيد النقدية المتاح: مجموع أرصدة الصناديق والبنوك النشطة معًا.
-    cash_available = (
-        TreasuryAccount.objects.filter(
-            company=company, is_active=True, kind__in=(TreasuryAccount.Kind.CASH, TreasuryAccount.Kind.BANK)
-        ).aggregate(total=Sum("current_balance"))["total"]
-        or ZERO
+    # رصيد النقدية المتاح: مجموع أرصدة الصناديق والبنوك النشطة معًا،
+    # مقيّدًا بفرع المستخدم — التقرير كان يعرض سيولة الشركة كلها لمستخدم
+    # فرع، بينما شاشات الخزينة نفسها مفلترة بالفرع. صاحب «كل الفروع»
+    # (branch=None) يرى الشركة كلها.
+    cash_qs = TreasuryAccount.objects.filter(
+        company=company, is_active=True, kind__in=(TreasuryAccount.Kind.CASH, TreasuryAccount.Kind.BANK)
     )
+    if branch is not None:
+        cash_qs = cash_qs.filter(Q(branch=branch) | Q(branch__isnull=True))
+    cash_available = cash_qs.aggregate(total=Sum("current_balance"))["total"] or ZERO
     total_due = sum((m["due_base"] for m in months), ZERO)
     total_paid = sum((m["paid_base"] for m in months), ZERO)
     total_remaining = sum((m["remaining_base"] for m in months), ZERO)

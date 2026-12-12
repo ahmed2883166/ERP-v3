@@ -18,7 +18,7 @@ import io
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from openpyxl import Workbook, load_workbook
@@ -158,6 +158,28 @@ def _cell_text(value):
     return str(value).strip()
 
 
+# سقف الحجم **بعد** فك الضغط: ملف xlsx ملف zip، و10MB مضغوطة بعناية
+# تنتفخ لمئات الميجابايت في الذاكرة عند load_workbook (zip bomb).
+MAX_UNCOMPRESSED_SIZE = 100 * 1024 * 1024
+
+
+def _assert_zip_not_a_bomb(uploaded_file):
+    """يرفض ملف xlsx مجموع أحجام أعضائه بعد الفك أكبر من الحد."""
+    import zipfile
+
+    try:
+        uploaded_file.seek(0)
+        with zipfile.ZipFile(uploaded_file) as archive:
+            total = sum(info.file_size for info in archive.infolist())
+    except (zipfile.BadZipFile, OSError):
+        # ملف تالف: يُترك لـload_workbook ليشرح السبب برسالته.
+        return
+    finally:
+        uploaded_file.seek(0)
+    if total > MAX_UNCOMPRESSED_SIZE:
+        raise ValidationError("محتوى الملف بعد فك الضغط أكبر من الحد المسموح.")
+
+
 def read_workbook(uploaded_file):
     """يقرأ أول ورقة في ملف .xlsx.
 
@@ -170,6 +192,7 @@ def read_workbook(uploaded_file):
         raise ValidationError("الملف يجب أن يكون بصيغة Excel (.xlsx).")
     if getattr(uploaded_file, "size", 0) > MAX_FILE_SIZE:
         raise ValidationError("حجم الملف يتجاوز الحد المسموح (10MB).")
+    _assert_zip_not_a_bomb(uploaded_file)
     try:
         wb = load_workbook(uploaded_file, read_only=True, data_only=True)
     except Exception as exc:
@@ -383,13 +406,28 @@ def _validate_rows(entity_key, company, mapping, rows, *, branch):
 # ---------------------------------------------------------------------------
 # الإنشاء
 # ---------------------------------------------------------------------------
+def _create_and_clean(model, **kwargs):
+    """إنشاء + `full_clean()` قبل الحفظ: `objects.create` يتجاوز `clean()`
+
+    حارس الراتب السالب في hr/models.py داخل `clean()`، و`Employee.save()`
+    لا يناديه، فصف Excel براتب أساسي سالب كان يُحفظ ويغذّي المرتبات —
+    وكل مسارات الكتابة في الموديول تمر بـ`ValidatedModelSerializer` الذي
+    ينادي `full_clean()`، فالاستيراد وحده كان يفلت.
+    """
+    obj = model(**kwargs)
+    obj.full_clean()
+    obj.save()
+    return obj
+
+
 def _create_row(entity_key, company, values, branch=None):
     """ينشئ سجلًا واحدًا من صف نظيف — يُستدعى فقط بعد التحقق."""
     if entity_key == "products":
         category = None
         if values.get("category"):
             category, _ = Category.objects.get_or_create(company=company, name=values["category"])
-        return Product.objects.create(
+        return _create_and_clean(
+            Product,
             company=company,
             name=values["name"],
             sku=values["sku"],
@@ -429,22 +467,45 @@ def _create_row(entity_key, company, values, branch=None):
             tax_number=values.get("tax_number") or "",
         )
     if entity_key == "employees":
-        return Employee.objects.create(
-            company=company,
-            code=values["code"],
-            full_name_ar=values["full_name_ar"],
-            department=values.get("department_obj"),
-            position=values.get("position_obj"),
-            phone=values.get("phone") or "",
-            email=values.get("email") or "",
-            hire_date=values["hire_date"],
-            basic_salary=values.get("basic_salary") or Decimal("0"),
-            branch=branch,
-        )
+        employee_values = {
+            "company": company,
+            # عملة الراتب إلزامية في الموديل و`Employee.save()` يملؤها من
+            # الشركة، لكن `full_clean()` يسبق `save()` فيرفضها فارغة.
+            "currency": company.currency,
+            "code": values["code"],
+            "full_name_ar": values["full_name_ar"],
+            "phone": values.get("phone") or "",
+            "email": values.get("email") or "",
+            "hire_date": values["hire_date"],
+            "basic_salary": values.get("basic_salary") or Decimal("0"),
+            "branch": branch,
+        }
+        # الإدارة/المسمى اختياريان: تمريرهما None صراحةً يرفضه full_clean.
+        if values.get("department_obj") is not None:
+            employee_values["department"] = values["department_obj"]
+        if values.get("position_obj") is not None:
+            employee_values["position"] = values["position_obj"]
+        return _create_and_clean(Employee, **employee_values)
     raise ValidationError(f"الكيان «{entity_key}» غير معروف.")
 
 
-def run_import(entity_key, company, mapping, rows, branch=None):
+def _row_creation_error(row_no, exc):
+    """خطأ صف واحد من `ValidationError` رفعه `full_clean()` أو خدمة الإنشاء."""
+    message_dict = getattr(exc, "message_dict", None)
+    if message_dict:
+        field, messages = next(iter(message_dict.items()))
+        # قيد فرادة (باركود مكرر) يُرفع تحت NON_FIELD_ERRORS لا تحت حقل،
+        # فيُعرض كخطأ صف عام بدل مفتاح داخلي في الواجهة.
+        return {
+            "row": row_no,
+            "field": "row" if field == NON_FIELD_ERRORS else field,
+            "message": str(messages[0]),
+        }
+    message = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
+    return {"row": row_no, "field": "row", "message": message}
+
+
+def run_import(entity_key, company, mapping, rows, branch=None, actor=None, file_name=""):
     """يستورد الصفوف النظيفة ويتخطى الفاسدة.
 
     يعيد {created, skipped, errors}: created عدد ما أُنشئ، وskipped عدد
@@ -454,15 +515,49 @@ def run_import(entity_key, company, mapping, rows, branch=None):
     يتراجع عن الملف كله — ملف نصف مستورد أسوأ من ملف لم يُستورد، لأن
     من يراه يفترض أنه اكتمل. الصفوف المرفوضة بالتحقق تُستبعد قبل أي
     كتابة، فلا تشارك في هذه المعاملة.
+
+    `ValidationError` وحده استثناء مقصود: `_validate_rows` لا يعرف كل
+    قيود الموديل (فرادة الباركود مثلًا)، فصف يرفضه `full_clean()` أو خدمة
+    الإنشاء يُنشأ له savepoint خاص — يتراجع وحده ويُدرَج في تقرير الأخطاء
+    برقم صفه، ويكمل الملف. قبل ذلك كان صف واحد فاسد يُرجع الملف كله 400.
     """
     entity_def(entity_key)
     branch = _import_destination(entity_key, company, branch)
     clean_rows, errors = _validate_rows(entity_key, company, mapping, rows, branch=branch)
     created = 0
+    created_ids = []
     with transaction.atomic():
         for row in clean_rows:
-            _create_row(entity_key, company, row["values"], branch=branch)
+            try:
+                # savepoint لكل صف: الصف الذي يرفضه full_clean (أو خدمة
+                # الإنشاء) يتراجع وحده — بما أنشأه من قيود فرعية — ويُسجَّل
+                # خطأ صف، بدل أن يُسقط الملف كله.
+                with transaction.atomic():
+                    obj = _create_row(entity_key, company, row["values"], branch=branch)
+            except ValidationError as exc:
+                errors.append(_row_creation_error(row["row_no"], exc))
+                continue
+            created_ids.append(obj.pk)
             created += 1
+        if created_ids:
+            # سطر تدقيق واحد للدفعة (لا سطر لكل صف): الملف والكيان والعدد
+            # وأول عشرة معرّفات — ٥٠٠ سطر لملف واحد يخرّب سجل التدقيق.
+            from audit.services import log_action
+
+            log_action(
+                user=actor,
+                company=company,
+                action="import",
+                resource_type=f"import_{entity_key}",
+                label=f"استيراد {entity_key} من {file_name or 'ملف'}",
+                details={
+                    "entity": entity_key,
+                    "file": file_name,
+                    "created": created,
+                    "created_ids": created_ids[:10],
+                    "created_ids_truncated": len(created_ids) > 10,
+                },
+            )
     return {"created": created, "skipped": len(rows) - created, "errors": errors}
 
 

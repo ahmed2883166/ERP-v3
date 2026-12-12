@@ -175,13 +175,15 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
                 {"detail": f"نوع الملف غير مسموح ({ext}). الأنواع المسموحة: {', '.join(sorted(ALLOWED_EXTENSIONS))}."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # الحجم قبل فحص المحتوى: فحص docx/xlsx يقرأ الملف كله في الذاكرة
+        # (zipfile)، ففحص الحجم بعده يعني قراءة ملف ضخم قبل رفضه.
+        if upload.size > MAX_SIZE_BYTES:
+            return Response({"detail": "حجم الملف يتجاوز 10 ميجابايت."}, status=status.HTTP_400_BAD_REQUEST)
         if not _content_matches_extension(upload, ext):
             return Response(
                 {"detail": "محتوى الملف لا يطابق نوعه المعلن."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if upload.size > MAX_SIZE_BYTES:
-            return Response({"detail": "حجم الملف يتجاوز 10 ميجابايت."}, status=status.HTTP_400_BAD_REQUEST)
         model = str(request.data.get("model") or "")
         app_label, _, model_name = model.partition(".")
         scope = scope_for(app_label, model_name)
@@ -216,7 +218,8 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             content_type=content_type,
             object_id=object_id,
             file=upload,
-            original_name=os.path.basename(upload.name),
+            # العمود 255 حرفًا: اسم أطول كان يرمي DataError (500).
+            original_name=os.path.basename(upload.name)[:255],
             size=upload.size,
             uploaded_by=request.user,
         )
@@ -242,8 +245,17 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
                 self._assert_document_in_branch(document, scope)
             except NotFound:
                 return Response({"detail": DOCUMENT_GONE}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            handle = attachment.file.open("rb")
+        except (FileNotFoundError, OSError):
+            # الصف موجود والملف مفقود من التخزين (تنظيف media، نقل، قرص
+            # تغيّر): 404 صريح لا 500.
+            return Response(
+                {"detail": "الملف غير موجود على التخزين — أبلغ مدير النظام."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         response = FileResponse(
-            attachment.file.open("rb"),
+            handle,
             as_attachment=True,
             filename=attachment.original_name,
         )

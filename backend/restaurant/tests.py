@@ -66,18 +66,26 @@ class RestaurantDemoModuleTests(TestCase):
         self.assertFalse(rows["retail"]["is_demo"])
 
     def test_paid_order_creates_no_journal_entry(self):
+        # الإنشاء لا يبدأ بحالة نهائية (PAID ممنوعة في perform_create)،
+        # فالطلب يُنشأ قيد الانتظار ثم يُنتقل إلى مدفوع — والغرض الأصلي
+        # للاختبار باقٍ: PAID لا يُرحّل أي قيد.
         before = JournalEntry.objects.count()
         resp = self.client.post(
             "/api/restaurant/orders/",
             {
                 "table_number": "7",
-                "status": RestaurantOrder.Status.PAID,
                 "total_amount": "250.00",
                 "notes": "طلب تجريبي",
             },
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
+        paid = self.client.patch(
+            f"/api/restaurant/orders/{resp.data['id']}/",
+            {"status": RestaurantOrder.Status.PAID},
+            format="json",
+        )
+        self.assertEqual(paid.status_code, 200, paid.content)
         self.assertEqual(JournalEntry.objects.count(), before, "لا قيد محاسبي من طلب مطعم")
         self.assertTrue(resp.data["is_demo"])
         self.assertIn("لا يُنشئ قيدًا محاسبيًا", resp.data["accounting_note"])

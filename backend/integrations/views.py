@@ -187,9 +187,30 @@ class ZakatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def perform_create(self, serializer):
-        obj = serializer.save(company=self.get_company(), created_by=self.request.user)
+        from rest_framework.exceptions import ValidationError
+
+        # الفترة لا تتكرر: القيد في القاعدة يرمي IntegrityError (500)،
+        # والرسالة هنا توضح السبب.
+        period_start = serializer.validated_data.get("period_start")
+        period_end = serializer.validated_data.get("period_end")
+        company = self.get_company()
+        if company is not None and period_start and period_end:
+            if ZakatReturn.objects.filter(company=company, period_start=period_start, period_end=period_end).exists():
+                raise ValidationError(
+                    {"period_start": "يوجد إقرار زكاة مسجَّل لنفس الفترة — عدّله بدلًا من إنشاء إقرار ثانٍ."}
+                )
+        obj = serializer.save(company=company, created_by=self.request.user)
         compute_zakat(obj)
         obj.save(update_fields=["base", "amount"])
+
+    def perform_destroy(self, instance):
+        from rest_framework.exceptions import ValidationError
+
+        # إقرار معتمد أو مسدد لا يُحذف: قيد الاستحقاق وحركة الخزينة
+        # مرتبطان به، وحذفه يتركهما بلا مستند يفسّرهما.
+        if instance.status != ZakatReturn.Status.DRAFT:
+            raise ValidationError("لا يمكن حذف إقرار معتمد أو مسدد — اعكسه أولًا.")
+        instance.delete()
 
     def perform_update(self, serializer):
         if serializer.instance.status != ZakatReturn.Status.DRAFT:

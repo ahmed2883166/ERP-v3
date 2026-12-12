@@ -155,6 +155,42 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         read_only_fields = ["id", "created_at"]
 
     def validate(self, attrs):
+        self._validate_self_approval(attrs)
+        self._validate_frozen_base_settings(attrs)
+        return attrs
+
+    def _validate_frozen_base_settings(self, attrs):
+        """العملة الأساسية وبلد الشركة يتجمّدان بعد أول قيد مرحّل.
+
+        كل قيد مرحّل محفوظ بعملة الشركة وقت ترحيله؛ تغييرها بعد ذلك يعيد
+        تسمية دفاتر الشركة كلها بصمت: التقارير وإعادة التقييم تقرأ العملة
+        الجديدة، والفواتير القديمة تصير «أجنبية» بسعر 1 بلا سعر صرف مسجّل.
+        وتغيير البلد يبدّل جداول ضريبة/تأمين المرتبات. التغيير الصحيح بعد
+        وجود قيود هو معالجة محاسبية (عكس/إعادة ترحيل)، لا تعديل إعداد.
+        """
+        instance = self.instance
+        if instance is None or instance.pk is None:
+            return
+        changed = []
+        if "currency" in attrs:
+            new_currency = attrs["currency"]
+            if getattr(new_currency, "pk", None) != instance.currency_id:
+                changed.append("currency")
+        if "country" in attrs and attrs["country"] != instance.country:
+            changed.append("country")
+        if not changed:
+            return
+        from accounting.models import JournalEntry
+
+        if JournalEntry.objects.filter(company=instance, status=JournalEntry.Status.POSTED).exists():
+            raise serializers.ValidationError(
+                {
+                    field: "لا يمكن تغييره بعد وجود قيود مرحّلة — يحتاج معالجة محاسبية لا تعديل إعداد."
+                    for field in changed
+                }
+            )
+
+    def _validate_self_approval(self, attrs):
         """تغيير «منع اعتماد المنشئ لمستنده» للمشرف العام وحده.
 
         الحارس في assert_not_self_approval يقرأ الإعداد من قاعدة البيانات
@@ -299,6 +335,29 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
         return user
 
 
+def assert_user_branch_within_actor(actor, company, branch, *, target=None):
+    """حارس فرع المستخدم في بطاقة المستخدم: نفس شروط إجراء set-branch.
+
+    مدير فرع (بلا branch:all) لا ينقل مستخدمًا إلى فرع آخر ولا إلى «بلا
+    فرع» (وهو إسناد عام يفتح كل الفروع)، ولا يغيّر فرعه هو — وإلا صار
+    `PATCH /api/users/{id}/` طريقًا لتجاوز حارس مبدّل الفروع.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    from .permissions import can_view_all_branches
+
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        return
+    if getattr(actor, "is_superuser", False) or can_view_all_branches(actor, company):
+        return
+    if target is not None and getattr(target, "pk", None) == actor.pk:
+        raise PermissionDenied("لا يمكنك تغيير فرعك — يغيّره مدير الشركة.")
+    if branch is None:
+        raise PermissionDenied("إسناد مستخدم بلا فرع يحتاج صلاحية كل الفروع (branch:all).")
+    if branch.pk != getattr(actor, "branch_id", None):
+        raise PermissionDenied("لا يمكنك إسناد مستخدم إلى فرع خارج فرعك.")
+
+
 class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # الطول والمدققات كلها في password_errors (سياسة واحدة لكل مسارات
     # تعيين كلمة المرور) — لا فحص طول منفصل هنا يفوت مدققات Django.
@@ -342,6 +401,9 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         if errors:
             raise serializers.ValidationError({"password": errors})
         role_code = attrs.get("role")
+        if "branch" in attrs:
+            actor = getattr(self.context.get("request"), "user", None)
+            assert_user_branch_within_actor(actor, self._company(), attrs.get("branch"))
         if not role_code:
             return attrs
         from rest_framework.exceptions import PermissionDenied

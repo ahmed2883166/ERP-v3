@@ -303,10 +303,18 @@ def compute_wht(subtotal: Decimal, wht_rate: Decimal) -> Decimal:
     return _to_cents(Decimal(subtotal) * Decimal(wht_rate) / Decimal("100"))
 
 
-def withholding_tax_report(company: Company, date_from, date_to) -> dict:
-    """تقرير خصم المنبع: لكل مورّد ولكل عميل، من الفواتير المرحّلة."""
+def withholding_tax_report(company: Company, date_from, date_to, branch=None) -> dict:
+    """تقرير خصم المنبع: لكل مورّد ولكل عميل، من الفواتير المرحّلة.
+
+    `branch` نطاق الفرع: مستخدم محدود بفرع لا يقرأ فواتير فروع أخرى
+    (الصفوف القديمة بلا فرع تظهر في كل الفروع، قاعدة المشروع).
+    """
+    from django.db.models import Q
+
     from purchasing.models import PurchaseInvoice
     from retail.models import SalesInvoice
+
+    branch_q = Q(branch=branch) | Q(branch__isnull=True) if branch is not None else Q()
 
     def _per_supplier():
         rows = []
@@ -314,6 +322,7 @@ def withholding_tax_report(company: Company, date_from, date_to) -> dict:
         total_wht = Decimal("0")
         for row in (
             PurchaseInvoice.objects.filter(
+                branch_q,
                 company=company,
                 status=PurchaseInvoice.Status.POSTED,
                 invoice_date__gte=date_from,
@@ -349,6 +358,7 @@ def withholding_tax_report(company: Company, date_from, date_to) -> dict:
         total_wht = Decimal("0")
         for row in (
             SalesInvoice.objects.filter(
+                branch_q,
                 company=company,
                 status=SalesInvoice.Status.POSTED,
                 invoice_date__gte=date_from,

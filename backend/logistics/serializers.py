@@ -4,6 +4,7 @@ import os
 from rest_framework import serializers
 from rest_framework.reverse import reverse
 
+from accounting.models import ChartOfAccount
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from core.permissions import default_branch_for_create
 from .models import (
@@ -20,11 +21,18 @@ from .models import (
     TransportInvoiceAdjustment,
     TransportInvoiceAdjustmentItem,
     Trip,
+    TripExpense,
     Vehicle,
     Waybill,
     WaybillExtraCharge,
 )
-from .services import compute_waybill_amounts, insurance_balance, lookup_route_price, refresh_waybill_snapshots
+from .services import (
+    compute_waybill_amounts,
+    insurance_balance,
+    lookup_route_price,
+    post_trip_expense,
+    refresh_waybill_snapshots,
+)
 
 
 def _company(serializer, attrs):
@@ -109,6 +117,12 @@ class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "vehicle_type",
             "capacity_kg",
             "status",
+            "license_expiry",
+            "insurance_policy_no",
+            "insurance_expiry",
+            "odometer_km",
+            "maintenance_interval_km",
+            "last_maintenance_km",
         ]
         read_only_fields = ["company"]
 
@@ -192,6 +206,10 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
 
 class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    vehicle_plate = serializers.CharField(source="vehicle.plate_number", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    driver_display = serializers.SerializerMethodField()
 
     class Meta:
         model = Trip
@@ -201,15 +219,26 @@ class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "branch",
             "branch_name",
             "vehicle",
+            "vehicle_plate",
             "driver",
             "driver_name",
+            "customer",
+            "customer_name",
             "origin",
             "destination",
             "trip_date",
             "status",
+            "status_display",
+            "driver_display",
+            "revenue",
+            "distance_km",
             "created_at",
         ]
         read_only_fields = ["company", "created_at"]
+
+    def get_driver_display(self, obj):
+        """اسم السائق: السائق المسجَّل، وإلا الاسم المكتوب على الرحلة."""
+        return obj.driver.name if obj.driver_id else (obj.driver_name or "")
 
     def validate(self, attrs):
         attrs = default_branch_for_create(self, attrs)
@@ -221,6 +250,13 @@ class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
         _check(c, "branch", branch)
         _check(c, "vehicle", vehicle)
         _check(c, "driver", driver)
+        _check(c, "customer", attrs.get("customer", getattr(inst, "customer", None)))
+        revenue = attrs.get("revenue", getattr(inst, "revenue", Decimal("0")))
+        if revenue is not None and revenue < 0:
+            raise serializers.ValidationError({"revenue": "إيراد الرحلة لا يكون سالبًا."})
+        distance = attrs.get("distance_km", getattr(inst, "distance_km", Decimal("0")))
+        if distance is not None and distance < 0:
+            raise serializers.ValidationError({"distance_km": "مسافة الرحلة لا تكون سالبة."})
         # العربية والسائق على فرع الرحلة نفسه: رحلة على فرع بمركبة فرع آخر
         # تخلط تشغيل فرعين في مستند واحد.
         _check_branch(branch, "vehicle", vehicle)
@@ -1014,3 +1050,113 @@ class TransportInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, seri
             "updated_at",
         ]
         read_only_fields = ["invoice", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]
+
+
+class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """مصروف رحلة — الإنشاء عبر خدمة post_trip_expense وحدها.
+
+    لا يُسمح بإنشاء صف بلا قيد: `create` هنا يمرّر البيانات للخدمة التي
+    ترحّل القيد (خزينة أو مستحق) وتحدّث عدّاد العربية في معاملة واحدة،
+    فلا يوجد مسار يكتب مصروفًا بلا أثره المحاسبي.
+    """
+
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    vehicle_plate = serializers.CharField(source="vehicle.plate_number", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    payment_source_display = serializers.CharField(source="get_payment_source_display", read_only=True)
+    account_code = serializers.CharField(source="account.code", read_only=True)
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True, default=None)
+    trip_route = serializers.SerializerMethodField()
+    trip_date = serializers.DateField(source="trip.trip_date", read_only=True, default=None)
+    # الحساب اختياري في الطلب: غيابه يعني ربط «مصروفات الرحلات» للشركة،
+    # والخدمة ترفض العملية برسالة تسمّي الربط إن لم يكن مربوطًا.
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = TripExpense
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "trip",
+            "trip_route",
+            "trip_date",
+            "vehicle",
+            "vehicle_plate",
+            "kind",
+            "kind_display",
+            "description",
+            "amount",
+            "expense_date",
+            "odometer_km",
+            "account",
+            "account_code",
+            "account_name",
+            "payment_source",
+            "payment_source_display",
+            "treasury_account",
+            "treasury_account_name",
+            "journal_entry",
+            "status",
+            "status_display",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "branch",
+            "vehicle",
+            "journal_entry",
+            "status",
+            "created_at",
+        ]
+
+    def get_trip_route(self, obj):
+        trip = obj.trip
+        return f"{trip.origin} → {trip.destination}"
+
+    def validate(self, attrs):
+        company = self._company()
+        trip = attrs.get("trip") or getattr(self.instance, "trip", None)
+        if trip is not None and company is not None and trip.company_id != company.pk:
+            raise serializers.ValidationError({"trip": "الرحلة يجب أن تتبع نفس الشركة."})
+        amount = attrs.get("amount", getattr(self.instance, "amount", None))
+        if amount is not None and amount <= 0:
+            raise serializers.ValidationError({"amount": "مبلغ المصروف يجب أن يكون أكبر من صفر."})
+        odometer = attrs.get("odometer_km", getattr(self.instance, "odometer_km", None))
+        if odometer is not None and odometer < 0:
+            raise serializers.ValidationError({"odometer_km": "قراءة العداد لا تكون سالبة."})
+        return attrs
+
+    def create(self, validated_data):
+        company = self._company()
+        request = self.context.get("request")
+        actor = getattr(request, "user", None) if request is not None else None
+        branch = None
+        if request is not None and hasattr(request, "query_params"):
+            from core.permissions import branch_from_request
+
+            branch = branch_from_request(request)
+        expense = post_trip_expense(
+            company=company,
+            branch=validated_data.get("branch") or branch,
+            trip=validated_data["trip"],
+            kind=validated_data.get("kind", TripExpense.Kind.FUEL),
+            amount=validated_data["amount"],
+            expense_date=validated_data.get("expense_date"),
+            account=validated_data.get("account"),
+            payment_source=validated_data.get("payment_source", TripExpense.PaymentSource.TREASURY),
+            treasury_account=validated_data.get("treasury_account"),
+            description=validated_data.get("description", ""),
+            odometer_km=validated_data.get("odometer_km"),
+            notes=validated_data.get("notes", ""),
+            actor=actor,
+        )
+        return expense

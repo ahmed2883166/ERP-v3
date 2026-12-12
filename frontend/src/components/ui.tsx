@@ -46,11 +46,17 @@ export function ErrorBox({ message }: { message: string | null }) {
 /** عمود في DataTable: العنوان + كيف يُرسم، وهل الخلية رقمية (مبلغ) أو نصية. */
 export interface DataTableColumn<T> {
   key: string;
-  header: string;
+  header?: string;
+  /** اسم بديل للعمود (بعض الشاشات تستخدم label بدل header). */
+  label?: string;
   /** خلية مبلغ: تُرسم بـ fmtMoney في الصفحة وتأخذ class="num". */
   numeric?: boolean;
+  /** خلية رقمية (اسم بديل لـ numeric في بعض الشاشات). */
+  num?: boolean;
   /** خلية نص طويل: حد أقصى 24rem مع كسر الكلمات (بلا قص). */
   text?: boolean;
+  /** خلية نصية ملتفة (اسم بديل لـ text). */
+  wrap?: boolean;
   render?: (row: T) => ReactNode;
 }
 
@@ -61,6 +67,8 @@ export interface DataTableProps<T> {
   /** صف الإجماليات في tfoot — بنفس عدد الأعمدة (null لخلية فارغة). */
   footer?: ReactNode | ReactNode[];
   emptyMessage?: string;
+  /** اسم بديل لرسالة الجدول الفارغ. */
+  empty?: string;
 }
 
 /** الجدول الموحد للبرنامج (frontend/src/look.css — «معيار الجداول»):
@@ -71,17 +79,19 @@ export function DataTable<T>({
   rows,
   rowKey,
   footer,
-  emptyMessage = "لا توجد بيانات بعد.",
+  emptyMessage,
+  empty,
 }: DataTableProps<T>) {
-  if (!rows || rows.length === 0) return <p className="table-empty">{emptyMessage}</p>;
+  const emptyText = emptyMessage ?? empty ?? "لا توجد بيانات بعد.";
+  if (!rows || rows.length === 0) return <p className="table-empty">{emptyText}</p>;
   return (
     <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
             {columns.map((column) => (
-              <th key={column.key} className={column.numeric ? "num" : undefined}>
-                {column.header}
+              <th key={column.key} className={column.numeric || column.num ? "num" : column.text || column.wrap ? "text-cell" : undefined}>
+                {column.header ?? column.label ?? column.key}
               </th>
             ))}
           </tr>
@@ -92,7 +102,13 @@ export function DataTable<T>({
               {columns.map((column) => (
                 <td
                   key={column.key}
-                  className={column.numeric ? "num" : column.text ? "text-cell" : undefined}
+                  className={
+                    column.numeric || column.num
+                      ? "num"
+                      : column.text || column.wrap
+                        ? "text-cell"
+                        : undefined
+                  }
                 >
                   {column.render
                     ? column.render(row)

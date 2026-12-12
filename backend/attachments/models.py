@@ -33,6 +33,7 @@ ALLOWED_MODELS = {
     ("logistics", "waybill"),
     ("logistics", "ownerclaim"),
     ("logistics", "waybillextracharge"),
+    ("logistics", "tripexpense"),
 }
 
 

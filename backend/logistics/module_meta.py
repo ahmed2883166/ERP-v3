@@ -4,10 +4,10 @@ MODULE_META = {
     "name_ar": "نقل البضائع",
     "name_en": "Logistics",
     "activity": "logistics",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "is_core": False,
     "dependencies": ["accounting", "partners", "retail", "hr", "treasury"],
-    "description_ar": "وساطة نقل: بوالص شركات مشحون لها، أسعار خطوط، فوترة مجمعة، تسويات أصحاب عربيات وتأمين محتجَز.",
+    "description_ar": "وساطة نقل: بوالص شركات مشحون لها، أسعار خطوط، فوترة مجمعة، تسويات أصحاب عربيات وتأمين محتجَز، ومصروفات الرحلات وربحيتها وتكلفة الكيلومتر.",
     "menus": [
         {"key": "waybills", "label_ar": "البوالص", "path": "/logistics/waybills", "icon": "package"},
         {"key": "route_prices", "label_ar": "أسعار خطوط السير", "path": "/logistics/route-prices", "icon": "route"},
@@ -19,6 +19,13 @@ MODULE_META = {
         },
         {"key": "claims", "label_ar": "المطالبات والخصومات", "path": "/logistics/claims", "icon": "warning"},
         {"key": "vehicles", "label_ar": "العربيات والسائقون", "path": "/logistics/vehicles", "icon": "truck"},
+        {"key": "trips", "label_ar": "الرحلات ومصروفاتها", "path": "/logistics/trips", "icon": "route"},
+        {
+            "key": "trip_profitability",
+            "label_ar": "ربحية الرحلات وتكلفة الكيلومتر",
+            "path": "/logistics/trip-profitability",
+            "icon": "chart",
+        },
         {"key": "logistics_reports", "label_ar": "تقارير النقل", "path": "/logistics/reports", "icon": "chart"},
     ],
 }

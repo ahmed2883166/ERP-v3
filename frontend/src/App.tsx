@@ -90,7 +90,10 @@ const RestaurantOrdersPage = lazy(() => import("./pages/Stubs").then((m) => ({ d
 const ServiceOrdersPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceOrdersPage })));
 const ServiceReportsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceReportsPage })));
 const ShipmentsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ShipmentsPage })));
-const TripsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.TripsPage })));
+const TripsPage = lazy(() => import("./pages/logistics/trips").then((m) => ({ default: m.TripsPage })));
+const TripProfitabilityPage = lazy(() =>
+  import("./pages/logistics/trips").then((m) => ({ default: m.TripProfitabilityPage })),
+);
 const VehiclesPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.VehiclesDriversPage })));
 const WaybillsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.WaybillsPage })));
 const RoutePricesPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.RoutePricesPage })));
@@ -654,6 +657,7 @@ export default function App() {
                   <Route path="/logistics/reports" element={<LogisticsReportsPage />} />
                   <Route path="/logistics/shipments" element={<ShipmentsPage />} />
                   <Route path="/logistics/trips" element={<TripsPage />} />
+                  <Route path="/logistics/trip-profitability" element={<TripProfitabilityPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />
                   <Route path="/medical/appointments" element={<AppointmentsPage />} />
                   <Route path="/medical/visits" element={<VisitsPage />} />

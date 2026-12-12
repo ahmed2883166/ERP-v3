@@ -16,7 +16,10 @@ from .views import (
     ShipmentViewSet,
     TransportInvoiceAdjustmentItemViewSet,
     TransportInvoiceAdjustmentViewSet,
+    TripExpenseViewSet,
+    TripProfitabilityView,
     TripViewSet,
+    VehicleAlertsView,
     VehicleViewSet,
     WaybillExtraChargeViewSet,
     WaybillViewSet,
@@ -27,6 +30,7 @@ router.register("vehicles", VehicleViewSet)
 router.register("drivers", DriverViewSet)
 router.register("shipments", ShipmentViewSet)
 router.register("trips", TripViewSet)
+router.register("trip-expenses", TripExpenseViewSet, basename="trip-expense")
 router.register("shipper-profiles", ShipperProfileViewSet)
 router.register("owner-agreements", OwnerAgreementViewSet)
 router.register("route-prices", RoutePriceViewSet)
@@ -44,5 +48,7 @@ router.register("invoice-adjustments", TransportInvoiceAdjustmentViewSet, basena
 urlpatterns = [
     path("reports/", LogisticsReportsView.as_view()),
     path("reports/unbilled/", LogisticsUnbilledRevenueView.as_view(), name="logistics-unbilled"),
+    path("reports/trip-profitability/", TripProfitabilityView.as_view(), name="logistics-trip-profitability"),
+    path("vehicle-alerts/", VehicleAlertsView.as_view(), name="logistics-vehicle-alerts"),
     path("", include(router.urls)),
 ]

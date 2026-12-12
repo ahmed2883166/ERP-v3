@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   type Subcontractor,
@@ -31,6 +32,9 @@ export default function SubcontractorsPage() {
   const canEdit = hasPerm("contracting:edit");
   const canDelete = hasPerm("contracting:delete");
   const { companyId, suppliers } = useContractingLookups();
+  // شاشتان: قائمة مقاولي الباطن ومسار الإنشاء (التعديل يفضل في القائمة من صف الجدول).
+  const isNew = Boolean(useMatch("/contracting/subcontractors/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -87,6 +91,8 @@ export default function SubcontractorsPage() {
       setForm(EMPTY_FORM);
       setEditing(null);
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/contracting/subcontractors");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ مقاول الباطن");
     } finally {
@@ -106,10 +112,18 @@ export default function SubcontractorsPage() {
 
   return (
     <div>
-      <PageHeader title="مقاولو الباطن" subtitle="سجل مقاولي الباطن — التخصص والهاتف والرقم الضريبي والمورّد المرتبط" />
+      <PageHeader
+        title={isNew ? "مقاول باطن جديد" : "مقاولو الباطن"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "سجل مقاولي الباطن — التخصص والهاتف والرقم الضريبي والمورّد المرتبط"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/contracting/subcontractors">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {(canCreate || canEdit) && (
-        <Card title={editing ? `تعديل مقاول الباطن ${editing.name}` : "إضافة مقاول باطن"}>
+      {(isNew || editing) && (canCreate || canEdit) && (
+        <Card title={editing ? `تعديل مقاول الباطن ${editing.name}` : "بيانات مقاول الباطن"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الاسم *</span>
@@ -144,6 +158,7 @@ export default function SubcontractorsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ مقاول الباطن"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/contracting/subcontractors">رجوع للقائمة</Link>
               {editing && (
                 <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
                   إلغاء التعديل
@@ -155,7 +170,12 @@ export default function SubcontractorsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة مقاولي الباطن">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/contracting/subcontractors/new">+ مقاول باطن جديد</Link>
+        </div>
         {list.loading ? (
           <Loading />
         ) : list.error ? (
@@ -204,6 +224,8 @@ export default function SubcontractorsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

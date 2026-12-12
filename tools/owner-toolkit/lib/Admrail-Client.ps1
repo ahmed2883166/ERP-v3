@@ -195,24 +195,46 @@ function Start-ErpClient {
     }
 
     Say "فحص الإعدادات ..."
-    $null = New-ClientEnvironment -Root $root -Config $config -OnLine { param($line) Say $line }
+    try { $null = New-ClientEnvironment -Root $root -Config $config -OnLine { param($line) Say $line } }
+    catch { throw (New-ClientError "Config" $_.Exception.Message) }
     Say "فحص الترخيص ..."
-    $null = Test-ClientLicense -Root $root -Config $config
+    try { $null = Test-ClientLicense -Root $root -Config $config }
+    catch { throw (New-ClientError "License" $_.Exception.Message) }
     Say "فحص قاعدة البيانات ..."
-    $null = Test-ClientDatabase -Config $config
+    try { $null = Test-ClientDatabase -Config $config }
+    catch { throw (New-ClientError "Database" $_.Exception.Message) }
+
+    $hosts = $null
+    try { $hosts = Update-ClientHosts -Root $root -Config $config } catch { $hosts = $null }
+    if ($hosts) { Say ("عناوين الشبكة: " + ($hosts.Addresses -join "، ")) }
 
     if ($config.run_migrations) {
         Say "تحديث قاعدة البيانات ..."
         $migrate = Invoke-ErpManage -Arguments @($config.migrate_args) -TimeoutSec 1800
         if ($migrate.ExitCode -ne 0) {
-            throw ("فشل تحديث قاعدة البيانات (migrate).`n" + (($migrate.Error + " " + $migrate.Output).Trim()))
+            throw (New-ClientError "Migrate" ("فشل تحديث قاعدة البيانات (migrate).`n" + (($migrate.Error + " " + $migrate.Output).Trim())))
         }
     }
 
+    $firewall = "skipped"
+    if ($hosts -and $hosts.Addresses.Count -gt 0) {
+        $firewall = Enable-ClientFirewall -Port ([int]$config.port) -NoElevate:$Silent -OnLine { param($line) Say $line }
+    }
+
     Say "تشغيل البرنامج ..."
-    Start-ErpBackend -OnLine { param($line) Say $line }
+    try { Start-ErpBackend -OnLine { param($line) Say $line } }
+    catch { throw (New-ClientError "Server" $_.Exception.Message) }
+
     $url = Get-ClientUrl -Config $config
-    Say ("البرنامج يعمل: " + $url)
+    Say ("البرنامج يعمل على هذا الجهاز: " + $url)
+    if ($hosts -and $hosts.Addresses.Count -gt 0 -and @("already", "added") -contains $firewall) {
+        $lanUrl = "http://" + $hosts.Addresses[0] + ":" + [int]$config.port + "/"
+        $null = Write-ClientAddressFiles -Root $root -Port ([int]$config.port) -Addresses $hosts.Addresses
+        Say ("للموظفين على الشبكة: " + $lanUrl)
+    } elseif ($hosts -and $hosts.Addresses.Count -gt 0) {
+        Say "الشبكة المحلية مقفولة: ويندوز لم يسمح بفتح المنفذ. البرنامج يعمل على هذا الجهاز فقط."
+        Say "لفتحها: شغّل الملف مرة أخرى ووافق على رسالة صلاحية المسؤول مرة واحدة."
+    }
     if (-not $NoBrowser -and -not $Silent) { Open-ErpBrowser -Url $url | Out-Null }
 }
 
@@ -246,13 +268,172 @@ function Get-ClientStatus {
     }
 }
 
+# ============================ الشبكة المحلية وجدار الحماية ============================
+
+function Get-ClientLanAddresses {
+    <# عناوين الشبكة المحلية: واجهة المسار الافتراضي أولًا، وبلا محولات وهمية #>
+    $virtualPattern = "Hyper-V|VMware|VirtualBox|Docker|WSL|vEthernet|TAP-|Loopback|Bluetooth|Npcap|WireGuard|Tailscale|ZeroTier"
+    $addresses = @()
+    try {
+        $all = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object {
+                $_.IPAddress -notlike "127.*" -and
+                $_.IPAddress -notlike "169.254.*" -and
+                $_.InterfaceAlias -notmatch $virtualPattern -and
+                $_.AddressState -ne "Tentative"
+            })
+        $primaryIndex = $null
+        try {
+            $route = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction Stop |
+                Sort-Object RouteMetric | Select-Object -First 1
+            if ($route) { $primaryIndex = $route.InterfaceIndex }
+        } catch { }
+        $primary = @($all | Where-Object { $_.InterfaceIndex -eq $primaryIndex } | Select-Object -ExpandProperty IPAddress)
+        $others = @($all | Where-Object { $_.InterfaceIndex -ne $primaryIndex } | Select-Object -ExpandProperty IPAddress)
+        $addresses = @(($primary + $others) | Select-Object -Unique)
+    } catch {
+        try {
+            $addresses = @([System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) |
+                Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } |
+                ForEach-Object { $_.ToString() } |
+                Where-Object { $_ -notlike "127.*" -and $_ -notlike "169.254.*" } |
+                Select-Object -Unique)
+        } catch { $addresses = @() }
+    }
+    return @($addresses | Where-Object { $_ })
+}
+
+function Get-ClientHostValues {
+    <# قيم ALLOWED_HOSTS والأصول من قائمة عناوين (دالة نقية قابلة للاختبار) #>
+    param([string[]]$Addresses, [int]$Port, [string]$ComputerName = $env:COMPUTERNAME)
+    $hosts = @("127.0.0.1", "localhost")
+    if ($ComputerName) { $hosts += $ComputerName.ToLower() }
+    foreach ($address in @($Addresses)) { if ($address) { $hosts += $address } }
+    $hosts = @($hosts | Select-Object -Unique)
+    $origins = @("http://127.0.0.1:" + $Port)
+    foreach ($address in @($Addresses)) { if ($address) { $origins += ("http://" + $address + ":" + $Port) } }
+    if ($ComputerName) { $origins += ("http://" + $ComputerName.ToLower() + ":" + $Port) }
+    $origins = @($origins | Select-Object -Unique)
+    return [pscustomobject]@{
+        Hosts     = ($hosts -join ",")
+        Origins   = ($origins -join ",")
+        Addresses = @($Addresses)
+    }
+}
+
+function Update-ClientHosts {
+    <# يحدّث المضيفين والأصول في .env كل تشغيل، فلو تغيّر عنوان DHCP يتصلح لوحده #>
+    param([string]$Root, $Config)
+    $addresses = @(Get-ClientLanAddresses)
+    $values = Get-ClientHostValues -Addresses $addresses -Port ([int]$Config.port)
+    $envPath = Get-ClientEnvPath -Root $Root
+    if (Test-Path -LiteralPath $envPath -PathType Leaf) {
+        Set-EnvValues -Path $envPath -Values ([ordered]@{
+                ALLOWED_HOSTS        = $values.Hosts
+                CORS_ALLOWED_ORIGINS = $values.Origins
+                CSRF_TRUSTED_ORIGINS = $values.Origins
+            })
+    }
+    return $values
+}
+
+function Get-ClientFirewallRuleName {
+    param([int]$Port)
+    return ("ERP-v3 (TCP " + $Port + ")")
+}
+
+function Test-ClientFirewallRule {
+    param([int]$Port)
+    $name = Get-ClientFirewallRuleName -Port $Port
+    $netsh = Join-Path $env:SystemRoot "System32\netsh.exe"
+    $result = Invoke-Process -FilePath $netsh -Arguments @("advfirewall", "firewall", "show", "rule", ("name=" + $name))
+    return ($result.ExitCode -eq 0)
+}
+
+function Enable-ClientFirewall {
+    <# قاعدة دخول للمنفذ على الشبكات الخاصة فقط. ترجع: already | added | denied | failed #>
+    param([int]$Port, [switch]$NoElevate, [scriptblock]$OnLine)
+    if (Test-ClientFirewallRule -Port $Port) { return "already" }
+    $name = Get-ClientFirewallRuleName -Port $Port
+    $netsh = Join-Path $env:SystemRoot "System32\netsh.exe"
+    $arguments = @(
+        "advfirewall", "firewall", "add", "rule", ("name=" + $name),
+        "dir=in", "action=allow", "protocol=TCP", ("localport=" + $Port), "profile=private,domain"
+    )
+    if (Test-IsAdministrator) {
+        $result = Invoke-Process -FilePath $netsh -Arguments $arguments
+        if ($result.ExitCode -eq 0) { return "added" }
+        Write-ToolkitLog ("فشل إضافة قاعدة جدار الحماية: " + $result.Error) "WARN"
+        return "failed"
+    }
+    if ($NoElevate) { return "denied" }
+    if ($OnLine) { & $OnLine ("مطلوب موافقة ويندوز مرة واحدة لفتح المنفذ " + $Port + " لأجهزة الشبكة (بروفايل private فقط).") }
+    $quoted = @($arguments | ForEach-Object { "'" + $_ + "'" }) -join " "
+    $inner = "& '" + $netsh + "' " + $quoted + "; if (`$LASTEXITCODE -eq 0) { exit 0 } else { exit 1 }"
+    try {
+        $process = Start-Process -FilePath "powershell.exe" -Verb RunAs -PassThru -Wait -ErrorAction Stop -ArgumentList @(
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", $inner
+        )
+        if ($process.ExitCode -eq 0) { return "added" }
+        return "failed"
+    } catch {
+        Write-ToolkitLog ("رُفض رفع الصلاحية لفتح المنفذ: " + $_.Exception.Message) "WARN"
+        return "denied"
+    }
+}
+
+function Write-ClientAddressFiles {
+    <# عنوان الموظفين في ملف داخل الحزمة وعلى سطح المكتب #>
+    param([string]$Root, [int]$Port, [string[]]$Addresses)
+    $primary = $null
+    if ($Addresses -and $Addresses.Count -gt 0) { $primary = $Addresses[0] }
+    $lines = @("ERP-v3", ("من هذا الجهاز: http://127.0.0.1:" + $Port + "/"))
+    if ($primary) {
+        $lines += ("للموظفين على الشبكة: http://" + $primary + ":" + $Port + "/")
+        foreach ($extra in @($Addresses | Select-Object -Skip 1)) { $lines += ("عنوان آخر: http://" + $extra + ":" + $Port + "/") }
+    }
+    $lines | Set-Content -LiteralPath (Join-Path $Root "lan-address.txt") -Encoding UTF8
+    try {
+        $desktop = [Environment]::GetFolderPath("Desktop")
+        if ($desktop) { $lines | Set-Content -LiteralPath (Join-Path $desktop "عنوان البرنامج.txt") -Encoding UTF8 }
+    } catch { }
+    return $primary
+}
+
+function New-ClientError {
+    <# خطأ مصنّف: الفئة تحدد كود الخروج في الوضع الصامت #>
+    param([string]$Category, [string]$Message)
+    $exception = New-Object System.Exception($Message)
+    $exception.Data["Category"] = $Category
+    return $exception
+}
+
+function Get-ClientExitCode {
+    <# 0 نجاح، 1 إعدادات، 2 ترخيص، 3 قاعدة بيانات، 4 ترحيلات، 5 خادم، 9 غير معروف #>
+    param($ErrorRecord)
+    $category = "Unknown"
+    try {
+        if ($ErrorRecord -and $ErrorRecord.Exception -and $ErrorRecord.Exception.Data.Contains("Category")) {
+            $category = [string]$ErrorRecord.Exception.Data["Category"]
+        }
+    } catch { }
+    switch ($category) {
+        "Config" { return 1 }
+        "License" { return 2 }
+        "Database" { return 3 }
+        "Migrate" { return 4 }
+        "Server" { return 5 }
+        default { return 9 }
+    }
+}
+
 # ============================ نقطة الدخول عند العميل ============================
 if ($MyInvocation.InvocationName -ne ".") {
     $ErrorActionPreference = "Stop"
     try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
     $silent = ($args -contains "/silent") -or ($args -contains "-silent")
     try {
-        Start-ErpClient -Silent:$silent -NoBrowser:($args -contains "/nobrowser")
+        Start-ErpClient -Silent:$silent -NoBrowser:(($args -contains "/nobrowser") -or $silent)
         if (-not $silent) {
             Write-Host ""
             Write-Host "البرنامج يعمل. النافذة دي يمكن إغلاقها، والبرنامج يبقى شغال." -ForegroundColor Green
@@ -261,10 +442,14 @@ if ($MyInvocation.InvocationName -ne ".") {
         }
         exit 0
     } catch {
-        Write-Host ""
-        Write-Host ("تعذّر تشغيل البرنامج: " + $_.Exception.Message) -ForegroundColor Red
-        Write-Host ("السجل: " + (Get-ToolkitLogPath)) -ForegroundColor DarkGray
-        if (-not $silent) { [void](Read-Host "اضغط Enter للإغلاق") }
-        exit 1
+        $code = Get-ClientExitCode -ErrorRecord $_
+        Write-ToolkitLog ("فشل التشغيل (" + $code + "): " + $_.Exception.Message) "ERROR"
+        if (-not $silent) {
+            Write-Host ""
+            Write-Host ("تعذّر تشغيل البرنامج: " + $_.Exception.Message) -ForegroundColor Red
+            Write-Host ("السجل: " + (Get-ToolkitLogPath)) -ForegroundColor DarkGray
+            [void](Read-Host "اضغط Enter للإغلاق")
+        }
+        exit $code
     }
 }

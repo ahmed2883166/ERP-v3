@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { apiGet, apiPost, fmtDate, fmtMoney } from "../api";
+import { apiGet, apiPost } from "../api";
 import { usePermissions } from "../permissions";
 
 export function PageHeader({ title, subtitle }: { title: string; subtitle?: string }) {
@@ -122,46 +122,6 @@ export function DataTable<T>({
 
 export function Loading({ label = "جارٍ التحميل…" }: { label?: string }) {
   return <div className="loading">{label}</div>;
-}
-
-/* ------------------------------------------------------------------ */
-/* DataTable — الجدول الوحيد المعتمد في البرنامج.                     */
-/* يطبّق معيار الجداول الموحّد (look.css): div.table-wrap + table.table، */
-/* رأس ثابت، عرض أدنى 7rem للعمود، تمرير أفقي بدل ضغط الأعمدة، أرقام   */
-/* عبر fmtMoney في خلية num، فارغ ← «—»، ورسالة «لا توجد بيانات بعد.»  */
-/* بدل جدول بلا صفوف. أي جدول جديد يستخدمه ولا يعمل نمطًا خاصًا.       */
-/* ------------------------------------------------------------------ */
-export type DataCellKind = "text" | "num" | "date" | "plain";
-
-export interface DataColumn<T> {
-  key: string;
-  label: string;
-  /** text: نص يلتف بحد 24rem — num: مبلغ عبر fmtMoney — date: YYYY-MM-DD */
-  kind?: DataCellKind;
-  /** قيمة مخصّصة بدل قراءة الحقل من الصف. */
-  value?: (row: T) => number | string | null | undefined;
-  /** عرض كامل للخلية (شريط حالة، أزرار…) — يُستخدم بدل القيمة. */
-  render?: (row: T) => ReactNode;
-}
-
-function _cellClass(kind: DataCellKind | undefined): string | undefined {
-  if (kind === "num") return "num";
-  if (kind === "date") return "date";
-  if (kind === "text") return "cell-text";
-  return undefined;
-}
-
-function _empty(value: unknown): boolean {
-  return value === null || value === undefined || value === "";
-}
-
-function DataCell<T>({ column, row }: { column: DataColumn<T>; row: T }) {
-  if (column.render) return <>{column.render(row)}</>;
-  const raw = column.value ? column.value(row) : (row as Record<string, unknown>)[column.key];
-  if (_empty(raw)) return <>—</>;
-  if (column.kind === "num") return <>{fmtMoney(raw as number | string)}</>;
-  if (column.kind === "date") return <>{fmtDate(raw as string)}</>;
-  return <>{String(raw)}</>;
 }
 /* ------------------------------------------------------------------ */
 /* شارات الحالة الملوّنة — مكون مشترك لكل قوائم المستندات والمخزون.  */

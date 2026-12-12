@@ -511,6 +511,7 @@ table.table,
 .print-area table th {
   position: static;
   white-space: normal;
+}
 
 @media print {
   .table-wrap {

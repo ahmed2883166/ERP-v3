@@ -8,8 +8,9 @@
 from importlib.util import find_spec
 
 from django.contrib import admin
-from django.urls import include, path
+from django.urls import include, path, re_path
 
+from core.spa import SpaView
 from modules.registry import MODULE_APPS
 
 urlpatterns = [
@@ -22,3 +23,15 @@ urlpatterns = [
 for _app in MODULE_APPS:
     if find_spec(f"{_app}.urls") is not None:
         urlpatterns.append(path(f"api/{_app}/", include(f"{_app}.urls")))
+
+# الواجهة المبنية (حزمة العميل): آخر مسار، ويخدم index.html لأي مسار لا يبدأ
+# بـ api/admin/static/media — مسارات الواجهة الداخلية (React Router) لا يعرفها
+# الخادم. حين لا يكون FRONTEND_DIST مضبوطًا يردّ 404، وهو نفس سلوك ما قبل
+# وجود هذا المسار (التطوير بـVite، والسحابة تخدم الواجهة من Caddy).
+urlpatterns.append(
+    re_path(
+        r"^(?P<path>(?!api(?:/|$)|admin(?:/|$)|static(?:/|$)|media(?:/|$)).*)$",
+        SpaView.as_view(),
+        name="spa",
+    )
+)

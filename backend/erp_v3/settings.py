@@ -251,12 +251,22 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
-STATIC_ROOT = BASE_DIR / "staticfiles"
+# جذر الملفات الثابتة: الافتراضي داخل الشجرة (collectstatic). حزمة العميل
+# المترجمة لا تعرف BASE_DIR وقت التشغيل، فتشغيلها يضبط ERP_STATIC_ROOT على
+# مجلد `static` بجوار الملف التنفيذي — انظر tools/dist/README-AR.md.
+STATIC_ROOT = Path(os.environ.get("ERP_STATIC_ROOT") or (BASE_DIR / "staticfiles"))
 
 # ملفات المرفقات (الحزمة ب): تُرفع عبر API فقط وتُنزَّل بقيد نطاق
 # الشركة — لا روابط مباشرة تحت /media/ للوثائق.
 MEDIA_URL = "media/"
-MEDIA_ROOT = BASE_DIR / "media"
+# المرفقات: نفس منطق STATIC_ROOT — حزمة العميل تضبط ERP_MEDIA_ROOT على مجلد
+# دائم بجوار الملف التنفيذي، حتى لا تُفقد المرفقات عند تحديث البرنامج.
+MEDIA_ROOT = Path(os.environ.get("ERP_MEDIA_ROOT") or (BASE_DIR / "media"))
+
+# جذر الواجهة المبنية (frontend/dist). مضبوطًا، تخدم الخلفية الواجهة من نفس
+# العملية (core/spa.py) — وضع حزمة العميل على 127.0.0.1 بلا Caddy وبلا Node.
+# فارغًا (التطوير بـVite، والسحابة خلف Caddy) لا يتغير أي شيء.
+FRONTEND_DIST = os.environ.get("FRONTEND_DIST", "").strip()
 
 # مجلد النسخ الاحتياطية التلقائية (قبل التصفير) — يُضبط من BACKUP_DIR،
 # والافتراضي backend/backups/. في Docker يُفضَّل ربطه بمجلد دائم

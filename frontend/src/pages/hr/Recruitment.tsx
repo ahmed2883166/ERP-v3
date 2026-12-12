@@ -3,6 +3,7 @@ import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { fmtDateDMY } from "../../dates";
 
 // التوظيف: طلب ← مرشح ← مقابلة ← عرض ← تعيين (فجوة HR 5).
 
@@ -206,7 +207,7 @@ export default function RecruitmentPage() {
               <tbody>
                 {(offers.data ?? []).map((o) => (
                   <tr key={o.id}>
-                    <td>{fmtMoney(o.salary)}</td><td>{o.start_date}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
+                    <td>{fmtMoney(o.salary)}</td><td>{fmtDateDMY(o.start_date)}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
                     <td>
                       {o.status === "sent" && canApprove && (
                         <button className="btn btn-sm btn-primary" disabled={busy}

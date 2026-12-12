@@ -14,6 +14,7 @@ import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } fro
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { fmtDateDMY } from "../dates";
 
 export default function SupplierPaymentsPage() {
   const { user } = useAuth();
@@ -295,7 +296,7 @@ export default function SupplierPaymentsPage() {
                                 />
                               </td>
                               <td>{inv.number ?? inv.id}</td>
-                              <td>{inv.invoice_date}</td>
+                              <td>{fmtDateDMY(inv.invoice_date)}</td>
                               <td>{fmtMoney(inv.total)}</td>
                               <td>{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
                               <td>
@@ -386,7 +387,7 @@ export default function SupplierPaymentsPage() {
                 {(payments.data ?? []).map((p) => (
                   <tr key={p.id}>
                     <td>{p.number ?? p.id}</td>
-                    <td>{p.payment_date}</td>
+                    <td>{fmtDateDMY(p.payment_date)}</td>
                     <td>{p.supplier_name ?? "—"}</td>
                     <td>{p.treasury_name ?? "—"}</td>
                     <td>{fmtMoney(p.amount)}</td>

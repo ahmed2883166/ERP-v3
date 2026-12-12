@@ -2,6 +2,7 @@
 // بدل أن يظهر صفرًا.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -34,7 +35,7 @@ describe("TrialBalancePage — إجمالي الحركة", () => {
       ],
       totals: {},
     });
-    render(<TrialBalancePage />);
+    render(<MemoryRouter><TrialBalancePage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByText("الصندوق")).toBeInTheDocument());
     const footer = document.querySelector("tfoot")!;
     expect(footer.textContent).toContain("1,500.00");
@@ -46,7 +47,7 @@ describe("TrialBalancePage — إجمالي الحركة", () => {
       rows: [{ account: "الصندوق", code: "1001", kind: "asset", movement_debit: "1500.00", movement_credit: "0" }],
       totals: { movement: { debit: "2000.00", credit: "2000.00" } },
     });
-    render(<TrialBalancePage />);
+    render(<MemoryRouter><TrialBalancePage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByText("الصندوق")).toBeInTheDocument());
     const footer = document.querySelector("tfoot")!;
     expect(footer.textContent).toContain("2,000.00");

@@ -12,6 +12,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
+import { fmtDateDMY } from "../dates";
 
 const STATUS_BADGE: Record<CustomerAdvance["status"], { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
@@ -255,7 +256,7 @@ export default function CustomerAdvancesPage() {
                     <Fragment key={adv.id}>
                       <tr>
                         <td>{adv.number ?? adv.id}</td>
-                        <td>{adv.advance_date}</td>
+                        <td>{fmtDateDMY(adv.advance_date)}</td>
                         <td>{adv.customer_name ?? "—"}</td>
                         <td>{adv.treasury_account_name ?? "—"}</td>
                         <td>{fmtMoney(adv.amount)}</td>

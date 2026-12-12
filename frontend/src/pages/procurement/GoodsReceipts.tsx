@@ -6,6 +6,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { statusAr, today, useDocAction } from "../commercial";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
+import { fmtDateDMY } from "../../dates";
 
 // إذن استلام بضاعة (GRN) مرتبط بأمر شراء: الترحيل يستلم البضاعة في
 // المخزون مقابل حساب 2020 «بضاعة مستلمة لم تُفوتر» — بلا ذمم مورّد
@@ -303,7 +304,7 @@ export default function GoodsReceiptsPage() {
                 {(receipts.data ?? []).map((r) => (
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
-                    <td>{r.receipt_date}</td>
+                    <td>{fmtDateDMY(r.receipt_date)}</td>
                     <td>{r.purchase_order_number ?? "—"}</td>
                     <td>{r.supplier_name ?? "—"}</td>
                     <td>{r.branch_name ?? "—"}</td>

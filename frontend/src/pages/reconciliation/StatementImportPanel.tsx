@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { apiGet, apiPost, apiUploadForm, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
+import { fmtDateDMY } from "../../dates";
 
 interface PreviewRow {
   row_number: number;
@@ -162,7 +163,7 @@ export function StatementImportPanel({
               <tbody>
                 {preview.rows.map((r) => (
                   <tr key={r.row_number}>
-                    <td>{r.line_date}</td><td>{r.description}</td><td>{fmtMoney(r.amount)}</td>
+                    <td>{fmtDateDMY(r.line_date)}</td><td>{r.description}</td><td>{fmtMoney(r.amount)}</td>
                     <td>{r.reference}</td><td>{r.duplicate ? "مكرر" : "—"}</td>
                   </tr>
                 ))}
@@ -196,7 +197,7 @@ export function StatementImportPanel({
                 {p.candidates.map((c) => (
                   <tr key={c.journal_entry}>
                     <td>{c.entry_number}{c.exact_amount ? " (مبلغ مطابق)" : ""}</td>
-                    <td>{c.entry_date}</td><td>{fmtMoney(c.proposed_amount)}</td><td>{c.date_distance_days}</td>
+                    <td>{fmtDateDMY(c.entry_date)}</td><td>{fmtMoney(c.proposed_amount)}</td><td>{c.date_distance_days}</td>
                     <td>
                       <button
                         className="btn btn-ghost"

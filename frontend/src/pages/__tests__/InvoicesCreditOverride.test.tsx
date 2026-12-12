@@ -1,6 +1,7 @@
 // S2-06: تجاوز حد ائتمان العميل لا يُرحَّل إلا بعد تأكيد صريح.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -59,7 +60,7 @@ describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
   });
 
   const reachOverride = async () => {
-    render(<InvoicesPage />);
+    render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     return screen.findByRole("button", { name: "تجاوز الحد والترحيل" });
   };

@@ -1,10 +1,22 @@
 import { useState, type FormEvent } from "react";
-import { apiGet, apiPost, apiPostNoBody, companyIdOf, costCentersApi, fmtMoney, type Account, type CostCenter, type Journal } from "../api";
+import { Link, useMatch, useNavigate } from "react-router-dom";
+import {
+  apiGet,
+  apiPost,
+  apiPostNoBody,
+  companyIdOf,
+  costCentersApi,
+  fmtMoney,
+  type Account,
+  type CostCenter,
+  type Journal,
+} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
-import { todayISO } from "../dates";
+import { todayISO, fmtDateDMY } from "../dates";
+import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 
 interface DraftLine {
   account: string;
@@ -45,6 +57,9 @@ export default function JournalsPage() {
   const canPost = hasPerm("accounting:post");
   const canReverse = hasPerm("accounting:reverse");
   const companyId = companyIdOf(user);
+  // شاشتان مستقلتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/accounting/journals/new"));
+  const navigate = useNavigate();
   const [formError, setFormError] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -89,7 +104,9 @@ export default function JournalsPage() {
   const balanced = Math.abs(totalDebit - totalCredit) < 0.005;
 
   const setLine = (i: number, patch: Partial<DraftLine>) =>
-    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+    setLines((prev) =>
+      prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)),
+    );
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -100,7 +117,9 @@ export default function JournalsPage() {
       return;
     }
     if (!balanced) {
-      setFormError("القيد غير متوازن — مجموع المدين يجب أن يساوي مجموع الدائن.");
+      setFormError(
+        "القيد غير متوازن — مجموع المدين يجب أن يساوي مجموع الدائن.",
+      );
       return;
     }
     setFormError(null);
@@ -124,6 +143,8 @@ export default function JournalsPage() {
       ]);
       const fresh = await apiGet<Journal[]>(listUrl());
       journals.setData(fresh);
+      // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة القيود.
+      navigate("/accounting/journals");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ القيد");
     } finally {
@@ -132,7 +153,12 @@ export default function JournalsPage() {
   };
 
   const reverse = async (j: Journal) => {
-    if (!window.confirm(`عكس القيد ${j.number ?? j.id}؟ سيُنشأ قيد عكس ولا يمكن التراجع عن العملية.`)) return;
+    if (
+      !window.confirm(
+        `عكس القيد ${j.number ?? j.id}؟ سيُنشأ قيد عكس ولا يمكن التراجع عن العملية.`,
+      )
+    )
+      return;
     setBusyId(j.id);
     setRowError(null);
     try {
@@ -148,184 +174,252 @@ export default function JournalsPage() {
 
   return (
     <div>
-      <PageHeader title="القيود المحاسبية" subtitle="قيود اليومية اليدوية وعكس القيود" />
-      {canPost && (
-        <Card title="قيد جديد">
-        <form className="form-col" onSubmit={submit}>
-          <div className="form-grid">
-            <label className="field">
-              <span>التاريخ *</span>
-              <input type="date" value={entryDate} onChange={(e) => setEntryDate(e.target.value)} required />
-            </label>
-            <label className="field">
-              <span>البيان</span>
-              <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="وصف القيد" />
-            </label>
-          </div>
-          <h3 className="sub-title">بنود القيد</h3>
-          {lines.map((l, i) => (
-            <div key={i} className="line-row">
-              <select value={l.account} onChange={(e) => setLine(i, { account: e.target.value, cost_center: undefined })}>
-                <option value="">— اختر الحساب —</option>
-                {(accounts.data ?? []).map((a) => (
-                  <option key={a.id} value={String(a.id)}>
-                    {a.code} — {a.name_ar}
-                  </option>
-                ))}
-              </select>
-              {(accounts.data ?? []).find((a) => String(a.id) === l.account)?.kind === "expense" && (
+      <PageHeader
+        title={isNew ? "قيد يومية جديد" : "القيود المحاسبية"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+            : "قيود اليومية اليدوية وعكس القيود"
+        }
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/accounting/journals">
+            ← رجوع للقائمة
+          </Link>
+        </div>
+      )}
+      {isNew && canPost && (
+        <Card title="بيانات القيد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>التاريخ *</span>
+                <input
+                  type="date"
+                  value={entryDate}
+                  onChange={(e) => setEntryDate(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span>البيان</span>
+                <input
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="وصف القيد"
+                />
+              </label>
+            </div>
+            <h3 className="sub-title">بنود القيد</h3>
+            {lines.map((l, i) => (
+              <div key={i} className="line-row">
                 <select
-                  value={l.cost_center ?? ""}
-                  onChange={(e) => setLine(i, { cost_center: e.target.value || undefined })}
-                  title="مركز التكلفة (اختياري)"
+                  value={l.account}
+                  onChange={(e) =>
+                    setLine(i, {
+                      account: e.target.value,
+                      cost_center: undefined,
+                    })
+                  }
                 >
-                  <option value="">— مركز التكلفة —</option>
-                  {(centers.data ?? []).map((c) => (
-                    <option key={c.id} value={String(c.id)}>
-                      {c.code} — {c.name}
+                  <option value="">— اختر الحساب —</option>
+                  {(accounts.data ?? []).map((a) => (
+                    <option key={a.id} value={String(a.id)}>
+                      {a.code} — {a.name_ar}
                     </option>
                   ))}
                 </select>
-              )}
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="مدين"
-                value={l.debit}
-                onChange={(e) => setLine(i, { debit: Number(e.target.value) })}
-              />
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="دائن"
-                value={l.credit}
-                onChange={(e) => setLine(i, { credit: Number(e.target.value) })}
-              />
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-secondary"
-                onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== i))}
-                disabled={lines.length <= 2}
-              >
-                حذف
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            onClick={() => setLines((prev) => [...prev, { account: "", debit: 0, credit: 0 }])}
-          >
-            + إضافة سطر
-          </button>
-          <div className={`balance-bar ${balanced ? "balanced" : "unbalanced"}`}>
-            مجموع المدين: {fmtMoney(totalDebit)} — مجموع الدائن: {fmtMoney(totalCredit)} —{" "}
-            {balanced ? "القيد متوازن ✓" : "القيد غير متوازن"}
-          </div>
-          <ErrorBox message={formError} />
-          <div className="form-actions">
-            <button className="btn btn-primary" type="submit" disabled={saving || !balanced}>
-              {saving ? "جارٍ الحفظ…" : "حفظ القيد"}
+                {(accounts.data ?? []).find((a) => String(a.id) === l.account)
+                  ?.kind === "expense" && (
+                  <select
+                    value={l.cost_center ?? ""}
+                    onChange={(e) =>
+                      setLine(i, { cost_center: e.target.value || undefined })
+                    }
+                    title="مركز التكلفة (اختياري)"
+                  >
+                    <option value="">— مركز التكلفة —</option>
+                    {(centers.data ?? []).map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.code} — {c.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="مدين"
+                  value={l.debit}
+                  onChange={(e) =>
+                    setLine(i, { debit: Number(e.target.value) })
+                  }
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="دائن"
+                  value={l.credit}
+                  onChange={(e) =>
+                    setLine(i, { credit: Number(e.target.value) })
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={() =>
+                    setLines((prev) => prev.filter((_, idx) => idx !== i))
+                  }
+                  disabled={lines.length <= 2}
+                >
+                  حذف
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              onClick={() =>
+                setLines((prev) => [
+                  ...prev,
+                  { account: "", debit: 0, credit: 0 },
+                ])
+              }
+            >
+              + إضافة سطر
             </button>
-          </div>
-        </form>
+            <div
+              className={`balance-bar ${balanced ? "balanced" : "unbalanced"}`}
+            >
+              مجموع المدين: {fmtMoney(totalDebit)} — مجموع الدائن:{" "}
+              {fmtMoney(totalCredit)} —{" "}
+              {balanced ? "القيد متوازن ✓" : "القيد غير متوازن"}
+            </div>
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saving || !balanced}
+              >
+                {saving ? "جارٍ الحفظ…" : "حفظ القيد"}
+              </button>
+              <Link
+                className="btn btn-outline-secondary"
+                to="/accounting/journals"
+              >
+                رجوع للقائمة
+              </Link>
+            </div>
+          </form>
         </Card>
       )}
 
-      <Card title="قيود اليومية">
-        <ErrorBox message={rowError} />
-        <ListFilters
-          search={search}
-          onSearchChange={setSearch}
-          searchPlaceholder="ابحث برقم القيد أو بالبيان…"
-          statusOptions={STATUS_OPTIONS}
-          status={status}
-          onStatusChange={setStatus}
-          showDates
-          dateFrom={dateFrom}
-          dateTo={dateTo}
-          onDateFromChange={setDateFrom}
-          onDateToChange={setDateTo}
-          count={(journals.data ?? []).length}
-          onClear={() => {
-            setSearch("");
-            setStatus("");
-            setDateFrom("");
-            setDateTo("");
-          }}
-        />
-        {journals.loading ? (
-          <Loading />
-        ) : journals.error ? (
-          <ErrorBox message={journals.error} />
-        ) : (journals.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد قيود بعد.</p>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>البيان</th>
-                  <th>الحالة</th>
-                  <th>البنود</th>
-                  {canReverse && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(journals.data ?? []).map((j) => (
-                  <tr key={j.id}>
-                    <td>{j.number ?? j.id}</td>
-                    <td>{j.entry_date}</td>
-                    <td>
-                      {j.description ?? "—"}
-                      {j.currency_code && (
-                        <div className="muted small">
-                          بعملة {j.currency_code} (سعر {j.exchange_rate})
-                        </div>
-                      )}
-                    </td>
-                    <td>{j.status ?? "—"}</td>
-                    <td>
-                      {(j.lines ?? []).map((l, i) => (
-                        <div key={i} className="small">
-                          {l.account_name ?? l.account} — مدين {fmtMoney(l.debit)} / دائن{" "}
-                          {fmtMoney(l.credit)}
-                          {l.cost_center_code ? ` — مركز: ${l.cost_center_code}` : ""}
-                          {j.currency_code && Number(l.debit_fc ?? 0) > 0
-                            ? ` — مدين ${fmtMoney(l.debit_fc ?? 0)} ${j.currency_code}`
-                            : ""}
-                          {j.currency_code && Number(l.credit_fc ?? 0) > 0
-                            ? ` — دائن ${fmtMoney(l.credit_fc ?? 0)} ${j.currency_code}`
-                            : ""}
-                        </div>
-                      ))}
-                    </td>
-                    {canReverse && (
-                      <td>
-                        {JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(j.source_type ?? "") ? (
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            disabled={busyId === j.id}
-                            onClick={() => void reverse(j)}
-                          >
-                            عكس
-                          </button>
-                        ) : (
-                          <span className="muted small">من شاشة المستند</span>
+      {!isNew && (
+        <>
+          <Card title="قيود اليومية">
+            <ErrorBox message={rowError} />
+            <ListFilters
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="ابحث برقم القيد أو بالبيان…"
+              statusOptions={STATUS_OPTIONS}
+              status={status}
+              onStatusChange={setStatus}
+              showDates
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateFromChange={setDateFrom}
+              onDateToChange={setDateTo}
+              count={(journals.data ?? []).length}
+              onClear={() => {
+                setSearch("");
+                setStatus("");
+                setDateFrom("");
+                setDateTo("");
+              }}
+            />
+            {journals.loading ? (
+              <Loading />
+            ) : journals.error ? (
+              <ErrorBox message={journals.error} />
+            ) : (journals.data ?? []).length === 0 ? (
+              <p className="muted">لا توجد قيود بعد.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>الرقم</th>
+                      <th>التاريخ</th>
+                      <th>البيان</th>
+                      <th>الحالة</th>
+                      <th>البنود</th>
+                      {canReverse && <th>إجراءات</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(journals.data ?? []).map((j) => (
+                      <tr key={j.id}>
+                        <td>{j.number ?? j.id}</td>
+                        <td>{fmtDateDMY(j.entry_date)}</td>
+                        <td>
+                          {j.description ?? "—"}
+                          {j.currency_code && (
+                            <div className="muted small">
+                              بعملة {j.currency_code} (سعر {j.exchange_rate})
+                            </div>
+                          )}
+                        </td>
+                        <td>{labelOf(DOCUMENT_STATUS_AR, j.status)}</td>
+                        <td>
+                          {(j.lines ?? []).map((l, i) => (
+                            <div key={i} className="small">
+                              {l.account_name ?? l.account} — مدين{" "}
+                              {fmtMoney(l.debit)} / دائن {fmtMoney(l.credit)}
+                              {l.cost_center_code
+                                ? ` — مركز: ${l.cost_center_code}`
+                                : ""}
+                              {j.currency_code && Number(l.debit_fc ?? 0) > 0
+                                ? ` — مدين ${fmtMoney(l.debit_fc ?? 0)} ${j.currency_code}`
+                                : ""}
+                              {j.currency_code && Number(l.credit_fc ?? 0) > 0
+                                ? ` — دائن ${fmtMoney(l.credit_fc ?? 0)} ${j.currency_code}`
+                                : ""}
+                            </div>
+                          ))}
+                        </td>
+                        {canReverse && (
+                          <td>
+                            {JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
+                              j.source_type ?? "",
+                            ) ? (
+                              <button
+                                className="btn btn-sm btn-outline-danger"
+                                disabled={busyId === j.id}
+                                onClick={() => void reverse(j)}
+                              >
+                                عكس
+                              </button>
+                            ) : (
+                              <span className="muted small">
+                                من شاشة المستند
+                              </span>
+                            )}
+                          </td>
                         )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
     </div>
   );
 }

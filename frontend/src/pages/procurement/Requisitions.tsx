@@ -20,6 +20,7 @@ import {
   type PurchaseRequisition,
 } from "./api";
 import { readInput } from "../commercial";
+import { fmtDateDMY } from "../../dates";
 
 interface ReqLineDraft {
   product: string;
@@ -278,7 +279,7 @@ export default function RequisitionsPage() {
                   <>
                     <tr key={r.id}>
                       <td>{r.number ?? r.id}</td>
-                      <td>{r.requisition_date}</td>
+                      <td>{fmtDateDMY(r.requisition_date)}</td>
                       <td>{r.department}</td>
                       <td>{r.purpose}</td>
                       <td>

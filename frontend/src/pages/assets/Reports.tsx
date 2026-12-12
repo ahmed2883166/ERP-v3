@@ -11,6 +11,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportExport } from "../../components/ReportExport";
+import { fmtDateDMY } from "../../dates";
 
 const SOURCE_LABELS: Record<string, string> = {
   CASH: "نقدي",
@@ -249,7 +250,7 @@ export default function ReportsPage() {
                   <tr key={d.id}>
                     <td>{d.asset_code} — {d.asset_name}</td>
                     <td>{d.component_code ?? "الأصل كله"}</td>
-                    <td>{d.disposal_date}</td>
+                    <td>{fmtDateDMY(d.disposal_date)}</td>
                     <td>{fmtMoney(d.proceeds)}</td>
                     <td>{fmtMoney(d.net_book_value)}</td>
                     <td>{fmtMoney(d.gain)}</td>
@@ -309,7 +310,7 @@ export default function ReportsPage() {
                     <td>
                       {r.old_component_code} ← {r.new_component_code}
                     </td>
-                    <td>{r.replacement_date}</td>
+                    <td>{fmtDateDMY(r.replacement_date)}</td>
                     <td>{fmtMoney(r.new_cost)}</td>
                     <td>
                       {SOURCE_LABELS[r.purchase_source] ?? r.purchase_source}

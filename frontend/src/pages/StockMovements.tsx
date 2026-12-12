@@ -10,6 +10,7 @@ import {
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { monthStart, today, useLookups } from "./commercial";
+import { fmtDateDMY } from "../dates";
 
 const KIND_AR: Record<string, string> = {
   PURCHASE_RECEIPT: "استلام شراء",
@@ -144,7 +145,7 @@ export default function StockMovementsPage() {
                 <tbody>
                   {(ledger.data?.rows ?? []).map((r) => (
                     <tr key={r.id}>
-                      <td>{r.date}</td>
+                      <td>{fmtDateDMY(r.date)}</td>
                       <td>{r.kind_display ?? KIND_AR[r.kind] ?? r.kind}</td>
                       <td>
                         {r.source_type ?? "—"}

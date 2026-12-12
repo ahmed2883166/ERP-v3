@@ -7,6 +7,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { fmtDateDMY } from "../../dates";
 
 export default function DepreciationPage() {
   const { user } = useAuth();
@@ -158,7 +159,7 @@ export default function DepreciationPage() {
                   <tr key={d.id}>
                     <td>{d.asset_code} — {d.asset_name}</td>
                     <td>{d.component_code ?? "الجزء الأساسي"}</td>
-                    <td>{d.period_date}</td>
+                    <td>{fmtDateDMY(d.period_date)}</td>
                     <td>{fmtMoney(d.amount)}</td>
                     <td>{d.is_partial ? "نعم" : "لا"}</td>
                     <td>{d.journal_number ?? "—"}</td>

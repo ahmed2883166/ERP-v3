@@ -74,7 +74,7 @@ beforeEach(() => {
 
 function setup() {
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={["/purchasing/invoices/new"]}>
       <PurchaseInvoicesPage />
     </MemoryRouter>,
   );
@@ -101,7 +101,7 @@ describe("فاتورة شراء: تحقق البنود قبل الحفظ", () =>
     await waitFor(() => expect(rows().length).toBe(1));
     await pickProduct(rows()[0], "11");
     await fillHeader();
-    fireEvent.change(within(rows()[0]).getByPlaceholderText("الكمية"), { target: { value: "0" } });
+    fireEvent.change(within(rows()[0]).getByLabelText("الكمية"), { target: { value: "0" } });
     save();
     await waitFor(() => expect(screen.getByText(/السطر 1: أدخل كمية أكبر من صفر/)).toBeTruthy());
     expect(mockedPost).not.toHaveBeenCalled();
@@ -112,8 +112,8 @@ describe("فاتورة شراء: تحقق البنود قبل الحفظ", () =>
     await waitFor(() => expect(rows().length).toBe(1));
     await pickProduct(rows()[0], "11");
     await fillHeader();
-    fireEvent.change(within(rows()[0]).getByPlaceholderText("الكمية"), { target: { value: "2" } });
-    fireEvent.change(within(rows()[0]).getByPlaceholderText("تكلفة الوحدة"), { target: { value: "" } });
+    fireEvent.change(within(rows()[0]).getByLabelText("الكمية"), { target: { value: "2" } });
+    fireEvent.change(within(rows()[0]).getByLabelText("تكلفة الوحدة"), { target: { value: "" } });
     save();
     await waitFor(() => expect(screen.getByText(/السطر 1: أدخل سعرًا صحيحًا/)).toBeTruthy());
     expect(mockedPost).not.toHaveBeenCalled();
@@ -124,11 +124,11 @@ describe("فاتورة شراء: تحقق البنود قبل الحفظ", () =>
     await waitFor(() => expect(rows().length).toBe(1));
     await pickProduct(rows()[0], "11");
     await fillHeader();
-    fireEvent.change(within(rows()[0]).getByPlaceholderText("الكمية"), { target: { value: "2" } });
+    fireEvent.change(within(rows()[0]).getByLabelText("الكمية"), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: /إضافة سطر/ }));
     await waitFor(() => expect(rows().length).toBe(2));
     await pickProduct(rows()[1], "12");
-    fireEvent.change(within(rows()[1]).getByPlaceholderText("الكمية"), { target: { value: "0" } });
+    fireEvent.change(within(rows()[1]).getByLabelText("الكمية"), { target: { value: "0" } });
     save();
     await waitFor(() => expect(screen.getByText(/السطر 2: أدخل كمية أكبر من صفر/)).toBeTruthy());
     expect(screen.queryByText(/السطر 1:/)).toBeNull();
@@ -140,7 +140,7 @@ describe("فاتورة شراء: تحقق البنود قبل الحفظ", () =>
     await waitFor(() => expect(rows().length).toBe(1));
     await pickProduct(rows()[0], "11");
     await fillHeader();
-    fireEvent.change(within(rows()[0]).getByPlaceholderText("الكمية"), { target: { value: "3" } });
+    fireEvent.change(within(rows()[0]).getByLabelText("الكمية"), { target: { value: "3" } });
     save();
     await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(1));
     const [path, body] = mockedPost.mock.calls[0] as [string, { lines: Record<string, unknown>[] }];

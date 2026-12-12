@@ -13,6 +13,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
+import { fmtDateDMY } from "../../dates";
+import { DOC_TYPE_AR, labelOf } from "../../labels";
 
 function StatementTable({ lines }: { lines: StatementLine[] }) {
   return (
@@ -30,8 +32,8 @@ function StatementTable({ lines }: { lines: StatementLine[] }) {
       <tbody>
         {lines.map((line, i) => (
           <tr key={`${line.date}-${line.number}-${i}`}>
-            <td>{line.date}</td>
-            <td>{line.doc_type}</td>
+            <td>{fmtDateDMY(line.date)}</td>
+            <td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td>
             <td>{line.number}</td>
             <td>{fmtMoney(line.debit)}</td>
             <td>{fmtMoney(line.credit)}</td>
@@ -236,7 +238,7 @@ export function PartnerStatementPage() {
                     <tbody>
                       {(report.advance_lines ?? []).map((line, i) => (
                         <tr key={`adv-${line.date}-${line.number}-${i}`}>
-                          <td>{line.date}</td><td>{line.doc_type}</td><td>{line.number}</td>
+                          <td>{fmtDateDMY(line.date)}</td><td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td><td>{line.number}</td>
                           <td>{fmtMoney(line.amount)}</td><td><strong>{fmtMoney(line.balance)}</strong></td>
                         </tr>
                       ))}
@@ -262,8 +264,8 @@ export function PartnerStatementPage() {
                     <tbody>
                       {report.lines.map((line, i) => (
                         <tr key={`${line.date}-${line.number}-${i}`}>
-                          <td>{line.date}</td>
-                          <td>{line.doc_type}</td>
+                          <td>{fmtDateDMY(line.date)}</td>
+                          <td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td>
                           <td>{line.number}</td>
                           <td>{fmtMoney(line.debit)}</td>
                           <td>{fmtMoney(line.credit)}</td>

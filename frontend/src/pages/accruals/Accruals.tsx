@@ -13,7 +13,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AccrualInstallmentsPanel } from "./AccrualInstallmentsPanel";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوح",
@@ -253,7 +253,7 @@ export default function AccrualsPage() {
                 <td>{fmtMoney(a.amount)}</td>
                 <td>{fmtMoney(a.paid_amount)}</td>
                 <td>{fmtMoney(a.remaining_balance)}</td>
-                <td>{a.due_date}</td>
+                <td>{fmtDateDMY(a.due_date)}</td>
                 <td>{STATUS_LABELS[a.status] ?? a.status}</td>
                 <td>
                   {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
@@ -327,7 +327,7 @@ export default function AccrualsPage() {
               <tbody>
                 {payTarget.payments.map((p) => (
                   <tr key={p.id}>
-                    <td>{p.payment_date}</td>
+                    <td>{fmtDateDMY(p.payment_date)}</td>
                     <td>{fmtMoney(p.amount)}</td>
                     <td>{p.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>

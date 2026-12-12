@@ -20,6 +20,7 @@ import {
   type PurchaseServiceAcceptance,
 } from "./api";
 import { readInput } from "../commercial";
+import { fmtDateDMY } from "../../dates";
 
 interface AccLineDraft {
   purchase_order_line: string;
@@ -293,7 +294,7 @@ export default function ServiceAcceptancesPage() {
                   <>
                     <tr key={a.id}>
                       <td>{a.number ?? a.id}</td>
-                      <td>{a.acceptance_date}</td>
+                      <td>{fmtDateDMY(a.acceptance_date)}</td>
                       <td>{a.order_number ?? a.purchase_order}</td>
                       <td>{a.supplier_name ?? "—"}</td>
                       <td>{a.received_by_name ?? "—"}</td>

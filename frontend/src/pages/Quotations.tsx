@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -13,7 +14,6 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import {
   draftLineError,
   emptyPricedLine,
-  linesSummary,
   PriceListSelect,
   PricedLinesEditor,
   statusAr,
@@ -23,6 +23,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { fmtDateDMY } from "../dates";
 
 export default function QuotationsPage() {
   const { user } = useAuth();
@@ -32,6 +33,9 @@ export default function QuotationsPage() {
   const canApprove = hasPerm("retail:approve");
   const showActions = canEdit || canApprove || canCreate;
   const companyId = companyIdOf(user);
+  // شاشتان: /retail/quotations القائمة، /retail/quotations/new الفورم.
+  const isNew = Boolean(useMatch("/retail/quotations/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -49,13 +53,18 @@ export default function QuotationsPage() {
     [companyId],
   );
   const reload = async () => {
-    quotations.setData(await apiGet<Quotation[]>(`/retail/quotations/?company=${companyId}`));
+    quotations.setData(
+      await apiGet<Quotation[]>(`/retail/quotations/?company=${companyId}`),
+    );
   };
   const actions = useDocAction("/retail/quotations", reload);
 
   const convert = async (q: Quotation) => {
     const order = await actions.act<SalesOrder>(q.id, "convert_to_order");
-    if (order) setNotice(`تم تحويل العرض ${q.number ?? q.id} إلى أمر بيع ${order.number ?? order.id}.`);
+    if (order)
+      setNotice(
+        `تم تحويل العرض ${q.number ?? q.id} إلى أمر بيع ${order.number ?? order.id}.`,
+      );
   };
 
   const submit = async (e: FormEvent) => {
@@ -66,7 +75,8 @@ export default function QuotationsPage() {
     const valid = lines.filter((l) => l.product);
     if (!customer) return setFormError("اختر العميل.");
     if (!branch) return setFormError("اختر الفرع.");
-    if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
+    if (valid.length === 0)
+      return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
     setFormError(null);
     setSaving(true);
     try {
@@ -88,6 +98,8 @@ export default function QuotationsPage() {
       setLines([emptyPricedLine()]);
       setValidUntil("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة عروض الأسعار.
+      navigate("/retail/quotations");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ عرض السعر");
     } finally {
@@ -97,40 +109,80 @@ export default function QuotationsPage() {
 
   return (
     <div>
-      <PageHeader title="عروض الأسعار" subtitle="عروض أسعار العملاء وتحويل المقبول منها إلى أمر بيع" />
-      {canCreate && (
-        <Card title="عرض سعر جديد">
+      <PageHeader
+        title={isNew ? "عرض سعر جديد" : "عروض الأسعار"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
+            : "عروض أسعار العملاء وتحويل المقبول منها إلى أمر بيع"
+        }
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/quotations">
+            ← رجوع للقائمة
+          </Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات عرض السعر">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
                 <span>العميل *</span>
-                <select value={customer} onChange={(e) => setCustomer(e.target.value)} required>
+                <select
+                  value={customer}
+                  onChange={(e) => setCustomer(e.target.value)}
+                  required
+                >
                   <option value="">— اختر العميل —</option>
                   {(lookups.customers.data ?? []).map((c) => (
-                    <option key={c.id} value={String(c.id)}>{c.name}</option>
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>الفرع *</span>
-                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                <select
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  required
+                >
                   <option value="">— اختر الفرع —</option>
                   {(lookups.branches.data ?? []).map((b) => (
-                    <option key={b.id} value={String(b.id)}>{b.name}</option>
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={quotationDate} onChange={(e) => setQuotationDate(e.target.value)} required />
+                <input
+                  type="date"
+                  value={quotationDate}
+                  onChange={(e) => setQuotationDate(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>صالح حتى</span>
-                <input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} />
+                <input
+                  type="date"
+                  value={validUntil}
+                  onChange={(e) => setValidUntil(e.target.value)}
+                />
               </label>
               <label className="field">
                 <span>قائمة الأسعار (اختياري)</span>
-                <PriceListSelect companyId={companyId} kind="SALE" value={priceList} onChange={setPriceList} />
+                <PriceListSelect
+                  companyId={companyId}
+                  kind="SALE"
+                  value={priceList}
+                  onChange={setPriceList}
+                />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>
@@ -144,74 +196,116 @@ export default function QuotationsPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saving}
+              >
                 {saving ? "جارٍ الحفظ…" : "حفظ عرض السعر"}
               </button>
+              <Link
+                className="btn btn-outline-secondary"
+                to="/retail/quotations"
+              >
+                رجوع للقائمة
+              </Link>
             </div>
           </form>
         </Card>
       )}
 
-      <Card title="قائمة عروض الأسعار">
-        <ErrorBox message={actions.error} />
-        {notice && <div className="success-box">{notice}</div>}
-        {quotations.loading ? (
-          <Loading />
-        ) : quotations.error ? (
-          <ErrorBox message={quotations.error} />
-        ) : (quotations.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد عروض أسعار بعد.</p>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>الحالة</th>
-                  <th>البنود</th><th>الإجمالي</th>
-                  <th>طباعة</th>{showActions && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(quotations.data ?? []).map((q) => (
-                  <tr key={q.id}>
-                    <td>{q.number ?? q.id}</td>
-                    <td>{q.quotation_date}</td>
-                    <td>{q.customer_name ?? "—"}</td>
-                    <td>{statusAr(q.status)}</td>
-                    <td>{linesSummary(q.lines ?? [])}</td>
-                    <td>{fmtMoney(q.total ?? 0)}</td>
-                    <td><PrintDocumentButton docType="sales_quotation" id={q.id} /></td>
-                    {showActions && (
-                      <td className="row-actions">
-                        {canEdit && (q.status === "DRAFT") && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "send")}>
-                            إرسال
-                          </button>
-                        )}
-                        {canApprove && (q.status === "SENT" || q.status === "DRAFT") && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "accept")}>
-                            قبول
-                          </button>
-                        )}
-                        {canEdit && (q.status === "SENT" || q.status === "DRAFT") && (
-                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "reject")}>
-                            رفض
-                          </button>
-                        )}
-                        {canCreate && q.status === "ACCEPTED" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(q.id)} onClick={() => void convert(q)}>
-                            تحويل لأمر بيع
-                          </button>
-                        )}
-                      </td>
-                    )}
+      {!isNew && (
+        <Card title="قائمة عروض الأسعار">
+          <ErrorBox message={actions.error} />
+          {canCreate && (
+            <div style={{ marginBottom: "0.75rem" }}>
+              <Link className="btn btn-primary" to="/retail/quotations/new">
+                + عرض سعر جديد
+              </Link>
+            </div>
+          )}
+          {notice && <div className="success-box">{notice}</div>}
+          {quotations.loading ? (
+            <Loading />
+          ) : quotations.error ? (
+            <ErrorBox message={quotations.error} />
+          ) : (quotations.data ?? []).length === 0 ? (
+            <p className="muted">لا توجد عروض أسعار بعد.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الرقم</th>
+                    <th>التاريخ</th>
+                    <th>العميل</th>
+                    <th>الإجمالي</th>
+                    <th>الحالة</th>
+                    {showActions && <th>إجراءات</th>}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+                </thead>
+                <tbody>
+                  {(quotations.data ?? []).map((q) => (
+                    <tr key={q.id}>
+                      <td>{q.number ?? q.id}</td>
+                      <td>{fmtDateDMY(q.quotation_date)}</td>
+                      <td>{q.customer_name ?? "—"}</td>
+                      <td className="num">{fmtMoney(q.total ?? 0)}</td>
+                      <td>{statusAr(q.status)}</td>
+                      {showActions && (
+                        <td className="row-actions">
+                          <PrintDocumentButton
+                            docType="sales_quotation"
+                            id={q.id}
+                          />
+                          {canEdit && q.status === "DRAFT" && (
+                            <button
+                              className="btn btn-sm btn-outline-secondary"
+                              disabled={actions.busy(q.id)}
+                              onClick={() => void actions.act(q.id, "send")}
+                            >
+                              إرسال
+                            </button>
+                          )}
+                          {canApprove &&
+                            (q.status === "SENT" || q.status === "DRAFT") && (
+                              <button
+                                className="btn btn-sm btn-outline-secondary"
+                                disabled={actions.busy(q.id)}
+                                onClick={() => void actions.act(q.id, "accept")}
+                              >
+                                قبول
+                              </button>
+                            )}
+                          {canEdit &&
+                            (q.status === "SENT" || q.status === "DRAFT") && (
+                              <button
+                                className="btn btn-sm btn-outline-danger"
+                                disabled={actions.busy(q.id)}
+                                onClick={() => void actions.act(q.id, "reject")}
+                              >
+                                رفض
+                              </button>
+                            )}
+                          {canCreate && q.status === "ACCEPTED" && (
+                            <button
+                              className="btn btn-sm btn-outline-secondary"
+                              disabled={actions.busy(q.id)}
+                              onClick={() => void convert(q)}
+                            >
+                              تحويل لأمر بيع
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   );
 }

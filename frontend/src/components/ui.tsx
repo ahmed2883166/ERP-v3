@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { apiGet, apiPost } from "../api";
 import { usePermissions } from "../permissions";
+import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 
 export function PageHeader({ title, subtitle }: { title: string; subtitle?: string }) {
   return (
@@ -184,7 +185,8 @@ export const DOCUMENT_STATUS_BADGE: Record<string, { label: string; tone: BadgeT
 export function DocumentStatusBadge({ status }: { status?: string | null }) {
   if (!status) return <>—</>;
   const m = DOCUMENT_STATUS_BADGE[status];
-  if (!m) return <>{status}</>;
+  // حالة غير معروفة: تُعرض من خريطة التسميات العربية الموحّدة قبل القيمة الخام.
+  if (!m) return <>{labelOf(DOCUMENT_STATUS_AR, status)}</>;
   return <StatusBadge tone={m.tone}>{m.label}</StatusBadge>;
 }
 

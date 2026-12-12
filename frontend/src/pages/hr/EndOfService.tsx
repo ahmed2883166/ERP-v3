@@ -3,7 +3,7 @@ import { apiGet, apiPost, companyIdOf, fmtMoney, type Employee, type TreasuryAcc
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 // تسوية نهاية خدمة مسجلة ومُرحَّلة بخطوات صريحة (فجوة HR 7).
 
@@ -101,7 +101,7 @@ export default function EndOfServicePage() {
               {(settlements.data ?? []).map((s) => (
                 <tr key={s.id}>
                   <td>{s.employee_name} ({s.employee_code})</td>
-                  <td>{s.termination_date}</td>
+                  <td>{fmtDateDMY(s.termination_date)}</td>
                   <td>{s.years_of_service} سنة / {s.months_due} شهر</td>
                   <td>{fmtMoney(s.eos_amount)}</td>
                   <td>{fmtMoney(s.unused_leave_amount)} ({s.unused_leave_days} يوم)</td>

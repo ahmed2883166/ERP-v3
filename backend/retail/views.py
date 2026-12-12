@@ -1435,7 +1435,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             raise ValueError("لا يمكن حذف تحويل بعد ترحيله أو شحنه.")
         # اللقطة قبل الحذف: البنود تُحذف معه، والحدث يبقى بعدها.
         snapshot = _transfer_snapshot(instance)
-        transfer_id, company, label = instance.pk, instance.company, instance.number
+        transfer_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,
@@ -1610,7 +1610,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     def perform_destroy(self, instance):
         snapshot = _adjustment_snapshot(instance)
-        adjustment_id, company, label = instance.pk, instance.company, instance.number
+        adjustment_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,
@@ -1899,7 +1899,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
 
     def perform_destroy(self, instance):
         snapshot = _count_session_snapshot(instance)
-        session_id, company, label = instance.pk, instance.company, instance.number
+        session_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,

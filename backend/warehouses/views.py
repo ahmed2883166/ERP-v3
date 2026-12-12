@@ -465,7 +465,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
                 "والمرحّل يُعالج بتحويل عكسي من مخزن الوجهة إلى مخزن المصدر."
             )
         snapshot = _warehouse_transfer_snapshot(instance)
-        transfer_id, company, label = instance.pk, instance.company, instance.number
+        transfer_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,

@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -57,8 +58,14 @@ class Product(models.Model):
     sku = models.CharField("كود الصنف", max_length=64)
     barcode = models.CharField("الباركود", max_length=64, null=True, blank=True)
     unit = models.CharField("الوحدة", max_length=32, default="قطعة")
-    purchase_price = models.DecimalField("سعر الشراء", **MONEY, default=Decimal("0"))
-    sale_price = models.DecimalField("سعر البيع", **MONEY, default=Decimal("0"))
+    # الأسعار غير سالبة: full_clean يرفضها في أي مسار كتابة، والقيد في
+    # قاعدة البيانات يمنع حتى الكتابة المباشرة (استيراد/سكربت/إصلاح يدوي).
+    purchase_price = models.DecimalField(
+        "سعر الشراء", **MONEY, default=Decimal("0"), validators=[MinValueValidator(Decimal("0"))]
+    )
+    sale_price = models.DecimalField(
+        "سعر البيع", **MONEY, default=Decimal("0"), validators=[MinValueValidator(Decimal("0"))]
+    )
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     # طريقة تقييم المخزون (جرد مستمر): فارغة = طريقة الشركة الافتراضية.
     cost_method = models.CharField(
@@ -73,7 +80,9 @@ class Product(models.Model):
         ],
     )
     # التكلفة المعيارية الثابتة (لطريقة STD)؛ صفر = سعر الشراء.
-    standard_cost = models.DecimalField("التكلفة المعيارية", **MONEY, default=Decimal("0"))
+    standard_cost = models.DecimalField(
+        "التكلفة المعيارية", **MONEY, default=Decimal("0"), validators=[MinValueValidator(Decimal("0"))]
+    )
     reorder_level = models.DecimalField("حد إعادة الطلب", max_digits=14, decimal_places=3, default=Decimal("0"))
     # منتج خدمة: يُفوتر كإيراد بلا مخزون ولا تكلفة بضاعة عند ترحيل
     # فاتورة المبيعات (الخامات الفعلية تُصرف من أمر الشغل نفسه).
@@ -109,6 +118,20 @@ class Product(models.Model):
                 fields=["company", "barcode"],
                 condition=models.Q(barcode__isnull=False),
                 name="uq_product_barcode_company",
+            ),
+            # السعر غير سالب على مستوى البيانات: التحقق في السيريالايزر
+            # وحده لا يحمي مسار الاستيراد أو أي كتابة خدمية مباشرة.
+            models.CheckConstraint(
+                condition=models.Q(purchase_price__gte=0),
+                name="ck_product_purchase_price_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(sale_price__gte=0),
+                name="ck_product_sale_price_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(standard_cost__gte=0),
+                name="ck_product_standard_cost_non_negative",
             ),
         ]
 

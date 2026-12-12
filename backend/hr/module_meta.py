@@ -15,6 +15,12 @@ MODULE_META = {
         {"key": "leave", "label_ar": "الإجازات", "path": "/hr/leave", "icon": "calendar"},
         {"key": "loans", "label_ar": "السلف", "path": "/hr/loans", "icon": "loan"},
         {"key": "payroll", "label_ar": "دورات المرتبات", "path": "/hr/payroll", "icon": "payroll"},
+        {
+            "key": "payslips",
+            "label_ar": "قسائم الرواتب والتحويل البنكي",
+            "path": "/hr/payslips",
+            "icon": "payroll",
+        },
         {"key": "rules", "label_ar": "قواعد المرتبات والضرائب", "path": "/hr/rules", "icon": "rules"},
         {"key": "settlements", "label_ar": "تسويات الالتزامات", "path": "/hr/settlements", "icon": "settle"},
         {"key": "recruitment", "label_ar": "التوظيف", "path": "/hr/recruitment", "icon": "users"},

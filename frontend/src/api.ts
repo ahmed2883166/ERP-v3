@@ -275,6 +275,11 @@ export async function apiUploadForm<T>(path: string, form: FormData): Promise<T>
   });
 }
 
+/** عنوان كامل لمسار API — لفتح صفحة طباعة في تبويب جديد أو داخل iframe. */
+export function apiUrl(path: string): string {
+  return `${base()}${path}`;
+}
+
 /** تنزيل ملف — يحفظه المتصفح بالاسم المعطى. */
 export async function apiDownload(path: string, filename: string): Promise<void> {
   const res = await fetch(`${base()}${path}`, {
@@ -1817,6 +1822,98 @@ export interface PayrollCycle {
   }[];
 }
 
+export interface PayslipLine {
+  code: string;
+  name: string;
+  method: string;
+  amount: string;
+}
+
+export interface Payslip {
+  employee: {
+    id: number;
+    code: string;
+    name: string;
+    name_en: string;
+    job: string;
+    department: string;
+    branch: string;
+    branch_address: string;
+    hire_date: string;
+    payment_method: string;
+    payment_method_code: string;
+    bank_name: string;
+    bank_account: string;
+    bank_account_masked: string;
+  };
+  earnings: PayslipLine[];
+  deductions: PayslipLine[];
+  employer_share: PayslipLine[];
+  totals: {
+    basic: string;
+    earnings: string;
+    deductions: string;
+    net: string;
+    employer_share: string;
+    company_cost: string;
+  };
+  /** مبلغ الصافي كرقم نصي بلا فواصل — يُعرض عبر fmtMoney. */
+  net_value: string;
+  loan_deducted: string;
+  loan_remaining: string;
+  /** رصيد السلف المتبقي كرقم نصي بلا فواصل — يُعرض عبر fmtMoney. */
+  loan_remaining_value: string;
+  has_loan: boolean;
+}
+
+export interface PayslipsPayload {
+  company: {
+    name: string;
+    name_en: string;
+    tax_number: string;
+    phone: string;
+    address: string;
+    country: string;
+    currency: string;
+    currency_symbol: string;
+  };
+  cycle: {
+    id: number;
+    label: string;
+    period_start: string;
+    period_end: string;
+    payment_date: string;
+    status: string;
+    status_display: string;
+  };
+  printed_at: string;
+  payslips: Payslip[];
+}
+
+export interface BankTransferRow {
+  cycle_number: number;
+  cycle_period: string;
+  employee_code: string;
+  employee_name: string;
+  employee_name_en: string;
+  branch: string;
+  bank_name: string;
+  reference: string;
+  reference_type: string;
+  amount: string;
+  amount_value: string;
+  currency: string;
+}
+
+export interface BankTransferPreview {
+  cycle: { id: number; label: string; status: string; status_display: string };
+  rows: BankTransferRow[];
+  problems: { employee_code: string; employee_name: string; reason: string }[];
+  count: number;
+  total: string;
+  currency: string;
+}
+
 export interface PayrollLiabilitySettlement {
   id: number;
   company?: number;
@@ -1992,6 +2089,16 @@ export const hrApi = {
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_payment/`),
     reversePosting: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_posting/`),
+    payslips: (id: number, employee?: number) =>
+      apiGet<PayslipsPayload>(
+        `/hr/payroll-cycles/${id}/payslips/${employee ? `?employee=${employee}` : ""}`,
+      ),
+    payslipPrintUrl: (id: number, employee?: number) =>
+      apiUrl(`/hr/payroll-cycles/${id}/payslips/print/${employee ? `?employee=${employee}` : ""}`),
+    bankPreview: (id: number) =>
+      apiGet<BankTransferPreview>(`/hr/payroll-cycles/${id}/bank-file/?file=json`),
+    bankFile: (id: number, file: "xlsx" | "csv") =>
+      apiDownload(`/hr/payroll-cycles/${id}/bank-file/?file=${file}`, `bank-transfer-${id}.${file}`),
   },
   settlements: {
     list: (company: number) =>

@@ -1,0 +1,514 @@
+"""قسائم الرواتب وملف التحويل البنكي لدورة مرتبات.
+
+- بيانات القسيمة تُقرأ من نتيجة الاحتساب المحفوظة (PayrollResult وسطورها)،
+  لا من إعادة حساب: القسيمة تعرض ما احتُسب واعتُمد فعلًا، وتظل مطابقة له
+  حتى لو تغيّر راتب الموظف بعد ذلك.
+- القسيمة تُعرض صفحة طباعة ينتجها الخادم وتُطبع/تُحفظ PDF من نافذة طباعة
+  المتصفح — قرار المشروع بعدم وجود محرك PDF خادمي ثانٍ (printing/models.py):
+  ما يراه المستخدم في المعاينة هو نفسه ما يُطبع.
+- ملف التحويل البنكي (Excel/CSV) يُبنى من نفس صفوف المعاينة، فالملف والشاشة
+  مصدر واحد. لا يُنشأ إلا من دورة معتمدة على الأقل: ملف بأموال لم تُعتمد
+  باب للصرف بالخطأ.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+from decimal import Decimal
+
+from django.db.models import Sum
+from django.utils import timezone
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from .models import EmployeeLoan, PayrollCycle, PayrollResult
+
+# أطوال الآيبان المعتمدة (ISO 13616) — الدول التي يتعامل معها النظام
+# وجيرانها التجاريون؛ بلد غير معروف في الجدول يُرفض برسالة صريحة بدل
+# تخمين صحة رقم لا نعرف قواعده.
+IBAN_LENGTHS = {
+    "EG": 29,
+    "SA": 24,
+    "AE": 23,
+    "KW": 30,
+    "QA": 29,
+    "BH": 22,
+    "OM": 23,
+    "JO": 30,
+    "LB": 28,
+    "PS": 29,
+    "IQ": 23,
+    "LY": 25,
+    "TN": 24,
+    "DZ": 26,
+    "MA": 28,
+    "SD": 18,
+    "YE": 30,
+    "SY": 28,
+    "TR": 26,
+    "GB": 22,
+    "DE": 22,
+    "FR": 27,
+    "NL": 18,
+    "BE": 16,
+    "IT": 27,
+    "ES": 24,
+    "PT": 25,
+    "IE": 22,
+    "AT": 20,
+    "CH": 21,
+    "SE": 24,
+    "NO": 15,
+    "DK": 18,
+    "FI": 18,
+    "PL": 28,
+    "CZ": 24,
+    "SK": 24,
+    "HU": 28,
+    "RO": 24,
+    "BG": 22,
+    "HR": 21,
+    "SI": 19,
+    "GR": 27,
+    "CY": 28,
+    "MT": 31,
+    "LU": 20,
+    "EE": 20,
+    "LV": 21,
+    "LT": 20,
+    "IS": 26,
+    "IN": 26,
+    "PK": 24,
+    "BD": 26,
+    "LK": 24,
+}
+
+# حالة مرجع الدفع: آيبان صالح، حساب محلي (أرقام بلا آيبان)، أو غير صالح.
+REFERENCE_IBAN = "iban"
+REFERENCE_LOCAL = "local"
+REFERENCE_INVALID = "invalid"
+REFERENCE_EMPTY = "empty"
+
+REFERENCE_LABELS = {
+    REFERENCE_IBAN: "آيبان صالح",
+    REFERENCE_LOCAL: "حساب محلي",
+    REFERENCE_INVALID: "رقم غير صالح",
+    REFERENCE_EMPTY: "لا يوجد رقم حساب",
+}
+
+# دورة تُنشئ ملف تحويل بنكي: معتمدة على الأقل.
+BANK_FILE_STATUSES = (
+    PayrollCycle.Status.APPROVED,
+    PayrollCycle.Status.POSTED,
+    PayrollCycle.Status.PAID,
+)
+
+BANK_HEADERS = [
+    "رقم الدورة",
+    "فترة الدورة",
+    "كود الموظف",
+    "اسم الموظف",
+    "الاسم بالإنجليزية",
+    "الفرع",
+    "البنك",
+    "رقم الحساب / IBAN",
+    "نوع المرجع",
+    "المبلغ",
+    "العملة",
+]
+
+
+def normalize_reference(value: str | None) -> str:
+    """إزالة المسافات والشرطات وتوحيد الحروف الكبيرة — الآيبان يُكتب
+    على الورق بمسافات كل 4 خانات، ويُدخل في الشاشة بأي شكل منها."""
+    if not value:
+        return ""
+    return "".join(ch for ch in str(value) if ch not in " \t-").upper()
+
+
+def _iban_mod97(body: str) -> int:
+    """باقي القسمة على 97 لرقم الآيبان بعد نقل أول 4 خانات للآخر."""
+    rearranged = body[4:] + body[:4]
+    digits = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in rearranged)
+    return int(digits) % 97
+
+
+def check_bank_reference(value: str | None) -> dict:
+    """فحص مرجع دفع موظف: آيبان صالح / حساب محلي / غير صالح.
+
+    - الآيبان: حرفان + رقمان + بقية، بطول البلد في الجدول، ثم فحص mod-97.
+    - ما لا يبدأ بحرفين يُعدّ حسابًا محليًا (أرقام/شرطات) ويُقبل بلا فحص
+      آيبان — كثير من حسابات الرواتب المصرية أرقام محلية بلا آيبان.
+    - ما يبدأ بحروف ولا يجتاز الفحص غير صالح: لا يُرسل للبنك برقم مشكوك فيه.
+    """
+    normalized = normalize_reference(value)
+    if not normalized:
+        return {"status": REFERENCE_EMPTY, "value": "", "reason": "لا يوجد رقم حساب أو آيبان"}
+    if not normalized.isalnum():
+        return {
+            "status": REFERENCE_INVALID,
+            "value": normalized,
+            "reason": "يحتوي رموزًا غير مسموحة (حروف وأرقام فقط)",
+        }
+    if not normalized[:2].isalpha():
+        if normalized.isdigit() and len(normalized) >= 6:
+            return {"status": REFERENCE_LOCAL, "value": normalized, "reason": ""}
+        return {
+            "status": REFERENCE_INVALID,
+            "value": normalized,
+            "reason": "رقم حساب غير مكتمل (أقل من 6 أرقام)",
+        }
+    country = normalized[:2]
+    if country not in IBAN_LENGTHS:
+        return {
+            "status": REFERENCE_INVALID,
+            "value": normalized,
+            "reason": f"دولة الآيبان ({country}) غير معروفة في جدول الأطوال",
+        }
+    if not normalized[2:4].isdigit():
+        return {
+            "status": REFERENCE_INVALID,
+            "value": normalized,
+            "reason": "خانتا التحقق في الآيبان ليستا رقمين",
+        }
+    expected = IBAN_LENGTHS[country]
+    if len(normalized) != expected:
+        return {
+            "status": REFERENCE_INVALID,
+            "value": normalized,
+            "reason": f"طول آيبان {country} يجب أن يكون {expected} خانة (المُدخل {len(normalized)})",
+        }
+    if _iban_mod97(normalized) != 1:
+        return {
+            "status": REFERENCE_INVALID,
+            "value": normalized,
+            "reason": "خانتا التحقق غير صحيحتين (فحص mod-97)",
+        }
+    return {"status": REFERENCE_IBAN, "value": normalized, "reason": ""}
+
+
+def mask_account(value: str | None) -> str:
+    """إظهار آخر 4 خانات فقط — القسيمة تُسلَّم للموظف ولا تحتاج الرقم كاملًا."""
+    normalized = normalize_reference(value)
+    if not normalized:
+        return ""
+    if len(normalized) <= 4:
+        return "*" * len(normalized)
+    return "*" * (len(normalized) - 4) + normalized[-4:]
+
+
+def fmt_money(value) -> str:
+    """مبلغ بخانتين وفرز الآلاف — بأرقام لاتينية عمدًا: القسيمة والملف
+    البنكي يُقرآن آليًا وبشريًا، والأرقام العربية-الهندية تُفسد الاستيراد."""
+    amount = Decimal(str(value or 0)).quantize(Decimal("0.01"))
+    return f"{amount:,.2f}"
+
+
+def fmt_date(value) -> str:
+    if not value:
+        return ""
+    return value.strftime("%d/%m/%Y")
+
+
+def cycle_label(cycle: PayrollCycle) -> str:
+    """عنوان الدورة في القسيمة والملف: رقمها + فترة الصرف."""
+    return f"{cycle.period_start:%Y-%m} — دورة {cycle.pk}"
+
+
+def _method_label(line) -> str:
+    snapshot = line.calculation_snapshot or {}
+    method = snapshot.get("method") or ""
+    if line.code_snapshot.startswith("LOAN-"):
+        return "قسط سلفة"
+    labels = {
+        "monthly_prorated": "أساسي (تناسب أيام)",
+        "fixed": "ثابت",
+        "percent_basic": "نسبة من الأساسي",
+        "per_day": "حسب الأيام",
+        "per_hour": "ساعات إضافية",
+        "friday_double_day": "عمل الجمعة",
+        "employee_insurance": "تأمينات",
+        "employer_insurance": "تأمينات صاحب العمل",
+        "progressive_tax": "ضريبة",
+        "manual": "إدخال يدوي",
+        "bonus_run": "مكافأة",
+    }
+    return labels.get(method, "")
+
+
+def _loan_balance_after_cycle(employee_id: int, cycle: PayrollCycle, deducted: Decimal) -> Decimal:
+    """رصيد السلف المتبقي بعد هذه الدورة.
+
+    رصيد السلفة ينقص عند صرف الدورة (pay_payroll_cycle)؛ فدورة مصروفة
+    رصيدها الحالي هو الرصيد بعدها، وغير المصروفة يُطرح منها ما ستخصمه
+    هذه الدورة فعلًا (سطور LOAN في نتيجتها).
+    """
+    outstanding = EmployeeLoan.objects.filter(employee_id=employee_id, status=EmployeeLoan.Status.ACTIVE).aggregate(
+        total=Sum("outstanding_balance")
+    )["total"] or Decimal("0")
+    if cycle.status == PayrollCycle.Status.PAID:
+        return Decimal(outstanding)
+    return max(Decimal("0"), Decimal(outstanding) - deducted)
+
+
+def payslip_rows(cycle: PayrollCycle, *, branch=None, employee_id: int | None = None) -> list[dict]:
+    """قسائم دورة: قسيمة لكل نتيجة احتساب، داخل نطاق الفرع المطلوب."""
+    results = (
+        PayrollResult.objects.filter(cycle=cycle)
+        .select_related(
+            "employee",
+            "employee__branch",
+            "employee__position",
+            "employee__department",
+        )
+        .prefetch_related("lines")
+        .order_by("employee__code", "employee_id")
+    )
+    if branch is not None:
+        results = results.filter(employee__branch=branch)
+    if employee_id is not None:
+        results = results.filter(employee_id=employee_id)
+    rows = []
+    for result in results:
+        employee = result.employee
+        earnings, deductions, employer_share = [], [], []
+        loan_deducted = Decimal("0")
+        for line in result.lines.all():
+            item = {
+                "code": line.code_snapshot,
+                "name": line.name_snapshot,
+                "method": _method_label(line),
+                "amount": fmt_money(line.amount),
+            }
+            if line.code_snapshot.startswith("LOAN-"):
+                loan_deducted += line.amount
+            if line.kind_snapshot == "earning" and not line.display_only:
+                earnings.append(item)
+            elif line.kind_snapshot == "deduction" and not line.display_only:
+                deductions.append(item)
+            elif line.kind_snapshot == "employer_share":
+                employer_share.append(item)
+        remaining = _loan_balance_after_cycle(employee.pk, cycle, loan_deducted)
+        rows.append(
+            {
+                "employee": {
+                    "id": employee.pk,
+                    "code": employee.code,
+                    "name": employee.full_name_ar,
+                    "name_en": employee.full_name_en,
+                    "job": employee.position.name_ar if employee.position else "",
+                    "department": employee.department.name_ar if employee.department else "",
+                    "branch": employee.branch.name if employee.branch_id else "",
+                    "branch_address": employee.branch.address if employee.branch_id else "",
+                    "hire_date": fmt_date(employee.hire_date),
+                    "payment_method": employee.get_payment_method_display(),
+                    "payment_method_code": employee.payment_method,
+                    "bank_name": employee.bank_name,
+                    "bank_account": employee.bank_account,
+                    "bank_account_masked": mask_account(employee.bank_account),
+                },
+                "earnings": earnings,
+                "deductions": deductions,
+                "employer_share": employer_share,
+                "totals": {
+                    "basic": fmt_money(result.basic_salary_snapshot),
+                    "earnings": fmt_money(result.earnings_total),
+                    "deductions": fmt_money(result.employee_deductions_total),
+                    "net": fmt_money(result.net_pay),
+                    "employer_share": fmt_money(result.employer_share_total),
+                    "company_cost": fmt_money(result.company_cost),
+                },
+                "net_value": str(Decimal(result.net_pay).quantize(Decimal("0.01"))),
+                "loan_deducted": fmt_money(loan_deducted) if loan_deducted else "",
+                "loan_remaining": fmt_money(remaining),
+                "loan_remaining_value": str(Decimal(remaining).quantize(Decimal("0.01"))),
+                "has_loan": bool(loan_deducted or remaining),
+            }
+        )
+    return rows
+
+
+def payslips_payload(cycle: PayrollCycle, *, branch=None, employee_id: int | None = None) -> dict:
+    """حزمة القسائم: بيانات الشركة والدورة + قسيمة لكل موظف."""
+    company = cycle.company
+    return {
+        "company": {
+            "name": company.name,
+            "name_en": company.name_en,
+            "tax_number": company.tax_number,
+            "phone": company.phone,
+            "address": company.address,
+            "country": company.get_country_display(),
+            "currency": company.currency.code,
+            "currency_symbol": company.currency.symbol or company.currency.code,
+        },
+        "cycle": {
+            "id": cycle.pk,
+            "label": cycle_label(cycle),
+            "period_start": fmt_date(cycle.period_start),
+            "period_end": fmt_date(cycle.period_end),
+            "payment_date": fmt_date(cycle.payment_date),
+            "status": cycle.status,
+            "status_display": cycle.get_status_display(),
+        },
+        "printed_at": timezone.localtime().strftime("%d/%m/%Y %H:%M"),
+        "payslips": payslip_rows(cycle, branch=branch, employee_id=employee_id),
+    }
+
+
+def bank_transfer_rows(cycle: PayrollCycle, *, branch=None) -> dict:
+    """صفوف التحويل البنكي + المستبعدون وأسبابهم.
+
+    المستبعد: من يصرف نقدًا (لا يمر على البنك)، ومن لا رقم حساب له، ومن
+    رقمه غير صالح، ومن صافي مستحقه صفر أو سالب. لا يُحذف أحد بصمت:
+    كل مستبعد يظهر في ورقة «مراجعة» بسببه.
+    """
+    rows, problems = [], []
+    for payslip in payslip_rows(cycle, branch=branch):
+        employee = payslip["employee"]
+        net = Decimal(payslip["net_value"])
+        if employee["payment_method_code"] != "bank":
+            problems.append(
+                {
+                    "employee_code": employee["code"],
+                    "employee_name": employee["name"],
+                    "reason": "طريقة الصرف نقدي — ليس تحويلًا بنكيًا",
+                }
+            )
+            continue
+        check = check_bank_reference(employee["bank_account"])
+        if check["status"] in (REFERENCE_EMPTY, REFERENCE_INVALID):
+            problems.append(
+                {
+                    "employee_code": employee["code"],
+                    "employee_name": employee["name"],
+                    "reason": check["reason"] or REFERENCE_LABELS[check["status"]],
+                }
+            )
+            continue
+        if net <= 0:
+            problems.append(
+                {
+                    "employee_code": employee["code"],
+                    "employee_name": employee["name"],
+                    "reason": "صافي المستحق صفر أو سالب — لا تحويل",
+                }
+            )
+            continue
+        rows.append(
+            {
+                "cycle_number": cycle.pk,
+                "cycle_period": f"{fmt_date(cycle.period_start)} - {fmt_date(cycle.period_end)}",
+                "employee_code": employee["code"],
+                "employee_name": employee["name"],
+                "employee_name_en": employee["name_en"],
+                "branch": employee["branch"],
+                "bank_name": employee["bank_name"],
+                "reference": check["value"],
+                "reference_type": REFERENCE_LABELS[check["status"]],
+                "amount": fmt_money(net),
+                "amount_value": str(net),
+                "currency": cycle.company.currency.code,
+            }
+        )
+    total = sum((Decimal(row["amount_value"]) for row in rows), Decimal("0"))
+    return {
+        "cycle": {
+            "id": cycle.pk,
+            "label": cycle_label(cycle),
+            "status": cycle.status,
+            "status_display": cycle.get_status_display(),
+        },
+        "rows": rows,
+        "problems": problems,
+        "count": len(rows),
+        "total": fmt_money(total),
+        "currency": cycle.company.currency.code,
+    }
+
+
+def _bank_values(row: dict, *, amount):
+    return [
+        row["cycle_number"],
+        row["cycle_period"],
+        row["employee_code"],
+        row["employee_name"],
+        row["employee_name_en"],
+        row["branch"],
+        row["bank_name"],
+        row["reference"],
+        row["reference_type"],
+        amount,
+        row["currency"],
+    ]
+
+
+def _csv_amount(row: dict) -> str:
+    """مبلغ الملف البنكي بخانتين بلا فرز آلاف: «12211.50» لا «12211.5»
+    ولا «12,211.50» — الفاصلة تكسر الأعمدة وقارئ البنك يريد خانتين."""
+    return f"{Decimal(row['amount_value']):.2f}"
+
+
+def bank_workbook(data: dict) -> io.BytesIO:
+    """ملف Excel: ورقة «التحويل» بصفوف صالحة فقط، وورقة «مراجعة»
+    بكل مستبعد وسببه، وورقة «ملخص» — لا يُسقط أحد بلا أثر."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "التحويل البنكي"
+    ws.sheet_view.rightToLeft = True
+    ws.append(BANK_HEADERS)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1F4E79")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    for row in data["rows"]:
+        ws.append(_bank_values(row, amount=float(Decimal(row["amount_value"]))))
+    money_column = BANK_HEADERS.index("المبلغ") + 1
+    for index in range(2, ws.max_row + 1):
+        ws.cell(row=index, column=money_column).number_format = "#,##0.00"
+    for index, header in enumerate(BANK_HEADERS, start=1):
+        width = max(12, min(28, len(header) + 8))
+        ws.column_dimensions[get_column_letter(index)].width = width
+    ws.freeze_panes = "A2"
+
+    review = wb.create_sheet("مراجعة")
+    review.sheet_view.rightToLeft = True
+    review.append(["كود الموظف", "اسم الموظف", "السبب"])
+    for cell in review[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="9C0006")
+    for problem in data["problems"]:
+        review.append([problem["employee_code"], problem["employee_name"], problem["reason"]])
+    review.column_dimensions["A"].width = 14
+    review.column_dimensions["B"].width = 30
+    review.column_dimensions["C"].width = 55
+
+    summary = wb.create_sheet("ملخص")
+    summary.sheet_view.rightToLeft = True
+    summary.append(["الدورة", data["cycle"]["label"]])
+    summary.append(["الحالة", data["cycle"]["status_display"]])
+    summary.append(["عدد التحويلات", data["count"]])
+    summary.append(["الإجمالي", float(Decimal(data["total"].replace(",", "")))])
+    summary.append(["العملة", data["currency"]])
+    summary.append(["تاريخ الإنشاء", timezone.localtime().strftime("%d/%m/%Y %H:%M")])
+    for row in summary.iter_rows(min_row=1, max_row=summary.max_row, min_col=1, max_col=1):
+        row[0].font = Font(bold=True)
+    summary.column_dimensions["A"].width = 18
+    summary.column_dimensions["B"].width = 32
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def bank_csv(data: dict) -> str:
+    """ملف CSV — يُرمَّز UTF-8 مع BOM في الـ view حتى تفتحه Excel العربي سليمًا."""
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(BANK_HEADERS)
+    for row in data["rows"]:
+        writer.writerow(_bank_values(row, amount=_csv_amount(row)))
+    return out.getvalue()

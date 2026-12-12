@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>قسائم رواتب — {{ cycle.label }}</title>
+<style>
+  @page { size: A4; margin: 10mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Cairo", "Noto Naskh Arabic", "Amiri", "Segoe UI", Tahoma, Arial, sans-serif;
+    color: #101828; background: #eef1f5; font-size: 12.5px; line-height: 1.5;
+  }
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    max-width: 190mm; margin: 10px auto; padding: 10px 14px; background: #fff;
+    border: 1px solid #d0d5dd; border-radius: 8px;
+  }
+  .toolbar h1 { font-size: 15px; margin: 0; font-weight: 700; }
+  .toolbar p { margin: 0; color: #667085; font-size: 11.5px; }
+  .toolbar button {
+    font: inherit; font-weight: 700; cursor: pointer; border: 0; border-radius: 6px;
+    background: #1f4e79; color: #fff; padding: 8px 18px;
+  }
+  .payslip {
+    width: 190mm; min-height: 277mm; margin: 0 auto 16px; background: #fff;
+    padding: 9mm 9mm 7mm; border: 1px solid #d0d5dd; position: relative;
+    display: flex; flex-direction: column;
+  }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+          border-bottom: 2px solid #1f4e79; padding-bottom: 8px; }
+  .company-name { font-size: 17px; font-weight: 800; color: #1f4e79; }
+  .company-meta { color: #475467; font-size: 11px; margin-top: 3px; }
+  .doc-title { text-align: left; }
+  .doc-title .title { font-size: 16px; font-weight: 800; }
+  .doc-title .cycle { font-size: 11.5px; color: #344054; }
+  .doc-title .status { display: inline-block; margin-top: 4px; font-size: 10.5px;
+                       background: #ecfdf3; color: #067647; border: 1px solid #abefc6;
+                       border-radius: 20px; padding: 1px 10px; }
+  .branch-line { margin-top: 8px; font-size: 11.5px; color: #344054; display: flex; gap: 18px; flex-wrap: wrap; }
+  .branch-line b { color: #101828; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 14px; margin: 10px 0 4px;
+          background: #f8fafc; border: 1px solid #e4e7ec; border-radius: 6px; padding: 8px 10px; }
+  .cell { font-size: 11.5px; }
+  .cell .k { color: #667085; display: block; font-size: 10.5px; }
+  .cell .v { font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  caption { text-align: right; font-weight: 800; font-size: 12px; padding: 4px 0; color: #1f4e79; }
+  th, td { border: 1px solid #d0d5dd; padding: 4px 7px; font-size: 11.5px; }
+  thead th { background: #f2f4f7; font-weight: 700; color: #344054; }
+  td.num, th.num { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
+  tfoot td { font-weight: 700; background: #f9fafb; }
+  .empty { color: #98a2b3; font-size: 11px; }
+  .totals { margin-top: 10px; border: 1.5px solid #1f4e79; border-radius: 6px; overflow: hidden; }
+  .totals .row { display: flex; justify-content: space-between; padding: 5px 12px; font-size: 12px; }
+  .totals .row + .row { border-top: 1px solid #e4e7ec; }
+  .totals .net { background: #1f4e79; color: #fff; font-size: 14px; font-weight: 800; padding: 8px 12px; }
+  .totals .net span:last-child { direction: ltr; font-variant-numeric: tabular-nums; }
+  .note { margin-top: 8px; font-size: 10.5px; color: #475467; border-right: 3px solid #f79009;
+          background: #fffaeb; padding: 6px 9px; border-radius: 4px; }
+  .loan { margin-top: 8px; display: flex; gap: 10px; }
+  .loan .box { flex: 1; border: 1px solid #e4e7ec; border-radius: 6px; padding: 6px 10px; font-size: 11.5px; }
+  .loan .box b { display: block; color: #1f4e79; font-size: 12.5px; direction: ltr; text-align: right; }
+  .sign { margin-top: auto; padding-top: 16px; display: flex; justify-content: space-between; gap: 10px; }
+  .sign div { flex: 1; border-top: 1px dashed #98a2b3; padding-top: 5px; font-size: 11px; color: #475467; text-align: center; }
+  .foot { margin-top: 10px; border-top: 1px solid #e4e7ec; padding-top: 5px; font-size: 10px; color: #98a2b3;
+          display: flex; justify-content: space-between; }
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none; }
+    .payslip { width: auto; min-height: 0; margin: 0; border: 0; padding: 0; page-break-after: always; }
+    .payslip:last-child { page-break-after: auto; }
+    .grid, thead th, .totals, .note, .loan .box { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <h1>قسائم رواتب {{ cycle.label }} — {{ payslips|length }} قسيمة</h1>
+    <p>للحفظ PDF: من نافذة الطباعة اختر «حفظ كملف PDF». كل قسيمة في صفحة مستقلة.</p>
+  </div>
+  <button type="button" onclick="window.print()">طباعة / حفظ PDF</button>
+</div>
+
+{% for p in payslips %}
+<section class="payslip">
+  <div class="head">
+    <div>
+      <div class="company-name">{{ company.name }}</div>
+      <div class="company-meta">
+        {% if company.tax_number %}الرقم الضريبي: {{ company.tax_number }}{% endif %}
+        {% if company.phone %} · هاتف: {{ company.phone }}{% endif %}
+        {% if company.address %}<br>{{ company.address }}{% endif %}
+      </div>
+    </div>
+    <div class="doc-title">
+      <div class="title">قسيمة راتب</div>
+      <div class="cycle">{{ cycle.label }}</div>
+      <div class="cycle">فترة الدورة: {{ cycle.period_start }} — {{ cycle.period_end }}</div>
+      <div class="status">{{ cycle.status_display }}</div>
+    </div>
+  </div>
+
+  <div class="branch-line">
+    <span>الفرع: <b>{{ p.employee.branch|default:"—" }}</b></span>
+    <span>تاريخ الصرف: <b>{{ cycle.payment_date }}</b></span>
+    {% if p.employee.branch_address %}<span>عنوان الفرع: {{ p.employee.branch_address }}</span>{% endif %}
+  </div>
+
+  <div class="grid">
+    <div class="cell"><span class="k">كود الموظف</span><span class="v">{{ p.employee.code }}</span></div>
+    <div class="cell"><span class="k">اسم الموظف</span><span class="v">{{ p.employee.name }}</span></div>
+    <div class="cell"><span class="k">الوظيفة</span><span class="v">{{ p.employee.job|default:"—" }}</span></div>
+    <div class="cell"><span class="k">الإدارة</span><span class="v">{{ p.employee.department|default:"—" }}</span></div>
+    <div class="cell"><span class="k">تاريخ التعيين</span><span class="v">{{ p.employee.hire_date|default:"—" }}</span></div>
+    <div class="cell"><span class="k">طريقة الصرف</span><span class="v">{{ p.employee.payment_method }}</span></div>
+    <div class="cell"><span class="k">البنك</span><span class="v">{{ p.employee.bank_name|default:"—" }}</span></div>
+    <div class="cell"><span class="k">رقم الحساب</span><span class="v" dir="ltr" style="text-align:right">{{ p.employee.bank_account_masked|default:"—" }}</span></div>
+    <div class="cell"><span class="k">العملة</span><span class="v">{{ company.currency }}</span></div>
+  </div>
+
+  <table>
+    <caption>الاستحقاقات</caption>
+    <thead>
+      <tr><th style="width:52%">البند</th><th style="width:28%">النوع</th><th class="num" style="width:20%">المبلغ</th></tr>
+    </thead>
+    <tbody>
+      {% for line in p.earnings %}
+      <tr>
+        <td>{{ line.name }}</td>
+        <td>{{ line.method|default:"—" }}</td>
+        <td class="num">{{ line.amount }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="3" class="empty">لا توجد استحقاقات في هذه الدورة.</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><td colspan="2">إجمالي الاستحقاقات</td><td class="num">{{ p.totals.earnings }}</td></tr>
+    </tfoot>
+  </table>
+
+  <table>
+    <caption>الاستقطاعات</caption>
+    <thead>
+      <tr><th style="width:52%">البند</th><th style="width:28%">النوع</th><th class="num" style="width:20%">المبلغ</th></tr>
+    </thead>
+    <tbody>
+      {% for line in p.deductions %}
+      <tr>
+        <td>{{ line.name }}</td>
+        <td>{{ line.method|default:"—" }}</td>
+        <td class="num">{{ line.amount }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="3" class="empty">لا توجد استقطاعات في هذه الدورة.</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><td colspan="2">إجمالي الاستقطاعات</td><td class="num">{{ p.totals.deductions }}</td></tr>
+    </tfoot>
+  </table>
+
+  {% if p.employer_share %}
+  <div class="note">
+    حصة صاحب العمل (لا تُخصم من الموظف): {% for line in p.employer_share %}{{ line.name }} {{ line.amount }}{% if not forloop.last %} · {% endif %}{% endfor %}
+  </div>
+  {% endif %}
+
+  {% if p.has_loan %}
+  <div class="loan">
+    {% if p.loan_deducted %}<div class="box">قسط السلفة المخصوم هذه الدورة<b>{{ p.loan_deducted }}</b></div>{% endif %}
+    <div class="box">رصيد السلف المتبقي{% if cycle.status != "paid" %} (بعد هذه الدورة){% endif %}<b>{{ p.loan_remaining }}</b></div>
+  </div>
+  {% endif %}
+
+  <div class="totals">
+    <div class="row"><span>الأساسي وقت الاحتساب</span><span dir="ltr">{{ p.totals.basic }}</span></div>
+    <div class="row"><span>إجمالي الاستحقاقات</span><span dir="ltr">{{ p.totals.earnings }}</span></div>
+    <div class="row"><span>إجمالي الاستقطاعات</span><span dir="ltr">{{ p.totals.deductions }}</span></div>
+    <div class="row net"><span>صافي المستحق</span><span>{{ p.totals.net }} {{ company.currency_symbol }}</span></div>
+  </div>
+
+  <div class="sign">
+    <div>توقيع الموظف بالاستلام</div>
+    <div>المحاسب</div>
+    <div>المدير</div>
+  </div>
+
+  <div class="foot">
+    <span>{{ company.name }} — قسيمة راتب {{ p.employee.code }} — {{ cycle.label }}</span>
+    <span>طُبعت في {{ printed_at }}</span>
+  </div>
+</section>
+{% empty %}
+<section class="payslip">
+  <div class="head"><div class="company-name">{{ company.name }}</div><div class="doc-title"><div class="title">قسيمة راتب</div></div></div>
+  <p>لا توجد نتائج احتساب في هذه الدورة داخل نطاقك — احسب الدورة أولًا أو راجع الفرع النشط.</p>
+</section>
+{% endfor %}
+
+</body>
+</html>

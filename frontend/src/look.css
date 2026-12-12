@@ -287,6 +287,59 @@ table.table,
 .table tbody tr:hover td {
   background: var(--surface-hover);
 }
+/* ---------- معيار الجداول الموحد (ملزم لكل جدول جديد) ----------
+   1) الهيكل: div.table-wrap + table.table — بلا جدول عارٍ وبلا عرض ثابت.
+   2) الرأس: ثابت، أقصى ارتفاع للجدول 70vh، عنوان العمود يلتف على سطرين
+      (بلا nowrap)، عرض أدنى 7rem للعمود.
+   3) أعمدة كثيرة: table بعرض max-content وmin-width:100%، والتمرير الأفقي
+      داخل table-wrap — لا ضغط للأعمدة.
+   4) الصفوف: فاصل 1px أسفل كل خلية، hover، الإجماليات في tfoot، بلا zebra.
+   5) الأرقام: خلية .num وبها مبلغ من fmtMoney()، والمحاذاة من بداية الخلية.
+   6) النص: خلية .text-cell بحد أقصى 24rem وكسر الكلمات — بلا قص.
+   8) جداول الطباعة مستثناة من التمرير (انظر @media print). */
+.table-wrap {
+  max-height: 70vh;
+  overflow: auto;
+}
+.table-wrap > table.table {
+  width: max-content;
+  min-width: 100%;
+}
+.table th,
+.table td {
+  min-width: 7rem;
+}
+.table thead th {
+  white-space: normal;
+  line-height: 1.25;
+  vertical-align: middle;
+}
+.table th.num,
+.table td.num {
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+/* المبلغ لا يُكسر على سطرين؛ أما عنوان العمود فيلتف (بلا nowrap على th). */
+.table td.num {
+  white-space: nowrap;
+}
+.table td.text-cell {
+  max-width: 24rem;
+  overflow-wrap: anywhere;
+}
+.table tbody td {
+  border-bottom: 1px solid var(--hairline);
+}
+.table tfoot td {
+  background: var(--surface-muted);
+  font-weight: 700;
+}
+@media print {
+  .table-wrap {
+    max-height: none;
+    overflow: visible;
+  }
+}
 
 
 /* ==========================================================================

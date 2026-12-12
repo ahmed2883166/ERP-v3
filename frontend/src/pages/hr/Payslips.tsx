@@ -1,0 +1,332 @@
+// قسائم الرواتب والتحويل البنكي — اختيار الدورة، معاينة القسائم، وتنزيل الملفات.
+//
+// القسيمة تُعرض صفحة طباعة من الخادم (نفس بيانات الشاشة) وتُطبع/تُحفظ PDF
+// من نافذة طباعة المتصفح — لا محرك PDF خادمي ثانٍ (printing/models.py).
+// ملف التحويل البنكي (Excel/CSV) لا يُنزّل إلا من دورة معتمدة على الأقل.
+// كل جدول هنا عبر DataTable الموحد (components/ui.tsx) وكل مبلغ عبر fmtMoney.
+import { useEffect, useState } from "react";
+import {
+  apiDownload,
+  apiGet,
+  apiUrl,
+  companyIdOf,
+  fmtMoney,
+  type BankTransferPreview,
+  type PayrollCycle,
+  type Payslip,
+  type PayslipsPayload,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, type DataTableColumn } from "../../components/ui";
+
+const STATUS_LABELS: Record<string, string> = {
+  draft: "مسودة",
+  calculated: "تم الاحتساب",
+  review: "تحت المراجعة",
+  approved: "معتمدة",
+  posted: "مرحّلة",
+  paid: "تم الصرف",
+};
+
+const BANK_READY = new Set(["approved", "posted", "paid"]);
+
+export default function PayslipsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canView = hasPerm("hr:view");
+  const companyId = companyIdOf(user);
+
+  const [cycleId, setCycleId] = useState<number | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const cycles = useLoad<PayrollCycle[]>(
+    () => apiGet<PayrollCycle[]>(`/hr/payroll-cycles/?company=${companyId ?? 0}`),
+    [companyId],
+  );
+
+  useEffect(() => {
+    if (cycleId !== null) return;
+    const list = cycles.data ?? [];
+    const first = list.find((c) => c.status !== "draft") ?? list[0];
+    if (first) setCycleId(first.id);
+  }, [cycles.data, cycleId]);
+
+  const payslips = useLoad<PayslipsPayload | null>(
+    () => (cycleId ? apiGet<PayslipsPayload>(`/hr/payroll-cycles/${cycleId}/payslips/`) : Promise.resolve(null)),
+    [cycleId],
+  );
+
+  const bank = useLoad<BankTransferPreview | null>(
+    () =>
+      cycleId
+        ? apiGet<BankTransferPreview>(`/hr/payroll-cycles/${cycleId}/bank-file/?file=json`)
+        : Promise.resolve(null),
+    [cycleId],
+  );
+
+  const selected = (cycles.data ?? []).find((c) => c.id === cycleId) ?? null;
+  const bankReady = selected ? BANK_READY.has(selected.status) : false;
+  const printUrl = cycleId ? apiUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/`) : "";
+  const currency = payslips.data?.company.currency ?? bank.data?.currency ?? "";
+
+  const downloadBankFile = async (file: "xlsx" | "csv") => {
+    if (!cycleId) return;
+    setBusy(file);
+    setError(null);
+    try {
+      await apiDownload(
+        `/hr/payroll-cycles/${cycleId}/bank-file/?file=${file}`,
+        `bank-transfer-${cycleId}.${file}`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تنزيل الملف");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!canView) {
+    return (
+      <>
+        <PageHeader title="قسائم الرواتب والتحويل البنكي" />
+        <ErrorBox message="ليس لديك صلاحية عرض بيانات الرواتب (hr:view)." />
+      </>
+    );
+  }
+
+  const payslipColumns: DataTableColumn<Payslip>[] = [
+    { key: "code", header: "كود الموظف", render: (p) => p.employee.code },
+    { key: "name", header: "اسم الموظف", text: true, render: (p) => p.employee.name },
+    { key: "job", header: "الوظيفة", text: true, render: (p) => p.employee.job || "—" },
+    { key: "branch", header: "الفرع", text: true, render: (p) => p.employee.branch || "—" },
+    {
+      key: "net",
+      header: `صافي المستحق (${currency})`,
+      numeric: true,
+      render: (p) => fmtMoney(p.net_value),
+    },
+    {
+      key: "loan",
+      header: `رصيد السلف (${currency})`,
+      numeric: true,
+      render: (p) => (p.has_loan ? fmtMoney(p.loan_remaining_value) : "—"),
+    },
+    {
+      key: "payslip",
+      header: "القسيمة",
+      render: (p) => (
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-secondary"
+          onClick={() =>
+            window.open(
+              apiUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/?employee=${p.employee.id}`),
+              "_blank",
+              "noopener",
+            )
+          }
+        >
+          قسيمة الموظف
+        </button>
+      ),
+    },
+  ];
+
+  const bankColumns: DataTableColumn<BankTransferPreview["rows"][number]>[] = [
+    { key: "code", header: "كود الموظف", render: (row) => row.employee_code },
+    { key: "name", header: "اسم الموظف", text: true, render: (row) => row.employee_name },
+    { key: "bank", header: "البنك", text: true, render: (row) => row.bank_name || "—" },
+    { key: "ref", header: "رقم الحساب / IBAN", text: true, render: (row) => row.reference },
+    { key: "type", header: "نوع المرجع", render: (row) => row.reference_type },
+    {
+      key: "amount",
+      header: `المبلغ (${currency})`,
+      numeric: true,
+      render: (row) => fmtMoney(row.amount_value),
+    },
+  ];
+
+  const problemColumns: DataTableColumn<BankTransferPreview["problems"][number]>[] = [
+    { key: "code", header: "كود الموظف", render: (row) => row.employee_code },
+    { key: "name", header: "اسم الموظف", text: true, render: (row) => row.employee_name },
+    { key: "reason", header: "السبب", text: true, render: (row) => row.reason },
+  ];
+
+  const bankTotal = (bank.data?.rows ?? []).reduce((sum, row) => sum + Number(row.amount_value || 0), 0);
+
+  return (
+    <>
+      <PageHeader
+        title="قسائم الرواتب والتحويل البنكي"
+        subtitle="قسيمة راتب لكل موظف في الدورة، وملف تحويل بنكي Excel/CSV مع فحص الآيبان."
+      />
+
+      <Card title="اختيار الدورة">
+        {cycles.loading ? (
+          <Loading />
+        ) : cycles.error ? (
+          <ErrorBox message={cycles.error} />
+        ) : (cycles.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد دورات مرتبات بعد — أنشئ دورة واحسبها من صفحة دورات المرتبات.</p>
+        ) : (
+          <div className="form-grid">
+            <label>
+              دورة المرتبات
+              <select
+                value={cycleId ?? ""}
+                onChange={(e) => {
+                  setCycleId(Number(e.target.value) || null);
+                  setPreviewOpen(false);
+                }}
+              >
+                {(cycles.data ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.period_start} — {c.period_end} ({c.status_display ?? STATUS_LABELS[c.status] ?? c.status})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selected && (
+              <div className="muted">
+                الحالة: {selected.status_display ?? STATUS_LABELS[selected.status] ?? selected.status} · تاريخ الصرف:{" "}
+                {selected.payment_date}
+              </div>
+            )}
+          </div>
+        )}
+        <ErrorBox message={error} />
+      </Card>
+
+      {cycleId && (
+        <Card title="القسائم">
+          {payslips.loading ? (
+            <Loading />
+          ) : payslips.error ? (
+            <ErrorBox message={payslips.error} />
+          ) : (
+            <>
+              <div className="form-actions">
+                <button type="button" className="btn btn-primary" onClick={() => setPreviewOpen(true)}>
+                  معاينة القسائم
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  onClick={() => window.open(printUrl, "_blank", "noopener")}
+                  title="من نافذة الطباعة اختر «حفظ كملف PDF»"
+                >
+                  طباعة / حفظ PDF
+                </button>
+              </div>
+              <p className="muted small">
+                عدد القسائم: {payslips.data?.payslips.length ?? 0} — كل قسيمة في صفحة مستقلة عند الطباعة.
+              </p>
+
+              {previewOpen && (
+                <div style={{ marginTop: 12 }}>
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary"
+                      onClick={() => setPreviewOpen(false)}
+                    >
+                      إغلاق المعاينة ✕
+                    </button>
+                  </div>
+                  <iframe
+                    title="معاينة قسائم الرواتب"
+                    src={printUrl}
+                    style={{
+                      width: "100%",
+                      height: "70vh",
+                      border: "1px solid #d0d5dd",
+                      borderRadius: 8,
+                      background: "#fff",
+                    }}
+                  />
+                </div>
+              )}
+
+              <DataTable
+                columns={payslipColumns}
+                rows={payslips.data?.payslips ?? []}
+                rowKey={(p) => p.employee.id}
+                emptyMessage="لا توجد نتائج احتساب في هذه الدورة — احسب الدورة أولًا."
+              />
+            </>
+          )}
+        </Card>
+      )}
+
+      {cycleId && (
+        <Card title="ملف التحويل البنكي">
+          {bank.loading ? (
+            <Loading />
+          ) : bank.error ? (
+            <ErrorBox message={bank.error} />
+          ) : (
+            <>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!bankReady || busy !== null}
+                  onClick={() => void downloadBankFile("xlsx")}
+                  title={bankReady ? "" : "يُنزّل بعد اعتماد الدورة"}
+                >
+                  {busy === "xlsx" ? "جارٍ التنزيل…" : "تنزيل Excel"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  disabled={!bankReady || busy !== null}
+                  onClick={() => void downloadBankFile("csv")}
+                  title={bankReady ? "" : "يُنزّل بعد اعتماد الدورة"}
+                >
+                  {busy === "csv" ? "جارٍ التنزيل…" : "تنزيل CSV"}
+                </button>
+              </div>
+              {!bankReady && (
+                <p className="muted small">
+                  ملف التحويل البنكي يُنزّل من دورة معتمدة على الأقل — اعتمد الدورة أولًا حتى لا يخرج ملف بأموال لم
+                  تُعتمد. المعاينة أدناه متاحة الآن.
+                </p>
+              )}
+              <p className="muted small">
+                عدد التحويلات: {bank.data?.count ?? 0} — الإجمالي: {fmtMoney(bankTotal)} {currency}
+              </p>
+
+              <DataTable
+                columns={bankColumns}
+                rows={bank.data?.rows ?? []}
+                rowKey={(row) => row.employee_code}
+                footer={[
+                  "الإجمالي",
+                  null,
+                  null,
+                  null,
+                  null,
+                  fmtMoney(bankTotal),
+                ]}
+              />
+
+              {(bank.data?.problems ?? []).length > 0 && (
+                <>
+                  <h3 className="section-title">مستبعدون من الملف (بالسبب)</h3>
+                  <DataTable
+                    columns={problemColumns}
+                    rows={bank.data?.problems ?? []}
+                    rowKey={(row) => `${row.employee_code}-${row.reason}`}
+                  />
+                </>
+              )}
+            </>
+          )}
+        </Card>
+      )}
+    </>
+  );
+}

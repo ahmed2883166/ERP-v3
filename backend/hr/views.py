@@ -6,6 +6,8 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Exists, OuterRef, Q
+from django.http import HttpResponse
+from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -56,6 +58,13 @@ from .models import (
     PayrollRuleSet,
     TaxTable,
     TaxTableVersion,
+)
+from .payslips import (
+    BANK_FILE_STATUSES,
+    bank_csv,
+    bank_transfer_rows,
+    bank_workbook,
+    payslips_payload,
 )
 from .serializers import (
     AttendanceSerializer,
@@ -808,6 +817,9 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "pay": ("hr", "post"),
         "reverse_payment": ("hr", "reverse"),
         "reverse_posting": ("hr", "reverse"),
+        "payslips": HR_READ,
+        "payslips_print": HR_READ,
+        "bank_file": HR_READ,
     }
 
     def perform_create(self, serializer):
@@ -920,6 +932,95 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         cycle = self.get_object()
         result = reverse_payroll_posting(cycle.pk, actor=request.user)
         return Response(result)
+
+    # ————— قسائم الرواتب وملف التحويل البنكي —————
+
+    def _payslip_scope(self):
+        """الفرع النشط يضيّق القسائم والتحويل: مستخدم فرع لا يرى قسائم
+        فرع آخر ولا يُنزل أرقامه البنكية."""
+        return self.get_active_branch()
+
+    def _require_calculated(self, cycle):
+        if cycle.status == PayrollCycle.Status.DRAFT:
+            raise DRFValidationError("دورة بلا احتساب: احسب الدورة أولًا لتظهر القسائم.")
+
+    @_service_error
+    @action(detail=True, methods=["get"])
+    def payslips(self, request, pk=None):
+        cycle = self.get_object()
+        self._require_calculated(cycle)
+        employee_id = request.query_params.get("employee")
+        payload = payslips_payload(
+            cycle,
+            branch=self._payslip_scope(),
+            employee_id=int(employee_id) if employee_id else None,
+        )
+        return Response(payload)
+
+    @_service_error
+    @action(detail=True, methods=["get"], url_path="payslips/print")
+    def payslips_print(self, request, pk=None):
+        """صفحة القسائم للطباعة/الحفظ PDF — نفس بيانات الشاشة بلا محرك ثانٍ."""
+        cycle = self.get_object()
+        self._require_calculated(cycle)
+        employee_id = request.query_params.get("employee")
+        payload = payslips_payload(
+            cycle,
+            branch=self._payslip_scope(),
+            employee_id=int(employee_id) if employee_id else None,
+        )
+        html = render_to_string("hr/payslip_print.html", payload, request=request)
+        return HttpResponse(html, content_type="text/html; charset=utf-8")
+
+    @_service_error
+    @action(detail=True, methods=["get"], url_path="bank-file")
+    def bank_file(self, request, pk=None):
+        """ملف تحويل بنكي للدورة: Excel أو CSV، من دورة معتمدة على الأقل."""
+        cycle = self.get_object()
+        self._require_calculated(cycle)
+        # اسم المعامل `file` لا `format`: `format` محجوز في DRF لاختيار
+        # الـ renderer، و?format=csv يُحوَّل إلى 404 قبل أن تصل الطلب.
+        file_format = (request.query_params.get("file") or "xlsx").lower()
+        if file_format not in ("xlsx", "csv", "json"):
+            raise DRFValidationError({"file": "الصيغة المدعومة xlsx أو csv (أو json للمعاينة)."})
+        data = bank_transfer_rows(cycle, branch=self._payslip_scope())
+        if file_format == "json":
+            # معاينة الشاشة: صفوف وما استُبعد وأسبابه — لا ملف ولا أثر تنزيل.
+            return Response(data)
+        if cycle.status not in BANK_FILE_STATUSES:
+            raise DRFValidationError(
+                "ملف التحويل البنكي يُنشأ من دورة معتمدة على الأقل؛ اعتمد الدورة أولًا حتى لا يخرج ملف بأموال لم تُعتمد."
+            )
+        log_model_change(
+            instance=cycle,
+            fields=_PAYROLL_CYCLE_AUDIT_FIELDS,
+            action="export",
+            resource_type="payroll_cycle",
+            user=request.user,
+            company=cycle.company,
+            label=_payroll_cycle_label(cycle),
+            details={
+                "format": file_format,
+                "rows": data["count"],
+                "total": data["total"],
+                "excluded": len(data["problems"]),
+            },
+        )
+        stem = f"bank-transfer-{cycle.pk}-{cycle.period_start:%Y%m}"
+        if file_format == "csv":
+            response = HttpResponse(
+                bank_csv(data).encode("utf-8-sig"),
+                content_type="text/csv; charset=utf-8",
+            )
+            response["Content-Disposition"] = f'attachment; filename="{stem}.csv"'
+            return response
+        buf = bank_workbook(data)
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = f'attachment; filename="{stem}.xlsx"'
+        return response
 
 
 class PayrollLiabilitySettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

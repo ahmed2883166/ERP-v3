@@ -11,6 +11,7 @@
 """
 
 from .services import audit_changes, audit_values, log_action
+from core.numbering import display_number
 
 
 class AuditLogMixin:
@@ -47,6 +48,9 @@ class AuditLogMixin:
         elif after:
             payload["snapshot"] = after
         label = getattr(instance, self.audit_label_field, "") if self.audit_label_field else ""
+        if not label and self.audit_label_field in ("number", "document_number"):
+            # مستند مسودة بلا رقم: الملصق «مسودة #<المعرّف>» لا فراغًا.
+            label = display_number(instance, field=self.audit_label_field)
         return log_action(
             user=self.audit_actor(),
             company=self.audit_company(instance),

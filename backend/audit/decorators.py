@@ -28,6 +28,7 @@
 """
 
 import functools
+from core.numbering import display_number
 import inspect
 
 from .registry import register_audited
@@ -74,7 +75,11 @@ def _label_for(label, label_field, target, before, after, result):
     if callable(label):
         return label(before, after, result)
     if label_field and target is not None:
-        return getattr(target, label_field, "") or ""
+        value = getattr(target, label_field, "") or ""
+        if not value and label_field in ("number", "document_number"):
+            # مستند مسودة بلا رقم: «مسودة #<المعرّف>».
+            return display_number(target, field=label_field)
+        return value
     return ""
 
 

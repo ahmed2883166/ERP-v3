@@ -201,7 +201,8 @@ class PhysicalInventoryTests(MovementCountTestBase):
         self._create_asset()  # غير مقتنًى — لا يدخل الجرد.
         resp = self._create_inventory()
         self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertRegex(resp.data["document_number"], r"^APC-\d{5}$")
+        # الجرد الفعلي مسودة بلا رقم؛ رقمه يُولَّد عند إكماله.
+        self.assertEqual(resp.data["document_number"], "")
         self.assertEqual(len(resp.data["lines"]), 1)
         line = resp.data["lines"][0]
         self.assertEqual(line["asset"], acquired.id)

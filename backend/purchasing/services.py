@@ -2734,7 +2734,10 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         posted_statuses=(GoodsReceiptNote.Status.POSTED, GoodsReceiptNote.Status.REVERSED),
         exclude_pk=grn.pk,
     )
-    assign_number(grn, "goods_receipt_counter", "GRN")
+    if not (grn.number or "").strip():
+        # نفس مخطط الترقيم القائم (GRN-<المعرّف>) لكن عند الترحيل لا عند الإنشاء.
+        grn.number = f"GRN-{grn.pk:05d}"
+        grn.save(update_fields=["number"])
     order, locked_pols = _lock_purchase_order(grn.purchase_order_id)
     grn.purchase_order = order
     if order.company_id != grn.company_id or order.branch_id != grn.branch_id or order.supplier_id != grn.supplier_id:

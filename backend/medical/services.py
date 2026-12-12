@@ -816,6 +816,8 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     )
     if invoice.status != VisitInvoice.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
+    # الرقم يُولَّد وقت الترحيل لا وقت الإنشاء — المسودة بلا رقم.
+    assign_number(invoice, "medical_invoice_counter", "MINV")
     # زيارة أُلغيت بعد إنشاء فاتورتها المسودة: ترحيلها كان يرحّل إيرادًا
     # لزيارة ملغاة ثم يمسح الإلغاء بحالة BILLED.
     if visit.status == Visit.Status.CANCELLED:

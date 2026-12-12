@@ -945,7 +945,6 @@ class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         if not lines_data:
             raise serializers.ValidationError("إذن الاستلام يحتاج بندًا واحدًا على الأقل.")
         grn = GoodsReceiptNote.objects.create(number="", **validated_data)
-        grn.number = f"GRN-{grn.pk:05d}"
         grn.save(update_fields=["number"])
         self._create_lines(grn, lines_data)
         return grn

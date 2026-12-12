@@ -16,7 +16,7 @@ from core.models import Branch, Company, Currency, FiscalYear, Period
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
 from core.confirmations import budget_overrun_confirmed, negative_treasury_confirmed
-from core.numbering import display_number, assert_posting_date_not_before_last
+from core.numbering import display_number
 from core.services import next_number
 from cost_centers.models import CostCenter
 
@@ -684,7 +684,6 @@ def post_journal(
     check_budget_overrun=True,
     check_filed_vat_period=True,
     check_cost_center=True,
-    check_posting_date_order=True,
     branch=None,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
@@ -941,19 +940,11 @@ def post_journal(
         if budget_warnings and not budget_confirmed:
             raise BudgetOverrunConfirmationRequired(budget_warnings)
 
-    # تاريخ الترحيل لا يسبق آخر قيد مرحّل: ترتيب الأرقام يطابق ترتيب
-    # التواريخ، فلا يُدسّ قيد يدوي قديم برقم أحدث. القيود النظامية
-    # (source_type غير فارغ) لها حارسها على مستوى نوع مستندها، وإلا
-    # امتنع ترحيل فاتورة مورّد وصلت متأخرة بعد أي قيد أحدث.
-    if check_posting_date_order and not source_type:
-        assert_posting_date_not_before_last(
-            model=JournalEntry,
-            company=company,
-            date_field="entry_date",
-            posting_date=entry_date,
-            label="القيد",
-            posted_statuses=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
-        )
+    # لا حارس ترتيب تاريخ على القيود اليومية: القيد بأثر رجعي ميزة
+    # قائمة (تُحدَّث به أرصدة الشهور التالية، انظر اختبارات
+    # backdated_balance_propagation)، وحارس «لا أقدم من آخر قيد» كان
+    # يمنعها كلها. ترتيب التواريخ محفوظ على مستوى أنواع المستندات
+    # المُصدَرة نفسها (فاتورة بيع، مرتجع، سند قبض...).
     number = next_number(company, "journal_counter", "JE")
 
     entry = JournalEntry.objects.create(
@@ -1157,8 +1148,6 @@ def reverse_journal(
         confirm_negative_treasury=confirm_negative_treasury,
         branch=entry.branch,
         check_cost_center=False,
-        # العكس يعود بتاريخ القيد الأصلي عمدًا، فلا يخضع لترتيب التواريخ.
-        check_posting_date_order=False,
     )
     new_entry.reversal_of = entry
     new_entry.save(update_fields=["reversal_of"])

@@ -3,6 +3,7 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import (
+    DeviceToken,
     AttendanceSettings,
     EInvoiceRecord,
     EInvoiceSubmission,
@@ -165,3 +166,26 @@ class RawPunchSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             "created_at",
         ]
         read_only_fields = fields
+
+
+class DeviceTokenSerializer(serializers.ModelSerializer):
+    """توكن جهاز: النص الصريح يظهر مرة واحدة عند الإنشاء فقط."""
+
+    token = serializers.CharField(read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
+    class Meta:
+        model = DeviceToken
+        fields = (
+            "id",
+            "label",
+            "serial_number",
+            "branch",
+            "branch_name",
+            "prefix",
+            "active",
+            "last_used_at",
+            "created_at",
+            "token",
+        )
+        read_only_fields = ("prefix", "active", "last_used_at", "created_at", "token")

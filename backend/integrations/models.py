@@ -277,3 +277,46 @@ class RawPunch(models.Model):
     @property
     def matched(self) -> bool:
         return self.employee_id is not None
+
+
+class DeviceToken(models.Model):
+    """توكن جهاز بصمة لشركة واحدة — يُعرض مرة واحدة ويُحفظ كبصمة فقط.
+
+    كل شركة توكنها الخاص: التوكن يحدد الشركة قبل أي كتابة، فلا تدخل بصمة
+    جهاز شركة في بيانات شركة أخرى مهما أرسل الجهاز.
+    """
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="device_tokens"
+    )
+    label = models.CharField("اسم الجهاز", max_length=100)
+    serial_number = models.CharField("الرقم التسلسلي (SN)", max_length=64, blank=True)
+    # نطاق الفرع اختياري: توكن لفرع واحد يقيّد البصمات غير المطابقة بفرعه.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="device_tokens",
+    )
+    token_hash = models.CharField("بصمة التوكن", max_length=64, unique=True)
+    prefix = models.CharField("بداية التوكن", max_length=12)
+    active = models.BooleanField("مفعّل", default=True)
+    last_used_at = models.DateTimeField("آخر استخدام", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "توكن جهاز بصمة"
+        verbose_name_plural = "توكنات أجهزة البصمة"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.company.name} — {self.label}"
+
+    def matches(self, raw_token: str) -> bool:
+        import hmac
+
+        from .services import hash_device_token
+
+        return hmac.compare_digest(self.token_hash, hash_device_token(raw_token or ""))

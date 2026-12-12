@@ -1,6 +1,7 @@
 """واجهات جاهزية الربط — كلها اختيارية ولا تمس مسار الفوترة/الحضور."""
 
 from django.db.models import Q
+from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -15,9 +16,10 @@ from core.permissions import (
     company_from_request,
 )
 
-from .models import EInvoiceRecord, EInvoiceSubmission, RawPunch, ZakatReturn
+from .models import DeviceToken, EInvoiceRecord, EInvoiceSubmission, RawPunch, ZakatReturn
 from .serializers import (
     AttendanceSettingsSerializer,
+    DeviceTokenSerializer,
     EInvoiceRecordSerializer,
     EInvoiceSubmissionSerializer,
     IntegrationSettingsSerializer,
@@ -25,7 +27,13 @@ from .serializers import (
     ZakatReturnSerializer,
 )
 from .services import (
+    MAX_DEVICE_ROWS,
     IntegrationUnavailable,
+    ingest_device_punches,
+    issue_device_token,
+    match_raw_punch,
+    parse_iclock_attlog,
+    resolve_device_token,
     approve_zakat,
     commit_punches,
     compute_zakat,
@@ -45,6 +53,133 @@ TAX_READ = ("tax", "view")
 TAX_MANAGE = ("tax", "manage")
 HR_READ = ("hr", "view")
 HR_EDIT = ("hr", "edit")
+
+
+def _bearer_token(request) -> str:
+    """التوكن من الترويسة أو من الرابط — بعض الأجهزة لا ترسل ترويسات."""
+    header = request.headers.get("Authorization", "")
+    if header.lower().startswith("bearer "):
+        return header.split(" ", 1)[1].strip()
+    return (request.query_params.get("token") or "").strip()
+
+
+def _device_rows(request):
+    """صفوف البصمات من JSON (مصفوفة/كائن/غلاف) أو CSV نصي."""
+    content_type = (request.content_type or "").lower()
+    if "csv" in content_type or "text/plain" in content_type:
+        from .services import parse_punch_rows
+
+        return parse_punch_rows(csv_text=request.body.decode("utf-8", errors="replace"))
+    data = request.data
+    if isinstance(data, dict):
+        for key in ("rows", "punches", "records", "data"):
+            if isinstance(data.get(key), list):
+                return data[key]
+        return [data] if data else []
+    if isinstance(data, list):
+        return data
+    return []
+
+
+class DevicePunchIngestView(APIView):
+    """استقبال بصمات أي جهاز أو برنامج وسيط — بتوكن الشركة، بلا جلسة مستخدم."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        device = resolve_device_token(_bearer_token(request))
+        if device is None:
+            return Response({"detail": "توكن الجهاز غير صالح أو ملغى."}, status=status.HTTP_401_UNAUTHORIZED)
+        rows = _device_rows(request)
+        if not rows:
+            return Response({"detail": "لا توجد بصمات في الطلب."}, status=status.HTTP_400_BAD_REQUEST)
+        if len(rows) > MAX_DEVICE_ROWS:
+            return Response(
+                {"detail": f"الحد الأقصى {MAX_DEVICE_ROWS} بصمة في الطلب الواحد — قسّمها على دفعات."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        result = ingest_device_punches(device, rows)
+        result.pop("_parsed", None)
+        return Response({"device": device.label, **result}, status=status.HTTP_201_CREATED)
+
+
+class IclockView(APIView):
+    """مسار ZKTeco (iclock/ADMS): مصافحة ثم استقبال ATTLOG، بردود نصية كما يتوقع الجهاز."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def _device(self, request):
+        device = resolve_device_token(_bearer_token(request))
+        if device is None:
+            return None
+        serial = (request.query_params.get("SN") or "").strip()
+        # إن رُبط التوكن برقم تسلسلي، لا يُقبل جهاز بغيره.
+        if device.serial_number and serial and serial != device.serial_number:
+            return None
+        return device
+
+    def get(self, request):
+        device = self._device(request)
+        if device is None:
+            return HttpResponse("ERROR: invalid token", status=401, content_type="text/plain")
+        serial = (request.query_params.get("SN") or device.serial_number or device.prefix).strip()
+        body = (
+            f"GET OPTION FROM: {serial}\n"
+            "Stamp=9999\nOpStamp=9999\nErrorDelay=60\nDelay=30\n"
+            "TransTimes=00:00;14:05\nTransInterval=1\nTransFlag=1111000000\n"
+            "Realtime=1\nEncrypt=0\n"
+        )
+        return HttpResponse(body, content_type="text/plain")
+
+    def post(self, request):
+        device = self._device(request)
+        if device is None:
+            return HttpResponse("ERROR: invalid token", status=401, content_type="text/plain")
+        text = request.body.decode("utf-8", errors="replace")
+        rows = parse_iclock_attlog(text)
+        if not rows:
+            # المصافحة/الاستعلامات الدورية تصل كـPOST فارغ: رد OK بلا كتابة.
+            return HttpResponse("OK", content_type="text/plain")
+        result = ingest_device_punches(device, rows)
+        return HttpResponse(f"OK: {result['created']}", content_type="text/plain")
+
+
+class DeviceTokenViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """توكنات أجهزة البصمة لكل شركة — الإنشاء يعيد التوكن مرة واحدة."""
+
+    serializer_class = DeviceTokenSerializer
+    http_method_names = ["get", "post", "delete", "head", "options"]
+    permission_map = {"list": HR_READ, "retrieve": HR_READ, "create": HR_EDIT, "destroy": HR_EDIT}
+
+    def get_queryset(self):
+        company = company_from_request(self.request)
+        if company is None:
+            return DeviceToken.objects.none()
+        return DeviceToken.objects.filter(company=company).select_related("branch")
+
+    def create(self, request, *args, **kwargs):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        label = str(request.data.get("label") or "").strip()
+        if not label:
+            return Response({"detail": "اسم الجهاز مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        device, raw = issue_device_token(
+            company, label=label, branch=branch, serial_number=request.data.get("serial_number", "")
+        )
+        payload = DeviceTokenSerializer(device).data
+        payload["token"] = raw
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, *args, **kwargs):
+        # الإلغاء لا يحذف: البصمات القديمة تبقى منسوبة للجهاز في السجل.
+        device = self.get_object()
+        device.active = False
+        device.save(update_fields=["active"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 def _company_or_400(request):
@@ -370,6 +505,8 @@ class RawPunchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyMo
         "commit": HR_EDIT,
         "device_push": HR_EDIT,
         "unmatched": HR_READ,
+        "unmatched_rows": HR_READ,
+        "match": HR_EDIT,
     }
 
     def get_queryset(self):
@@ -427,3 +564,56 @@ class RawPunchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyMo
         if error:
             return error
         return Response({"unmatched_codes": unmatched_punch_codes(self.get_queryset())})
+
+    @action(detail=False, methods=["get"], url_path="unmatched-rows")
+    def unmatched_rows(self, request):
+        """البصمات غير المطابقة نفسها (لا الأكواد وحدها) لشاشة المطابقة."""
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        punches = self.get_queryset().filter(employee__isnull=True).order_by("-punched_at")[:500]
+        return Response(
+            {
+                "count": punches.count() if hasattr(punches, "count") else len(punches),
+                "rows": [
+                    {
+                        "id": punch.pk,
+                        "device_code": punch.device_code,
+                        "punched_at": punch.punched_at,
+                        "punch_type": punch.punch_type,
+                        "branch": punch.branch_id,
+                        "branch_name": punch.branch.name if punch.branch else "",
+                        "source": punch.source,
+                    }
+                    for punch in punches
+                ],
+            }
+        )
+
+    @action(detail=True, methods=["post"])
+    def match(self, request, pk=None):
+        """ربط بصمة غير مطابقة بموظف، ثم إعادة تجميع حضوره في يومها."""
+        punch = self.get_object()
+        if punch.employee_id is not None:
+            return Response({"detail": "البصمة مطابقة بالفعل."}, status=status.HTTP_400_BAD_REQUEST)
+        employee_id = request.data.get("employee")
+        if not employee_id:
+            return Response({"detail": "اختر الموظف."}, status=status.HTTP_400_BAD_REQUEST)
+        from hr.models import Employee
+
+        employee = Employee.objects.filter(pk=employee_id, company=punch.company).first()
+        if employee is None:
+            return Response({"detail": "الموظف غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            record = match_raw_punch(punch, employee, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "punch_id": punch.pk,
+                "employee": employee.pk,
+                "employee_name": employee.full_name_ar,
+                "attendance_record": record.pk if record else None,
+                "work_date": punch.punched_at.date(),
+            }
+        )

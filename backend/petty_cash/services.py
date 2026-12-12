@@ -24,7 +24,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import get_account, get_or_create_account, post_journal, reverse_journal
+from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction

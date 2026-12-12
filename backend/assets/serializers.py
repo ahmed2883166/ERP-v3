@@ -28,7 +28,6 @@ from .models import (
 from .services import monthly_amount, resolve_asset_accounts, seed_asset_categories
 
 
-
 # نوع الحساب المطلوب لكل ربط محاسبي في الأصول. بلا هذا الفحص كان
 # يُقبل حساب إيراد كحساب إهلاك (أو حساب مصروف كحساب أصل) فتُرحَّل
 # الإهلاكات على الإيرادات ويختل قائمة الأرباح بلا أي رسالة.

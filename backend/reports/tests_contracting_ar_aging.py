@@ -31,7 +31,9 @@ def gl_balance(company, code):
 
 class ContractingArAgingTests(TestCase):
     def setUp(self):
-        company = create_company_with_setup(name="شركة مقاولات", currency_code="EGP", country="EG", prevent_self_approval=False)
+        company = create_company_with_setup(
+            name="شركة مقاولات", currency_code="EGP", country="EG", prevent_self_approval=False
+        )
         seed_default_chart(company)
         activate_core_modules(company)
         roles = seed_default_roles(company)
@@ -45,7 +47,11 @@ class ContractingArAgingTests(TestCase):
         self.branch = branch
         self.customer = Customer.objects.create(company=company, name="عميل المشروع")
         self.cash = TreasuryAccount.objects.create(
-            company=company, branch=branch, name="الخزينة", kind=TreasuryAccount.Kind.CASH, account=get_account(company, "1000")
+            company=company,
+            branch=branch,
+            name="الخزينة",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(company, "1000"),
         )
         post_treasury_transaction(
             company=company,
@@ -58,10 +64,20 @@ class ContractingArAgingTests(TestCase):
         )
         self.project = Project.objects.create(company=company, branch=branch, name="برج", client=self.customer)
         self.contract = Contract.objects.create(
-            company=company, project=self.project, number="C-1", title="تنفيذ", amount=Decimal("1000000"), retention_rate=Decimal("5")
+            company=company,
+            project=self.project,
+            number="C-1",
+            title="تنفيذ",
+            amount=Decimal("1000000"),
+            retention_rate=Decimal("5"),
         )
         self.boq = BOQItem.objects.create(
-            company=company, project=self.project, code="B1", description="خرسانة", quantity=Decimal("1000"), unit_price=Decimal("1000")
+            company=company,
+            project=self.project,
+            code="B1",
+            description="خرسانة",
+            quantity=Decimal("1000"),
+            unit_price=Decimal("1000"),
         )
 
     def _approved_billing(self, billing_date=datetime.date(2026, 2, 1), qty="300", number="BILL-T1"):

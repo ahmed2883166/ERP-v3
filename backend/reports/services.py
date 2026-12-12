@@ -3221,9 +3221,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         ):
             amount = billing.net_amount or Decimal("0")
             if amount:
-                events.append(
-                    (billing.billing_date, 1, "مستخلص مقاولات", billing.number, amount, Decimal("0"), amount)
-                )
+                events.append((billing.billing_date, 1, "مستخلص مقاولات", billing.number, amount, Decimal("0"), amount))
         for release in (
             RetentionRelease.objects.filter(
                 billing__in=billing_qs,

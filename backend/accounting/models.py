@@ -48,6 +48,38 @@ class ChartOfAccount(models.Model):
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
 
+    def ancestors(self):
+        """سلسلة الآباء من الجذر حتى الأب المباشر (بلا الحساب نفسه)."""
+        chain = []
+        node = self.parent
+        seen = set()
+        while node is not None and node.pk not in seen:
+            seen.add(node.pk)
+            chain.append(node)
+            node = node.parent
+        return list(reversed(chain))
+
+    def descendant_ids(self):
+        """معرّفات كل الأبناء والأحفاد — تستخدمها فحوص الدوران والواجهة."""
+        found = set()
+        stack = list(self.children.all())
+        while stack:
+            node = stack.pop()
+            if node.pk in found:
+                continue
+            found.add(node.pk)
+            stack.extend(node.children.all())
+        return found
+
+    def assert_parent_allowed(self, parent):
+        """يرفض أبًا لنفسه أو لأحد أبنائه/أحفاده (دوران في الشجرة)."""
+        if parent is None:
+            return
+        if self.pk is not None and parent.pk == self.pk:
+            raise ValidationError("لا يمكن أن يكون الحساب أبًا لنفسه.")
+        if self.pk is not None and parent.pk in self.descendant_ids():
+            raise ValidationError("لا يمكن أن يصبح الحساب الفرعي أبًا لحسابه الأعلى — هذا يُنشئ دورانًا في الشجرة.")
+
     def save(self, *args, **kwargs):
         # تغيير كود/نوع حساب عليه قيود يقسم الرصيد التاريخي (الكود
         # النظامي يُعاد إنشاؤه فارغًا) أو يعيد تصنيفه بلا قيد إعادة
@@ -56,6 +88,9 @@ class ChartOfAccount(models.Model):
             old = ChartOfAccount.objects.filter(pk=self.pk).values("code", "kind").first()
             if old and (old["code"] != self.code or old["kind"] != self.kind) and self.journal_lines.exists():
                 raise ValidationError("لا يمكن تغيير كود أو نوع حساب عليه قيود مرحّلة.")
+        # الشجرة لا تدور: حساب لا يكون أبًا لنفسه ولا لأحد أبنائه.
+        # الفحص هنا لا في الواجهة وحدها، فأي مسار (API، إدارة، أمر) يمر به.
+        self.assert_parent_allowed(self.parent)
         return super().save(*args, **kwargs)
 
 

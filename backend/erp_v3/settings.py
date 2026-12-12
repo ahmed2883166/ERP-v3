@@ -63,6 +63,13 @@ def _load_env_file(path):
 ENV_FILE = Path(os.environ.get("ENV_FILE") or (BASE_DIR.parent / ".env"))
 _load_env_file(ENV_FILE)
 
+# مجلد أدوات PostgreSQL (bin): تضبطه حزمة العميل، فتصبح pg_dump وpg_restore
+# متاحة لـbackup/services.py (shutil.which) بلا تعديل PATH على مستوى ويندوز.
+# غير مضبوط = لا تغيير. انظر core/client_settings.py.
+from core.client_settings import prepend_pg_bin, secure_cookies_enabled  # noqa: E402
+
+prepend_pg_bin(os.environ)
+
 # قائمة الموديولات — المصدر الوحيد لها modules/registry.py؛
 # إضافة موديول جديد = تطبيق + سطر في MODULE_APPS، بلا أي تعديل هنا.
 from modules.registry import MODULE_APPS  # noqa: E402
@@ -142,8 +149,12 @@ SECURE_REFERRER_POLICY = "no-referrer"
 # على نفسه في حلقة توجيه على نشر HTTP بلا TLS. يمكن ضبطه صراحة من البيئة
 # إن كان TLS يُنهى داخل التطبيق نفسه.
 if not DEBUG and not _TESTING:
-    SESSION_COOKIE_SECURE = True
-    CSRF_COOKIE_SECURE = True
+    # SECURE_COOKIES=false يسمح بتشغيل HTTP داخل شبكة مكتب (حزمة العميل):
+    # الكوكيز تسافر نصًّا صريحًا حينها، وهذا ثمن مقصود ومسجّل، ولا بديل له
+    # بلا شهادة TLS. غير مضبوط = السلوك القديم (Secure دائمًا في الإنتاج).
+    _secure_cookies = secure_cookies_enabled(os.environ.get("SECURE_COOKIES"), debug=DEBUG, testing=_TESTING)
+    SESSION_COOKIE_SECURE = _secure_cookies
+    CSRF_COOKIE_SECURE = _secure_cookies
     SECURE_HSTS_SECONDS = int(os.environ.get("SECURE_HSTS_SECONDS", str(365 * 24 * 60 * 60)))
     _ssl_redirect = os.environ.get("SECURE_SSL_REDIRECT", "true" if _TRUST_PROXY else "false")
     SECURE_SSL_REDIRECT = _ssl_redirect.strip().lower() in ("1", "true", "yes")
@@ -253,7 +264,7 @@ USE_TZ = True
 STATIC_URL = "static/"
 # جذر الملفات الثابتة: الافتراضي داخل الشجرة (collectstatic). حزمة العميل
 # المترجمة لا تعرف BASE_DIR وقت التشغيل، فتشغيلها يضبط ERP_STATIC_ROOT على
-# مجلد `static` بجوار الملف التنفيذي — انظر tools/dist/README-AR.md.
+# مجلد `static` بجوار الملف التنفيذي — انظر tools/owner-toolkit/README-AR.md.
 STATIC_ROOT = Path(os.environ.get("ERP_STATIC_ROOT") or (BASE_DIR / "staticfiles"))
 
 # ملفات المرفقات (الحزمة ب): تُرفع عبر API فقط وتُنزَّل بقيد نطاق

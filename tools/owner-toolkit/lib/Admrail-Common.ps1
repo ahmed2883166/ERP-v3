@@ -19,6 +19,12 @@ function Get-AppRoot {
             $script:AppRootCache = $current.FullName
             return $script:AppRootCache
         }
+        # وضع العميل: حزمة مترجمة بلا backend\manage.py - الجذر هو مجلد client.json
+        if ((Test-Path -LiteralPath (Join-Path $current.FullName "client.json") -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $current.FullName "erp-backend.exe") -PathType Leaf)) {
+            $script:AppRootCache = $current.FullName
+            return $script:AppRootCache
+        }
         $current = $current.Parent
     }
     throw "لم يُعثر على مجلد البرنامج: ضع مجلد tools\owner-toolkit داخل مجلد ERP-v3 نفسه (بجوار backend)."
@@ -389,6 +395,9 @@ function Get-PythonExe {
     <# بايثون البرنامج: venv ثم backend\.venv ثم python في PATH #>
     param([string]$AppRoot)
     if (-not $AppRoot) { $AppRoot = Get-AppRoot }
+    # وضع العميل: "بايثون" هو الملف التنفيذي المترجم نفسه (لا بايثون على جهاز العميل)
+    $clientExe = Join-Path $AppRoot "erp-backend.exe"
+    if (Test-Path -LiteralPath $clientExe -PathType Leaf) { return $clientExe }
     $candidates = @(
         (Join-Path $AppRoot ".venv\Scripts\python.exe"),
         (Join-Path $AppRoot "backend\.venv\Scripts\python.exe"),

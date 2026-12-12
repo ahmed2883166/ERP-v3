@@ -14,6 +14,14 @@ function Get-ErpEnvironment {
     foreach ($key in $values.Keys) { $envMap[$key] = [string]$values[$key] }
     $envMap["PYTHONUTF8"] = "1"
     $envMap["PYTHONIOENCODING"] = "utf-8"
+    # وضع العميل: مسارات الحزمة صريحة، فلا تعتمد على BASE_DIR وقت التشغيل.
+    if (Test-Path -LiteralPath (Join-Path $appRoot "client.json") -PathType Leaf) {
+        $envMap["ENV_FILE"] = (Get-EnvFilePath -AppRoot $appRoot)
+        $envMap["FRONTEND_DIST"] = (Join-Path $appRoot "web")
+        $envMap["ERP_STATIC_ROOT"] = (Join-Path $appRoot "static")
+        $envMap["ERP_MEDIA_ROOT"] = (Join-Path $appRoot "data\media")
+        $envMap["BACKUP_DIR"] = (Join-Path $appRoot "backups")
+    }
     $tools = Get-PgTools
     $pathParts = @()
     if ($tools -and $tools.BinDir) { $pathParts += $tools.BinDir }
@@ -86,8 +94,10 @@ function Invoke-ErpManage {
     $appRoot = Get-AppRoot
     $python = Get-PythonExe
     if (-not $python) { throw "بايثون غير موجود — شغّل «فحص المتطلبات» لمعرفة ما ينقص." }
-    $backend = Join-Path $appRoot "backend"
-    $all = @("manage.py") + $Arguments
+    $isClient = Test-Path -LiteralPath (Join-Path $appRoot "client.json") -PathType Leaf
+    # وضع العميل: الملف التنفيذي المترجم يقبل أوامر manage.py مباشرة بلا manage.py
+    $backend = if ($isClient) { $appRoot } else { Join-Path $appRoot "backend" }
+    $all = if ($isClient) { $Arguments } else { @("manage.py") + $Arguments }
     if ($OnLine) {
         return Invoke-ProcessLive -FilePath $python -Arguments $all -WorkingDirectory $backend -Environment (Get-ErpEnvironment) -OnLine $OnLine -TimeoutSec $TimeoutSec
     }
@@ -154,8 +164,19 @@ function Start-ErpBackend {
         throw ("المنفذ " + $config.BackendPort + " مشغول بعملية أخرى — أغلقها أو غيّر منفذ الخلفية من الإعدادات.")
     }
     if ($OnLine) { & $OnLine ("تشغيل الخلفية على المنفذ " + $config.BackendPort + " ...") }
-    $arguments = @("manage.py", "runserver", ("127.0.0.1:" + $config.BackendPort), "--noreload")
-    $process = Start-ErpProcess -FilePath $python -Arguments $arguments -WorkingDirectory $backend -LogFile $log -Environment (Get-ErpEnvironment)
+    $isClient = Test-Path -LiteralPath (Join-Path $appRoot "client.json") -PathType Leaf
+    if ($isClient) {
+        # وضع العميل: الملف التنفيذي يخدم الواجهة والـAPI معًا، وأوامر التشغيل من client.json
+        $clientConfig = Get-Content -LiteralPath (Join-Path $appRoot "client.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $serveArgs = @($clientConfig.serve_args)
+        if ($serveArgs.Count -eq 0) { $serveArgs = @("serve", "--host", "0.0.0.0", "--port", "{port}") }
+        $arguments = @($serveArgs | ForEach-Object { ("$_").Replace("{port}", [string]$config.BackendPort) })
+        $workingDir = $appRoot
+    } else {
+        $arguments = @("manage.py", "runserver", ("127.0.0.1:" + $config.BackendPort), "--noreload")
+        $workingDir = $backend
+    }
+    $process = Start-ErpProcess -FilePath $python -Arguments $arguments -WorkingDirectory $workingDir -LogFile $log -Environment (Get-ErpEnvironment)
     Save-ErpPidFile -Name "backend" -ProcessId $process.Id -Port $config.BackendPort
     $ready = Wait-HttpReady -Url ((Get-ErpBackendUrl) + "/api/modules/activities/") -TimeoutSec $WaitSeconds
     if (-not $ready) {
@@ -168,6 +189,11 @@ function Start-ErpBackend {
 function Start-ErpFrontend {
     param([scriptblock]$OnLine, [int]$WaitSeconds = 60)
     $appRoot = Get-AppRoot
+    if (Test-Path -LiteralPath (Join-Path $appRoot "client.json") -PathType Leaf) {
+        # وضع العميل: Django يخدم الواجهة المبنية بنفسه (core/spa.py) - لا عملية ثانية.
+        if ($OnLine) { & $OnLine "وضع العميل: الخلفية المترجمة تخدم الواجهة بنفسها." }
+        return
+    }
     $python = Get-PythonExe
     $config = Get-ToolkitConfig
     $existing = Get-ErpProcessState -Name "frontend"

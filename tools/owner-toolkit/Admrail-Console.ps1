@@ -14,6 +14,8 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Doctor.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
 
 $script:PgAdminPassword = $null
 $script:PgAppRole = ""
@@ -270,6 +272,33 @@ Write-Line "  أداة المالك — Admrail ERP v3 (نسخة الطرفية)
 Write-Line "==============================================" "Cyan"
 try { Write-Line ("مجلد البرنامج: " + (Get-AppRoot)) } catch { Write-Line $_.Exception.Message "Red" }
 
+function New-PackageMenu {
+    Write-Line ""
+    Write-Line "بناء حزمة عميل (بدون سورس)" "White"
+    $buildDir = Find-ClientBuildDir -RepoRoot (Get-AppRoot)
+    if ($buildDir) {
+        Write-Line ("مخرج البناء: " + $buildDir) "Green"
+    } else {
+        $buildDir = Read-Host "مسار مخرج بناء Nuitka (المجلد الذي فيه erp-backend.exe)"
+    }
+    $customer = Read-Host "اسم العميل (يظهر في VERSION.txt فقط) [بدون]"
+    $dbPassword = New-StrongPassword -Length 24
+    Write-Line ""
+    Write-Line ("كلمة سر مستخدم قاعدة البيانات لهذا العميل: " + $dbPassword) "Yellow"
+    Write-Line "استخدمها عند إنشاء مستخدم قاعدة البيانات على جهاز العميل، ثم لن تظهر مرة أخرى." "DarkGray"
+    $licenseFile = Read-Host "مسار ملف الترخيص (Enter للتخطي)"
+    $zipAnswer = Read-Host "إنتاج ملف zip؟ (ن/ي) [ي]"
+    $result = New-ErpClientPackage -BuildDir $buildDir -Customer $customer -DbPassword $dbPassword `
+        -LicenseFile $licenseFile -LicenseCheck:($licenseFile -ne "") -Zip:($zipAnswer -ne "ن") `
+        -OnLine { param($line) Write-Line $line }
+    Write-Line ""
+    Write-Line ("الحزمة: " + $result.Path) "Green"
+    Write-Line ("عدد الملفات: " + $result.Files + " - الحجم: " + $result.SizeMb + " ميجابايت")
+    if ($result.Zip) { Write-Line ("الملف المضغوط: " + $result.Zip) "Green" }
+    Write-Line ""
+    Write-Line "قبل التسليم: الترخيص موجود، PostgreSQL مثبت على جهاز العميل، وتجربة دوسة واحدة على جهاز نظيف." "Yellow"
+}
+
 $running = $true
 while ($running) {
     Write-Line ""
@@ -290,6 +319,7 @@ while ($running) {
     Write-Line "15) تثبيت كل المتطلبات (Python + Node)"
     Write-Line "16) قاعدة البيانات على خادم آخر في الشبكة"
     Write-Line "17) استخدام PostgreSQL المحلي"
+    Write-Line "18) بناء حزمة عميل (بدون سورس)" "White"
     Write-Line "0) خروج" "White"
     $choice = Read-Host "اختر رقمًا"
     try {
@@ -311,6 +341,7 @@ while ($running) {
             "15" { Install-AllMenu }
             "16" { Set-RemoteDatabaseMenu }
             "17" { Use-LocalDatabaseMenu }
+            "18" { New-PackageMenu }
             "0" { $running = $false }
             default { Write-Line "اختيار غير معروف." "Yellow" }
         }

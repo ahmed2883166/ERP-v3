@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   accrualsApi,
   apiGet,
@@ -41,6 +42,9 @@ export default function AccrualsPage() {
   const [dateTo, setDateTo] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // شاشتان: قائمة الاستحقاقات ومسار تسجيل استحقاق.
+  const isNew = Boolean(useMatch("/accruals/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
 
   const [description, setDescription] = useState("");
@@ -104,6 +108,8 @@ export default function AccrualsPage() {
       setAmount("");
       setDueDate("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/accruals");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر تسجيل الاستحقاق");
     } finally {
@@ -164,14 +170,23 @@ export default function AccrualsPage() {
   return (
     <div>
       <PageHeader
-        title="المصروفات المستحقة"
-        subtitle="تسجيل مصروف مستحق (2120) ثم سداده من الخزينة على دفعات — والدفع فوق المتبقي مرفوض"
+        title={isNew ? "تسجيل مصروف مستحق" : "المصروفات المستحقة"}
+        subtitle={
+          isNew
+            ? "سجّل الاستحقاق — السداد من الخزينة بعد ذلك على دفعات"
+            : "تسجيل مصروف مستحق (2120) ثم سداده من الخزينة على دفعات — والدفع فوق المتبقي مرفوض"
+        }
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/accruals">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={formError} />
       {success && <div className="alert-success">{success}</div>}
 
-      {canCreate && (
-        <Card title="تسجيل مصروف مستحق">
+      {isNew && canCreate && (
+        <Card title="بيانات الاستحقاق">
           <form onSubmit={submitRecord} className="form-grid">
             <label>
               البيان
@@ -204,14 +219,22 @@ export default function AccrualsPage() {
               <input type="date" value={recordDate}
                 onChange={(e) => setRecordDate(e.target.value)} required />
             </label>
-            <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? "جارٍ التسجيل…" : "تسجيل الاستحقاق"}
-            </button>
+            <div className="form-actions">
+              <button type="submit" className="btn-primary" disabled={saving}>
+                {saving ? "جارٍ التسجيل…" : "تسجيل الاستحقاق"}
+              </button>
+              <Link className="btn btn-outline-secondary" to="/accruals">رجوع للقائمة</Link>
+            </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="الاستحقاقات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/accruals/new">+ استحقاق جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -232,6 +255,7 @@ export default function AccrualsPage() {
             setDateTo("");
           }}
         />
+        <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
@@ -274,6 +298,7 @@ export default function AccrualsPage() {
             ))}
           </tbody>
         </table>
+        </div>
         {(accruals.data ?? []).length === 0 && <p className="muted">لا توجد استحقاقات بعد.</p>}
       </Card>
 
@@ -343,6 +368,8 @@ export default function AccrualsPage() {
             </table>
           )}
         </Card>
+      )}
+        </>
       )}
     </div>
   );

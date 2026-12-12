@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -49,6 +50,9 @@ export default function CustodyPage() {
   const [dateTo, setDateTo] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // شاشتان: قائمة العهد ومسار صرف عهدة.
+  const isNew = Boolean(useMatch("/custody/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
 
   const [employee, setEmployee] = useState("");
@@ -117,6 +121,8 @@ export default function CustodyPage() {
       setAmount("");
       setPurpose("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/custody");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر صرف العهدة");
     } finally {
@@ -193,14 +199,23 @@ export default function CustodyPage() {
   return (
     <div>
       <PageHeader
-        title="العهد"
-        subtitle="صرف عهدة لموظف (1160) وتسويتها بإيصالات مصروفات — والزائد عن العهدة مستحق للموظف (2200)"
+        title={isNew ? "صرف عهدة جديدة" : "العهد"}
+        subtitle={
+          isNew
+            ? "صرف عهدة لموظف — التسوية بإيصالات المصروفات بعد ذلك"
+            : "صرف عهدة لموظف (1160) وتسويتها بإيصالات مصروفات — والزائد عن العهدة مستحق للموظف (2200)"
+        }
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/custody">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={formError} />
       {success && <div className="alert-success">{success}</div>}
 
-      {canCreate && (
-        <Card title="صرف عهدة جديدة">
+      {isNew && canCreate && (
+        <Card title="بيانات العهدة">
           <form onSubmit={submitIssue} className="form-grid">
             <label>
               الموظف
@@ -239,14 +254,22 @@ export default function CustodyPage() {
               <input type="date" value={issueDate}
                 onChange={(e) => setIssueDate(e.target.value)} required />
             </label>
-            <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? "جارٍ الصرف…" : "صرف العهدة"}
-            </button>
+            <div className="form-actions">
+              <button type="submit" className="btn-primary" disabled={saving}>
+                {saving ? "جارٍ الصرف…" : "صرف العهدة"}
+              </button>
+              <Link className="btn btn-outline-secondary" to="/custody">رجوع للقائمة</Link>
+            </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="العهد">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/custody/new">+ صرف عهدة</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -267,6 +290,7 @@ export default function CustodyPage() {
             setDateTo("");
           }}
         />
+        <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
@@ -312,6 +336,7 @@ export default function CustodyPage() {
             ))}
           </tbody>
         </table>
+        </div>
         {(custodies.data ?? []).length === 0 && <p className="muted">لا توجد عهد بعد.</p>}
       </Card>
 
@@ -435,6 +460,8 @@ export default function CustodyPage() {
             </table>
           )}
         </Card>
+      )}
+        </>
       )}
     </div>
   );

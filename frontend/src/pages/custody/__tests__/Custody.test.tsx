@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import CustodyPage from "../Custody";
 
 vi.mock("../../../api", async (importOriginal) => {
@@ -58,7 +59,11 @@ describe("CustodyPage — حالة العهدة المعكوسة", () => {
   });
 
   it("تسمية عربية وشارة مميزة للمعكوسة، وبلا زر تسوية لها", async () => {
-    render(<CustodyPage />);
+    render(
+      <MemoryRouter initialEntries={["/custody"]}>
+        <CustodyPage />
+      </MemoryRouter>,
+    );
     const badge = await screen.findByText("معكوسة", { selector: "span" });
     expect(badge.className).toContain("badge-danger");
     expect(screen.queryByText("REVERSED")).toBeNull();
@@ -71,7 +76,11 @@ describe("CustodyPage — حالة العهدة المعكوسة", () => {
   });
 
   it("المعكوسة ضمن خيارات فلتر الحالة", async () => {
-    render(<CustodyPage />);
+    render(
+      <MemoryRouter initialEntries={["/custody"]}>
+        <CustodyPage />
+      </MemoryRouter>,
+    );
     await screen.findByText("معكوسة", { selector: "span" });
     // زر فلتر «معكوسة» بجانب شارة الصف
     expect(screen.getAllByText("معكوسة").length).toBeGreaterThanOrEqual(2);

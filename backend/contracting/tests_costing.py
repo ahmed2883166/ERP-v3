@@ -188,7 +188,6 @@ class ProjectPnLTests(TestCase):
             "/api/contracting/contracts/",
             {
                 "project": self.project_id,
-                "number": "C-1",
                 "title": "عقد",
                 "amount": "100000",
                 "retention_rate": "10",
@@ -285,7 +284,6 @@ class ProjectPnLTests(TestCase):
             {
                 "subcontractor": sub.data["id"],
                 "project": self.project_id,
-                "number": "SC-1",
                 "title": "حدادة",
                 "amount": "50000",
                 "retention_rate": "5",
@@ -357,7 +355,6 @@ class AccrualSubcontractorTests(TestCase):
             "/api/contracting/contracts/",
             {
                 "project": self.project_id,
-                "number": "C-1",
                 "title": "عقد",
                 "amount": "1000000",
                 "retention_rate": "10",
@@ -453,7 +450,6 @@ class AccrualSubcontractorTests(TestCase):
             {
                 "subcontractor": sub.data["id"],
                 "project": self.project_id,
-                "number": "SC-1",
                 "title": "حدادة",
                 "amount": "500000",
                 "retention_rate": "5",
@@ -526,7 +522,6 @@ class AccrualSubcontractorTests(TestCase):
             {
                 "subcontractor": sub.data["id"],
                 "project": self.project_id,
-                "number": "SC-1",
                 "title": "حدادة",
                 "amount": "500000",
                 "retention_rate": "5",

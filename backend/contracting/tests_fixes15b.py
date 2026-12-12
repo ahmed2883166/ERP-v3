@@ -173,7 +173,6 @@ class Fixes15bContractingTests(TestCase):
             {
                 "subcontractor": sub.pk,
                 "project": self.project.pk,
-                "number": "SC-BAD",
                 "title": "عقد",
                 "amount": "50000",
                 "status": "ACTIVE",

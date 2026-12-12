@@ -87,3 +87,43 @@ def assert_not_before_last_numbered(company, model, date_field: str, value, *, l
             f"لا يمكن ترحيل {label} بتاريخ {value} — آخر مستند مرحّل من النوع نفسه بتاريخ {last}. "
             f"أقدم تاريخ مسموح: {last}."
         )
+
+
+# --- أسماء متوافقة مع استدعاءات الموديولات التي سبقت التوحيد -------------
+document_label = display_number
+
+
+def assert_posting_date_order(company, model, date_field: str, document_date, *, posted_q=None, label="", exclude_pk=None):
+    """منع ترحيل مستند بتاريخ أقدم من آخر مستند مرحّل من النوع نفسه.
+
+    ``posted_q`` يحصر المقارنة في المستندات المرحّلة فعلًا (حسب حالة كل
+    نوع)؛ وبدونه تُقارن المستندات المُرقَّمة كلها.
+    """
+    if document_date is None:
+        return
+    qs = model.objects.filter(company=company)
+    if posted_q is not None:
+        qs = qs.filter(posted_q)
+    else:
+        qs = qs.exclude(number="")
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    last = qs.order_by(f"-{date_field}").values_list(date_field, flat=True).first()
+    if last is None or document_date >= last:
+        return
+    raise ValueError(
+        f"لا يمكن ترحيل {label or 'المستند'} بتاريخ {document_date}: "
+        f"آخر مستند مرحّل من النوع نفسه بتاريخ {last}، "
+        f"فأقدم تاريخ مسموح للترحيل هو {last}."
+    )
+
+
+def number_on_draft_exit(document, counter_field: str, prefix: str) -> bool:
+    """يرقّم مستندًا بلا ترحيل عند أول خروجه من المسودة (يعيد True إن مُنح رقمًا)."""
+    status = (getattr(document, "status", "") or "").upper()
+    if status == "DRAFT" or (getattr(document, "number", "") or "").strip():
+        return False
+    number = next_number(document.company, counter_field, prefix)
+    document.number = number
+    document.save(update_fields=["number"])
+    return True

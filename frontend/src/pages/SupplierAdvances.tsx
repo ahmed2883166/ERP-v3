@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney, type SupplierAdvance } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
@@ -18,6 +19,9 @@ export default function SupplierAdvancesPage() {
   const { hasPerm } = usePermissions();
   const canPost = hasPerm("purchasing:post");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/purchasing/supplier-advances/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -60,6 +64,8 @@ export default function SupplierAdvancesPage() {
       setAmount("");
       setNotes("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/purchasing/supplier-advances");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الدفعة المقدمة");
     } finally {
@@ -84,11 +90,16 @@ export default function SupplierAdvancesPage() {
   return (
     <div>
       <PageHeader
-        title="الدفعات المقدمة للموردين"
-        subtitle="مبالغ مدفوعة قبل الفاتورة — أصل (1190) يُستهلك تلقائيًا عند ترحيل فاتورة الشراء"
+        title={isNew ? "دفعة مقدمة جديدة" : "الدفعات المقدمة للموردين"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مبالغ مدفوعة قبل الفاتورة — أصل (1190) يُستهلك تلقائيًا عند ترحيل فاتورة الشراء"}
       />
-      {canPost && (
-        <Card title="دفعة مقدمة جديدة">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/purchasing/supplier-advances">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canPost && (
+        <Card title="بيانات الدفعة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -137,11 +148,17 @@ export default function SupplierAdvancesPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الدفعة المقدمة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/purchasing/supplier-advances">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="قائمة الدفعات المقدمة">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/purchasing/supplier-advances/new">+ دفعة مقدمة جديدة</Link>
+        </div>
         <ErrorBox message={actionError} />
         {advances.loading ? (
           <Loading />
@@ -187,6 +204,8 @@ export default function SupplierAdvancesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

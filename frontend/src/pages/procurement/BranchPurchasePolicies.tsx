@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -25,6 +26,9 @@ export default function BranchPurchasePoliciesPage() {
   const canEdit = hasPerm("purchasing:edit");
   const canDelete = hasPerm("purchasing:delete");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/purchasing/branch-policies/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -65,6 +69,8 @@ export default function BranchPurchasePoliciesPage() {
       setEnabled(true);
       setAllowed([]);
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/purchasing/branch-policies");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ السياسة");
     } finally {
@@ -101,11 +107,16 @@ export default function BranchPurchasePoliciesPage() {
   return (
     <div>
       <PageHeader
-        title="سياسات شراء الفروع"
-        subtitle="تفعيل أو تعطيل الشراء لكل فرع وحصر مورديه المسموحين"
+        title={isNew ? "سياسة فرع جديدة" : "سياسات شراء الفروع"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "تفعيل أو تعطيل الشراء لكل فرع وحصر مورديه المسموحين"}
       />
-      {canCreate && (
-        <Card title="سياسة فرع جديدة">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/purchasing/branch-policies">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات السياسة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -151,12 +162,18 @@ export default function BranchPurchasePoliciesPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ السياسة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/purchasing/branch-policies">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="سياسات الفروع">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/purchasing/branch-policies/new">+ جديد</Link>
+        </div>
         {policies.loading ? (
           <Loading />
         ) : policies.error ? (
@@ -209,6 +226,8 @@ export default function BranchPurchasePoliciesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

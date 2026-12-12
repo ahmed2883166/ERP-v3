@@ -4,6 +4,7 @@
 // الأكواد المصرية القياسية تُبذَر عند أول فتح للصفحة (14% عامة، صفر
 // تصدير، صفر معفاة، 5% جدول).
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -44,6 +45,9 @@ export function TaxCodesPage() {
   const canManage = hasPerm("tax:manage") && canEditCompany;
   const canManageBlocked = hasPerm("tax:manage") && !canEditCompany;
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/tax/tax-codes/new"));
+  const navigate = useNavigate();
 
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -90,6 +94,8 @@ export function TaxCodesPage() {
       setValidFrom("");
       setValidTo("");
       setRefreshKey((k) => k + 1);
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/tax/tax-codes");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الكود");
     } finally {
@@ -123,10 +129,16 @@ export function TaxCodesPage() {
   return (
     <div>
       <PageHeader
-        title="أكواد ضريبية"
-        subtitle="كود = معدل + سريان + فئة + قابلية استرداد. بند الفاتورة يختار الكود فيملأ نسبته المخزنة؛ تغيير سعر ضريبة = تعديل الكود لا تدوير على السطور"
+        title={isNew ? "كود ضريبي جديد" : "أكواد ضريبية"}
+        subtitle={isNew ? "كود = معدل + سريان + فئة + قابلية استرداد — احفظ وارجع للقائمة" : "كود = معدل + سريان + فئة + قابلية استرداد. بند الفاتورة يختار الكود فيملأ نسبته المخزنة؛ تغيير سعر ضريبة = تعديل الكود لا تدوير على السطور"}
       />
-      <Card title="إضافة كود ضريبي">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/tax/tax-codes">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && (
+      <Card title="بيانات الكود">
         {canManageBlocked && (
           <p className="muted">
             تعديل الأكواد الضريبية يخص الشركة كلها — يحتاج صلاحية كل الفروع (branch:all) أو حساب مدير الشركة. العرض متاح لك.
@@ -214,12 +226,19 @@ export function TaxCodesPage() {
               <button className="btn btn-primary" type="submit" disabled={!canManage || saving}>
                 {saving ? "جارٍ الحفظ…" : "إضافة كود"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/tax/tax-codes">رجوع للقائمة</Link>
             </div>
           </div>
           {formError && <ErrorBox message={formError} />}
         </form>
       </Card>
+      )}
+      {!isNew && (
+        <>
       <Card title="الأكواد">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/tax/tax-codes/new">+ كود ضريبي جديد</Link>
+        </div>
         <div className="form-grid">
           <label className="field">
             <span>سارية في تاريخ</span>
@@ -299,6 +318,8 @@ export function TaxCodesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

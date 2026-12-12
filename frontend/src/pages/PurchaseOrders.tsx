@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -39,6 +40,9 @@ export default function PurchaseOrdersPage() {
   const canCreate = hasPerm("purchasing:create");
   const canApprove = hasPerm("purchasing:approve");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/purchasing/orders/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -100,6 +104,8 @@ export default function PurchaseOrdersPage() {
       setLines([emptyPricedLine()]);
       setPriceList("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/purchasing/orders");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ أمر الشراء");
     } finally {
@@ -109,9 +115,17 @@ export default function PurchaseOrdersPage() {
 
   return (
     <div>
-      <PageHeader title="أوامر الشراء" subtitle="إنشاء أوامر الشراء للموردين واعتمادها" />
-      {canCreate && (
-        <Card title="أمر شراء جديد">
+      <PageHeader
+        title={isNew ? "أمر شراء جديد" : "أوامر الشراء"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "إنشاء أوامر الشراء للموردين واعتمادها"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/purchasing/orders">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات أمر الشراء">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -158,12 +172,18 @@ export default function PurchaseOrdersPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ أمر الشراء"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/purchasing/orders">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة أوامر الشراء">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/purchasing/orders/new">+ جديد</Link>
+        </div>
         <ErrorBox message={actions.error} />
         <ListFilters
           search={search}
@@ -232,6 +252,8 @@ export default function PurchaseOrdersPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

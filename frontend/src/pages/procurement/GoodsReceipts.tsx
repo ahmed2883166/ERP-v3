@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { inputValue, readInput } from "../commercial";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type PurchaseOrder } from "../../api";
 import { useAuth } from "../../auth";
@@ -59,6 +60,9 @@ export default function GoodsReceiptsPage() {
   const canPost = hasPerm("purchasing:post");
   const canReverse = hasPerm("purchasing:reverse");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/purchasing/goods-receipts/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -143,6 +147,8 @@ export default function GoodsReceiptsPage() {
       setDraftLines([]);
       setReceiverName("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/purchasing/goods-receipts");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ إذن الاستلام");
     } finally {
@@ -162,11 +168,16 @@ export default function GoodsReceiptsPage() {
   return (
     <div>
       <PageHeader
-        title="أذونات استلام البضاعة"
-        subtitle="استلام بضاعة أمر شراء قبل فاتورة المورّد — بلا ذمم حتى الفاتورة"
+        title={isNew ? "إذن استلام جديد" : "أذونات استلام البضاعة"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "استلام بضاعة أمر شراء قبل فاتورة المورّد — بلا ذمم حتى الفاتورة"}
       />
-      {canCreate && (
-        <Card title="إذن استلام جديد">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/purchasing/goods-receipts">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات إذن الاستلام">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -276,12 +287,18 @@ export default function GoodsReceiptsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ إذن الاستلام"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/purchasing/goods-receipts">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة أذونات الاستلام">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/purchasing/goods-receipts/new">+ جديد</Link>
+        </div>
         <ErrorBox message={actions.error} />
         {receipts.loading ? (
           <Loading />
@@ -350,6 +367,8 @@ export default function GoodsReceiptsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

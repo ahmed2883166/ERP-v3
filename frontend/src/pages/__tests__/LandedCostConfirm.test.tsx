@@ -2,6 +2,7 @@
 // يذكر المبلغ والأصناف المتأثرة.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -56,7 +57,11 @@ describe("LandedCostsPage — تأكيد ترحيل التكاليف الإضا�
 
   it("لا ترحّل عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<LandedCostsPage />);
+    render(
+      <MemoryRouter initialEntries={["/procurement/landed-costs"]}>
+        <LandedCostsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(apiPostNoBody).not.toHaveBeenCalled();
@@ -64,7 +69,11 @@ describe("LandedCostsPage — تأكيد ترحيل التكاليف الإضا�
 
   it("ترحّل بعد التأكيد ورسالة التأكيد تذكر المبلغ والأصناف", async () => {
     vi.mocked(window.confirm).mockReturnValue(true);
-    render(<LandedCostsPage />);
+    render(
+      <MemoryRouter initialEntries={["/procurement/landed-costs"]}>
+        <LandedCostsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith("/procurement/landed-costs/12/post/"),

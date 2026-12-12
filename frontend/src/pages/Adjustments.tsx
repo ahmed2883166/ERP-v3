@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -29,6 +30,9 @@ export default function AdjustmentsPage() {
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/retail/adjustments/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -92,6 +96,8 @@ export default function AdjustmentsPage() {
       });
       setLines([{ product: "", counted_quantity: "" }]);
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/retail/adjustments");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ التسوية");
     } finally {
@@ -101,9 +107,17 @@ export default function AdjustmentsPage() {
 
   return (
     <div>
-      <PageHeader title="تسويات المخزون" subtitle="جرد فعلي: قارن الكمية المعدودة برصيد النظام وسوِّ الفرق" />
-      {canCreate && (
-        <Card title="تسوية جديدة">
+      <PageHeader
+        title={isNew ? "تسوية مخزون جديدة" : "تسويات المخزون"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "جرد فعلي: قارن الكمية المعدودة برصيد النظام وسوِّ الفرق"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/adjustments">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات التسوية">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -171,12 +185,18 @@ export default function AdjustmentsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ التسوية"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/retail/adjustments">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة التسويات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/retail/adjustments/new">+ جديد</Link>
+        </div>
         <ErrorBox message={actions.error} />
         {adjustments.loading ? (
           <Loading />
@@ -223,6 +243,8 @@ export default function AdjustmentsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

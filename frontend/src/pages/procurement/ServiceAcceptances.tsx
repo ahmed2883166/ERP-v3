@@ -2,6 +2,7 @@
 // قبل ترحيل فاتورتها. إن وُجد استلام على أمر الشراء فلا تُرحَّل
 // فاتورته إلا باستلام معتمد يغطي كمياتها.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -33,6 +34,9 @@ export default function ServiceAcceptancesPage() {
   const canCreate = hasPerm("procurement:create");
   const canApprove = hasPerm("procurement:approve");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/procurement/service-acceptances/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -120,6 +124,8 @@ export default function ServiceAcceptancesPage() {
       setLines([{ purchase_order_line: "", quantity_accepted: 1 }]);
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/procurement/service-acceptances");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الاستلام");
     } finally {
@@ -142,12 +148,17 @@ export default function ServiceAcceptancesPage() {
   return (
     <div>
       <PageHeader
-        title="استلام الخدمات من الموردين"
-        subtitle="أكّد أن الخدمة (صيانة/استشارة/نقل) قُدِّمت فعلًا قبل ترحيل فاتورتها — فاتورة بلا استلام معتمد لا تُرحَّل"
+        title={isNew ? "استلام خدمة جديد" : "استلام الخدمات من الموردين"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "أكّد أن الخدمة (صيانة/استشارة/نقل) قُدِّمت فعلًا قبل ترحيل فاتورتها — فاتورة بلا استلام معتمد لا تُرحَّل"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/procurement/service-acceptances">← رجوع للقائمة</Link>
+        </div>
+      )}
       {notice && <div className="success-box">{notice}</div>}
-      {canCreate && (
-        <Card title="استلام خدمة جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الاستلام">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -245,12 +256,18 @@ export default function ServiceAcceptancesPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الاستلام (مسودة)"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/procurement/service-acceptances">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="استلامات الخدمات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/procurement/service-acceptances/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -355,6 +372,8 @@ export default function ServiceAcceptancesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

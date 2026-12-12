@@ -87,7 +87,8 @@ class BranchLimitTests(TestCase):
         self.client.force_authenticate(user=self.admin)
 
     def _create(self, name):
-        return self.client.post("/api/core/branches/", {"company": self.company.pk, "name": name}, format="json")
+        # company حقل للقراءة فقط: يُشتق من الطلب، وإرساله صراحةً يُرفض 400.
+        return self.client.post("/api/core/branches/", {"name": name}, format="json")
 
     def test_branch_over_limit_is_refused_and_main_counts(self):
         with _licensed(max_branches=2):
@@ -130,7 +131,7 @@ class UserLimitTests(TestCase):
             self.assertEqual(self._create("u2").status_code, 201)
             resp = self._create("u3")
         self.assertEqual(resp.status_code, 403, resp.content)
-        self.assertIn("المستخدمين", str(resp.data["detail"]))
+        self.assertIn("للمستخدمين", str(resp.data["detail"]))
         self.assertFalse(User.objects.filter(username="u3").exists())
 
     def test_superuser_is_not_counted(self):

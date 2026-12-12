@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -27,6 +28,14 @@ export default function TreasuryPage() {
   const canPostTx = hasPerm("treasury:post");
   const canReverse = hasPerm("treasury:reverse");
   const companyId = companyIdOf(user);
+  // الخزينة ثلاث شاشات مستقلة بدل ثلاث كروت في صفحة واحدة.
+  const isAccounts = Boolean(useMatch("/treasury")) || Boolean(useMatch("/treasury/accounts"));
+  const isNewAccount = Boolean(useMatch("/treasury/accounts/new"));
+  const isMovements = Boolean(useMatch("/treasury/movements"));
+  const isNewTx = Boolean(useMatch("/treasury/movements/new"));
+  const isTransfers = Boolean(useMatch("/treasury/transfers"));
+  const isNewTransfer = Boolean(useMatch("/treasury/transfers/new"));
+  const navigate = useNavigate();
   const [accError, setAccError] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
   const [savingAcc, setSavingAcc] = useState(false);
@@ -159,7 +168,11 @@ export default function TreasuryPage() {
       setTrAmount("");
       setTrDesc("");
       await refreshTransfers();
+      // بعد التحويل نرجع لقائمة التحويلات.
+      navigate("/treasury/transfers");
       await refreshAccounts();
+      // الشاشات منفصلة: بعد إضافة الحساب نرجع لقائمة الحسابات.
+      navigate("/treasury");
     } catch (err) {
       setTrError(err instanceof Error ? err.message : "تعذّر تنفيذ التحويل");
     } finally {
@@ -226,6 +239,8 @@ export default function TreasuryPage() {
       setTxCounterpart("");
       await refreshTx();
       await refreshAccounts();
+      // بعد تسجيل الحركة نرجع لسجل الحركات.
+      navigate("/treasury/movements");
     } catch (err) {
       setTxError(err instanceof Error ? err.message : "تعذّر حفظ الحركة");
     } finally {
@@ -236,10 +251,39 @@ export default function TreasuryPage() {
   return (
     <div>
       <PageHeader
-        title="الخزينة والبنوك"
-        subtitle="حسابات النقدية والبنوك وحركات القبض والصرف"
+        title={
+          isNewAccount
+            ? "حساب خزينة جديد"
+            : isNewTx
+              ? "حركة خزينة جديدة"
+              : isNewTransfer
+                ? "تحويل جديد بين الحسابات"
+                : isMovements
+                  ? "حركات الخزينة"
+                  : isTransfers
+                    ? "تحويلات الخزينة"
+                    : "حسابات الخزينة والبنوك"
+        }
+        subtitle={
+          isNewAccount || isNewTx || isNewTransfer
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+            : isMovements
+              ? "سجل القبض والصرف على حسابات الخزينة والبنوك"
+              : isTransfers
+                ? "التحويلات بين حسابات الخزينة وحالتها"
+                : "حسابات النقدية والبنوك وأرصدتها"
+        }
       />
+      <div className="form-actions" style={{ marginBottom: "0.75rem", justifyContent: "flex-start" }}>
+        <Link className="btn btn-outline-secondary" to="/treasury">الحسابات</Link>
+        <Link className="btn btn-outline-secondary" to="/treasury/movements">الحركات</Link>
+        <Link className="btn btn-outline-secondary" to="/treasury/transfers">التحويلات</Link>
+      </div>
+      {isAccounts && (
       <Card title="حسابات الخزينة والبنوك">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/treasury/accounts/new">+ حساب جديد</Link>
+        </div>
         <ListFilters
           search={accSearch}
           onSearchChange={setAccSearch}
@@ -285,7 +329,15 @@ export default function TreasuryPage() {
             </table>
           </div>
         )}
-        {canCreateAccount && (
+        <ErrorBox message={accError} />
+      </Card>
+      )}
+
+      {isNewAccount && canCreateAccount && (
+        <Card title="بيانات الحساب">
+          <div style={{ marginBottom: "0.75rem" }}>
+            <Link className="btn btn-outline-secondary" to="/treasury">← رجوع للقائمة</Link>
+          </div>
           <form className="form-grid" onSubmit={submitAccount}>
             <label className="field">
               <span>اسم الحساب *</span>
@@ -331,14 +383,18 @@ export default function TreasuryPage() {
               >
                 {savingAcc ? "جارٍ الحفظ…" : "إضافة حساب"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/treasury">رجوع للقائمة</Link>
             </div>
           </form>
-        )}
-        <ErrorBox message={accError} />
-      </Card>
+          <ErrorBox message={accError} />
+        </Card>
+      )}
 
-      {canPostTx && (
-        <Card title="حركات الخزينة">
+      {isNewTx && canPostTx && (
+        <Card title="بيانات الحركة">
+          <div style={{ marginBottom: "0.75rem" }}>
+            <Link className="btn btn-outline-secondary" to="/treasury/movements">← رجوع للقائمة</Link>
+          </div>
           <form className="form-col" onSubmit={submitTx}>
             <div className="form-grid">
               <label className="field">
@@ -417,13 +473,17 @@ export default function TreasuryPage() {
               >
                 {savingTx ? "جارٍ الحفظ…" : "تسجيل الحركة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/treasury/movements">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
-      {canPostTx && (
-        <Card title="تحويل بين حسابات الخزينة">
+      {isNewTransfer && canPostTx && (
+        <Card title="بيانات التحويل">
+          <div style={{ marginBottom: "0.75rem" }}>
+            <Link className="btn btn-outline-secondary" to="/treasury/transfers">← رجوع للقائمة</Link>
+          </div>
           <form className="form-col" onSubmit={submitTransfer}>
             <div className="form-grid">
               <label className="field">
@@ -493,9 +553,22 @@ export default function TreasuryPage() {
               >
                 {savingTr ? "جارٍ التحويل…" : "تنفيذ التحويل"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/treasury/transfers">رجوع للقائمة</Link>
             </div>
           </form>
-          {(transfers.data ?? []).length > 0 && (
+        </Card>
+      )}
+
+
+      {isTransfers && (
+        <Card title="تحويلات الخزينة">
+          <div style={{ marginBottom: "0.75rem" }}>
+            <Link className="btn btn-primary" to="/treasury/transfers/new">+ تحويل جديد</Link>
+          </div>
+          <ErrorBox message={trError} />
+          {(transfers.data ?? []).length === 0 ? (
+            <p className="muted">لا توجد تحويلات بعد.</p>
+          ) : (
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -538,7 +611,12 @@ export default function TreasuryPage() {
         </Card>
       )}
 
+      {isMovements && (
+        <>
       <Card title="سجل الحركات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/treasury/movements/new">+ حركة جديدة</Link>
+        </div>
         <ListFilters
           search={txSearch}
           onSearchChange={setTxSearch}
@@ -637,6 +715,8 @@ export default function TreasuryPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

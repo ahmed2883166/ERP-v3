@@ -1,6 +1,7 @@
 // S2-08: اعتماد دورة الحوافز يحتاج تأكيدًا صريحًا.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -48,7 +49,11 @@ describe("BonusRunsPage — تأكيد الاعتماد", () => {
 
   it("لا تعتمد عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<BonusRunsPage />);
+    render(
+      <MemoryRouter initialEntries={["/hr/bonus-runs"]}>
+        <BonusRunsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "اعتماد" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(apiPost).not.toHaveBeenCalled();
@@ -56,7 +61,11 @@ describe("BonusRunsPage — تأكيد الاعتماد", () => {
 
   it("تعتمد بعد التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(true);
-    render(<BonusRunsPage />);
+    render(
+      <MemoryRouter initialEntries={["/hr/bonus-runs"]}>
+        <BonusRunsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "اعتماد" }));
     await waitFor(() => expect(apiPost).toHaveBeenCalledWith("/hr/bonus-runs/9/approve/", {}));
     expect(vi.mocked(window.confirm).mock.calls[0][0] as string).toContain("حوافز نهاية العام");

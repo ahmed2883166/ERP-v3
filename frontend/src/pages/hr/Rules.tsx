@@ -12,7 +12,8 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { Link, useMatch, useNavigate } from "react-router-dom";
+import { fmtDateDMY, todayISO } from "../../dates";
 
 function today(): string {
   return todayISO();
@@ -47,6 +48,9 @@ export default function RulesPage() {
   const companyId = companyIdOf(user);
 
   const [formError, setFormError] = useState<string | null>(null);
+  // شاشتان: قائمة مجموعات القواعد ومسار إنشاء مجموعة.
+  const isNew = Boolean(useMatch("/hr/rules/new"));
+  const navigate = useNavigate();
   const [taxError, setTaxError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<PayrollRuleSet | null>(null);
@@ -162,6 +166,8 @@ export default function RulesPage() {
       else await hrApi.ruleSets.create(body);
       startCreate();
       await refreshRules();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/rules");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ مجموعة القواعد");
     } finally {
@@ -204,13 +210,25 @@ export default function RulesPage() {
 
   return (
     <div>
-      <PageHeader title="قواعد المرتبات والضرائب" subtitle="مجموعات قواعد الاحتساب والتأمينات والجداول الضريبية المؤرخة" />
+      <PageHeader
+        title={isNew ? "مجموعة قواعد جديدة" : "قواعد المرتبات والضرائب"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+            : "مجموعات قواعد الاحتساب والتأمينات والجداول الضريبية المؤرخة"
+        }
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/rules">← رجوع للقائمة</Link>
+        </div>
+      )}
       <p className="muted small">
         بلد الشركة الحالي: {companyCountry === "SA" ? "السعودية — لا ضريبة دخل على الرواتب، التأمينات الاجتماعية (GOSI) فقط" : "مصر — قانون 7 لسنة 2024 للضريبة + التأمينات الاجتماعية"}.
         مجموعة القواعد يجب أن تطابق بلد الشركة.
       </p>
 
-      {(canCreate || canEdit) && (
+      {isNew && (canCreate || canEdit) && (
         <Card title={editing ? `تعديل مجموعة القواعد: ${editing.name}` : "مجموعة قواعد جديدة"}>
           <form className="form-grid" onSubmit={submitRuleSet}>
             <label className="field">
@@ -296,7 +314,12 @@ export default function RulesPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="مجموعات القواعد">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/rules/new">+ مجموعة قواعد جديدة</Link>
+        </div>
         {ruleSets.loading ? (
           <Loading />
         ) : ruleSets.error ? (
@@ -322,8 +345,8 @@ export default function RulesPage() {
                   <tr key={r.id}>
                     <td>{r.name}</td>
                     <td>{r.country === "SA" ? "السعودية" : "مصر"}</td>
-                    <td>{r.effective_from}</td>
-                    <td>{r.effective_to ?? "—"}</td>
+                    <td>{fmtDateDMY(r.effective_from)}</td>
+                    <td>{r.effective_to ? fmtDateDMY(r.effective_to) : "—"}</td>
                     <td>{r.retirement_age}</td>
                     <td>{r.is_active ? "نعم" : "لا"}</td>
                     <td>
@@ -343,7 +366,7 @@ export default function RulesPage() {
 
       <Card title="الجداول الضريبية (قراءة فقط)">
         <p className="muted small">
-          مصر: قانون 7 لسنة 2024 مهيأ مسبقًا (سارٍ من 2024-03-01، بلا نهاية).
+          مصر: قانون 7 لسنة 2024 مهيأ مسبقًا (سارٍ من 01/03/2024، بلا نهاية).
           السعودية: لا يوجد جدول ضريبة دخل — تُطبق التأمينات الاجتماعية (GOSI) فقط.
           الإصدارات لا تُعدَّل؛ عند تغيير القانون أضف إصدارًا جديدًا بتاريخ سريان جديد.
         </p>
@@ -398,8 +421,8 @@ export default function RulesPage() {
                 {(taxVersions.data ?? []).map((v) => (
                   <tr key={v.id}>
                     <td>{v.table_code ?? v.tax_table}</td>
-                    <td>{v.valid_from}</td>
-                    <td>{v.valid_to ?? "—"}</td>
+                    <td>{fmtDateDMY(v.valid_from)}</td>
+                    <td>{v.valid_to ? fmtDateDMY(v.valid_to) : "—"}</td>
                     <td>{fmtMoney(v.annual_personal_exemption)}</td>
                   </tr>
                 ))}
@@ -453,6 +476,8 @@ export default function RulesPage() {
         )}
         <ErrorBox message={taxError} />
       </Card>
+        </>
+      )}
     </div>
   );
 }

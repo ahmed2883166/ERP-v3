@@ -1,6 +1,7 @@
 // نقل الأصول بين الفروع/الأمناء — إنشاء نقل مفتوح ← إكمال (يطبَّق على
 // الأصل) أو إلغاء. أصل مستبعد لا يُنقل، ونقل مفتوح واحد فقط لكل أصل.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   assetsApi,
   companyIdOf,
@@ -25,6 +26,9 @@ export default function TransfersPage() {
   const canCreate = hasPerm("assets:create");
   const canPost = hasPerm("assets:post");
   const companyId = companyIdOf(user);
+  // شاشتان: سجل النقل ومسار النقل الجديد.
+  const isNew = Boolean(useMatch("/assets/movements/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -95,6 +99,8 @@ export default function TransfersPage() {
       setReason("");
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للسجل.
+      navigate("/assets/movements");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء النقل");
     } finally {
@@ -140,15 +146,20 @@ export default function TransfersPage() {
   return (
     <div>
       <PageHeader
-        title="نقل الأصول"
-        subtitle="نقل أصل بين فرع/موظف/أمين/موقع مع سجل كامل لكل نقل"
+        title={isNew ? "نقل أصل جديد" : "نقل الأصول"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للسجل تلقائيًا" : "نقل أصل بين فرع/موظف/أمين/موقع مع سجل كامل لكل نقل"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/assets/movements">← رجوع للسجل</Link>
+        </div>
+      )}
       <ErrorBox message={list.error} />
       <ErrorBox message={actionError} />
       {success && <Card title="تم">{success}</Card>}
 
-      {canCreate && (
-        <Card title="نقل جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات النقل">
           <form onSubmit={submit}>
             <ErrorBox message={formError} />
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -251,25 +262,31 @@ export default function TransfersPage() {
             <button type="submit" disabled={saving} style={{ marginTop: 12 }}>
               {saving ? "جارٍ الحفظ…" : "إنشاء النقل (مفتوح)"}
             </button>
+            <Link className="btn btn-outline-secondary" to="/assets/movements">رجوع للسجل</Link>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="سجل النقل">
-        <label>
-          الحالة
-          <select
-            value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value)}
-            style={{ marginInlineStart: 8 }}
-          >
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/assets/movements/new">+ نقل جديد</Link>
+        </div>
+        <label className="field" style={{ maxWidth: "16rem", marginBottom: "0.75rem" }}>
+          <span>الحالة</span>
+          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
             <option value="">الكل</option>
             <option value="OPEN">مفتوح</option>
             <option value="COMPLETED">مكتمل</option>
             <option value="CANCELLED">ملغى</option>
           </select>
         </label>
-        <table style={{ width: "100%", marginTop: 12 }}>
+        {(list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد نقلات بعد.</p>
+        ) : (
+        <div className="table-wrap">
+        <table className="table">
           <thead>
             <tr>
               <th>المستند</th>
@@ -321,8 +338,11 @@ export default function TransfersPage() {
             ))}
           </tbody>
         </table>
-        {(list.data ?? []).length === 0 && <p>لا توجد نقلات.</p>}
+        </div>
+        )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@
 // شراء أصول) ولتجاوز حد الخصم في فاتورة البيع. المنشئ لا يعتمد طلبه،
 // والرفض بسبب مكتوب — نفس نمط اعتماد فواتير المبيعات.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -71,6 +72,9 @@ export function RequestsPage() {
   const canCreate = hasPerm("approvals:create");
   const canApprove = hasPerm("approvals:approve");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/approvals/requests/new"));
+  const navigate = useNavigate();
 
   const [docType, setDocType] = useState("");
   const [documentId, setDocumentId] = useState("");
@@ -114,6 +118,8 @@ export function RequestsPage() {
       setReason("");
       setRequestedAmount("");
       setRefreshKey((k) => k + 1);
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/approvals/requests");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الطلب");
     } finally {
@@ -152,11 +158,16 @@ export function RequestsPage() {
   return (
     <div>
       <PageHeader
-        title="طلبات الاعتماد المالي"
-        subtitle="بوابة الاعتماد العامة: فاتورة شراء، أمر شراء، دفعة مورّد، حركة خزينة، شراء أصول — وتجاوز حد الخصم في فاتورة البيع. المنشئ لا يعتمد طلبه، والرفض بسبب مكتوب"
+        title={isNew ? "طلب اعتماد جديد" : "طلبات الاعتماد المالي"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "بوابة الاعتماد العامة: فاتورة شراء، أمر شراء، دفعة مورّد، حركة خزينة، شراء أصول — وتجاوز حد الخصم في فاتورة البيع. المنشئ لا يعتمد طلبه، والرفض بسبب مكتوب"}
       />
-      {canCreate && (
-        <Card title="طلب اعتماد جديد">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/approvals/requests">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات الطلب">
           <form onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -203,13 +214,19 @@ export function RequestsPage() {
                 <button className="btn btn-primary" type="submit" disabled={saving}>
                   {saving ? "جارٍ الحفظ…" : "إنشاء الطلب"}
                 </button>
+                <Link className="btn btn-outline-secondary" to="/approvals/requests">رجوع للقائمة</Link>
               </div>
             </div>
             {formError && <ErrorBox message={formError} />}
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="الطلبات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/approvals/requests/new">+ طلب اعتماد جديد</Link>
+        </div>
         <div className="form-grid">
           <label className="field">
             <span>الحالة</span>
@@ -384,6 +401,8 @@ export function RequestsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

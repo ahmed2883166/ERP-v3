@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   medicalApi,
@@ -8,6 +8,7 @@ import {
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { fmtDateTimeDMY } from "../../dates";
 import {
   APPOINTMENT_STATUS_AR,
   StatusPill,
@@ -41,6 +42,9 @@ export default function AppointmentsPage() {
   const { companyId, patients, doctors, departments } = useMedicalLookups();
 
   const [formError, setFormError] = useState<string | null>(null);
+  // شاشتان: القائمة ومسار الإضافة (التعديل يفضل في القائمة من صف الجدول).
+  const isNew = Boolean(useMatch("/medical/appointments/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<MedicalAppointment | null>(null);
   const [form, setForm] = useState<AppointmentForm>(EMPTY_FORM);
@@ -106,6 +110,8 @@ export default function AppointmentsPage() {
       setForm({ ...EMPTY_FORM, appointment_date: todayTime() });
       setEditing(null);
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/medical/appointments");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الموعد");
     } finally {
@@ -136,16 +142,21 @@ export default function AppointmentsPage() {
     }
   };
 
-  const fmtDateTime = (iso: string) => {
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("ar-EG");
-  };
+  const fmtDateTime = (iso: string) => fmtDateTimeDMY(iso);
 
   return (
     <div>
-      <PageHeader title="المواعيد" subtitle="حجز المواعيد مع الأطباء — الازدواج لنفس الطبيب في نفس الفترة مرفوض" />
+      <PageHeader
+        title={isNew ? "حجز موعد" : "المواعيد"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "حجز المواعيد مع الأطباء — الازدواج لنفس الطبيب في نفس الفترة مرفوض"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/medical/appointments">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {(canCreate || canEdit) && (
+      {(isNew || editing) && (canCreate || canEdit) && (
         <Card title={editing ? "تعديل الموعد" : "حجز موعد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
@@ -191,6 +202,7 @@ export default function AppointmentsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حجز الموعد"}
               </button>
+          <Link className="btn btn-outline-secondary" to="/medical/appointments">رجوع للقائمة</Link>
               {editing && (
                 <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
                   إلغاء التعديل
@@ -202,7 +214,12 @@ export default function AppointmentsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة المواعيد">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/medical/appointments/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -282,6 +299,8 @@ export default function AppointmentsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

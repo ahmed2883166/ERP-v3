@@ -35,3 +35,15 @@ export function fmtDateDMY(value: string | null | undefined): string {
   if (!match) return String(value);
   return `${match[3]}/${match[2]}/${match[1]}`;
 }
+
+/**
+ * تاريخ ووقت بصيغة DD/MM/YYYY HH:MM بأرقام لاتينية.
+ * تُستخدم بدل toLocaleString("ar-EG") الذي يطبع أرقامًا هندية.
+ */
+export function fmtDateTimeDMY(value: string | null | undefined): string {
+  if (!value) return "—";
+  const raw = String(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(raw);
+  if (!match) return fmtDateDMY(raw);
+  return `${match[3]}/${match[2]}/${match[1]} ${match[4]}:${match[5]}`;
+}

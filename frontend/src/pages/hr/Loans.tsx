@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -31,6 +32,9 @@ export default function LoansPage() {
   const canPost = hasPerm("hr:post");
   const canDelete = hasPerm("hr:delete");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/hr/loans/new"));
+  const navigate = useNavigate();
 
   const [filterEmployee, setFilterEmployee] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -96,6 +100,8 @@ export default function LoansPage() {
       setReceivableAccount("");
       setNotes("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/loans");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ السلفة");
     } finally {
@@ -135,11 +141,19 @@ export default function LoansPage() {
 
   return (
     <div>
-      <PageHeader title="سلف الموظفين" subtitle="سلف تُصرف من الخزينة وتُسدد بأقساط شهرية تُخصم من المرتب" />
+      <PageHeader
+        title={isNew ? "سلفة جديدة" : "سلف الموظفين"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "سلف تُصرف من الخزينة وتُسدد بأقساط شهرية تُخصم من المرتب"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/loans">← رجوع للقائمة</Link>
+        </div>
+      )}
       {success && <div className="success-box">{success}</div>}
 
-      {canCreate && (
-        <Card title="سلفة جديدة">
+      {isNew && canCreate && (
+        <Card title="بيانات السلفة">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الموظف *</span>
@@ -191,13 +205,19 @@ export default function LoansPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ السلفة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/hr/loans">رجوع للقائمة</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="السلف">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/loans/new">+ جديد</Link>
+        </div>
         <form
           className="form-grid"
           onSubmit={(e) => {
@@ -297,6 +317,8 @@ export default function LoansPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

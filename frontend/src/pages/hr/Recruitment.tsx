@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { fmtDateDMY } from "../../dates";
+import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
 
 // التوظيف: طلب ← مرشح ← مقابلة ← عرض ← تعيين (فجوة HR 5).
 
@@ -36,6 +37,9 @@ export default function RecruitmentPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
+  // شاشتان: طلبات التوظيف ومرشحيها، وإنشاء الطلب في مسار مستقل.
+  const isNew = Boolean(useMatch("/hr/recruitment/new"));
+  const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
   const canApprove = hasPerm("hr:approve");
   const [reloadKey, setReloadKey] = useState(0);
@@ -88,6 +92,8 @@ export default function RecruitmentPage() {
     void run(async () => {
       await apiPost("/hr/recruitment-requests/", { title, headcount: count, justification });
       setTitle(""); setJustification(""); setHeadcount("1");
+      // الشاشتان منفصلتان: بعد الإنشاء نرجع للطلبات.
+      navigate("/hr/recruitment");
     });
   };
   const submitCandidate = (e: FormEvent) => {
@@ -101,20 +107,36 @@ export default function RecruitmentPage() {
 
   return (
     <div>
-      <PageHeader title="التوظيف" subtitle="طلبات التوظيف والمرشحون والمقابلات والعروض — قبول العرض يحوّل المرشح إلى موظف" />
+      <PageHeader
+        title={isNew ? "طلب توظيف جديد" : "التوظيف"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للطلبات تلقائيًا" : "طلبات التوظيف والمرشحون والمقابلات والعروض — قبول العرض يحوّل المرشح إلى موظف"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/recruitment">← رجوع للطلبات</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
-      {canCreate && (
-        <Card title="طلب توظيف جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الطلب">
           <form className="form-grid" onSubmit={submitRequest}>
             <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
             <label className="field"><span>العدد المطلوب *</span><input type="number" min="1" value={headcount} onChange={(e) => setHeadcount(e.target.value)} required /></label>
             <label className="field"><span>المبرر</span><input value={justification} onChange={(e) => setJustification(e.target.value)} /></label>
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button></div>
+            <Link className="btn btn-outline-secondary" to="/hr/recruitment">رجوع للطلبات</Link>
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="طلبات التوظيف">
-        {requests.loading ? <Loading /> : requests.error ? <ErrorBox message={requests.error} /> : (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/recruitment/new">+ طلب توظيف جديد</Link>
+        </div>
+        {requests.loading ? <Loading /> : requests.error ? <ErrorBox message={requests.error} /> : (requests.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد طلبات توظيف بعد.</p>
+        ) : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>العنوان</th><th>العدد</th><th>تم تعيينه</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
@@ -177,7 +199,7 @@ export default function RecruitmentPage() {
               <tbody>
                 {(interviews.data ?? []).map((i) => (
                   <tr key={i.id}>
-                    <td>{new Date(i.scheduled_at).toLocaleString("ar-EG")}</td><td>{i.interviewer_name || "—"}</td>
+                    <td>{fmtDateTimeDMY(i.scheduled_at)}</td><td>{i.interviewer_name || "—"}</td>
                     <td>{i.evaluation || "—"}</td><td>{i.score ?? "—"}</td>
                     <td>{i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد"}</td>
                   </tr>
@@ -253,6 +275,8 @@ export default function RecruitmentPage() {
             </form>
           )}
         </Card>
+      )}
+        </>
       )}
     </div>
   );

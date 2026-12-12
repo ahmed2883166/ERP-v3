@@ -5,6 +5,7 @@
 // سجل التدقيق عند التقديم)؛ التقديم ينشئ سجل تقديم في التقويم الضريبي
 // (فيوقف تنبيه الفترة)، والتسوية قيد منفصل (دفع المستحق أو استرداد الرصيد).
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPatch,
@@ -63,6 +64,9 @@ export function VatReturnPage() {
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("tax:manage");
   const companyId = companyIdOf(user);
+  // شاشتان: قائمة الإقرارات، وإنشاء إقرار (معاينة الفترة) في مسار مستقل.
+  const isNew = Boolean(useMatch("/tax/vat-return/new"));
+  const navigate = useNavigate();
 
   const [from, setFrom] = useState(monthStart());
   const [to, setTo] = useState(today());
@@ -120,6 +124,8 @@ export function VatReturnPage() {
       setSelected(obj);
       setAdjustment(obj.adjustment);
       setAdjustmentReason(obj.adjustment_reason);
+      // الشاشتان منفصلتان: بعد الإنشاء نرجع لقائمة الإقرارات.
+      navigate("/tax/vat-return");
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر إنشاء الإقرار");
     } finally {
@@ -218,9 +224,20 @@ export function VatReturnPage() {
   return (
     <div>
       <PageHeader
-        title="إقرار القيمة المضافة"
-        subtitle="ملء تلقائي من الفواتير المرحّلة — راجع وعدّل قبل التقديم، ثم سوِّ النتيجة بقيد"
+        title={isNew ? "إقرار قيمة مضافة جديد" : "إقرارات القيمة المضافة"}
+        subtitle={
+          isNew
+            ? "معاينة الفترة من الفواتير المرحّلة، راجعها ثم أنشئ الإقرار"
+            : "الإقرارات السابقة وحالتها — افتح إقرارًا لمراجعته والتسوية"
+        }
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/tax/vat-return">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && (
+        <>
       <div className="form-actions">
         <ReportExport
           path="/tax/vat-returns/preview/"
@@ -280,7 +297,14 @@ export function VatReturnPage() {
         {error && <ErrorBox message={error} />}
         {note && <div className="success-box">{note}</div>}
       </Card>
+        </>
+      )}
+      {!isNew && (
+        <>
       <Card title="الإقرارات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/tax/vat-return/new">+ إقرار جديد</Link>
+        </div>
         {list.loading ? (
           <Loading />
         ) : list.error ? (
@@ -431,6 +455,8 @@ export function VatReturnPage() {
             </div>
           )}
         </Card>
+      )}
+        </>
       )}
     </div>
   );

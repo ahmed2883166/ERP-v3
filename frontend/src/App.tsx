@@ -562,6 +562,7 @@ export default function App() {
                   <Route path="/retail/delivery-notes" element={<DeliveryNotesPage />} />
                   <Route path="/retail/delivery-notes/new" element={<DeliveryNotesPage />} />
                   <Route path="/retail/stock-counts" element={<StockCountsPage />} />
+                  <Route path="/retail/stock-counts/new" element={<StockCountsPage />} />
                   <Route path="/retail/stock-movements" element={<StockMovementsPage />} />
                   <Route path="/retail/batches" element={<BatchesPage />} />
                   <Route path="/retail/nrv-assessments" element={<InventoryNrvPage />} />
@@ -614,6 +615,7 @@ export default function App() {
                   <Route path="/currency" element={<CurrencyPage />} />
                   <Route path="/budgets" element={<BudgetsPage />} />
                   <Route path="/tax/vat-return" element={<VatReturnPage />} />
+                  <Route path="/tax/vat-return/new" element={<VatReturnPage />} />
                   <Route path="/tax/withholding" element={<WithholdingPage />} />
                   <Route path="/tax/tax-codes" element={<TaxCodesPage />} />
                   <Route path="/tax/tax-codes/new" element={<TaxCodesPage />} />
@@ -633,41 +635,66 @@ export default function App() {
                   <Route path="/procurement/service-acceptances" element={<ServiceAcceptancesPage />} />
                   <Route path="/procurement/service-acceptances/new" element={<ServiceAcceptancesPage />} />
                   <Route path="/warehouses/warehouses" element={<WarehousesPage />} />
+                  <Route path="/warehouses/warehouses/new" element={<WarehousesPage />} />
                   <Route path="/warehouses/transfers" element={<WarehouseTransfersPage />} />
+                  <Route path="/warehouses/transfers/new" element={<WarehouseTransfersPage />} />
                   <Route path="/approvals/requests" element={<ApprovalsRequestsPage />} />
+                  <Route path="/approvals/requests/new" element={<ApprovalsRequestsPage />} />
                   <Route path="/approvals/discount-policy" element={<DiscountPolicyPage />} />
                   <Route path="/assets/movements" element={<AssetsTransfersPage />} />
+                  <Route path="/assets/movements/new" element={<AssetsTransfersPage />} />
                   <Route path="/assets/physical-counts" element={<AssetsPhysicalCountsPage />} />
                   <Route path="/audit-log" element={<AuditLogPage />} />
                   <Route path="/backup" element={<BackupPage />} />
                   <Route path="/reconciliation" element={<ReconciliationPage />} />
                   <Route path="/cheques" element={<ChequesPage />} />
                   <Route path="/assets/register" element={<AssetsRegisterPage />} />
+                  <Route path="/assets/register/new" element={<AssetsRegisterPage />} />
                   <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
+                  <Route path="/assets/depreciation/run" element={<AssetsDepreciationPage />} />
                   <Route path="/assets/reports" element={<AssetsReportsPage />} />
                   <Route path="/assets/insurance-claims" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/hr/employees" element={<EmployeesPage />} />
                   <Route path="/hr/attendance" element={<AttendancePage />} />
+                  <Route path="/hr/attendance/new" element={<AttendancePage />} />
                   <Route path="/hr/leave" element={<LeavePage />} />
+                  <Route path="/hr/leave/new" element={<LeavePage />} />
                   <Route path="/hr/payroll" element={<PayrollPage />} />
+                  <Route path="/hr/payroll/new" element={<PayrollPage />} />
                   <Route path="/hr/payslips" element={<PayslipsPage />} />
                   <Route path="/hr/rules" element={<RulesPage />} />
+                  <Route path="/hr/rules/new" element={<RulesPage />} />
                   <Route path="/hr/settlements" element={<SettlementsPage />} />
+                  <Route path="/hr/settlements/new" element={<SettlementsPage />} />
                   <Route path="/hr/loans" element={<LoansPage />} />
+                  <Route path="/hr/loans/new" element={<LoansPage />} />
                   <Route path="/hr/recruitment" element={<RecruitmentPage />} />
+                  <Route path="/hr/recruitment/new" element={<RecruitmentPage />} />
                   <Route path="/hr/salary-increases" element={<SalaryIncreasesPage />} />
+                  <Route path="/hr/salary-increases/new" element={<SalaryIncreasesPage />} />
                   <Route path="/hr/end-of-service" element={<EndOfServicePage />} />
+                  <Route path="/hr/end-of-service/new" element={<EndOfServicePage />} />
                   <Route path="/hr/bonus-runs" element={<BonusRunsPage />} />
+                  <Route path="/hr/bonus-runs/new" element={<BonusRunsPage />} />
                   <Route path="/hr/business-trips" element={<BusinessTripsPage />} />
+                  <Route path="/hr/business-trips/new" element={<BusinessTripsPage />} />
                   <Route path="/hr/annual-ledger" element={<AnnualLedgerPage />} />
                   <Route path="/treasury" element={<TreasuryPage />} />
+                  <Route path="/treasury/transfers" element={<TreasuryPage />} />
+                  <Route path="/treasury/transfers/new" element={<TreasuryPage />} />
+                  <Route path="/treasury/movements" element={<TreasuryPage />} />
+                  <Route path="/treasury/movements/new" element={<TreasuryPage />} />
+                  <Route path="/treasury/accounts" element={<TreasuryPage />} />
+                  <Route path="/treasury/accounts/new" element={<TreasuryPage />} />
                   <Route path="/custody" element={<CustodyPage />} />
                   <Route path="/accruals" element={<AccrualsPage />} />
                   <Route path="/prepaid" element={<PrepaidPage />} />
                   <Route path="/import-export" element={<ImportExportPage />} />
                   <Route path="/partners" element={<PartnersPage />} />
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />
+                  <Route path="/services/contracts/new" element={<ServiceContractsPage />} />
                   <Route path="/services/orders" element={<ServiceOrdersPage />} />
+                  <Route path="/services/orders/new" element={<ServiceOrdersPage />} />
                   <Route path="/services/reports" element={<ServiceReportsPage />} />
                   <Route path="/logistics/waybills" element={<WaybillsPage />} />
                   <Route path="/logistics/waybills/new" element={<WaybillsPage />} />
@@ -680,8 +707,11 @@ export default function App() {
                   <Route path="/logistics/trips" element={<TripsPage />} />
                   <Route path="/logistics/trip-profitability" element={<TripProfitabilityPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />
+                  <Route path="/medical/patients/new" element={<PatientsPage />} />
                   <Route path="/medical/appointments" element={<AppointmentsPage />} />
+                  <Route path="/medical/appointments/new" element={<AppointmentsPage />} />
                   <Route path="/medical/visits" element={<VisitsPage />} />
+                  <Route path="/medical/visits/new" element={<VisitsPage />} />
                   <Route path="/medical/invoices" element={<MedicalInvoicesPage />} />
                   <Route path="/medical/claims" element={<ClaimsPage />} />
                   <Route path="/contracting/projects" element={<ContractingProjectsPage />} />

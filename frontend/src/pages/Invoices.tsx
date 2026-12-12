@@ -35,7 +35,7 @@ import {
   AdjustmentSelection,
   useAdjustmentSelection,
 } from "../components/InvoiceAdjustments";
-import { fmtDateDMY } from "../dates";
+import { fmtDateDMY, fmtDateTimeDMY } from "../dates";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
 
 interface DraftLine {
@@ -1027,9 +1027,7 @@ export default function InvoicesPage() {
                                         <li key={entry.id}>
                                           {entry.action_label ?? entry.action} —{" "}
                                           {entry.user_name ?? "—"} —{" "}
-                                          {new Date(
-                                            entry.created_at,
-                                          ).toLocaleString("ar-EG")}
+                                          {fmtDateTimeDMY(entry.created_at)}
                                           {Array.isArray(
                                             entry.details?.changes,
                                           ) &&

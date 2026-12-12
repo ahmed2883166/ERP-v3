@@ -2,6 +2,7 @@
 // اعتماد مطالبة تأمين وعكسه.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -72,7 +73,11 @@ describe("DepreciationPage — تأكيد تشغيل الإهلاك", () => {
 
   it("لا تشغّل الإهلاك عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<DepreciationPage />);
+    render(
+      <MemoryRouter initialEntries={["/assets/depreciation/run"]}>
+        <DepreciationPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "تشغيل الإهلاك" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(assetsApi.runDepreciation).not.toHaveBeenCalled();
@@ -80,7 +85,11 @@ describe("DepreciationPage — تأكيد تشغيل الإهلاك", () => {
 
   it("تشغّل الإهلاك بعد التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(true);
-    render(<DepreciationPage />);
+    render(
+      <MemoryRouter initialEntries={["/assets/depreciation/run"]}>
+        <DepreciationPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "تشغيل الإهلاك" }));
     await waitFor(() =>
       expect(assetsApi.runDepreciation).toHaveBeenCalledWith({ year: expect.any(Number), month: expect.any(Number) }),
@@ -102,7 +111,11 @@ describe("TransfersPage — تأكيد إلغاء نقل الأصل", () => {
 
   it("لا تلغي النقل عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<TransfersPage />);
+    render(
+      <MemoryRouter initialEntries={["/assets/movements"]}>
+        <TransfersPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "إلغاء" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(apiPostNoBody).not.toHaveBeenCalled();
@@ -110,7 +123,11 @@ describe("TransfersPage — تأكيد إلغاء نقل الأصل", () => {
 
   it("تلغي النقل بعد التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(true);
-    render(<TransfersPage />);
+    render(
+      <MemoryRouter initialEntries={["/assets/movements"]}>
+        <TransfersPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "إلغاء" }));
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith("/assets/movements/5/cancel/"),
@@ -131,7 +148,11 @@ describe("InsuranceClaimsPage — تأكيد اعتماد التعويض وعك�
   });
 
   const openClaim = async () => {
-    render(<InsuranceClaimsPage />);
+    render(
+      <MemoryRouter initialEntries={["/assets/insurance-claims"]}>
+        <InsuranceClaimsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "إجراءات" }));
     const input = await screen.findByLabelText(/المبلغ المعتمد/);
     fireEvent.change(input, { target: { value: "18000" } });

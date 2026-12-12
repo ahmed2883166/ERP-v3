@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -23,6 +24,9 @@ export default function SalaryIncreasesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/hr/salary-increases/new"));
+  const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
   const canApprove = hasPerm("hr:approve");
   const canPost = hasPerm("hr:post");
@@ -66,6 +70,8 @@ export default function SalaryIncreasesPage() {
         effective_year: Number(year), effective_month: Number(month),
       });
       setTitle(""); setValue(""); setSelected([]); setExcluded([]);
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/salary-increases");
     });
   };
 
@@ -85,10 +91,18 @@ export default function SalaryIncreasesPage() {
 
   return (
     <div>
-      <PageHeader title="قرارات زيادة الراتب الجماعية" subtitle="نسبة أو مبلغ ثابت بنطاق ومستبعدين وشهر سريان — تُطبَّق مرة واحدة وتسري من شهرها فقط" />
+      <PageHeader
+        title={isNew ? "قرار زيادة جديد" : "قرارات زيادة الراتب الجماعية"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "نسبة أو مبلغ ثابت بنطاق ومستبعدين وشهر سريان — تُطبَّق مرة واحدة وتسري من شهرها فقط"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/salary-increases">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
-      {canCreate && (
-        <Card title="قرار زيادة جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات القرار">
           <form className="form-grid" onSubmit={submit}>
             <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
             <label className="field"><span>النوع</span>
@@ -115,10 +129,16 @@ export default function SalaryIncreasesPage() {
             {scope === "list" && employeePicker("الموظفون المشمولون", selected, setSelected)}
             {employeePicker("المستبعدون", excluded, setExcluded)}
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button></div>
+            <Link className="btn btn-outline-secondary" to="/hr/salary-increases">رجوع للقائمة</Link>
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="القرارات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/salary-increases/new">+ جديد</Link>
+        </div>
         {decisions.loading ? <Loading /> : decisions.error ? <ErrorBox message={decisions.error} /> : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>العنوان</th><th>الزيادة</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th></tr></thead>
@@ -152,6 +172,8 @@ export default function SalaryIncreasesPage() {
           </table></div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

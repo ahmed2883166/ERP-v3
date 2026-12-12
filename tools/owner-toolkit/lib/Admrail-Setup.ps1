@@ -201,7 +201,8 @@ function Initialize-ErpInstallation {
 
     # 2) القاعدة
     $dbExists = Invoke-Psql -Sql ("SELECT 1 FROM pg_database WHERE datname = " + (Quote-PgLiteral $DatabaseName) + ";") -Quiet
-    if ([string]::IsNullOrWhiteSpace($dbExists)) {
+    $databaseExisted = -not [string]::IsNullOrWhiteSpace($dbExists)
+    if (-not $databaseExisted) {
         $null = New-PgDatabase -Name $DatabaseName -Owner $RoleName
         Say ("أُنشئت قاعدة البيانات: " + $DatabaseName)
     } else {
@@ -226,7 +227,7 @@ function Initialize-ErpInstallation {
         BACKUP_SECONDARY_ROOT          = ""
         DEBUG                          = "true"
         DATABASE_URL                   = (New-DatabaseUrl -User $RoleName -Password $rolePassword -Port $pgPort -Database $DatabaseName)
-        ALLOWED_HOSTS                  = "*"
+        ALLOWED_HOSTS                  = "localhost,127.0.0.1"
         CORS_ALLOWED_ORIGINS           = "http://localhost:5173"
         EMAIL_HOST                     = "smtp.gmail.com"
         EMAIL_PORT                     = "587"
@@ -248,7 +249,12 @@ function Initialize-ErpInstallation {
     Say ("كُتب ملف الإعداد: " + $envPath)
     Say "احفظ نسخة من مفتاح النسخ الاحتياطي في مكان آمن خارج الجهاز (بدونه لا تُستعاد النسخ القديمة)."
 
-    # 4) الترحيلات
+    # 4) الترحيلات — نسخة أمان أولًا لو القاعدة كانت موجودة قبل هذا الإعداد
+    if ($databaseExisted) {
+        Say "قاعدة البيانات موجودة مسبقًا — نأخذ نسخة أمان قبل الترحيلات."
+        $safetyCopy = New-ErpBackup -Database $DatabaseName -OnLine $OnLine
+        Say ("نسخة الأمان محفوظة: " + $safetyCopy)
+    }
     Say "تجهيز جداول قاعدة البيانات (migrate) ..."
     $migrate = Invoke-ErpManage -Arguments @("migrate", "--noinput") -OnLine $OnLine -TimeoutSec 3600
     if ($migrate.ExitCode -ne 0) {

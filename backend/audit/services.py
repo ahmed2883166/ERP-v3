@@ -170,6 +170,11 @@ def audit_snapshot(instance, fields):
     snapshot = {}
     for field in fields:
         value = getattr(instance, field, None)
+        if field == "number" and not str(value or "").strip():
+            # المسودة بلا رقم: اللقطة تحمل «مسودة #المعرّف» لا فراغًا.
+            from core.numbering import display_number
+
+            value = display_number(instance)
         if hasattr(value, "pk"):
             value = value.pk
         elif isinstance(value, (list, tuple, set)):

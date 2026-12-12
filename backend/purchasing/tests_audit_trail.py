@@ -365,7 +365,8 @@ class AwardRfqAuditTests(AuditTrailBase):
         po_events = self.events("purchase_order", order.pk, "create")
         self.assertEqual(len(po_events), 1)
         self.assertEqual(po_events[0].user_id, self.user.pk)
-        self.assertEqual(po_events[0].label, order.number)
+        # أمر الترسية يُنشأ مسودة بلا رقم، والوسم «مسودة #المعرّف».
+        self.assertEqual(po_events[0].label, order.number or f"مسودة #{order.pk}")
         self.assertEqual(po_events[0].details["rfq"], self.rfq.number)
         self.assertEqual(po_events[0].details["snapshot"]["total"], "400.00")
 

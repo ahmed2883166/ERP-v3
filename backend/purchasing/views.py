@@ -8,6 +8,7 @@ from rest_framework.response import Response
 
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
+from core.numbering import display_number
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -101,7 +102,7 @@ class PurchaseOrderViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedM
             resource_type="purchase_order",
             object_id=order.pk,
             branch=getattr(order, "branch", None),
-            label=order.number,
+            label=display_number(order),
             details={"total": str(order.total)},
         )
 
@@ -165,7 +166,7 @@ class PurchaseInvoiceViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScope
             resource_type="purchase_invoice",
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
-            label=invoice.number,
+            label=display_number(invoice),
             details={"total": str(invoice.total)},
         )
 
@@ -383,7 +384,7 @@ class SupplierRFQViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMix
             resource_type="supplier_rfq",
             object_id=rfq.pk,
             branch=getattr(rfq, "branch", None),
-            label=rfq.number,
+            label=display_number(rfq),
             details={},
         )
 
@@ -554,7 +555,7 @@ class GoodsReceiptNoteViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScop
             resource_type="goods_receipt",
             object_id=grn.pk,
             branch=getattr(grn, "branch", None),
-            label=grn.number,
+            label=display_number(grn),
             details={"purchase_order": grn.purchase_order.number},
         )
 
@@ -643,7 +644,7 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             resource_type="supplier_advance",
             object_id=advance.pk,
             branch=getattr(advance, "branch", None),
-            label=advance.number,
+            label=display_number(advance),
             details={"amount": str(advance.amount), "supplier": advance.supplier.name},
         )
 

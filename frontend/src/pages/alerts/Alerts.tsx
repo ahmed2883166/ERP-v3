@@ -15,6 +15,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
+import { fmtDateDMY } from "../../dates";
 import {
   Card,
   ErrorBox,
@@ -234,7 +235,7 @@ export function AlertsPage() {
                 {duePeriods.data.periods.map((p) => (
                   <tr key={p.period_key}>
                     <td>{p.label_ar}</td>
-                    <td>{p.due_date}</td>
+                    <td>{fmtDateDMY(p.due_date)}</td>
                     <td>
                       <StatusBadge tone={p.status === "overdue" ? "red" : p.status === "due_soon" ? "amber" : "blue"}>
                         {p.filed ? "قُدّم" : p.status === "overdue" ? "متأخر" : p.status === "due_soon" ? "مستحق قريبًا" : "غير مستحق"}

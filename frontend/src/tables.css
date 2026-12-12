@@ -1,0 +1,160 @@
+/* ============================================================
+   tables.css — معيار واحد لكل الجداول في البرنامج.
+   يُحمَّل بعد look.css (وسم ‎`import "./tables.css"` في main.tsx).
+   المرجع المكتوب: docs/ui-table-standard-ar.md
+
+   يعالج جذور مشكلة «الشكل الملخبط»:
+   ١) `white-space: nowrap` على كل th كان يمنع العناوين من الالتفاف
+      فتتراكب حين تضيق المساحة.
+   ٢) الجدول `width: 100%` بلا حد أدنى للعمود كان يضغط الأعمدة
+      ويجعل الأرقام تتلاصق بدل أن يظهر تمرير أفقي.
+   ٣) لا طبقة عرض موحّدة للأرقام، فتختلف المحاذاة من شاشة لأخرى.
+   ============================================================ */
+
+/* ---------- منطقة الجدول: تمرير أفقي بدل ضغط الأعمدة ---------- */
+.table-wrap {
+  /* التمرير الأفقي هو الحل الوحيد حين تكثر الأعمدة */
+  overflow: auto;
+  overflow-y: auto;
+  /* أقصى ارتفاع يجعل الرأس الثابت مفيدًا فعلًا */
+  max-height: min(70vh, 760px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  /* في RTL يبدأ التمرير من اليمين */
+  direction: rtl;
+  scrollbar-gutter: stable;
+}
+
+/* ---------- الجدول نفسه ---------- */
+table.table,
+.table {
+  /* يتسع لعرض محتواه: لا عمود ينضغط على حساب جاره */
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.87rem;
+  /* محاذاة أرقام موحّدة في كل الأعمدة */
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+
+/* ---------- الرأس ---------- */
+.table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-muted);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  text-align: start;
+  vertical-align: bottom;
+  padding: 0.55rem 0.7rem;
+  border-bottom: 1px solid var(--border-strong, var(--border));
+  /* العرض الأدنى لكل عمود: 7rem */
+  min-width: 7rem;
+  /* العنوان يلتف على سطرين بحد أقصى بدل أن يتراكب أو يُقطع */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 16rem;
+  hyphens: auto;
+}
+
+/* ---------- الخلايا ---------- */
+.table tbody td,
+.table tfoot td {
+  padding: 0 0.7rem;
+  min-height: var(--row-h);
+  height: var(--row-h);
+  vertical-align: middle;
+  text-align: start;
+  border-bottom: 1px solid var(--border);
+  /* نص طويل يلتف بدل أن يخرج عن خليته */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 24rem;
+  line-height: 1.45;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: 1px solid var(--border);
+}
+
+/* فواصل صفوف واضحة مع تلوين الصف عند المرور */
+.table tbody tr:hover td {
+  background: var(--surface-hover);
+}
+
+/* ---------- الأرقام ---------- */
+/* تُطبَّق على أي خلية رقمية: .num */
+.table td.num,
+.table th.num,
+.table td.money,
+.table th.money,
+.table td.qty,
+.table th.qty {
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+  /* الرقم لا ينكسر على سطرين ولا يلتصق بجاره */
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: plaintext;
+}
+
+/* ---------- الإجماليات ---------- */
+.table tfoot td {
+  background: var(--surface-muted);
+  font-weight: 700;
+  border-top: 1px solid var(--border-strong, var(--border));
+  border-bottom: 0;
+}
+
+/* ---------- جدول بلا صفوف (يستخدمه DataTable) ---------- */
+.table-empty {
+  padding: 1.5rem 1rem;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* ---------- خلية فارغة ---------- */
+.table td.is-empty {
+  color: var(--muted);
+}
+
+/* ---------- جداول الطباعة: بلا تمرير ولا ارتفاع محدود ---------- */
+.print-area .table-wrap,
+.print-area table,
+.print-area .table {
+  max-height: none;
+  overflow: visible;
+  width: 100%;
+  min-width: 0;
+}
+.print-area .table thead th {
+  position: static;
+}
+
+/* ---------- الشاشات الضيقة: نفس القواعد، التمرير يكفي ---------- */
+@media (max-width: 900px) {
+  .table thead th {
+    min-width: 6rem;
+  }
+  .table tbody td,
+  .table tfoot td {
+    max-width: 18rem;
+  }
+}
+
+/* ---------- الروابط داخل الجداول (اسم الحساب يفتح دفتر الأستاذ) ---------- */
+.table a {
+  color: var(--accent-strong);
+  text-decoration: none;
+  font-weight: 600;
+}
+.table a:hover,
+.table a:focus-visible {
+  text-decoration: underline;
+}

@@ -12,7 +12,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 const STATUS_LABELS: Record<string, string> = {
   active: "نشطة",
@@ -248,7 +248,7 @@ export default function LoansPage() {
                   <tr key={loan.id}>
                     <td>{loan.reference}</td>
                     <td>{loan.employee_name ?? loan.employee}</td>
-                    <td>{loan.issue_date}</td>
+                    <td>{fmtDateDMY(loan.issue_date)}</td>
                     <td>{fmtMoney(loan.principal)}</td>
                     <td>{loan.installment_count}</td>
                     <td>{fmtMoney(loan.installment_amount)}</td>

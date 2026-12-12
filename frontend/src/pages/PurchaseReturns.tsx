@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -23,6 +24,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { fmtDateDMY } from "../dates";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -38,6 +40,9 @@ export default function PurchaseReturnsPage() {
   const canReverse = hasPerm("purchasing:reverse");
   const showActions = canPost || canReverse;
   const companyId = companyIdOf(user);
+  // شاشتان مستقلتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/purchasing/returns/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -67,7 +72,8 @@ export default function PurchaseReturnsPage() {
     [companyId, debouncedSearch, status, dateFrom, dateTo],
   );
   const invoices = useLoad<PurchaseInvoice[]>(
-    () => apiGet<PurchaseInvoice[]>(`/purchasing/invoices/?company=${companyId}`),
+    () =>
+      apiGet<PurchaseInvoice[]>(`/purchasing/invoices/?company=${companyId}`),
     [companyId],
   );
   const reload = async () => {
@@ -102,7 +108,8 @@ export default function PurchaseReturnsPage() {
     const valid = lines.filter((l) => l.product);
     if (!supplier) return setFormError("اختر المورد.");
     if (!branch) return setFormError("اختر الفرع.");
-    if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
+    if (valid.length === 0)
+      return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
     setFormError(null);
     setSaving(true);
     try {
@@ -123,6 +130,8 @@ export default function PurchaseReturnsPage() {
       setLines([emptyPricedLine()]);
       setPurchaseInvoice("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/purchasing/returns");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ المرتجع");
     } finally {
@@ -132,14 +141,31 @@ export default function PurchaseReturnsPage() {
 
   return (
     <div>
-      <PageHeader title="مرتجعات الموردين" subtitle="إرجاع بضاعة للموردين وترحيل المرتجع" />
-      {canCreate && (
-        <Card title="مرتجع جديد">
+      <PageHeader
+        title={isNew ? "مرتجع موردين جديد" : "مرتجعات الموردين"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+            : "إرجاع بضاعة للموردين وترحيل المرتجع"
+        }
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/purchasing/returns">
+            ← رجوع للقائمة
+          </Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات المرتجع">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
                 <span>فاتورة الشراء (اختياري — يعبئ البنود)</span>
-                <select value={purchaseInvoice} onChange={(e) => pickInvoice(e.target.value)}>
+                <select
+                  value={purchaseInvoice}
+                  onChange={(e) => pickInvoice(e.target.value)}
+                >
                   <option value="">— بدون فاتورة —</option>
                   {(invoices.data ?? []).map((inv) => (
                     <option key={inv.id} value={String(inv.id)}>
@@ -150,25 +176,42 @@ export default function PurchaseReturnsPage() {
               </label>
               <label className="field">
                 <span>المورد *</span>
-                <select value={supplier} onChange={(e) => setSupplier(e.target.value)} required>
+                <select
+                  value={supplier}
+                  onChange={(e) => setSupplier(e.target.value)}
+                  required
+                >
                   <option value="">— اختر المورد —</option>
                   {(lookups.suppliers.data ?? []).map((s) => (
-                    <option key={s.id} value={String(s.id)}>{s.name}</option>
+                    <option key={s.id} value={String(s.id)}>
+                      {s.name}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>الفرع *</span>
-                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                <select
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  required
+                >
                   <option value="">— اختر الفرع —</option>
                   {(lookups.branches.data ?? []).map((b) => (
-                    <option key={b.id} value={String(b.id)}>{b.name}</option>
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={returnDate} onChange={(e) => setReturnDate(e.target.value)} required />
+                <input
+                  type="date"
+                  value={returnDate}
+                  onChange={(e) => setReturnDate(e.target.value)}
+                  required
+                />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>
@@ -181,84 +224,121 @@ export default function PurchaseReturnsPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saving}
+              >
                 {saving ? "جارٍ الحفظ…" : "حفظ المرتجع"}
               </button>
+              <Link
+                className="btn btn-outline-secondary"
+                to="/purchasing/returns"
+              >
+                رجوع للقائمة
+              </Link>
             </div>
           </form>
         </Card>
       )}
 
-      <Card title="قائمة المرتجعات">
-        <ErrorBox message={actions.error} />
-        <ListFilters
-          search={search}
-          onSearchChange={setSearch}
-          searchPlaceholder="ابحث برقم المرتجع أو اسم المورد…"
-          statusOptions={STATUS_OPTIONS}
-          status={status}
-          onStatusChange={setStatus}
-          showDates
-          dateFrom={dateFrom}
-          dateTo={dateTo}
-          onDateFromChange={setDateFrom}
-          onDateToChange={setDateTo}
-          count={(returns.data ?? []).length}
-          onClear={() => {
-            setSearch("");
-            setStatus("");
-            setDateFrom("");
-            setDateTo("");
-          }}
-        />
-        {returns.loading ? (
-          <Loading />
-        ) : returns.error ? (
-          <ErrorBox message={returns.error} />
-        ) : (returns.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مرتجعات بعد.</p>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
-                  <th>البنود</th><th>الإجمالي</th><th>رقم القيد</th>
-                  <th>طباعة</th>{showActions && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(returns.data ?? []).map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.number ?? r.id}</td>
-                    <td>{r.return_date}</td>
-                    <td>{r.supplier_name ?? "—"}</td>
-                    <td>{statusAr(r.status)}</td>
-                    <td>{linesSummary(r.lines ?? [])}</td>
-                    <td>{fmtMoney(r.total ?? 0)}</td>
-                    <td>{r.journal_number ?? "—"}</td>
-<td><PrintDocumentButton docType="purchase_return" id={r.id} /></td>
-                    {showActions && (
-                      <td className="row-actions">
-                        {canPost && r.status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}>
-                            ترحيل
-                          </button>
+      {!isNew && (
+        <>
+          <Card title="قائمة المرتجعات">
+            <ErrorBox message={actions.error} />
+            <ListFilters
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="ابحث برقم المرتجع أو اسم المورد…"
+              statusOptions={STATUS_OPTIONS}
+              status={status}
+              onStatusChange={setStatus}
+              showDates
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateFromChange={setDateFrom}
+              onDateToChange={setDateTo}
+              count={(returns.data ?? []).length}
+              onClear={() => {
+                setSearch("");
+                setStatus("");
+                setDateFrom("");
+                setDateTo("");
+              }}
+            />
+            {returns.loading ? (
+              <Loading />
+            ) : returns.error ? (
+              <ErrorBox message={returns.error} />
+            ) : (returns.data ?? []).length === 0 ? (
+              <p className="muted">لا توجد مرتجعات بعد.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>الرقم</th>
+                      <th>التاريخ</th>
+                      <th>المورد</th>
+                      <th>الحالة</th>
+                      <th>البنود</th>
+                      <th>الإجمالي</th>
+                      <th>رقم القيد</th>
+                      <th>طباعة</th>
+                      {showActions && <th>إجراءات</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(returns.data ?? []).map((r) => (
+                      <tr key={r.id}>
+                        <td>{r.number ?? r.id}</td>
+                        <td>{fmtDateDMY(r.return_date)}</td>
+                        <td>{r.supplier_name ?? "—"}</td>
+                        <td>{statusAr(r.status)}</td>
+                        <td>{linesSummary(r.lines ?? [])}</td>
+                        <td>{fmtMoney(r.total ?? 0)}</td>
+                        <td>{r.journal_number ?? "—"}</td>
+                        <td>
+                          <PrintDocumentButton
+                            docType="purchase_return"
+                            id={r.id}
+                          />
+                        </td>
+                        {showActions && (
+                          <td className="row-actions">
+                            {canPost && r.status === "DRAFT" && (
+                              <button
+                                className="btn btn-sm btn-outline-secondary"
+                                disabled={actions.busy(r.id)}
+                                onClick={() =>
+                                  void actions.act(r.id, "post", r.number)
+                                }
+                              >
+                                ترحيل
+                              </button>
+                            )}
+                            {canReverse && r.status === "POSTED" && (
+                              <button
+                                className="btn btn-sm btn-outline-danger"
+                                disabled={actions.busy(r.id)}
+                                onClick={() =>
+                                  void actions.act(r.id, "reverse", r.number)
+                                }
+                              >
+                                عكس
+                              </button>
+                            )}
+                          </td>
                         )}
-                        {canReverse && r.status === "POSTED" && (
-                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}>
-                            عكس
-                          </button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
     </div>
   );
 }

@@ -73,7 +73,13 @@ export interface PricedLineDraft {
 }
 
 export function emptyPricedLine(): PricedLineDraft {
-  return { product: "", quantity: 1, unit_price: 0, tax_rate: 0, discount_amount: 0 };
+  return {
+    product: "",
+    quantity: 1,
+    unit_price: 0,
+    tax_rate: 0,
+    discount_amount: 0,
+  };
 }
 
 /** قيمة رقمية آمنة للعرض: الحقل الفارغ (NaN) يظهر فراغًا لا صفرًا. */
@@ -101,7 +107,12 @@ export function pricedLineTotal(l: PricedLineDraft): number {
  * الحقل الفارغ يصل هنا NaN فتُسمّى المشكلة بدل أن يصبح صفرًا.
  */
 export function draftLineError(
-  lines: { product: string; quantity: number; unit_price?: number; tax_rate?: number }[],
+  lines: {
+    product: string;
+    quantity: number;
+    unit_price?: number;
+    tax_rate?: number;
+  }[],
   opts: { price?: boolean; tax?: boolean } = {},
 ): string | null {
   for (let i = 0; i < lines.length; i += 1) {
@@ -110,10 +121,16 @@ export function draftLineError(
     if (!Number.isFinite(l.quantity) || l.quantity <= 0) {
       return `السطر ${i + 1}: أدخل كمية أكبر من صفر.`;
     }
-    if (opts.price && (!Number.isFinite(l.unit_price as number) || (l.unit_price as number) < 0)) {
+    if (
+      opts.price &&
+      (!Number.isFinite(l.unit_price as number) || (l.unit_price as number) < 0)
+    ) {
       return `السطر ${i + 1}: أدخل سعرًا صحيحًا.`;
     }
-    if (opts.tax && (!Number.isFinite(l.tax_rate as number) || (l.tax_rate as number) < 0)) {
+    if (
+      opts.tax &&
+      (!Number.isFinite(l.tax_rate as number) || (l.tax_rate as number) < 0)
+    ) {
       return `السطر ${i + 1}: أدخل نسبة ضريبة صحيحة.`;
     }
   }
@@ -151,7 +168,9 @@ export function PricedLinesEditor({
     setLine(i, {
       product: productId,
       unit_price: p
-        ? Number(saleMode ? p.sale_price : (p.purchase_price ?? p.cost_price ?? 0))
+        ? Number(
+            saleMode ? p.sale_price : (p.purchase_price ?? p.cost_price ?? 0),
+          )
         : 0,
       tax_rate: p ? Number(p.tax_rate ?? 0) : 0,
     });
@@ -161,88 +180,135 @@ export function PricedLinesEditor({
     <div>
       {lines.map((l, i) => (
         <div key={i} className="line-row">
-          <select value={l.product} onChange={(e) => pickProduct(i, e.target.value)}>
-            <option value="">— اختر المنتج —</option>
-            {products.map((p) => (
-              <option key={p.id} value={String(p.id)}>
-                {p.name} — {fmtMoney(saleMode ? p.sale_price : (p.purchase_price ?? p.cost_price ?? 0))}
-              </option>
-            ))}
-          </select>
-          <input
-            type="number"
-            min="0"
-            step="1"
-            placeholder="الكمية"
-            value={inputValue(l.quantity)}
-            onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
-          />
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            placeholder={priceLabel}
-            value={inputValue(l.unit_price)}
-            onChange={(e) => setLine(i, { unit_price: readInput(e.target.value) })}
-          />
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            placeholder="ضريبة %"
-            value={inputValue(l.tax_rate)}
-            onChange={(e) => setLine(i, { tax_rate: readInput(e.target.value) })}
-          />
-          {showDiscount && (
+          <label className="line-field line-field--product">
+            <span>المنتج</span>
+            <select
+              value={l.product}
+              onChange={(e) => pickProduct(i, e.target.value)}
+            >
+              <option value="">— اختر المنتج —</option>
+              {products.map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.name} —{" "}
+                  {fmtMoney(
+                    saleMode
+                      ? p.sale_price
+                      : (p.purchase_price ?? p.cost_price ?? 0),
+                  )}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="line-field">
+            <span>الكمية</span>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={inputValue(l.quantity)}
+              onChange={(e) =>
+                setLine(i, { quantity: readInput(e.target.value) })
+              }
+            />
+          </label>
+          <label className="line-field">
+            <span>{priceLabel}</span>
             <input
               type="number"
               min="0"
               step="0.01"
-              placeholder="خصم"
-              value={inputValue(l.discount_amount)}
-              onChange={(e) => setLine(i, { discount_amount: readInput(e.target.value) })}
+              value={inputValue(l.unit_price)}
+              onChange={(e) =>
+                setLine(i, { unit_price: readInput(e.target.value) })
+              }
             />
+          </label>
+          <label className="line-field">
+            <span>ضريبة %</span>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={inputValue(l.tax_rate)}
+              onChange={(e) =>
+                setLine(i, { tax_rate: readInput(e.target.value) })
+              }
+            />
+          </label>
+          {showDiscount && (
+            <label className="line-field">
+              <span>خصم</span>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={inputValue(l.discount_amount)}
+                onChange={(e) =>
+                  setLine(i, { discount_amount: readInput(e.target.value) })
+                }
+              />
+            </label>
           )}
-          {tracking && (() => {
-            const product = products.find((p) => String(p.id) === l.product);
-            if (product?.tracking_mode === "BATCH") {
-              return (
-                <>
-                  <input
-                    placeholder="رقم التشغيلة *"
-                    value={l.batch_number ?? ""}
-                    onChange={(e) => setLine(i, { batch_number: e.target.value })}
-                  />
-                  <input
-                    type="date"
-                    title="تاريخ الصلاحية"
-                    value={l.expiry_date ?? ""}
-                    onChange={(e) => setLine(i, { expiry_date: e.target.value })}
-                  />
-                </>
-              );
-            }
-            if (product?.tracking_mode === "SERIAL") {
-              return (
-                <input
-                  placeholder="أرقام السيريال مفصولة بفاصلة *"
-                  value={l.serial_numbers ?? ""}
-                  onChange={(e) => setLine(i, { serial_numbers: e.target.value })}
-                />
-              );
-            }
-            return null;
-          })()}
-          <span className="line-total">{fmtMoney(pricedLineTotal(l))}</span>
+          {tracking &&
+            (() => {
+              const product = products.find((p) => String(p.id) === l.product);
+              if (product?.tracking_mode === "BATCH") {
+                return (
+                  <>
+                    <label className="line-field">
+                      <span>رقم التشغيلة *</span>
+                      <input
+                        value={l.batch_number ?? ""}
+                        onChange={(e) =>
+                          setLine(i, { batch_number: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="line-field">
+                      <span>تاريخ الصلاحية</span>
+                      <input
+                        type="date"
+                        value={l.expiry_date ?? ""}
+                        onChange={(e) =>
+                          setLine(i, { expiry_date: e.target.value })
+                        }
+                      />
+                    </label>
+                  </>
+                );
+              }
+              if (product?.tracking_mode === "SERIAL") {
+                return (
+                  <label className="line-field line-field--wide">
+                    <span>أرقام السيريال (مفصولة بفاصلة) *</span>
+                    <input
+                      value={l.serial_numbers ?? ""}
+                      onChange={(e) =>
+                        setLine(i, { serial_numbers: e.target.value })
+                      }
+                    />
+                  </label>
+                );
+              }
+              return null;
+            })()}
+          <div className="line-field line-field--total">
+            <span>الإجمالي</span>
+            <strong className="line-total">
+              {fmtMoney(pricedLineTotal(l))}
+            </strong>
+          </div>
           <button
             type="button"
-            className="btn btn-sm btn-outline-secondary"
+            className="btn btn-sm btn-outline-secondary line-field--action"
             onClick={() => onChange(lines.filter((_, idx) => idx !== i))}
             disabled={lines.length === 1}
           >
             حذف
           </button>
-          {l.linkLabel && <span className="muted small">{l.linkLabel}</span>}
+          {l.linkLabel && (
+            <span className="muted small line-link">{l.linkLabel}</span>
+          )}
         </div>
       ))}
       <button
@@ -279,7 +345,10 @@ export function QtyLinesEditor({
     <div>
       {lines.map((l, i) => (
         <div key={i} className="line-row">
-          <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value })}>
+          <select
+            value={l.product}
+            onChange={(e) => setLine(i, { product: e.target.value })}
+          >
             <option value="">— اختر المنتج —</option>
             {products.map((p) => (
               <option key={p.id} value={String(p.id)}>
@@ -293,7 +362,9 @@ export function QtyLinesEditor({
             step="1"
             placeholder="الكمية"
             value={inputValue(l.quantity)}
-            onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
+            onChange={(e) =>
+              setLine(i, { quantity: readInput(e.target.value) })
+            }
           />
           <button
             type="button"
@@ -330,9 +401,17 @@ export function useDocAction(basePath: string, reload: () => Promise<void>) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const act = async <T = unknown>(id: number, action: string, label?: string): Promise<T | null> => {
+  const act = async <T = unknown,>(
+    id: number,
+    action: string,
+    label?: string,
+  ): Promise<T | null> => {
     const question = DOC_ACTION_QUESTIONS[action];
-    if (question && !window.confirm(`${question} — ${label ?? `#${id}`}. متابعة؟`)) return null;
+    if (
+      question &&
+      !window.confirm(`${question} — ${label ?? `#${id}`}. متابعة؟`)
+    )
+      return null;
     setBusyId(id);
     setBusyAction(action);
     setError(null);
@@ -359,7 +438,9 @@ export function useDocAction(basePath: string, reload: () => Promise<void>) {
 export function formatQty(value: number | string | null | undefined): string {
   const quantity = Number(value ?? 0);
   if (!Number.isFinite(quantity)) return "0";
-  return Number.isInteger(quantity) ? String(quantity) : String(Number(quantity.toFixed(3)));
+  return Number.isInteger(quantity)
+    ? String(quantity)
+    : String(Number(quantity.toFixed(3)));
 }
 
 /** One-line summary of document lines, e.g. "صنف أ × 2، صنف ب × 1". */

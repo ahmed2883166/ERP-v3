@@ -16,6 +16,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { today } from "../commercial";
 import { InvoiceFxRevaluationPanel } from "./InvoiceFxRevaluationPanel";
+import { fmtDateDMY } from "../../dates";
 
 interface CurrencyInfo {
   id: number;
@@ -258,7 +259,7 @@ export function CurrencyPage() {
                     <td>
                       {r.currency_code} — {r.currency_name}
                     </td>
-                    <td>{r.rate_date}</td>
+                    <td>{fmtDateDMY(r.rate_date)}</td>
                     <td>{r.rate}</td>
                     {canManage && (
                       <td>

@@ -22,6 +22,8 @@ import {
   type LandedCostDocument,
 } from "./api";
 import { readInput } from "../commercial";
+import { fmtDateDMY } from "../../dates";
+import { COST_METHOD_AR, labelOf } from "../../labels";
 
 interface CostLineDraft {
   kind: string;
@@ -288,7 +290,7 @@ export default function LandedCostsPage() {
                   <>
                     <tr key={d.id}>
                       <td>{d.number ?? d.id}</td>
-                      <td>{d.document_date}</td>
+                      <td>{fmtDateDMY(d.document_date)}</td>
                       <td>{d.invoice_number ?? d.purchase_invoice}</td>
                       <td>{d.supplier_name ?? "—"}</td>
                       <td>{d.allocation_basis === "QUANTITY" ? "بنسبة الكمية" : "بنسبة القيمة"}</td>
@@ -349,7 +351,7 @@ export default function LandedCostsPage() {
                                   <tr key={a.id}>
                                     <td>{a.product_name ?? a.product}</td>
                                     <td>{fmtMoney(a.allocated_amount)}</td>
-                                    <td>{a.cost_method}</td>
+                                    <td>{labelOf(COST_METHOD_AR, a.cost_method)}</td>
                                     <td>{fmtMoney(a.unit_extra)}</td>
                                     <td>
                                       {a.remaining_quantity} / {a.consumed_quantity}

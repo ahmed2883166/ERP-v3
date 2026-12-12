@@ -6,6 +6,7 @@ import {
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { fmtDateDMY } from "../../dates";
 import {
   POSTED_STATUS_AR,
   StatusPill,
@@ -217,7 +218,7 @@ export default function MaterialIssuesPage() {
                     <td>{Number(it.quantity ?? 0)}</td>
                     <td>{fmtMoney(it.unit_cost)}</td>
                     <td>{fmtMoney(it.total_cost)}</td>
-                    <td>{it.issue_date}</td>
+                    <td>{fmtDateDMY(it.issue_date)}</td>
                     <td><StatusPill status={it.status} labels={POSTED_STATUS_AR} /></td>
                     <td>
                       {it.status === "DRAFT" && canPost && (

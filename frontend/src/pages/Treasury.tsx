@@ -1,10 +1,20 @@
 import { useState, type FormEvent } from "react";
-import { apiGet, apiPost, companyIdOf, fmtMoney, type Account, type TreasuryAccount, type TreasuryTransfer, type TreasuryTx } from "../api";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type Account,
+  type TreasuryAccount,
+  type TreasuryTransfer,
+  type TreasuryTx,
+} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
-import { todayISO } from "../dates";
+import { todayISO, fmtDateDMY } from "../dates";
+import { TREASURY_KIND_AR, labelOf } from "../labels";
 
 function today(): string {
   return todayISO();
@@ -75,7 +85,8 @@ export default function TreasuryPage() {
     [companyId, debouncedTxSearch, txStatus, txDateFrom, txDateTo],
   );
   const transfers = useLoad<TreasuryTransfer[]>(
-    () => apiGet<TreasuryTransfer[]>(`/treasury/transfers/?company=${companyId}`),
+    () =>
+      apiGet<TreasuryTransfer[]>(`/treasury/transfers/?company=${companyId}`),
     [companyId],
   );
   const glAccounts = useLoad<Account[]>(
@@ -93,17 +104,19 @@ export default function TreasuryPage() {
       resulting_balance: string;
     }[];
   }>(
-    () => apiGet(`/treasury/transactions/negative-weekly/?company=${companyId}`),
+    () =>
+      apiGet(`/treasury/transactions/negative-weekly/?company=${companyId}`),
     [companyId],
   );
   const currencies = useLoad<{
     base_currency: { id: number; code: string; name_ar: string };
     currencies: { id: number; code: string; name_ar: string }[];
   }>(
-    () => apiGet<{
-      base_currency: { id: number; code: string; name_ar: string };
-      currencies: { id: number; code: string; name_ar: string }[];
-    }>(`/currency/list/?company=${companyId}`),
+    () =>
+      apiGet<{
+        base_currency: { id: number; code: string; name_ar: string };
+        currencies: { id: number; code: string; name_ar: string }[];
+      }>(`/currency/list/?company=${companyId}`),
     [companyId],
   );
 
@@ -117,14 +130,19 @@ export default function TreasuryPage() {
   };
 
   const refreshTransfers = async () => {
-    transfers.setData(await apiGet<TreasuryTransfer[]>(`/treasury/transfers/?company=${companyId}`));
+    transfers.setData(
+      await apiGet<TreasuryTransfer[]>(
+        `/treasury/transfers/?company=${companyId}`,
+      ),
+    );
   };
 
   const submitTransfer = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
     // الحقل الفارغ كان يُرسل صفرًا؛ التحقق هنا يعطي رسالة مفهومة قبل الحفظ.
-    if (!(Number(trAmount) > 0)) return setTrError("أدخل مبلغ تحويل أكبر من صفر.");
+    if (!(Number(trAmount) > 0))
+      return setTrError("أدخل مبلغ تحويل أكبر من صفر.");
     if (!trFrom || !trTo) return setTrError("اختر حسابي التحويل.");
     if (trFrom === trTo) return setTrError("لا يمكن التحويل إلى نفس الحساب.");
     setTrError(null);
@@ -150,7 +168,10 @@ export default function TreasuryPage() {
   };
 
   const reverseTransfer = async (id: number) => {
-    if (!window.confirm("عكس هذا التحويل؟ سيُرحَّل قيد عكسي وتعود الأرصدة كما كانت.")) return;
+    if (
+      !window.confirm("عكس هذا التحويل؟ سيُرحَّل قيد عكسي وتعود الأرصدة كما كانت.")
+    )
+      return;
     setTrError(null);
     try {
       await apiPost<TreasuryTransfer>(`/treasury/transfers/${id}/reverse/`, {});
@@ -214,7 +235,10 @@ export default function TreasuryPage() {
 
   return (
     <div>
-      <PageHeader title="الخزينة والبنوك" subtitle="حسابات النقدية والبنوك وحركات القبض والصرف" />
+      <PageHeader
+        title="الخزينة والبنوك"
+        subtitle="حسابات النقدية والبنوك وحركات القبض والصرف"
+      />
       <Card title="حسابات الخزينة والبنوك">
         <ListFilters
           search={accSearch}
@@ -246,10 +270,13 @@ export default function TreasuryPage() {
                   <tr key={a.id}>
                     <td>{a.id}</td>
                     <td>{a.name}</td>
-                    <td>{a.kind}</td>
+                    <td>{labelOf(TREASURY_KIND_AR, a.kind)}</td>
                     <td>
-                      {(currencies.data?.currencies ?? []).find((c) => c.id === a.currency)?.code
-                        ?? currencies.data?.base_currency.code ?? "—"}
+                      {(currencies.data?.currencies ?? []).find(
+                        (c) => c.id === a.currency,
+                      )?.code ??
+                        currencies.data?.base_currency.code ??
+                        "—"}
                     </td>
                     <td>{fmtMoney(a.current_balance)}</td>
                   </tr>
@@ -262,18 +289,28 @@ export default function TreasuryPage() {
           <form className="form-grid" onSubmit={submitAccount}>
             <label className="field">
               <span>اسم الحساب *</span>
-              <input value={accName} onChange={(e) => setAccName(e.target.value)} required />
+              <input
+                value={accName}
+                onChange={(e) => setAccName(e.target.value)}
+                required
+              />
             </label>
             <label className="field">
               <span>النوع *</span>
-              <select value={accKind} onChange={(e) => setAccKind(e.target.value)}>
+              <select
+                value={accKind}
+                onChange={(e) => setAccKind(e.target.value)}
+              >
                 <option value="CASH">نقدية (خزينة)</option>
                 <option value="BANK">بنك</option>
               </select>
             </label>
             <label className="field">
               <span>العملة</span>
-              <select value={accCurrency} onChange={(e) => setAccCurrency(e.target.value)}>
+              <select
+                value={accCurrency}
+                onChange={(e) => setAccCurrency(e.target.value)}
+              >
                 <option value="">
                   — عملة الشركة ({currencies.data?.base_currency.code ?? "…"}) —
                 </option>
@@ -287,7 +324,11 @@ export default function TreasuryPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={savingAcc}>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={savingAcc}
+              >
                 {savingAcc ? "جارٍ الحفظ…" : "إضافة حساب"}
               </button>
             </div>
@@ -298,57 +339,86 @@ export default function TreasuryPage() {
 
       {canPostTx && (
         <Card title="حركات الخزينة">
-        <form className="form-col" onSubmit={submitTx}>
-          <div className="form-grid">
-            <label className="field">
-              <span>حساب الخزينة *</span>
-              <select value={txAccount} onChange={(e) => setTxAccount(e.target.value)} required>
-                <option value="">— اختر الحساب —</option>
-                {(accounts.data ?? []).map((a) => (
-                  <option key={a.id} value={String(a.id)}>
-                    {a.name} ({a.kind})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>نوع الحركة *</span>
-              <select value={txKind} onChange={(e) => setTxKind(e.target.value)}>
-                <option value="RECEIPT">قبض</option>
-                <option value="PAYMENT">صرف</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>المبلغ *</span>
-              <input type="number" step="0.01" min="0" value={txAmount} onChange={(e) => setTxAmount(e.target.value)} required />
-            </label>
-            <label className="field">
-              <span>التاريخ *</span>
-              <input type="date" value={txDate} onChange={(e) => setTxDate(e.target.value)} required />
-            </label>
-            <label className="field">
-              <span>الحساب المقابل (دفتر الأستاذ)</span>
-              <select value={txCounterpart} onChange={(e) => setTxCounterpart(e.target.value)}>
-                <option value="">— بدون حساب مقابل —</option>
-                {(glAccounts.data ?? []).map((a) => (
-                  <option key={a.id} value={String(a.id)}>
-                    {a.code} — {a.name_ar}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>البيان</span>
-              <input value={txDesc} onChange={(e) => setTxDesc(e.target.value)} />
-            </label>
-          </div>
-          <ErrorBox message={txError} />
-          <div className="form-actions">
-            <button className="btn btn-primary" type="submit" disabled={savingTx}>
-              {savingTx ? "جارٍ الحفظ…" : "تسجيل الحركة"}
-            </button>
-          </div>
-        </form>
+          <form className="form-col" onSubmit={submitTx}>
+            <div className="form-grid">
+              <label className="field">
+                <span>حساب الخزينة *</span>
+                <select
+                  value={txAccount}
+                  onChange={(e) => setTxAccount(e.target.value)}
+                  required
+                >
+                  <option value="">— اختر الحساب —</option>
+                  {(accounts.data ?? []).map((a) => (
+                    <option key={a.id} value={String(a.id)}>
+                      {a.name} ({labelOf(TREASURY_KIND_AR, a.kind)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>نوع الحركة *</span>
+                <select
+                  value={txKind}
+                  onChange={(e) => setTxKind(e.target.value)}
+                >
+                  <option value="RECEIPT">قبض</option>
+                  <option value="PAYMENT">صرف</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>المبلغ *</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={txAmount}
+                  onChange={(e) => setTxAmount(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input
+                  type="date"
+                  value={txDate}
+                  onChange={(e) => setTxDate(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span>الحساب المقابل (دفتر الأستاذ)</span>
+                <select
+                  value={txCounterpart}
+                  onChange={(e) => setTxCounterpart(e.target.value)}
+                >
+                  <option value="">— بدون حساب مقابل —</option>
+                  {(glAccounts.data ?? []).map((a) => (
+                    <option key={a.id} value={String(a.id)}>
+                      {a.code} — {a.name_ar}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>البيان</span>
+                <input
+                  value={txDesc}
+                  onChange={(e) => setTxDesc(e.target.value)}
+                />
+              </label>
+            </div>
+            <ErrorBox message={txError} />
+            <div className="form-actions">
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={savingTx}
+              >
+                {savingTx ? "جارٍ الحفظ…" : "تسجيل الحركة"}
+              </button>
+            </div>
+          </form>
         </Card>
       )}
 
@@ -358,38 +428,69 @@ export default function TreasuryPage() {
             <div className="form-grid">
               <label className="field">
                 <span>من حساب *</span>
-                <select value={trFrom} onChange={(e) => setTrFrom(e.target.value)} required>
+                <select
+                  value={trFrom}
+                  onChange={(e) => setTrFrom(e.target.value)}
+                  required
+                >
                   <option value="">— اختر الحساب —</option>
                   {(accounts.data ?? []).map((a) => (
-                    <option key={a.id} value={String(a.id)}>{a.name} ({a.kind})</option>
+                    <option key={a.id} value={String(a.id)}>
+                      {a.name} ({labelOf(TREASURY_KIND_AR, a.kind)})
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>إلى حساب *</span>
-                <select value={trTo} onChange={(e) => setTrTo(e.target.value)} required>
+                <select
+                  value={trTo}
+                  onChange={(e) => setTrTo(e.target.value)}
+                  required
+                >
                   <option value="">— اختر الحساب —</option>
                   {(accounts.data ?? []).map((a) => (
-                    <option key={a.id} value={String(a.id)}>{a.name} ({a.kind})</option>
+                    <option key={a.id} value={String(a.id)}>
+                      {a.name} ({labelOf(TREASURY_KIND_AR, a.kind)})
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>المبلغ *</span>
-                <input type="number" step="0.01" min="0" value={trAmount} onChange={(e) => setTrAmount(e.target.value)} required />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={trAmount}
+                  onChange={(e) => setTrAmount(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={trDate} onChange={(e) => setTrDate(e.target.value)} required />
+                <input
+                  type="date"
+                  value={trDate}
+                  onChange={(e) => setTrDate(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>البيان</span>
-                <input value={trDesc} onChange={(e) => setTrDesc(e.target.value)} />
+                <input
+                  value={trDesc}
+                  onChange={(e) => setTrDesc(e.target.value)}
+                />
               </label>
             </div>
             <ErrorBox message={trError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={savingTr}>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={savingTr}
+              >
                 {savingTr ? "جارٍ التحويل…" : "تنفيذ التحويل"}
               </button>
             </div>
@@ -398,20 +499,34 @@ export default function TreasuryPage() {
             <div className="table-wrap">
               <table className="table">
                 <thead>
-                  <tr><th>#</th><th>التاريخ</th><th>من</th><th>إلى</th><th>المبلغ</th><th>الحالة</th><th>إجراءات</th></tr>
+                  <tr>
+                    <th>#</th>
+                    <th>التاريخ</th>
+                    <th>من</th>
+                    <th>إلى</th>
+                    <th>المبلغ</th>
+                    <th>الحالة</th>
+                    <th>إجراءات</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {(transfers.data ?? []).map((t) => (
                     <tr key={t.id}>
                       <td>{t.id}</td>
-                      <td>{t.transfer_date}</td>
+                      <td>{fmtDateDMY(t.transfer_date)}</td>
                       <td>{t.from_account_name ?? t.from_account}</td>
                       <td>{t.to_account_name ?? t.to_account}</td>
                       <td>{fmtMoney(t.amount)}</td>
                       <td>{t.status_display ?? t.status}</td>
                       <td>
                         {canReverse && t.status === "POSTED" && (
-                          <button className="btn btn-danger" type="button" onClick={() => reverseTransfer(t.id)}>عكس</button>
+                          <button
+                            className="btn btn-danger"
+                            type="button"
+                            onClick={() => reverseTransfer(t.id)}
+                          >
+                            عكس
+                          </button>
                         )}
                       </td>
                     </tr>
@@ -469,8 +584,14 @@ export default function TreasuryPage() {
                 {(transactions.data ?? []).map((t) => (
                   <tr key={t.id}>
                     <td>{t.id}</td>
-                    <td>{t.transaction_date}</td>
-                    <td>{t.kind === "RECEIPT" ? "قبض" : t.kind === "PAYMENT" ? "صرف" : t.kind}</td>
+                    <td>{fmtDateDMY(t.transaction_date)}</td>
+                    <td>
+                      {t.kind === "RECEIPT"
+                        ? "قبض"
+                        : t.kind === "PAYMENT"
+                          ? "صرف"
+                          : t.kind}
+                    </td>
                     <td>{fmtMoney(t.amount)}</td>
                     <td>{t.description ?? "—"}</td>
                   </tr>

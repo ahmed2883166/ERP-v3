@@ -13,6 +13,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AdjustmentSelection, useAdjustmentSelection } from "../../components/InvoiceAdjustments";
+import { fmtDateDMY } from "../../dates";
 import {
   LAB_KIND_AR,
   LAB_STATUS_AR,
@@ -322,7 +323,7 @@ export default function VisitsPage() {
                     <td>{v.number || `#${v.id}`}</td>
                     <td>{v.patient_name ?? `#${v.patient}`}</td>
                     <td>{v.doctor_name ?? `#${v.doctor}`}</td>
-                    <td>{v.visit_date}</td>
+                    <td>{fmtDateDMY(v.visit_date)}</td>
                     <td>{v.diagnosis || "—"}</td>
                     <td><StatusPill status={v.status} labels={VISIT_STATUS_AR} /></td>
                     <td>

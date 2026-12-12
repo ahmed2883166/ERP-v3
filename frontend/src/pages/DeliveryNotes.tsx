@@ -16,6 +16,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { linesSummary, statusAr, today, useDocAction, useLookups } from "./commercial";
+import { fmtDateDMY } from "../dates";
 
 interface NoteLineDraft {
   order_line: string;
@@ -288,7 +289,7 @@ export default function DeliveryNotesPage() {
                 {(list.data ?? []).map((n) => (
                   <tr key={n.id}>
                     <td>{n.number ?? n.id}</td>
-                    <td>{n.delivery_date}</td>
+                    <td>{fmtDateDMY(n.delivery_date)}</td>
                     <td>{n.sales_order_number ?? n.sales_order}</td>
                     <td>{linesSummary((n.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })))}</td>
                     <td>{statusAr(n.status)}</td>

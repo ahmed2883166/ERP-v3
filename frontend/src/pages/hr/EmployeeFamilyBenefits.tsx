@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { apiDelete, apiGet, apiPost, fmtMoney, type Employee } from "../../api";
 import { ErrorBox, Loading, useLoad } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 // أفراد الأسرة + الأحداث التأمينية + المزايا — داخل ملف الموظف (فجوة HR 10).
 
@@ -146,7 +146,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
           <thead><tr><th>التاريخ</th><th>الإجراء</th><th>الأجر التأميني وقت الحدث</th></tr></thead>
           <tbody>
             {(events.data ?? []).map((ev) => (
-              <tr key={ev.id}><td>{ev.event_date}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td>{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
+              <tr key={ev.id}><td>{fmtDateDMY(ev.event_date)}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td>{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
             ))}
           </tbody>
         </table></div>

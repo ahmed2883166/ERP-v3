@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent, Fragment } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -19,10 +20,23 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { AttachmentsCard } from "../components/Attachments";
-import { Card, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
+import {
+  Card,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  PaymentStatusBadge,
+  useLoad,
+} from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
-import { AdjustmentItemsCard, AdjustmentSelection, useAdjustmentSelection } from "../components/InvoiceAdjustments";
+import {
+  AdjustmentItemsCard,
+  AdjustmentSelection,
+  useAdjustmentSelection,
+} from "../components/InvoiceAdjustments";
+import { fmtDateDMY } from "../dates";
+import { PAYMENT_METHOD_AR, labelOf } from "../labels";
 
 interface DraftLine {
   product: string;
@@ -51,7 +65,10 @@ const STATUS_LABELS: Record<string, string> = {
 
 const STATUS_BADGE: Record<string, { background: string; color: string }> = {
   DRAFT: { background: "var(--surface-muted)", color: "var(--muted)" },
-  PENDING_APPROVAL: { background: "var(--warning-soft)", color: "var(--warning)" },
+  PENDING_APPROVAL: {
+    background: "var(--warning-soft)",
+    color: "var(--warning)",
+  },
   APPROVED: { background: "var(--success-soft)", color: "var(--success)" },
   REJECTED: { background: "var(--danger-soft)", color: "var(--danger)" },
   POSTED: { background: "var(--accent-soft)", color: "var(--accent-strong)" },
@@ -68,6 +85,9 @@ export default function InvoicesPage() {
   const canReverse = hasPerm("retail:reverse");
   const showActions = canPost || canReverse || canEdit || canApprove;
   const companyId = companyIdOf(user);
+  // شاشتان مستقلتان: /retail/invoices القائمة، /retail/invoices/new الفورم.
+  const isNew = Boolean(useMatch("/retail/invoices/new"));
+  const navigate = useNavigate();
   const [formError, setFormError] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -79,7 +99,9 @@ export default function InvoicesPage() {
   const [dateTo, setDateTo] = useState("");
   const [pendingOnly, setPendingOnly] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [historyById, setHistoryById] = useState<Record<number, AuditLogEntry[]>>({});
+  const [historyById, setHistoryById] = useState<
+    Record<number, AuditLogEntry[]>
+  >({});
   const [rejectReason, setRejectReason] = useState("");
   // ورقة الفاتورة تُبنى في الخادم (ترويسة + بنود + إجماليات + المبلغ
   // بالحروف + رمز QR للفاتورة الإلكترونية) — لا نسخة محلية من البيانات.
@@ -89,9 +111,15 @@ export default function InvoicesPage() {
     setPrintError(null);
     try {
       const query = companyId ? `?company=${companyId}` : "";
-      setPrintSheet(await apiGet<PrintDocument>(`/printing/documents/sales_invoice/${inv.id}/${query}`));
+      setPrintSheet(
+        await apiGet<PrintDocument>(
+          `/printing/documents/sales_invoice/${inv.id}/${query}`,
+        ),
+      );
     } catch (err) {
-      setPrintError(err instanceof Error ? err.message : "تعذّر تجهيز ورقة الفاتورة");
+      setPrintError(
+        err instanceof Error ? err.message : "تعذّر تجهيز ورقة الفاتورة",
+      );
     }
   };
   const [printError, setPrintError] = useState<string | null>(null);
@@ -145,18 +173,23 @@ export default function InvoicesPage() {
     base_currency: { id: number; code: string; name_ar: string };
     currencies: { id: number; code: string; name_ar: string }[];
   }>(
-    () => apiGet<{
-      base_currency: { id: number; code: string; name_ar: string };
-      currencies: { id: number; code: string; name_ar: string }[];
-    }>(`/currency/list/?company=${companyId}`),
+    () =>
+      apiGet<{
+        base_currency: { id: number; code: string; name_ar: string };
+        currencies: { id: number; code: string; name_ar: string }[];
+      }>(`/currency/list/?company=${companyId}`),
     [companyId],
   );
   const paymentTerms = useLoad<PaymentTerm[]>(
-    () => apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`),
+    () =>
+      apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`),
     [companyId],
   );
   const priceLists = useLoad<PriceList[]>(
-    () => apiGet<PriceList[]>(`/price_lists/price-lists/?company=${companyId}&kind=SALE`),
+    () =>
+      apiGet<PriceList[]>(
+        `/price_lists/price-lists/?company=${companyId}&kind=SALE`,
+      ),
     [companyId],
   );
   const batches = useLoad<ProductBatch[]>(
@@ -164,7 +197,10 @@ export default function InvoicesPage() {
     [companyId],
   );
   const adjustmentSelection = useAdjustmentSelection(
-    "/retail/invoice-adjustment-items/", companyId, "customer", customer,
+    "/retail/invoice-adjustment-items/",
+    companyId,
+    "customer",
+    customer,
   );
   const selectedCustomer = (customers.data ?? []).find(
     (c) => String(c.id) === customer,
@@ -176,12 +212,16 @@ export default function InvoicesPage() {
   const total = lines.reduce((s, l) => s + l.quantity * l.price, 0);
 
   const setLine = (i: number, patch: Partial<DraftLine>) =>
-    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+    setLines((prev) =>
+      prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)),
+    );
 
   // سعر البند من الخادم بنفس قاعدة الترحيل (قائمة صريحة ← قائمة العميل ←
   // الافتراضية ← سعر المنتج). الواجهة لا تخمّن السعر من سعر المنتج وحده،
   // وإلا اختلف المعروض عن السعر الخاص بالعميل (INV-01).
-  const resolveLinePrice = async (productId: string): Promise<number | null> => {
+  const resolveLinePrice = async (
+    productId: string,
+  ): Promise<number | null> => {
     try {
       return await resolvePrice(
         "SALE",
@@ -205,14 +245,22 @@ export default function InvoicesPage() {
       const resolved = await resolveLinePrice(productId);
       if (resolved != null) price = resolved;
     }
-    setLine(i, { product: productId, price, batch: "", serial_numbers: "", price_manual: false });
+    setLine(i, {
+      product: productId,
+      price,
+      batch: "",
+      serial_numbers: "",
+      price_manual: false,
+    });
   };
 
   // تغيير العميل أو قائمة الأسعار يغيّر السعر المحلول: تُحلّ البنود غير
   // المعدّلة يدويًا من جديد، ويبقى ما كتبه المستخدم بيده كما هو.
   useEffect(() => {
     const ids = Array.from(
-      new Set(lines.filter((l) => l.product && !l.price_manual).map((l) => l.product)),
+      new Set(
+        lines.filter((l) => l.product && !l.price_manual).map((l) => l.product),
+      ),
     );
     if (ids.length === 0) return;
     let cancelled = false;
@@ -293,10 +341,14 @@ export default function InvoicesPage() {
             .filter(Boolean),
         })),
       });
-      setLines([{ product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" }]);
+      setLines([
+        { product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
+      ]);
       setCurrency("");
       setWhtRate("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة الفواتير.
+      navigate("/retail/invoices");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الفاتورة");
     } finally {
@@ -309,7 +361,10 @@ export default function InvoicesPage() {
     invoices.setData(fresh);
   };
 
-  const act = async (inv: Invoice, action: "post" | "reverse" | "submit" | "approve") => {
+  const act = async (
+    inv: Invoice,
+    action: "post" | "reverse" | "submit" | "approve",
+  ) => {
     setBusyId(inv.id);
     setRowError(null);
     setOverLimitId(null);
@@ -340,7 +395,9 @@ export default function InvoicesPage() {
     setBusyId(inv.id);
     setRowError(null);
     try {
-      await apiPost(`/retail/invoices/${inv.id}/post/`, { allow_over_limit: true });
+      await apiPost(`/retail/invoices/${inv.id}/post/`, {
+        allow_over_limit: true,
+      });
       setOverLimitId(null);
       await refresh();
     } catch (err) {
@@ -391,481 +448,630 @@ export default function InvoicesPage() {
 
   return (
     <div>
-      <PageHeader title="فواتير البيع" subtitle="إنشاء فواتير البيع وترحيلها أو عكسها" />
-      {canCreate && (
-        <Card title="فاتورة جديدة">
-        <form className="form-col" onSubmit={submit}>
-          <div className="form-grid">
-            <label className="field">
-              <span>العميل</span>
-              <select value={customer} onChange={(e) => setCustomer(e.target.value)}>
-                <option value="">— بدون عميل (بيع نقدي) —</option>
-                {(customers.data ?? []).map((c) => (
-                  <option key={c.id} value={String(c.id)}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>الفرع</span>
-              <select value={branch} onChange={(e) => setBranch(e.target.value)}>
-                <option value="">— اختر الفرع —</option>
-                {(branches.data ?? []).map((b) => (
-                  <option key={b.id} value={String(b.id)}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>طريقة الدفع</span>
-              <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
-                {PAYMENT_METHODS.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>العملة</span>
-              <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
-                <option value="">
-                  — عملة الشركة ({currencies.data?.base_currency.code ?? "…"}) —
-                </option>
-                {(currencies.data?.currencies ?? [])
-                  .filter((c) => c.id !== currencies.data?.base_currency.id)
-                  .map((c) => (
+      <PageHeader
+        title={isNew ? "فاتورة بيع جديدة" : "فواتير البيع"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
+            : "قائمة الفواتير: ابحث، اعتمد، رحّل، أو اعكس"
+        }
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/invoices">
+            ← رجوع للقائمة
+          </Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات الفاتورة">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>العميل</span>
+                <select
+                  value={customer}
+                  onChange={(e) => setCustomer(e.target.value)}
+                >
+                  <option value="">— بدون عميل (بيع نقدي) —</option>
+                  {(customers.data ?? []).map((c) => (
                     <option key={c.id} value={String(c.id)}>
-                      {c.code} — {c.name_ar}
+                      {c.name}
                     </option>
                   ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>خصم المنبع يخصمه العميل % (آجل فقط)</span>
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="0.01"
-                placeholder="0"
-                value={whtRate}
-                onChange={(e) => setWhtRate(e.target.value)}
-              />
-            </label>
-            {currency && (
-              <div className="muted small" style={{ gridColumn: "1 / -1" }}>
-                الأسعار تُدخل بعملة الفاتورة؛ سعر الصرف يُؤخذ تلقائيًا من أسعار
-                الصرف المسجلة في تاريخ الفاتورة — وإن لم يوجد سعر تُرفض الفاتورة.
-              </div>
-            )}
-            {selectedCustomer && (
-              <div className="muted small" style={{ gridColumn: "1 / -1" }}>
-                خصم العميل:{" "}
-                {Number(selectedCustomer.discount_percent ?? 0) > 0
-                  ? `${selectedCustomer.discount_percent}% يُطبَّق تلقائيًا على الفاتورة`
-                  : Number(selectedCustomer.discount_fixed ?? 0) > 0
-                    ? `${fmtMoney(selectedCustomer.discount_fixed ?? 0)} يُطبَّق تلقائيًا على الفاتورة`
-                    : "لا يوجد"}
-                {" — "}شرط السداد: {selectedTerm ? `${selectedTerm.name} (${selectedTerm.days} يوم)` : "نقدي"}
-                {selectedCustomer.credit_limit != null && Number(selectedCustomer.credit_limit) > 0 && (
-                  <>
-                    {" — "}حد الائتمان: {fmtMoney(selectedCustomer.credit_limit)}
-                    {" — "}المستحق الحالي: {fmtMoney(selectedCustomer.outstanding ?? 0)}
-                  </>
-                )}
-              </div>
-            )}
-            <label className="field">
-              <span>قائمة الأسعار (اختياري)</span>
-              <select value={priceList} onChange={(e) => setPriceList(e.target.value)}>
-                <option value="">— سعر المنتج الافتراضي —</option>
-                {(priceLists.data ?? []).map((pl) => (
-                  <option key={pl.id} value={String(pl.id)}>
-                    {pl.name}
-                    {pl.is_default ? " (افتراضية)" : ""}
-                    {pl.target_display ? ` — ${pl.target_display}` : ""}
+                </select>
+              </label>
+              <label className="field">
+                <span>الفرع</span>
+                <select
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                >
+                  <option value="">— اختر الفرع —</option>
+                  {(branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>طريقة الدفع</span>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value)}
+                >
+                  {PAYMENT_METHODS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>العملة</span>
+                <select
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value)}
+                >
+                  <option value="">
+                    — عملة الشركة ({currencies.data?.base_currency.code ?? "…"})
+                    —
                   </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>حساب الخزينة / البنك</span>
-              <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
-                <option value="">— اختر الحساب —</option>
-                {(treasury.data ?? []).map((t) => (
-                  <option key={t.id} value={String(t.id)}>
-                    {t.name} ({t.kind})
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <h3 className="sub-title">البنود</h3>
-          {lines.map((l, i) => {
-            const product = (products.data ?? []).find((p) => String(p.id) === l.product);
-            return (
-            <div key={i} className="line-row">
-              <select value={l.product} onChange={(e) => pickProduct(i, e.target.value)}>
-                <option value="">— اختر المنتج —</option>
-                {(products.data ?? []).map((p) => (
-                  <option key={p.id} value={String(p.id)}>
-                    {p.name} — {fmtMoney(p.sale_price)}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min="1"
-                step="1"
-                placeholder="الكمية"
-                value={l.quantity}
-                onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
-              />
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="السعر"
-                value={l.price}
-                disabled={!canApprove}
-                title={
-                  canApprove
-                    ? undefined
-                    : "السعر يُحلّ من الكتالوج — تعديله يحتاج صلاحية اعتماد المبيعات (retail:approve)."
-                }
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  setLine(i, {
-                    price: Number.isFinite(next) && next >= 0 ? next : 0,
-                    price_manual: true,
-                  });
-                }}
-              />
-              {product?.tracking_mode === "BATCH" && (
-                <select value={l.batch} onChange={(e) => setLine(i, { batch: e.target.value })}>
-                  <option value="">— التشغيلة —</option>
-                  {(batches.data ?? [])
-                    .filter((b) => String(b.product) === l.product && Number(b.quantity) > 0 && !b.is_expired)
-                    .map((b) => (
-                      <option key={b.id} value={String(b.id)}>
-                        {b.batch_number} — {b.quantity} (تنتهي {b.expiry_date ?? "—"})
+                  {(currencies.data?.currencies ?? [])
+                    .filter((c) => c.id !== currencies.data?.base_currency.id)
+                    .map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.code} — {c.name_ar}
                       </option>
                     ))}
                 </select>
-              )}
-              {product?.tracking_mode === "SERIAL" && (
+              </label>
+              <label className="field">
+                <span>خصم المنبع يخصمه العميل % (آجل فقط)</span>
                 <input
-                  placeholder="أرقام السيريال مفصولة بفاصلة"
-                  value={l.serial_numbers}
-                  onChange={(e) => setLine(i, { serial_numbers: e.target.value })}
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  placeholder="0"
+                  value={whtRate}
+                  onChange={(e) => setWhtRate(e.target.value)}
                 />
+              </label>
+              {currency && (
+                <div className="muted small" style={{ gridColumn: "1 / -1" }}>
+                  الأسعار تُدخل بعملة الفاتورة؛ سعر الصرف يُؤخذ تلقائيًا من أسعار
+                  الصرف المسجلة في تاريخ الفاتورة — وإن لم يوجد سعر تُرفض
+                  الفاتورة.
+                </div>
               )}
-              <span className="line-total">{fmtMoney(l.quantity * l.price)}</span>
+              {selectedCustomer && (
+                <div className="muted small" style={{ gridColumn: "1 / -1" }}>
+                  خصم العميل:{" "}
+                  {Number(selectedCustomer.discount_percent ?? 0) > 0
+                    ? `${selectedCustomer.discount_percent}% يُطبَّق تلقائيًا على الفاتورة`
+                    : Number(selectedCustomer.discount_fixed ?? 0) > 0
+                      ? `${fmtMoney(selectedCustomer.discount_fixed ?? 0)} يُطبَّق تلقائيًا على الفاتورة`
+                      : "لا يوجد"}
+                  {" — "}شرط السداد:{" "}
+                  {selectedTerm
+                    ? `${selectedTerm.name} (${selectedTerm.days} يوم)`
+                    : "نقدي"}
+                  {selectedCustomer.credit_limit != null &&
+                    Number(selectedCustomer.credit_limit) > 0 && (
+                      <>
+                        {" — "}حد الائتمان:{" "}
+                        {fmtMoney(selectedCustomer.credit_limit)}
+                        {" — "}المستحق الحالي:{" "}
+                        {fmtMoney(selectedCustomer.outstanding ?? 0)}
+                      </>
+                    )}
+                </div>
+              )}
+              <label className="field">
+                <span>قائمة الأسعار (اختياري)</span>
+                <select
+                  value={priceList}
+                  onChange={(e) => setPriceList(e.target.value)}
+                >
+                  <option value="">— سعر المنتج الافتراضي —</option>
+                  {(priceLists.data ?? []).map((pl) => (
+                    <option key={pl.id} value={String(pl.id)}>
+                      {pl.name}
+                      {pl.is_default ? " (افتراضية)" : ""}
+                      {pl.target_display ? ` — ${pl.target_display}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>حساب الخزينة / البنك</span>
+                <select
+                  value={treasuryAccount}
+                  onChange={(e) => setTreasuryAccount(e.target.value)}
+                >
+                  <option value="">— اختر الحساب —</option>
+                  {(treasury.data ?? []).map((t) => (
+                    <option key={t.id} value={String(t.id)}>
+                      {t.name} ({t.kind})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <h3 className="sub-title">البنود</h3>
+            {lines.map((l, i) => {
+              const product = (products.data ?? []).find(
+                (p) => String(p.id) === l.product,
+              );
+              return (
+                <div key={i} className="line-row">
+                  <select
+                    value={l.product}
+                    onChange={(e) => pickProduct(i, e.target.value)}
+                  >
+                    <option value="">— اختر المنتج —</option>
+                    {(products.data ?? []).map((p) => (
+                      <option key={p.id} value={String(p.id)}>
+                        {p.name} — {fmtMoney(p.sale_price)}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="الكمية"
+                    value={l.quantity}
+                    onChange={(e) =>
+                      setLine(i, { quantity: Number(e.target.value) })
+                    }
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="السعر"
+                    value={l.price}
+                    disabled={!canApprove}
+                    title={
+                      canApprove
+                        ? undefined
+                        : "السعر يُحلّ من الكتالوج — تعديله يحتاج صلاحية اعتماد المبيعات (retail:approve)."
+                    }
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setLine(i, {
+                        price: Number.isFinite(next) && next >= 0 ? next : 0,
+                        price_manual: true,
+                      });
+                    }}
+                  />
+                  {product?.tracking_mode === "BATCH" && (
+                    <select
+                      value={l.batch}
+                      onChange={(e) => setLine(i, { batch: e.target.value })}
+                    >
+                      <option value="">— التشغيلة —</option>
+                      {(batches.data ?? [])
+                        .filter(
+                          (b) =>
+                            String(b.product) === l.product &&
+                            Number(b.quantity) > 0 &&
+                            !b.is_expired,
+                        )
+                        .map((b) => (
+                          <option key={b.id} value={String(b.id)}>
+                            {b.batch_number} — {b.quantity} (تنتهي{" "}
+                            {b.expiry_date ?? "—"})
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                  {product?.tracking_mode === "SERIAL" && (
+                    <input
+                      placeholder="أرقام السيريال مفصولة بفاصلة"
+                      value={l.serial_numbers}
+                      onChange={(e) =>
+                        setLine(i, { serial_numbers: e.target.value })
+                      }
+                    />
+                  )}
+                  <span className="line-total">
+                    {fmtMoney(l.quantity * l.price)}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    onClick={() =>
+                      setLines((prev) => prev.filter((_, idx) => idx !== i))
+                    }
+                    disabled={lines.length === 1}
+                  >
+                    حذف
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              onClick={() =>
+                setLines((prev) => [
+                  ...prev,
+                  {
+                    product: "",
+                    quantity: 1,
+                    price: 0,
+                    batch: "",
+                    serial_numbers: "",
+                  },
+                ])
+              }
+            >
+              + إضافة سطر
+            </button>
+            <AdjustmentSelection
+              items={adjustmentSelection.items}
+              selected={adjustmentSelection.selected}
+              setSelected={adjustmentSelection.setSelected}
+            />
+            <div className="total-bar">
+              إجمالي البنود قبل الضريبة والخصم:{" "}
+              <strong>{fmtMoney(total)}</strong>
+            </div>
+            <p className="muted small">
+              الإجمالي المحفوظ في الفاتورة يضيف ضريبة البنود ويخصم خصم العميل
+              وبنود الإضافة/الخصم — وهو الإجمالي الظاهر في قائمة الفواتير.
+            </p>
+            <ErrorBox message={formError} />
+            <div className="form-actions">
               <button
-                type="button"
-                className="btn btn-sm btn-outline-secondary"
-                onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== i))}
-                disabled={lines.length === 1}
+                className="btn btn-primary"
+                type="submit"
+                disabled={saving}
               >
-                حذف
+                {saving ? "جارٍ الحفظ…" : "حفظ الفاتورة"}
               </button>
             </div>
-            );
-          })}
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            onClick={() => setLines((prev) => [...prev, { product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" }])}
-          >
-            + إضافة سطر
-          </button>
-          <AdjustmentSelection items={adjustmentSelection.items} selected={adjustmentSelection.selected} setSelected={adjustmentSelection.setSelected} />
-          <div className="total-bar">
-            إجمالي البنود قبل الضريبة والخصم: <strong>{fmtMoney(total)}</strong>
-          </div>
-          <p className="muted small">
-            الإجمالي المحفوظ في الفاتورة يضيف ضريبة البنود ويخصم خصم العميل وبنود
-            الإضافة/الخصم — وهو الإجمالي الظاهر في قائمة الفواتير.
-          </p>
-          <ErrorBox message={formError} />
-          <div className="form-actions">
-            <button className="btn btn-primary" type="submit" disabled={saving}>
-              {saving ? "جارٍ الحفظ…" : "حفظ الفاتورة"}
-            </button>
-          </div>
-        </form>
+          </form>
         </Card>
       )}
 
-      <AdjustmentItemsCard endpoint="/retail/invoice-adjustment-items/" companyId={companyId} ownerField="customer" ownerLabel="العميل" owners={customers.data ?? []} title="بنود إضافات وخصومات كل عميل (بيع وخدمات)" showReturnPolicy />
-      <Card title="قائمة الفواتير">
-        <ErrorBox message={rowError} />
-        <ListFilters
-          search={search}
-          onSearchChange={setSearch}
-          searchPlaceholder="ابحث برقم الفاتورة أو اسم العميل…"
-          statusOptions={
-            pendingOnly
-              ? undefined
-              : Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))
-          }
-          status={status}
-          onStatusChange={setStatus}
-          showDates
-          dateFrom={dateFrom}
-          dateTo={dateTo}
-          onDateFromChange={setDateFrom}
-          onDateToChange={setDateTo}
-          count={(invoices.data ?? []).length}
-          onClear={() => {
-            setSearch("");
-            setStatus("");
-            setDateFrom("");
-            setDateTo("");
-          }}
+      {isNew && (
+        <AdjustmentItemsCard
+          endpoint="/retail/invoice-adjustment-items/"
+          companyId={companyId}
+          ownerField="customer"
+          ownerLabel="العميل"
+          owners={customers.data ?? []}
+          title="بنود إضافات وخصومات كل عميل (بيع وخدمات)"
+          showReturnPolicy
         />
-        {canApprove && (
-          <div style={{ marginBottom: "0.75rem" }}>
-            <button
-              type="button"
-              className={
+      )}
+      {!isNew && (
+        <>
+          <Card title="قائمة الفواتير">
+            <ErrorBox message={rowError} />
+            {canCreate && (
+              <div style={{ marginBottom: "0.75rem" }}>
+                <Link className="btn btn-primary" to="/retail/invoices/new">
+                  + فاتورة جديدة
+                </Link>
+              </div>
+            )}
+            <ListFilters
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="ابحث برقم الفاتورة أو اسم العميل…"
+              statusOptions={
                 pendingOnly
-                  ? "btn btn-sm btn-primary"
-                  : "btn btn-sm btn-outline-secondary"
+                  ? undefined
+                  : Object.entries(STATUS_LABELS).map(([value, label]) => ({
+                      value,
+                      label,
+                    }))
               }
-              onClick={() => setPendingOnly((v) => !v)}
-            >
-              بانتظار اعتمادي
-            </button>
-          </div>
-        )}
-        {invoices.loading ? (
-          <Loading />
-        ) : invoices.error ? (
-          <ErrorBox message={invoices.error} />
-        ) : (invoices.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد فواتير مطابقة.</p>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>العميل</th>
-                  <th>طريقة الدفع</th>
-                  <th>الحالة</th>
-                  <th>حالة السداد</th>
-                  <th>الإجمالي</th>
-                  {showActions && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(invoices.data ?? []).map((inv) => (
-                  <Fragment key={inv.id}>
+              status={status}
+              onStatusChange={setStatus}
+              showDates
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateFromChange={setDateFrom}
+              onDateToChange={setDateTo}
+              count={(invoices.data ?? []).length}
+              onClear={() => {
+                setSearch("");
+                setStatus("");
+                setDateFrom("");
+                setDateTo("");
+              }}
+            />
+            {canApprove && (
+              <div style={{ marginBottom: "0.75rem" }}>
+                <button
+                  type="button"
+                  className={
+                    pendingOnly
+                      ? "btn btn-sm btn-primary"
+                      : "btn btn-sm btn-outline-secondary"
+                  }
+                  onClick={() => setPendingOnly((v) => !v)}
+                >
+                  بانتظار اعتمادي
+                </button>
+              </div>
+            )}
+            {invoices.loading ? (
+              <Loading />
+            ) : invoices.error ? (
+              <ErrorBox message={invoices.error} />
+            ) : (invoices.data ?? []).length === 0 ? (
+              <p className="muted">لا توجد فواتير مطابقة.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
                     <tr>
-                      <td>{inv.number ?? inv.id}</td>
-                      <td>{inv.invoice_date}</td>
-                      <td>{inv.customer_name ?? "—"}</td>
-                      <td>{inv.payment_method ?? "—"}</td>
-                      <td>
-                        <span
-                          className="badge"
-                          style={STATUS_BADGE[inv.status ?? ""] ?? undefined}
-                        >
-                          {STATUS_LABELS[inv.status ?? ""] ?? inv.status ?? "—"}
-                        </span>
-                      </td>
-                      <td>
-                        <PaymentStatusBadge status={inv.payment_status} />
-                        {inv.einvoice_status && (
-                          <div className="muted" style={{ fontSize: "0.8rem" }}>
-                            فاتورة إلكترونية: {{ not_submitted: "لم تُرسل", pending: "بانتظار الإرسال", accepted: "مقبولة", rejected: "مرفوضة" }[inv.einvoice_status] ?? inv.einvoice_status}
-                          </div>
-                        )}
-                        {inv.payment_status === "partial" && inv.remaining_amount != null && (
-                          <div className="muted" style={{ fontSize: "0.8rem" }}>
-                            المتبقي: {fmtMoney(inv.remaining_amount)}
-                          </div>
-                        )}
-                      </td>
-                      <td>{fmtMoney(inv.total)}</td>
-                      {showActions && (
-                        <td className="row-actions">
-                          {(inv.status === "DRAFT" || inv.status === "REJECTED") &&
-                            canEdit && (
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                disabled={busyId === inv.id}
-                                onClick={() => void act(inv, "submit")}
-                              >
-                                إرسال للاعتماد
-                              </button>
-                            )}
-                          {inv.status === "PENDING_APPROVAL" && canApprove && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              disabled={busyId === inv.id}
-                              onClick={() => void act(inv, "approve")}
-                            >
-                              اعتماد
-                            </button>
-                          )}
-                          {inv.status === "APPROVED" && canPost && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              disabled={busyId === inv.id}
-                              onClick={() => void act(inv, "post")}
-                            >
-                              ترحيل
-                            </button>
-                          )}
-                          {inv.status === "POSTED" && canReverse && (
-                            <button
-                              className="btn btn-sm btn-outline-danger"
-                              disabled={busyId === inv.id}
-                              onClick={() => void act(inv, "reverse")}
-                            >
-                              عكس
-                            </button>
-                          )}
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => void toggleExpand(inv)}
-                          >
-                            {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => void openPrintSheet(inv)}
-                          >
-                            طباعة
-                          </button>
-                          {overLimitId === inv.id && canApprove && (
-                            <button
-                              className="btn btn-sm btn-outline-danger"
-                              disabled={busyId === inv.id}
-                              onClick={() => void actOverrideLimit(inv)}
-                              title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"
-                            >
-                              تجاوز الحد والترحيل
-                            </button>
-                          )}
-                        </td>
-                      )}
+                      <th>الرقم</th>
+                      <th>التاريخ</th>
+                      <th>العميل</th>
+                      <th>الإجمالي</th>
+                      <th>الحالة</th>
+                      {showActions && <th>إجراءات</th>}
                     </tr>
-                    {expandedId === inv.id && (
-                      <tr>
-                        <td colSpan={7}>
-                          <div className="invoice-detail">
-                            <p className="muted">
-                              أنشأها: {inv.created_by_name ?? "—"}
-                              {inv.approved_by_name
-                                ? ` — اعتمدها: ${inv.approved_by_name}${
-                                    inv.approved_at ? ` (${inv.approved_at})` : ""
-                                  }`
-                                : ""}
-                              {inv.due_date ? ` — تاريخ الاستحقاق: ${inv.due_date}` : ""}
-                              {inv.discount_total != null && Number(inv.discount_total) > 0
-                                ? ` — الخصم: ${fmtMoney(inv.discount_total)}`
-                                : ""}
-                              {inv.currency != null && inv.total_fc != null
-                                ? ` — بعملة أجنبية: ${fmtMoney(inv.total_fc)} (سعر الصرف ${inv.exchange_rate})`
-                                : ""}
-                              {inv.wht_amount != null && Number(inv.wht_amount) > 0
-                                ? ` — خصم المنبع (${inv.wht_rate}%): ${fmtMoney(inv.wht_amount)}`
-                                : ""}
-                            </p>
-                            {inv.status === "REJECTED" && inv.rejection_reason && (
-                              <p className="text-danger">
-                                سبب الرفض: {inv.rejection_reason}
-                              </p>
-                            )}
-                            <table className="table">
-                              <thead>
-                                <tr>
-                                  <th>المنتج</th>
-                                  <th>الكمية</th>
-                                  <th>السعر</th>
-                                  <th>الإجمالي</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {(inv.lines ?? []).map((line, i) => (
-                                  <tr key={i}>
-                                    <td>{line.product_name ?? line.product ?? "—"}</td>
-                                    <td>{line.quantity}</td>
-                                    <td>{fmtMoney(line.price)}</td>
-                                    <td>{fmtMoney(line.quantity * line.price)}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                            {inv.status === "PENDING_APPROVAL" && canApprove && (
-                              <div
-                                style={{
-                                  display: "flex",
-                                  gap: "0.5rem",
-                                  marginTop: "0.5rem",
-                                }}
-                              >
-                                <input
-                                  type="text"
-                                  placeholder="سبب الرفض (إلزامي)"
-                                  value={rejectReason}
-                                  onChange={(e) => setRejectReason(e.target.value)}
-                                  style={{ flex: 1 }}
-                                />
+                  </thead>
+                  <tbody>
+                    {(invoices.data ?? []).map((inv) => (
+                      <Fragment key={inv.id}>
+                        <tr>
+                          <td>{inv.number ?? inv.id}</td>
+                          <td>{fmtDateDMY(inv.invoice_date)}</td>
+                          <td>{inv.customer_name ?? "—"}</td>
+                          <td className="num">{fmtMoney(inv.total)}</td>
+                          <td>
+                            <span
+                              className="badge"
+                              style={
+                                STATUS_BADGE[inv.status ?? ""] ?? undefined
+                              }
+                            >
+                              {STATUS_LABELS[inv.status ?? ""] ??
+                                inv.status ??
+                                "—"}
+                            </span>
+                            <PaymentStatusBadge status={inv.payment_status} />
+                          </td>
+                          {showActions && (
+                            <td className="row-actions">
+                              {(inv.status === "DRAFT" ||
+                                inv.status === "REJECTED") &&
+                                canEdit && (
+                                  <button
+                                    className="btn btn-sm btn-outline-secondary"
+                                    disabled={busyId === inv.id}
+                                    onClick={() => void act(inv, "submit")}
+                                  >
+                                    إرسال للاعتماد
+                                  </button>
+                                )}
+                              {inv.status === "PENDING_APPROVAL" &&
+                                canApprove && (
+                                  <button
+                                    className="btn btn-sm btn-outline-secondary"
+                                    disabled={busyId === inv.id}
+                                    onClick={() => void act(inv, "approve")}
+                                  >
+                                    اعتماد
+                                  </button>
+                                )}
+                              {inv.status === "APPROVED" && canPost && (
+                                <button
+                                  className="btn btn-sm btn-outline-secondary"
+                                  disabled={busyId === inv.id}
+                                  onClick={() => void act(inv, "post")}
+                                >
+                                  ترحيل
+                                </button>
+                              )}
+                              {inv.status === "POSTED" && canReverse && (
                                 <button
                                   className="btn btn-sm btn-outline-danger"
                                   disabled={busyId === inv.id}
-                                  onClick={() => void rejectInvoice(inv)}
+                                  onClick={() => void act(inv, "reverse")}
                                 >
-                                  رفض
+                                  عكس
                                 </button>
+                              )}
+                              <button
+                                className="btn btn-sm btn-outline-secondary"
+                                onClick={() => void toggleExpand(inv)}
+                              >
+                                {expandedId === inv.id
+                                  ? "إخفاء التفاصيل"
+                                  : "التفاصيل"}
+                              </button>
+                              <button
+                                className="btn btn-sm btn-outline-secondary"
+                                onClick={() => void openPrintSheet(inv)}
+                              >
+                                طباعة
+                              </button>
+                              {overLimitId === inv.id && canApprove && (
+                                <button
+                                  className="btn btn-sm btn-outline-danger"
+                                  disabled={busyId === inv.id}
+                                  onClick={() => void actOverrideLimit(inv)}
+                                  title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"
+                                >
+                                  تجاوز الحد والترحيل
+                                </button>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                        {expandedId === inv.id && (
+                          <tr>
+                            <td colSpan={showActions ? 5 : 4}>
+                              <div className="invoice-detail">
+                                <p className="muted">
+                                  أنشأها: {inv.created_by_name ?? "—"}
+                                  {inv.approved_by_name
+                                    ? ` — اعتمدها: ${inv.approved_by_name}${
+                                        inv.approved_at
+                                          ? ` (${inv.approved_at})`
+                                          : ""
+                                      }`
+                                    : ""}
+                                  {inv.due_date
+                                    ? ` — تاريخ الاستحقاق: ${inv.due_date}`
+                                    : ""}
+                                  {` — طريقة الدفع: ${labelOf(PAYMENT_METHOD_AR, inv.payment_method)}`}
+                                  {inv.payment_status === "partial" &&
+                                  inv.remaining_amount != null
+                                    ? ` — المتبقي: ${fmtMoney(inv.remaining_amount)}`
+                                    : ""}
+                                  {inv.einvoice_status
+                                    ? ` — الفاتورة الإلكترونية: ${
+                                        {
+                                          not_submitted: "لم تُرسل",
+                                          pending: "بانتظار الإرسال",
+                                          accepted: "مقبولة",
+                                          rejected: "مرفوضة",
+                                        }[inv.einvoice_status] ??
+                                        inv.einvoice_status
+                                      }`
+                                    : ""}
+                                  {inv.discount_total != null &&
+                                  Number(inv.discount_total) > 0
+                                    ? ` — الخصم: ${fmtMoney(inv.discount_total)}`
+                                    : ""}
+                                  {inv.currency != null && inv.total_fc != null
+                                    ? ` — بعملة أجنبية: ${fmtMoney(inv.total_fc)} (سعر الصرف ${inv.exchange_rate})`
+                                    : ""}
+                                  {inv.wht_amount != null &&
+                                  Number(inv.wht_amount) > 0
+                                    ? ` — خصم المنبع (${inv.wht_rate}%): ${fmtMoney(inv.wht_amount)}`
+                                    : ""}
+                                </p>
+                                {inv.status === "REJECTED" &&
+                                  inv.rejection_reason && (
+                                    <p className="text-danger">
+                                      سبب الرفض: {inv.rejection_reason}
+                                    </p>
+                                  )}
+                                <table className="table">
+                                  <thead>
+                                    <tr>
+                                      <th>المنتج</th>
+                                      <th>الكمية</th>
+                                      <th>السعر</th>
+                                      <th>الإجمالي</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {(inv.lines ?? []).map((line, i) => (
+                                      <tr key={i}>
+                                        <td>
+                                          {line.product_name ??
+                                            line.product ??
+                                            "—"}
+                                        </td>
+                                        <td>{line.quantity}</td>
+                                        <td>{fmtMoney(line.price)}</td>
+                                        <td>
+                                          {fmtMoney(line.quantity * line.price)}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                                {inv.status === "PENDING_APPROVAL" &&
+                                  canApprove && (
+                                    <div
+                                      style={{
+                                        display: "flex",
+                                        gap: "0.5rem",
+                                        marginTop: "0.5rem",
+                                      }}
+                                    >
+                                      <input
+                                        type="text"
+                                        placeholder="سبب الرفض (إلزامي)"
+                                        value={rejectReason}
+                                        onChange={(e) =>
+                                          setRejectReason(e.target.value)
+                                        }
+                                        style={{ flex: 1 }}
+                                      />
+                                      <button
+                                        className="btn btn-sm btn-outline-danger"
+                                        disabled={busyId === inv.id}
+                                        onClick={() => void rejectInvoice(inv)}
+                                      >
+                                        رفض
+                                      </button>
+                                    </div>
+                                  )}
+                                <h4 className="sub-title">سجل الفاتورة</h4>
+                                {(historyById[inv.id] ?? []).length === 0 ? (
+                                  <p className="muted">
+                                    لا توجد أحداث مسجلة بعد.
+                                  </p>
+                                ) : (
+                                  <ul className="audit-changes">
+                                    {(historyById[inv.id] ?? []).map(
+                                      (entry) => (
+                                        <li key={entry.id}>
+                                          {entry.action_label ?? entry.action} —{" "}
+                                          {entry.user_name ?? "—"} —{" "}
+                                          {new Date(
+                                            entry.created_at,
+                                          ).toLocaleString("ar-EG")}
+                                          {Array.isArray(
+                                            entry.details?.changes,
+                                          ) &&
+                                            entry.details.changes.length >
+                                              0 && (
+                                              <ul className="audit-changes">
+                                                {entry.details.changes.map(
+                                                  (c, i) => (
+                                                    <li key={i}>
+                                                      {c.field}:{" "}
+                                                      <del>{c.old || "—"}</del>{" "}
+                                                      ←{" "}
+                                                      <strong>
+                                                        {c.new || "—"}
+                                                      </strong>
+                                                    </li>
+                                                  ),
+                                                )}
+                                              </ul>
+                                            )}
+                                        </li>
+                                      ),
+                                    )}
+                                  </ul>
+                                )}
+                                <AttachmentsCard
+                                  model="retail.salesinvoice"
+                                  objectId={inv.id}
+                                />
                               </div>
-                            )}
-                            <h4 className="sub-title">سجل الفاتورة</h4>
-                            {(historyById[inv.id] ?? []).length === 0 ? (
-                              <p className="muted">لا توجد أحداث مسجلة بعد.</p>
-                            ) : (
-                              <ul className="audit-changes">
-                                {(historyById[inv.id] ?? []).map((entry) => (
-                                  <li key={entry.id}>
-                                    {entry.action_label ?? entry.action} —{" "}
-                                    {entry.user_name ?? "—"} —{" "}
-                                    {new Date(entry.created_at).toLocaleString("ar-EG")}
-                                    {Array.isArray(entry.details?.changes) &&
-                                      entry.details.changes.length > 0 && (
-                                        <ul className="audit-changes">
-                                          {entry.details.changes.map((c, i) => (
-                                            <li key={i}>
-                                              {c.field}: <del>{c.old || "—"}</del> ←{" "}
-                                              <strong>{c.new || "—"}</strong>
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      )}
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                            <AttachmentsCard model="retail.salesinvoice" objectId={inv.id} />
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
       {printError && <ErrorBox message={printError} />}
       {printSheet && (
         <PrintPreview

@@ -9,6 +9,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
+import { fmtDateDMY } from "../dates";
 import {
   Card,
   DocumentStatusBadge,
@@ -147,8 +148,8 @@ export default function FiscalYearsPage() {
                 {(years.data ?? []).map((y) => (
                   <tr key={y.id}>
                     <td>{y.name}</td>
-                    <td>{y.start_date}</td>
-                    <td>{y.end_date}</td>
+                    <td>{fmtDateDMY(y.start_date)}</td>
+                    <td>{fmtDateDMY(y.end_date)}</td>
                     <td>
                       <DocumentStatusBadge status={y.is_closed ? "CLOSED" : "OPEN"} />
                     </td>

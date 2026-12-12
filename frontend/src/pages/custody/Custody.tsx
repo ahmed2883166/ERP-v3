@@ -14,7 +14,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوحة",
@@ -295,7 +295,7 @@ export default function CustodyPage() {
                     (STATUS_LABELS[c.status] ?? c.status)
                   )}
                 </td>
-                <td>{c.issue_date}</td>
+                <td>{fmtDateDMY(c.issue_date)}</td>
                 <td>
                   {canPost && (c.status === "OPEN" || c.status === "PARTIALLY_SETTLED") && (
                     <button className="btn-small" onClick={() => setSettleId(c.id)}>
@@ -416,7 +416,7 @@ export default function CustodyPage() {
               <tbody>
                 {settleTarget.settlements.map((s) => (
                   <tr key={s.id}>
-                    <td>{s.settlement_date}</td>
+                    <td>{fmtDateDMY(s.settlement_date)}</td>
                     <td>{fmtMoney(s.total_expenses)}</td>
                     <td>{fmtMoney(s.covered_expense)}</td>
                     <td>{fmtMoney(s.payable_amount)}</td>

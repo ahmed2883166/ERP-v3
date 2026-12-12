@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -10,12 +10,18 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import {
+  Card,
+  DocumentStatusBadge,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  useLoad,
+} from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
   emptyPricedLine,
-  linesSummary,
   PriceListSelect,
   PricedLinesEditor,
   today,
@@ -24,6 +30,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { fmtDateDMY } from "../dates";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -39,6 +46,9 @@ export default function SalesOrdersPage() {
   const canEdit = hasPerm("retail:edit");
   const showActions = canEdit || canCreate;
   const companyId = companyIdOf(user);
+  // شاشتان: /retail/orders القائمة، /retail/orders/new الفورم.
+  const isNew = Boolean(useMatch("/retail/orders/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -75,7 +85,10 @@ export default function SalesOrdersPage() {
 
   const convert = async (o: SalesOrder) => {
     const inv = await actions.act<SalesInvoice>(o.id, "convert_to_invoice");
-    if (inv) setNotice(`تم تحويل الأمر ${o.number ?? o.id} إلى فاتورة مسودة ${inv.number ?? inv.id}.`);
+    if (inv)
+      setNotice(
+        `تم تحويل الأمر ${o.number ?? o.id} إلى فاتورة مسودة ${inv.number ?? inv.id}.`,
+      );
   };
 
   const submit = async (e: FormEvent) => {
@@ -86,7 +99,8 @@ export default function SalesOrdersPage() {
     const valid = lines.filter((l) => l.product);
     if (!customer) return setFormError("اختر العميل.");
     if (!branch) return setFormError("اختر الفرع.");
-    if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
+    if (valid.length === 0)
+      return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
     setFormError(null);
     setSaving(true);
     try {
@@ -107,6 +121,8 @@ export default function SalesOrdersPage() {
       setLines([emptyPricedLine()]);
       setPriceList("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة أوامر البيع.
+      navigate("/retail/orders");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ أمر البيع");
     } finally {
@@ -116,36 +132,72 @@ export default function SalesOrdersPage() {
 
   return (
     <div>
-      <PageHeader title="أوامر البيع" subtitle="أوامر بيع العملاء وتأكيدها وتحويلها إلى فواتير" />
-      {canCreate && (
-        <Card title="أمر بيع جديد">
+      <PageHeader
+        title={isNew ? "أمر بيع جديد" : "أوامر البيع"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
+            : "أوامر بيع العملاء وتأكيدها وتحويلها إلى فواتير"
+        }
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/orders">
+            ← رجوع للقائمة
+          </Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات أمر البيع">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
                 <span>العميل *</span>
-                <select value={customer} onChange={(e) => setCustomer(e.target.value)} required>
+                <select
+                  value={customer}
+                  onChange={(e) => setCustomer(e.target.value)}
+                  required
+                >
                   <option value="">— اختر العميل —</option>
                   {(lookups.customers.data ?? []).map((c) => (
-                    <option key={c.id} value={String(c.id)}>{c.name}</option>
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>الفرع *</span>
-                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                <select
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  required
+                >
                   <option value="">— اختر الفرع —</option>
                   {(lookups.branches.data ?? []).map((b) => (
-                    <option key={b.id} value={String(b.id)}>{b.name}</option>
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} required />
+                <input
+                  type="date"
+                  value={orderDate}
+                  onChange={(e) => setOrderDate(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>قائمة الأسعار (اختياري)</span>
-                <PriceListSelect companyId={companyId} kind="SALE" value={priceList} onChange={setPriceList} />
+                <PriceListSelect
+                  companyId={companyId}
+                  kind="SALE"
+                  value={priceList}
+                  onChange={setPriceList}
+                />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>
@@ -159,94 +211,134 @@ export default function SalesOrdersPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saving}
+              >
                 {saving ? "جارٍ الحفظ…" : "حفظ أمر البيع"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/retail/orders">
+                رجوع للقائمة
+              </Link>
             </div>
           </form>
         </Card>
       )}
 
-      <Card title="قائمة أوامر البيع">
-        <ErrorBox message={actions.error} />
-        {notice && <div className="success-box">{notice}</div>}
-        <ListFilters
-          search={search}
-          onSearchChange={setSearch}
-          searchPlaceholder="ابحث برقم الأمر أو اسم العميل…"
-          statusOptions={STATUS_OPTIONS}
-          status={status}
-          onStatusChange={setStatus}
-          showDates
-          dateFrom={dateFrom}
-          dateTo={dateTo}
-          onDateFromChange={setDateFrom}
-          onDateToChange={setDateTo}
-          count={(orders.data ?? []).length}
-          onClear={() => {
-            setSearch("");
-            setStatus("");
-            setDateFrom("");
-            setDateTo("");
-          }}
-        />
-        {orders.loading ? (
-          <Loading />
-        ) : orders.error ? (
-          <ErrorBox message={orders.error} />
-        ) : (orders.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أوامر بيع بعد.</p>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>الحالة</th>
-                  <th>البنود</th><th>الإجمالي</th>
-                  <th>طباعة</th>{showActions && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(orders.data ?? []).map((o) => (
-                  <tr key={o.id}>
-                    <td>{o.number ?? o.id}</td>
-                    <td>{o.order_date}</td>
-                    <td>{o.customer_name ?? "—"}</td>
-                    <td><DocumentStatusBadge status={o.status} /></td>
-                    <td>{linesSummary(o.lines ?? [])}</td>
-                    <td>{fmtMoney(o.total ?? 0)}</td>
-                    <td><PrintDocumentButton docType="sales_order" id={o.id} /></td>
-                    {showActions && (
-                      <td className="row-actions">
-                        {canEdit && o.status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "confirm")}>
-                            تأكيد
-                          </button>
-                        )}
-                        {canCreate && o.status === "CONFIRMED" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(o.id)} onClick={() => void convert(o)}>
-                            تحويل لفاتورة
-                          </button>
-                        )}
-                        {canCreate && o.status === "CONFIRMED" && (
-                          <Link className="btn btn-sm btn-outline-secondary" to="/retail/delivery-notes">
-                            تسليم
-                          </Link>
-                        )}
-                        {canEdit && (o.status === "DRAFT" || o.status === "CONFIRMED") && (
-                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>
-                            إلغاء
-                          </button>
-                        )}
-                      </td>
-                    )}
+      {!isNew && (
+        <Card title="قائمة أوامر البيع">
+          <ErrorBox message={actions.error} />
+          {canCreate && (
+            <div style={{ marginBottom: "0.75rem" }}>
+              <Link className="btn btn-primary" to="/retail/orders/new">
+                + أمر بيع جديد
+              </Link>
+            </div>
+          )}
+          {notice && <div className="success-box">{notice}</div>}
+          <ListFilters
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="ابحث برقم الأمر أو اسم العميل…"
+            statusOptions={STATUS_OPTIONS}
+            status={status}
+            onStatusChange={setStatus}
+            showDates
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            onDateFromChange={setDateFrom}
+            onDateToChange={setDateTo}
+            count={(orders.data ?? []).length}
+            onClear={() => {
+              setSearch("");
+              setStatus("");
+              setDateFrom("");
+              setDateTo("");
+            }}
+          />
+          {orders.loading ? (
+            <Loading />
+          ) : orders.error ? (
+            <ErrorBox message={orders.error} />
+          ) : (orders.data ?? []).length === 0 ? (
+            <p className="muted">لا توجد أوامر بيع بعد.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الرقم</th>
+                    <th>التاريخ</th>
+                    <th>العميل</th>
+                    <th>الإجمالي</th>
+                    <th>الحالة</th>
+                    {showActions && <th>إجراءات</th>}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+                </thead>
+                <tbody>
+                  {(orders.data ?? []).map((o) => (
+                    <tr key={o.id}>
+                      <td>{o.number ?? o.id}</td>
+                      <td>{fmtDateDMY(o.order_date)}</td>
+                      <td>{o.customer_name ?? "—"}</td>
+                      <td className="num">{fmtMoney(o.total ?? 0)}</td>
+                      <td>
+                        <DocumentStatusBadge status={o.status} />
+                      </td>
+                      {showActions && (
+                        <td className="row-actions">
+                          <PrintDocumentButton
+                            docType="sales_order"
+                            id={o.id}
+                          />
+                          {canEdit && o.status === "DRAFT" && (
+                            <button
+                              className="btn btn-sm btn-outline-secondary"
+                              disabled={actions.busy(o.id)}
+                              onClick={() => void actions.act(o.id, "confirm")}
+                            >
+                              تأكيد
+                            </button>
+                          )}
+                          {canCreate && o.status === "CONFIRMED" && (
+                            <button
+                              className="btn btn-sm btn-outline-secondary"
+                              disabled={actions.busy(o.id)}
+                              onClick={() => void convert(o)}
+                            >
+                              تحويل لفاتورة
+                            </button>
+                          )}
+                          {canCreate && o.status === "CONFIRMED" && (
+                            <Link
+                              className="btn btn-sm btn-outline-secondary"
+                              to="/retail/delivery-notes"
+                            >
+                              تسليم
+                            </Link>
+                          )}
+                          {canEdit &&
+                            (o.status === "DRAFT" ||
+                              o.status === "CONFIRMED") && (
+                              <button
+                                className="btn btn-sm btn-outline-danger"
+                                disabled={actions.busy(o.id)}
+                                onClick={() => void actions.act(o.id, "cancel")}
+                              >
+                                إلغاء
+                              </button>
+                            )}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   );
 }

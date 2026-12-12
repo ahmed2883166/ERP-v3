@@ -15,6 +15,7 @@ import {
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { fmtDateDMY } from "../../dates";
 import {
   BILLING_STATUS_AR,
   POSTED_STATUS_AR,
@@ -487,7 +488,7 @@ export default function BillingsPage() {
                   <tr key={b.id} className={selected?.id === b.id ? "row-selected" : undefined}>
                     <td>{b.number}</td>
                     <td>{b.project_name ?? "—"}</td>
-                    <td>{b.billing_date}</td>
+                    <td>{fmtDateDMY(b.billing_date)}</td>
                     <td>{fmtMoney(b.amount)}</td>
                     <td>{fmtMoney(b.retention_amount)}</td>
                     <td>{fmtMoney(b.net_amount)}</td>
@@ -639,7 +640,7 @@ export default function BillingsPage() {
                   {(collections.data ?? []).map((c) => (
                     <tr key={c.id}>
                       <td>{c.number ?? "—"}</td>
-                      <td>{c.collection_date}</td>
+                      <td>{fmtDateDMY(c.collection_date)}</td>
                       <td>{fmtMoney(c.amount)}</td>
                       <td><StatusPill status={c.status} labels={POSTED_STATUS_AR} /></td>
                       <td>
@@ -670,7 +671,7 @@ export default function BillingsPage() {
                 <tbody>
                   {(releases.data ?? []).map((r) => (
                     <tr key={r.id}>
-                      <td>{r.release_date}</td>
+                      <td>{fmtDateDMY(r.release_date)}</td>
                       <td>{fmtMoney(r.amount)}</td>
                       <td><StatusPill status={r.status} labels={POSTED_STATUS_AR} /></td>
                       <td>

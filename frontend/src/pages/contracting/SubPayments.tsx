@@ -6,6 +6,7 @@ import {
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { fmtDateDMY } from "../../dates";
 import {
   POSTED_STATUS_AR,
   StatusPill,
@@ -194,7 +195,7 @@ export default function SubPaymentsPage() {
                     <td>{p.number ?? "—"}</td>
                     <td>{p.contract_number ?? p.contract}</td>
                     <td>{p.subcontractor_name ?? "—"}</td>
-                    <td>{p.payment_date}</td>
+                    <td>{fmtDateDMY(p.payment_date)}</td>
                     <td>{fmtMoney(p.amount)}</td>
                     <td>{fmtMoney(p.retention_held)}</td>
                     <td>{fmtMoney(p.certified_amount ?? Number(p.amount ?? 0) + Number(p.retention_held ?? 0))}</td>

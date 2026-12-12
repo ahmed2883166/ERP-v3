@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { apiGet, apiPost, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 interface Detail {
   invoice_kind: string;
@@ -184,7 +184,7 @@ export function InvoiceFxRevaluationPanel({
               {rows.map((r) => (
                 <tr key={r.id}>
                   <td>{r.invoice_kind === "SALES" ? "بيع" : "شراء"} {r.invoice_number}</td>
-                  <td>{r.as_of_date}</td><td>{fmtMoney(r.difference)}</td>
+                  <td>{fmtDateDMY(r.as_of_date)}</td><td>{fmtMoney(r.difference)}</td>
                   <td>{fmtMoney(r.cumulative_difference)}</td><td>{r.journal_number ?? "—"}</td>
                   <td>{r.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>

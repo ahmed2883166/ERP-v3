@@ -5,6 +5,7 @@ import {
   apiPatch,
   apiPost,
   companyIdOf,
+  fmtMoney,
   type Branch,
   type Employee,
   type Partner,
@@ -184,8 +185,8 @@ function today(): string {
 }
 
 function money(value: Money): string {
-  const n = Number(value ?? 0);
-  return Number.isFinite(n) ? n.toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "0.00";
+  // تنسيق موحّد مع باقي الشاشات: fmtMoney (فاصلة آلاف + خانتان عشريتان)
+  return fmtMoney(value as number | string | null | undefined);
 }
 
 function statusTone(status: string): BadgeTone {

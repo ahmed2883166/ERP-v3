@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { apiGet, companyIdOf, fmtMoney, type TrialBalance } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
+import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 
 /** تاريخ محلي بصيغة YYYY-MM-DD (بلا إزاحة منطقة زمنية من toISOString). */
 function isoDate(d: Date): string {
@@ -26,11 +28,16 @@ export default function TrialBalancePage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   // الافتراضي: الشهر الحالي (من أوله حتى اليوم) ويُعرض الميزان فور الفتح.
+  // الفترة من الرابط إن وُجدت (رجوع من دفتر الأستاذ بنفس الفلتر)، وإلا الشهر الحالي.
+  const urlParams = new URLSearchParams(window.location.search);
+  const linkedFrom = urlParams.get("date_from") ?? "";
+  const linkedTo = urlParams.get("date_to") ?? "";
   const [dateFrom, setDateFrom] = useState(() => {
+    if (linkedFrom) return linkedFrom;
     const now = new Date();
     return isoDate(new Date(now.getFullYear(), now.getMonth(), 1));
   });
-  const [dateTo, setDateTo] = useState(() => isoDate(new Date()));
+  const [dateTo, setDateTo] = useState(() => linkedTo || isoDate(new Date()));
   const [data, setData] = useState<TrialBalance | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,10 +52,14 @@ export default function TrialBalancePage() {
       const params = new URLSearchParams({ company: String(companyId) });
       if (dateFrom) params.set("date_from", dateFrom);
       if (dateTo) params.set("date_to", dateTo);
-      const tb = await apiGet<TrialBalance>(`/accounting/trial-balance/?${params.toString()}`);
+      const tb = await apiGet<TrialBalance>(
+        `/accounting/trial-balance/?${params.toString()}`,
+      );
       setData(tb);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّر تحميل ميزان المراجعة");
+      setError(
+        err instanceof Error ? err.message : "تعذّر تحميل ميزان المراجعة",
+      );
     } finally {
       setLoading(false);
     }
@@ -73,21 +84,29 @@ export default function TrialBalancePage() {
     return {
       ...row,
       openingDebit: moneyValue(row.opening_debit ?? debitPart(openingBalance)),
-      openingCredit: moneyValue(row.opening_credit ?? creditPart(openingBalance)),
+      openingCredit: moneyValue(
+        row.opening_credit ?? creditPart(openingBalance),
+      ),
       movementDebit,
       movementCredit,
       closingDebit: moneyValue(row.closing_debit ?? debitPart(closingBalance)),
-      closingCredit: moneyValue(row.closing_credit ?? creditPart(closingBalance)),
+      closingCredit: moneyValue(
+        row.closing_credit ?? creditPart(closingBalance),
+      ),
     };
   });
   const sumRows = (pick: (row: (typeof rows)[number]) => number) =>
     rows.reduce((total, row) => total + pick(row), 0);
   const totals = {
     openingDebit: moneyValue(
-      data?.totals.opening?.debit ?? data?.totals.opening_debit ?? sumRows((row) => row.openingDebit),
+      data?.totals.opening?.debit ??
+        data?.totals.opening_debit ??
+        sumRows((row) => row.openingDebit),
     ),
     openingCredit: moneyValue(
-      data?.totals.opening?.credit ?? data?.totals.opening_credit ?? sumRows((row) => row.openingCredit),
+      data?.totals.opening?.credit ??
+        data?.totals.opening_credit ??
+        sumRows((row) => row.openingCredit),
     ),
     movementDebit: moneyValue(
       data?.totals.movement?.debit ??
@@ -102,10 +121,14 @@ export default function TrialBalancePage() {
         sumRows((row) => row.movementCredit),
     ),
     closingDebit: moneyValue(
-      data?.totals.closing?.debit ?? data?.totals.closing_debit ?? sumRows((row) => row.closingDebit),
+      data?.totals.closing?.debit ??
+        data?.totals.closing_debit ??
+        sumRows((row) => row.closingDebit),
     ),
     closingCredit: moneyValue(
-      data?.totals.closing?.credit ?? data?.totals.closing_credit ?? sumRows((row) => row.closingCredit),
+      data?.totals.closing?.credit ??
+        data?.totals.closing_credit ??
+        sumRows((row) => row.closingCredit),
     ),
   };
 
@@ -119,14 +142,26 @@ export default function TrialBalancePage() {
         <form className="form-grid" onSubmit={(e) => void load(e)}>
           <label className="field">
             <span>من تاريخ</span>
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+            />
           </label>
           <label className="field">
             <span>إلى تاريخ</span>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+            />
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="submit" disabled={loading}>
+            <button
+              className="btn btn-primary"
+              type="submit"
+              disabled={loading}
+            >
               {loading ? "جارٍ التحميل…" : "عرض الميزان"}
             </button>
           </div>
@@ -161,9 +196,20 @@ export default function TrialBalancePage() {
               <tbody>
                 {rows.map((r, i) => (
                   <tr key={`${r.code ?? r.account}-${i}`}>
-                    <td>{r.account}</td>
+                    <td>
+                      {r.code ? (
+                        // اسم الحساب يفتح دفتر الأستاذ بنفس الفترة والحساب
+                        <Link
+                          to={`/reports/general-ledger?account=${encodeURIComponent(r.code)}&date_from=${dateFrom}&date_to=${dateTo}`}
+                        >
+                          {r.account}
+                        </Link>
+                      ) : (
+                        r.account
+                      )}
+                    </td>
                     <td>{r.code ?? "—"}</td>
-                    <td>{r.kind ?? "—"}</td>
+                    <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
                     <td>{fmtMoney(r.openingDebit)}</td>
                     <td>{fmtMoney(r.openingCredit)}</td>
                     <td>{fmtMoney(r.movementDebit)}</td>
@@ -200,7 +246,9 @@ export default function TrialBalancePage() {
               </tfoot>
             </table>
           </div>
-          {data.rows.length === 0 && <p className="muted">لا توجد أرصدة في هذه الفترة.</p>}
+          {data.rows.length === 0 && (
+            <p className="muted">لا توجد أرصدة في هذه الفترة.</p>
+          )}
         </Card>
       ) : (
         <p className="muted">اختر الفترة ثم اضغط «عرض الميزان».</p>

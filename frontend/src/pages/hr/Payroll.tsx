@@ -11,7 +11,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -198,7 +198,7 @@ export default function PayrollPage() {
                 {(cycles.data ?? []).map((c) => (
                   <tr key={c.id} className={selectedId === c.id ? "row-selected" : undefined}>
                     <td>{c.period_start} — {c.period_end}</td>
-                    <td>{c.payment_date}</td>
+                    <td>{fmtDateDMY(c.payment_date)}</td>
                     <td>{c.status_display ?? STATUS_LABELS[c.status] ?? c.status}</td>
                     <td>
                       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelectedId(c.id)}>

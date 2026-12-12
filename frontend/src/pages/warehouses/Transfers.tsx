@@ -5,6 +5,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { fmtDateDMY } from "../../dates";
 import {
   draftLineError,
   inputValue,
@@ -337,7 +338,7 @@ export default function WarehouseTransfersPage() {
                   .map((t) => (
                     <tr key={t.id}>
                       <td>{t.number}</td>
-                      <td>{t.transfer_date}</td>
+                      <td>{fmtDateDMY(t.transfer_date)}</td>
                       <td>{t.from_warehouse_name ?? t.from_warehouse}</td>
                       <td>{t.to_warehouse_name ?? t.to_warehouse}</td>
                       <td>

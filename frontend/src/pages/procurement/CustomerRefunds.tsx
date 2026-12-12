@@ -12,6 +12,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { today, useDocAction, useLookups } from "../commercial";
+import { fmtDateDMY } from "../../dates";
 import {
   createCustomerRefund,
   customerRefundAction,
@@ -265,7 +266,7 @@ export default function CustomerRefundsPage() {
                 {(list.data ?? []).map((r) => (
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
-                    <td>{r.refund_date}</td>
+                    <td>{fmtDateDMY(r.refund_date)}</td>
                     <td>{r.customer_name ?? "—"}</td>
                     <td>{r.receipt_number ?? r.receipt}</td>
                     <td>{r.treasury_name ?? "—"}</td>

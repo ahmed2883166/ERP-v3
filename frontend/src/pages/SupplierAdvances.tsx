@@ -4,6 +4,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../components/ui";
 import { today, useLookups } from "./commercial";
+import { fmtDateDMY } from "../dates";
 
 const STATUS_BADGE: Record<SupplierAdvance["status"], { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
@@ -163,7 +164,7 @@ export default function SupplierAdvancesPage() {
                   return (
                     <tr key={adv.id}>
                       <td>{adv.number ?? adv.id}</td>
-                      <td>{adv.advance_date}</td>
+                      <td>{fmtDateDMY(adv.advance_date)}</td>
                       <td>{adv.supplier_name ?? "—"}</td>
                       <td>{adv.treasury_account_name ?? "—"}</td>
                       <td>{fmtMoney(adv.amount)}</td>

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import ProductsPage from "../Products";
 import TrialBalancePage from "../TrialBalance";
 
@@ -69,7 +70,7 @@ describe("fixes19a — المنتجات وميزان المراجعة", () => {
       rows: [],
       totals: { debit: 0, credit: 0 },
     });
-    const { rerender } = render(<TrialBalancePage />);
+    const { rerender } = render(<MemoryRouter><TrialBalancePage /></MemoryRouter>);
     await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(1));
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -81,7 +82,7 @@ describe("fixes19a — المنتجات وميزان المراجعة", () => {
     const inputs = document.querySelectorAll('input[type="date"]');
     expect((inputs[0] as HTMLInputElement).value).toBe(from);
     expect((inputs[1] as HTMLInputElement).value).toBe(to);
-    rerender(<TrialBalancePage />);
+    rerender(<MemoryRouter><TrialBalancePage /></MemoryRouter>);
     expect(apiGet).toHaveBeenCalledTimes(1);
   });
 
@@ -146,7 +147,7 @@ describe("fixes19a — المنتجات وميزان المراجعة", () => {
       },
     });
 
-    render(<TrialBalancePage />);
+    render(<MemoryRouter><TrialBalancePage /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText("النقدية")).toBeInTheDocument());
     expect(screen.getByRole("columnheader", { name: "رصيد أول المدة" })).toBeInTheDocument();

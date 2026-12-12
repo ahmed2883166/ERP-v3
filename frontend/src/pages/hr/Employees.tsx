@@ -25,9 +25,15 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  Card,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  useLoad,
+} from "../../components/ui";
 import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 const EMP_STATUS_LABELS: Record<string, string> = {
   active: "نشط",
@@ -169,7 +175,9 @@ export default function EmployeesPage() {
     () => hrApi.jobPositions.list(companyId ?? 0),
     [companyId],
   );
-  const currencies = useLoad<Currency[]>(() => apiGet<Currency[]>("/core/currencies/"));
+  const currencies = useLoad<Currency[]>(() =>
+    apiGet<Currency[]>("/core/currencies/"),
+  );
   const company = useLoad<Company[]>(
     () => apiGet<Company[]>("/core/companies/"),
     [],
@@ -221,7 +229,9 @@ export default function EmployeesPage() {
   };
 
   const companyCountry = company.data?.find((c) => c.id === companyId)?.country;
-  const companyCurrencyCode = company.data?.find((c) => c.id === companyId)?.currency_code;
+  const companyCurrencyCode = company.data?.find(
+    (c) => c.id === companyId,
+  )?.currency_code;
 
   const setF = <K extends keyof EmpForm>(key: K, value: EmpForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -302,7 +312,8 @@ export default function EmployeesPage() {
   };
 
   const deleteEmployee = async (emp: Employee) => {
-    if (!window.confirm(`حذف الموظف ${emp.full_name_ar} (${emp.code})؟`)) return;
+    if (!window.confirm(`حذف الموظف ${emp.full_name_ar} (${emp.code})؟`))
+      return;
     try {
       await hrApi.employees.remove(emp.id);
       if (selected?.id === emp.id) setSelected(null);
@@ -398,7 +409,11 @@ export default function EmployeesPage() {
     e.preventDefault();
     setOrgError(null);
     try {
-      await hrApi.departments.create({ code: deptCode, name_ar: deptName, is_active: true });
+      await hrApi.departments.create({
+        code: deptCode,
+        name_ar: deptName,
+        is_active: true,
+      });
       setDeptCode("");
       setDeptName("");
       await refreshOrg();
@@ -411,7 +426,11 @@ export default function EmployeesPage() {
     e.preventDefault();
     setOrgError(null);
     try {
-      await hrApi.jobGrades.create({ code: gradeCode, name_ar: gradeName, is_active: true });
+      await hrApi.jobGrades.create({
+        code: gradeCode,
+        name_ar: gradeName,
+        is_active: true,
+      });
       setGradeCode("");
       setGradeName("");
       await refreshOrg();
@@ -447,56 +466,97 @@ export default function EmployeesPage() {
 
   return (
     <div>
-      <PageHeader title="الموظفون" subtitle="ملفات الموظفين والإدارات والمسميات الوظيفية وتاريخ الرواتب" />
+      <PageHeader
+        title="الموظفون"
+        subtitle="ملفات الموظفين والإدارات والمسميات الوظيفية وتاريخ الرواتب"
+      />
       {companyCountry === "SA" && (
-        <p className="muted">الشركة سعودية — تُطبق قواعد GOSI ولا توجد ضريبة دخل على الرواتب.</p>
+        <p className="muted">
+          الشركة سعودية — تُطبق قواعد GOSI ولا توجد ضريبة دخل على الرواتب.
+        </p>
       )}
 
       {(canCreate || canEdit) && (
-        <Card title={editing ? `تعديل الموظف ${editing.full_name_ar}` : "إضافة موظف"}>
+        <Card
+          title={
+            editing ? `تعديل الموظف ${editing.full_name_ar}` : "إضافة موظف"
+          }
+        >
           <form className="form-grid" onSubmit={submitEmployee}>
             <label className="field">
               <span>الكود *</span>
-              <input value={form.code} onChange={(e) => setF("code", e.target.value)} required />
+              <input
+                value={form.code}
+                onChange={(e) => setF("code", e.target.value)}
+                required
+              />
             </label>
             <label className="field">
               <span>الاسم بالعربية *</span>
-              <input value={form.full_name_ar} onChange={(e) => setF("full_name_ar", e.target.value)} required />
+              <input
+                value={form.full_name_ar}
+                onChange={(e) => setF("full_name_ar", e.target.value)}
+                required
+              />
             </label>
             <label className="field">
               <span>الاسم بالإنجليزية</span>
-              <input value={form.full_name_en} onChange={(e) => setF("full_name_en", e.target.value)} />
+              <input
+                value={form.full_name_en}
+                onChange={(e) => setF("full_name_en", e.target.value)}
+              />
             </label>
             <label className="field">
               <span>الفرع *</span>
-              <select value={form.branch} onChange={(e) => setF("branch", e.target.value)} required>
+              <select
+                value={form.branch}
+                onChange={(e) => setF("branch", e.target.value)}
+                required
+              >
                 <option value="">— اختر الفرع —</option>
                 {(branches.data ?? []).map((b) => (
-                  <option key={b.id} value={String(b.id)}>{b.name}</option>
+                  <option key={b.id} value={String(b.id)}>
+                    {b.name}
+                  </option>
                 ))}
               </select>
             </label>
             <label className="field">
               <span>الإدارة</span>
-              <select value={form.department} onChange={(e) => setF("department", e.target.value)}>
+              <select
+                value={form.department}
+                onChange={(e) => setF("department", e.target.value)}
+              >
                 <option value="">— بدون إدارة —</option>
                 {(departments.data ?? []).map((d) => (
-                  <option key={d.id} value={String(d.id)}>{d.name_ar}</option>
+                  <option key={d.id} value={String(d.id)}>
+                    {d.name_ar}
+                  </option>
                 ))}
               </select>
             </label>
             <label className="field">
               <span>المسمى الوظيفي</span>
-              <select value={form.position} onChange={(e) => setF("position", e.target.value)}>
+              <select
+                value={form.position}
+                onChange={(e) => setF("position", e.target.value)}
+              >
                 <option value="">— بدون مسمى —</option>
                 {(positions.data ?? []).map((p) => (
-                  <option key={p.id} value={String(p.id)}>{p.name_ar}</option>
+                  <option key={p.id} value={String(p.id)}>
+                    {p.name_ar}
+                  </option>
                 ))}
               </select>
             </label>
             <label className="field">
               <span>تاريخ التعيين *</span>
-              <input type="date" value={form.hire_date} onChange={(e) => setF("hire_date", e.target.value)} required />
+              <input
+                type="date"
+                value={form.hire_date}
+                onChange={(e) => setF("hire_date", e.target.value)}
+                required
+              />
             </label>
             {editing ? (
               <label className="field">
@@ -506,70 +566,132 @@ export default function EmployeesPage() {
             ) : (
               <label className="field">
                 <span>الراتب الأساسي *</span>
-                <input type="number" step="0.01" min="0" value={form.basic_salary} onChange={(e) => setF("basic_salary", e.target.value)} required />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.basic_salary}
+                  onChange={(e) => setF("basic_salary", e.target.value)}
+                  required
+                />
               </label>
             )}
             <label className="field">
               <span>العملة *</span>
-              <select value={form.currency} onChange={(e) => setF("currency", e.target.value)} required>
+              <select
+                value={form.currency}
+                onChange={(e) => setF("currency", e.target.value)}
+                required
+              >
                 <option value="">— اختر العملة —</option>
                 {(currencies.data ?? []).map((c) => (
-                  <option key={c.id} value={String(c.id)}>{c.code} — {c.name ?? c.name_ar ?? ""}</option>
+                  <option key={c.id} value={String(c.id)}>
+                    {c.code} — {c.name ?? c.name_ar ?? ""}
+                  </option>
                 ))}
               </select>
             </label>
             <label className="field">
               <span>الحالة *</span>
-              <select value={form.status} onChange={(e) => setF("status", e.target.value)}>
+              <select
+                value={form.status}
+                onChange={(e) => setF("status", e.target.value)}
+              >
                 {Object.entries(EMP_STATUS_LABELS).map(([v, l]) => (
-                  <option key={v} value={v}>{l}</option>
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
                 ))}
               </select>
             </label>
             <label className="field">
               <span>نوع العقد *</span>
-              <select value={form.contract_type} onChange={(e) => setF("contract_type", e.target.value)}>
+              <select
+                value={form.contract_type}
+                onChange={(e) => setF("contract_type", e.target.value)}
+              >
                 {Object.entries(CONTRACT_LABELS).map(([v, l]) => (
-                  <option key={v} value={v}>{l}</option>
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
                 ))}
               </select>
             </label>
             <label className="field">
               <span>البريد الإلكتروني</span>
-              <input type="email" value={form.email} onChange={(e) => setF("email", e.target.value)} />
+              <input
+                type="email"
+                value={form.email}
+                onChange={(e) => setF("email", e.target.value)}
+              />
             </label>
             <label className="field">
               <span>الهاتف</span>
-              <input value={form.phone} onChange={(e) => setF("phone", e.target.value)} />
+              <input
+                value={form.phone}
+                onChange={(e) => setF("phone", e.target.value)}
+              />
             </label>
             <label className="field">
               <span>كود جهاز البصمة (اختياري)</span>
-              <input value={form.device_code} onChange={(e) => setF("device_code", e.target.value)} />
+              <input
+                value={form.device_code}
+                onChange={(e) => setF("device_code", e.target.value)}
+              />
             </label>
             <label className="field">
               <span>الأجر التأميني</span>
-              <input type="number" step="0.01" min="0" value={form.insurance_wage} onChange={(e) => setF("insurance_wage", e.target.value)} />
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={form.insurance_wage}
+                onChange={(e) => setF("insurance_wage", e.target.value)}
+              />
             </label>
             <label className="field checkbox-field">
               <span>خاضع للتأمينات</span>
-              <input type="checkbox" checked={form.is_insured} onChange={(e) => setF("is_insured", e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={form.is_insured}
+                onChange={(e) => setF("is_insured", e.target.checked)}
+              />
             </label>
             <label className="field checkbox-field">
               <span>سعودي الجنسية</span>
-              <input type="checkbox" checked={form.is_saudi_national} onChange={(e) => setF("is_saudi_national", e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={form.is_saudi_national}
+                onChange={(e) => setF("is_saudi_national", e.target.checked)}
+              />
             </label>
             {form.is_saudi_national && (
               <label className="field checkbox-field">
-                <span>نظام GOSI الجديد (تسجيل 3 يوليو 2024 أو بعده — شريحة معاش متصاعدة)</span>
-                <input type="checkbox" checked={form.is_gosi_new_law} onChange={(e) => setF("is_gosi_new_law", e.target.checked)} />
+                <span>
+                  نظام GOSI الجديد (تسجيل 3 يوليو 2024 أو بعده — شريحة معاش
+                  متصاعدة)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={form.is_gosi_new_law}
+                  onChange={(e) => setF("is_gosi_new_law", e.target.checked)}
+                />
               </label>
             )}
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saving}
+              >
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ الموظف"}
               </button>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  onClick={startCreate}
+                >
                   إلغاء التعديل
                 </button>
               )}
@@ -578,7 +700,8 @@ export default function EmployeesPage() {
           <ErrorBox message={formError} />
           {editing && (
             <p className="muted small">
-              الراتب الأساسي لا يُعدَّل من هنا — استخدم «تغيير الراتب» في بطاقة الموظف بالأسفل ليُحفظ الأثر التاريخي.
+              الراتب الأساسي لا يُعدَّل من هنا — استخدم «تغيير الراتب» في بطاقة
+              الموظف بالأسفل ليُحفظ الأثر التاريخي.
             </p>
           )}
         </Card>
@@ -594,19 +717,30 @@ export default function EmployeesPage() {
         >
           <label className="field">
             <span>بحث (كود / اسم / رقم قومي)</span>
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ابحث…" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="ابحث…"
+            />
           </label>
           <label className="field">
             <span>الحالة</span>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
               <option value="">— الكل —</option>
               {Object.entries(EMP_STATUS_LABELS).map(([v, l]) => (
-                <option key={v} value={v}>{l}</option>
+                <option key={v} value={v}>
+                  {l}
+                </option>
               ))}
             </select>
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="submit">بحث</button>
+            <button className="btn btn-primary" type="submit">
+              بحث
+            </button>
           </div>
         </form>
         {!employees.loading && !employees.error && (
@@ -635,25 +769,46 @@ export default function EmployeesPage() {
               </thead>
               <tbody>
                 {(employees.data ?? []).map((emp) => (
-                  <tr key={emp.id} className={selected?.id === emp.id ? "row-selected" : undefined}>
+                  <tr
+                    key={emp.id}
+                    className={
+                      selected?.id === emp.id ? "row-selected" : undefined
+                    }
+                  >
                     <td>{emp.code}</td>
                     <td>{emp.full_name_ar}</td>
                     <td>{emp.department_name ?? "—"}</td>
                     <td>{emp.position_name ?? "—"}</td>
                     <td>{emp.branch_name ?? "—"}</td>
                     <td>{fmtMoney(emp.basic_salary)}</td>
-                    <td>{EMP_STATUS_LABELS[emp.status ?? ""] ?? emp.status ?? "—"}</td>
                     <td>
-                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelected(emp)}>
+                      {EMP_STATUS_LABELS[(emp.status ?? "").toLowerCase()] ??
+                        emp.status ??
+                        "—"}
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        onClick={() => setSelected(emp)}
+                      >
                         التفاصيل
                       </button>{" "}
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(emp)}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary"
+                          onClick={() => startEdit(emp)}
+                        >
                           تعديل
                         </button>
                       )}{" "}
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void deleteEmployee(emp)}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger"
+                          onClick={() => void deleteEmployee(emp)}
+                        >
                           حذف
                         </button>
                       )}
@@ -667,33 +822,59 @@ export default function EmployeesPage() {
       </Card>
 
       {selected && (
-        <Card title={`ملف الموظف: ${selected.full_name_ar} (${selected.code}) — الراتب الأساسي الحالي ${fmtMoney(selected.basic_salary)}`}>
+        <Card
+          title={`ملف الموظف: ${selected.full_name_ar} (${selected.code}) — الراتب الأساسي الحالي ${fmtMoney(selected.basic_salary)}`}
+        >
           <ErrorBox message={detailError} />
           {canEdit && (
             <form className="form-grid" onSubmit={submitSalaryChange}>
               <h3 className="card-subtitle">تغيير الراتب</h3>
               <label className="field">
                 <span>الراتب الجديد *</span>
-                <input type="number" step="0.01" min="0" value={newSalary} onChange={(e) => setNewSalary(e.target.value)} required />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={newSalary}
+                  onChange={(e) => setNewSalary(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>تاريخ السريان *</span>
-                <input type="date" value={salaryDate} onChange={(e) => setSalaryDate(e.target.value)} required />
+                <input
+                  type="date"
+                  value={salaryDate}
+                  onChange={(e) => setSalaryDate(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>نوع التغيير *</span>
-                <select value={salaryType} onChange={(e) => setSalaryType(e.target.value)}>
+                <select
+                  value={salaryType}
+                  onChange={(e) => setSalaryType(e.target.value)}
+                >
                   {Object.entries(CHANGE_TYPE_LABELS).map(([v, l]) => (
-                    <option key={v} value={v}>{l}</option>
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>السبب</span>
-                <input value={salaryReason} onChange={(e) => setSalaryReason(e.target.value)} />
+                <input
+                  value={salaryReason}
+                  onChange={(e) => setSalaryReason(e.target.value)}
+                />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={detailBusy}>
+                <button
+                  className="btn btn-primary"
+                  type="submit"
+                  disabled={detailBusy}
+                >
                   {detailBusy ? "جارٍ الحفظ…" : "تسجيل تغيير الراتب"}
                 </button>
               </div>
@@ -704,7 +885,10 @@ export default function EmployeesPage() {
           {empComponents.loading ? (
             <Loading />
           ) : (empComponents.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد عناصر مسندة (العناصر القانونية تُسند تلقائيًا عند إنشاء الموظف).</p>
+            <p className="muted">
+              لا توجد عناصر مسندة (العناصر القانونية تُسند تلقائيًا عند إنشاء
+              الموظف).
+            </p>
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -728,7 +912,11 @@ export default function EmployeesPage() {
                       <td>{c.is_active ? "نعم" : "لا"}</td>
                       <td>
                         {canEdit && (
-                          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void removeComponent(c.id)}>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger"
+                            onClick={() => void removeComponent(c.id)}
+                          >
                             حذف
                           </button>
                         )}
@@ -743,27 +931,54 @@ export default function EmployeesPage() {
             <form className="form-grid" onSubmit={submitComponent}>
               <label className="field">
                 <span>العنصر *</span>
-                <select value={compId} onChange={(e) => setCompId(e.target.value)} required>
+                <select
+                  value={compId}
+                  onChange={(e) => setCompId(e.target.value)}
+                  required
+                >
                   <option value="">— اختر العنصر —</option>
                   {(payrollComponents.data ?? []).map((p) => (
-                    <option key={p.id} value={String(p.id)}>{p.code} — {p.name_ar}</option>
+                    <option key={p.id} value={String(p.id)}>
+                      {p.code} — {p.name_ar}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>القيمة (فارغ = قيمة العنصر الافتراضية)</span>
-                <input type="number" step="0.01" min="0" value={compValue} onChange={(e) => setCompValue(e.target.value)} />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={compValue}
+                  onChange={(e) => setCompValue(e.target.value)}
+                />
               </label>
               <label className="field">
                 <span>سارٍ من *</span>
-                <input type="date" value={compFrom} onChange={(e) => setCompFrom(e.target.value)} required />
+                <input
+                  type="date"
+                  value={compFrom}
+                  onChange={(e) => setCompFrom(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>سارٍ حتى</span>
-                <input type="date" value={compTo} onChange={(e) => setCompTo(e.target.value)} />
+                <input
+                  type="date"
+                  value={compTo}
+                  onChange={(e) => setCompTo(e.target.value)}
+                />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={detailBusy}>إسناد العنصر</button>
+                <button
+                  className="btn btn-primary"
+                  type="submit"
+                  disabled={detailBusy}
+                >
+                  إسناد العنصر
+                </button>
               </div>
             </form>
           )}
@@ -788,10 +1003,12 @@ export default function EmployeesPage() {
                 <tbody>
                   {(salaryHistory.data ?? []).map((h) => (
                     <tr key={h.id}>
-                      <td>{h.effective_date}</td>
+                      <td>{fmtDateDMY(h.effective_date)}</td>
                       <td>{fmtMoney(h.previous_salary)}</td>
                       <td>{fmtMoney(h.new_salary)}</td>
-                      <td>{CHANGE_TYPE_LABELS[h.change_type] ?? h.change_type}</td>
+                      <td>
+                        {CHANGE_TYPE_LABELS[h.change_type] ?? h.change_type}
+                      </td>
                       <td>{h.reason ?? "—"}</td>
                     </tr>
                   ))}
@@ -819,8 +1036,10 @@ export default function EmployeesPage() {
                 <tbody>
                   {(contracts.data ?? []).map((c) => (
                     <tr key={c.id}>
-                      <td>{CONTRACT_LABELS[c.contract_type] ?? c.contract_type}</td>
-                      <td>{c.start_date}</td>
+                      <td>
+                        {CONTRACT_LABELS[c.contract_type] ?? c.contract_type}
+                      </td>
+                      <td>{fmtDateDMY(c.start_date)}</td>
                       <td>{c.end_date ?? "—"}</td>
                       <td>{fmtMoney(c.salary)}</td>
                     </tr>
@@ -833,26 +1052,53 @@ export default function EmployeesPage() {
             <form className="form-grid" onSubmit={submitContract}>
               <label className="field">
                 <span>نوع العقد *</span>
-                <select value={contractType} onChange={(e) => setContractType(e.target.value)}>
+                <select
+                  value={contractType}
+                  onChange={(e) => setContractType(e.target.value)}
+                >
                   {Object.entries(CONTRACT_LABELS).map(([v, l]) => (
-                    <option key={v} value={v}>{l}</option>
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>بداية العقد *</span>
-                <input type="date" value={contractStart} onChange={(e) => setContractStart(e.target.value)} required />
+                <input
+                  type="date"
+                  value={contractStart}
+                  onChange={(e) => setContractStart(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>نهاية العقد</span>
-                <input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} />
+                <input
+                  type="date"
+                  value={contractEnd}
+                  onChange={(e) => setContractEnd(e.target.value)}
+                />
               </label>
               <label className="field">
                 <span>الراتب المتعاقد عليه *</span>
-                <input type="number" step="0.01" min="0" value={contractSalary} onChange={(e) => setContractSalary(e.target.value)} required />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={contractSalary}
+                  onChange={(e) => setContractSalary(e.target.value)}
+                  required
+                />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={detailBusy}>إضافة عقد</button>
+                <button
+                  className="btn btn-primary"
+                  type="submit"
+                  disabled={detailBusy}
+                >
+                  إضافة عقد
+                </button>
               </div>
             </form>
           )}
@@ -869,60 +1115,100 @@ export default function EmployeesPage() {
               <h3 className="card-subtitle">إدارة جديدة</h3>
               <label className="field">
                 <span>كود الإدارة *</span>
-                <input value={deptCode} onChange={(e) => setDeptCode(e.target.value)} required />
+                <input
+                  value={deptCode}
+                  onChange={(e) => setDeptCode(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>اسم الإدارة *</span>
-                <input value={deptName} onChange={(e) => setDeptName(e.target.value)} required />
+                <input
+                  value={deptName}
+                  onChange={(e) => setDeptName(e.target.value)}
+                  required
+                />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit">إضافة إدارة</button>
+                <button className="btn btn-primary" type="submit">
+                  إضافة إدارة
+                </button>
               </div>
             </form>
             <form className="form-grid" onSubmit={submitGrade}>
               <h3 className="card-subtitle">درجة وظيفية جديدة</h3>
               <label className="field">
                 <span>كود الدرجة *</span>
-                <input value={gradeCode} onChange={(e) => setGradeCode(e.target.value)} required />
+                <input
+                  value={gradeCode}
+                  onChange={(e) => setGradeCode(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>اسم الدرجة *</span>
-                <input value={gradeName} onChange={(e) => setGradeName(e.target.value)} required />
+                <input
+                  value={gradeName}
+                  onChange={(e) => setGradeName(e.target.value)}
+                  required
+                />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit">إضافة درجة</button>
+                <button className="btn btn-primary" type="submit">
+                  إضافة درجة
+                </button>
               </div>
             </form>
             <form className="form-grid" onSubmit={submitPosition}>
               <h3 className="card-subtitle">مسمى وظيفي جديد</h3>
               <label className="field">
                 <span>كود المسمى *</span>
-                <input value={posCode} onChange={(e) => setPosCode(e.target.value)} required />
+                <input
+                  value={posCode}
+                  onChange={(e) => setPosCode(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>اسم المسمى *</span>
-                <input value={posName} onChange={(e) => setPosName(e.target.value)} required />
+                <input
+                  value={posName}
+                  onChange={(e) => setPosName(e.target.value)}
+                  required
+                />
               </label>
               <label className="field">
                 <span>الإدارة</span>
-                <select value={posDept} onChange={(e) => setPosDept(e.target.value)}>
+                <select
+                  value={posDept}
+                  onChange={(e) => setPosDept(e.target.value)}
+                >
                   <option value="">— بدون إدارة —</option>
                   {(departments.data ?? []).map((d) => (
-                    <option key={d.id} value={String(d.id)}>{d.name_ar}</option>
+                    <option key={d.id} value={String(d.id)}>
+                      {d.name_ar}
+                    </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>الدرجة</span>
-                <select value={posGrade} onChange={(e) => setPosGrade(e.target.value)}>
+                <select
+                  value={posGrade}
+                  onChange={(e) => setPosGrade(e.target.value)}
+                >
                   <option value="">— بدون درجة —</option>
                   {(grades.data ?? []).map((g) => (
-                    <option key={g.id} value={String(g.id)}>{g.name_ar}</option>
+                    <option key={g.id} value={String(g.id)}>
+                      {g.name_ar}
+                    </option>
                   ))}
                 </select>
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit">إضافة مسمى</button>
+                <button className="btn btn-primary" type="submit">
+                  إضافة مسمى
+                </button>
               </div>
             </form>
           </>
@@ -938,9 +1224,21 @@ export default function EmployeesPage() {
             </thead>
             <tbody>
               <tr>
-                <td>{(departments.data ?? []).map((d) => `${d.code} — ${d.name_ar}`).join("، ") || "—"}</td>
-                <td>{(grades.data ?? []).map((g) => `${g.code} — ${g.name_ar}`).join("، ") || "—"}</td>
-                <td>{(positions.data ?? []).map((p) => `${p.code} — ${p.name_ar}`).join("، ") || "—"}</td>
+                <td>
+                  {(departments.data ?? [])
+                    .map((d) => `${d.code} — ${d.name_ar}`)
+                    .join("، ") || "—"}
+                </td>
+                <td>
+                  {(grades.data ?? [])
+                    .map((g) => `${g.code} — ${g.name_ar}`)
+                    .join("، ") || "—"}
+                </td>
+                <td>
+                  {(positions.data ?? [])
+                    .map((p) => `${p.code} — ${p.name_ar}`)
+                    .join("، ") || "—"}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -959,7 +1257,13 @@ const LEAVE_KIND_LABELS: Record<string, string> = {
 };
 
 /** رصيد الإجازات + مكافأة نهاية الخدمة + مكافآت وجزاءات الموظف المختار. */
-export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canEdit: boolean }) {
+export function EmployeeExtras({
+  employee,
+  canEdit,
+}: {
+  employee: Employee;
+  canEdit: boolean;
+}) {
   const [reloadKey, setReloadKey] = useState(0);
   const balance = useLoad<LeaveBalance>(
     () => apiGet<LeaveBalance>(`/hr/employees/${employee.id}/leave_balance/`),
@@ -970,11 +1274,15 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
     [employee.id, reloadKey],
   );
   const bonuses = useLoad<EmployeeBonus[]>(
-    () => apiGet<EmployeeBonus[]>(`/hr/employee-bonuses/?employee=${employee.id}`),
+    () =>
+      apiGet<EmployeeBonus[]>(`/hr/employee-bonuses/?employee=${employee.id}`),
     [employee.id, reloadKey],
   );
   const disciplinary = useLoad<EmployeeDisciplinary[]>(
-    () => apiGet<EmployeeDisciplinary[]>(`/hr/employee-disciplinary/?employee=${employee.id}`),
+    () =>
+      apiGet<EmployeeDisciplinary[]>(
+        `/hr/employee-disciplinary/?employee=${employee.id}`,
+      ),
     [employee.id, reloadKey],
   );
   const [bonusAmount, setBonusAmount] = useState("");
@@ -1010,7 +1318,12 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
   const submitDisciplinary = async (e: FormEvent) => {
     e.preventDefault();
     const actionLabel =
-      { warning: "إنذار", deduction: "خصم", suspension: "إيقاف", termination: "فصل" }[discType] ?? discType;
+      {
+        warning: "إنذار",
+        deduction: "خصم",
+        suspension: "إيقاف",
+        termination: "فصل",
+      }[discType] ?? discType;
     if (
       !window.confirm(
         `تسجيل جزاء «${actionLabel}» على الموظف ${employee.full_name_ar} بتاريخ ${discDate}` +
@@ -1039,7 +1352,9 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
 
   return (
     <>
-      <h3 className="card-subtitle">رصيد الإجازات — {new Date().getFullYear()}</h3>
+      <h3 className="card-subtitle">
+        رصيد الإجازات — {new Date().getFullYear()}
+      </h3>
       {balance.loading ? (
         <Loading />
       ) : balance.error ? (
@@ -1106,7 +1421,7 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
             {(bonuses.data ?? []).map((b) => (
               <tr key={`b-${b.id}`}>
                 <td>مكافأة</td>
-                <td>{b.bonus_date}</td>
+                <td>{fmtDateDMY(b.bonus_date)}</td>
                 <td>{fmtMoney(b.amount)}</td>
                 <td>{b.reason ?? "—"}</td>
               </tr>
@@ -1114,18 +1429,19 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
             {(disciplinary.data ?? []).map((d) => (
               <tr key={`d-${d.id}`}>
                 <td>جزاء</td>
-                <td>{d.action_date}</td>
+                <td>{fmtDateDMY(d.action_date)}</td>
                 <td>{d.action}</td>
                 <td>{d.description ?? "—"}</td>
               </tr>
             ))}
-            {(bonuses.data ?? []).length === 0 && (disciplinary.data ?? []).length === 0 && (
-              <tr>
-                <td colSpan={4} className="muted">
-                  لا مكافآت ولا جزاءات مسجلة.
-                </td>
-              </tr>
-            )}
+            {(bonuses.data ?? []).length === 0 &&
+              (disciplinary.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={4} className="muted">
+                    لا مكافآت ولا جزاءات مسجلة.
+                  </td>
+                </tr>
+              )}
           </tbody>
         </table>
       </div>
@@ -1135,15 +1451,30 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
             <h3 className="card-subtitle">تسجيل مكافأة</h3>
             <label className="field">
               <span>المبلغ *</span>
-              <input type="number" step="0.01" min="0" value={bonusAmount} onChange={(e) => setBonusAmount(e.target.value)} required />
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={bonusAmount}
+                onChange={(e) => setBonusAmount(e.target.value)}
+                required
+              />
             </label>
             <label className="field">
               <span>التاريخ *</span>
-              <input type="date" value={bonusDate} onChange={(e) => setBonusDate(e.target.value)} required />
+              <input
+                type="date"
+                value={bonusDate}
+                onChange={(e) => setBonusDate(e.target.value)}
+                required
+              />
             </label>
             <label className="field">
               <span>السبب</span>
-              <input value={bonusReason} onChange={(e) => setBonusReason(e.target.value)} />
+              <input
+                value={bonusReason}
+                onChange={(e) => setBonusReason(e.target.value)}
+              />
             </label>
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={busy}>
@@ -1155,11 +1486,19 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
             <h3 className="card-subtitle">تسجيل جزاء</h3>
             <label className="field">
               <span>التاريخ *</span>
-              <input type="date" value={discDate} onChange={(e) => setDiscDate(e.target.value)} required />
+              <input
+                type="date"
+                value={discDate}
+                onChange={(e) => setDiscDate(e.target.value)}
+                required
+              />
             </label>
             <label className="field">
               <span>الإجراء *</span>
-              <select value={discType} onChange={(e) => setDiscType(e.target.value)}>
+              <select
+                value={discType}
+                onChange={(e) => setDiscType(e.target.value)}
+              >
                 <option value="warning">إنذار</option>
                 <option value="deduction">خصم</option>
                 <option value="suspension">إيقاف</option>
@@ -1168,7 +1507,11 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
             </label>
             <label className="field">
               <span>السبب *</span>
-              <input value={discReason} onChange={(e) => setDiscReason(e.target.value)} required />
+              <input
+                value={discReason}
+                onChange={(e) => setDiscReason(e.target.value)}
+                required
+              />
             </label>
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={busy}>
@@ -1183,7 +1526,13 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
 }
 
 /** سياسة الإجازات للشركة — الاستحقاق السنوي لكل نوع. */
-function LeavePolicyCard({ companyId, canEdit }: { companyId: number; canEdit: boolean }) {
+function LeavePolicyCard({
+  companyId,
+  canEdit,
+}: {
+  companyId: number;
+  canEdit: boolean;
+}) {
   const policy = useLoad<LeavePolicy>(
     () => apiGet<LeavePolicy>(`/hr/leave-policy/?company=${companyId}`),
     [companyId],
@@ -1201,11 +1550,14 @@ function LeavePolicyCard({ companyId, canEdit }: { companyId: number; canEdit: b
     setMsg(null);
     setSaving(true);
     try {
-      const data = await apiPut<LeavePolicy>(`/hr/leave-policy/?company=${companyId}`, {
-        annual_days: Number(annual || policy.data?.annual_days || 21),
-        sick_days: Number(sick || policy.data?.sick_days || 7),
-        emergency_days: Number(emergency || policy.data?.emergency_days || 6),
-      });
+      const data = await apiPut<LeavePolicy>(
+        `/hr/leave-policy/?company=${companyId}`,
+        {
+          annual_days: Number(annual || policy.data?.annual_days || 21),
+          sick_days: Number(sick || policy.data?.sick_days || 7),
+          emergency_days: Number(emergency || policy.data?.emergency_days || 6),
+        },
+      );
       policy.setData(data);
       setMsg("تم حفظ سياسة الإجازات.");
     } catch (err) {
@@ -1218,8 +1570,8 @@ function LeavePolicyCard({ companyId, canEdit }: { companyId: number; canEdit: b
   return (
     <Card title="سياسة الإجازات — الاستحقاق السنوي">
       <p className="muted">
-        الافتراضي: 21 يومًا سنوية، 7 مرضية، 6 طارئة. رصيد كل موظف = الاستحقاق
-        − الإجازات المعتمدة في السنة.
+        الافتراضي: 21 يومًا سنوية، 7 مرضية، 6 طارئة. رصيد كل موظف = الاستحقاق −
+        الإجازات المعتمدة في السنة.
       </p>
       {policy.loading ? (
         <Loading />
@@ -1229,19 +1581,41 @@ function LeavePolicyCard({ companyId, canEdit }: { companyId: number; canEdit: b
         <form className="form-grid" onSubmit={save}>
           <label className="field">
             <span>إجازة سنوية (يوم)</span>
-            <input type="number" min="0" value={annual || String(policy.data.annual_days)} onChange={(e) => setAnnual(e.target.value)} disabled={!canEdit} />
+            <input
+              type="number"
+              min="0"
+              value={annual || String(policy.data.annual_days)}
+              onChange={(e) => setAnnual(e.target.value)}
+              disabled={!canEdit}
+            />
           </label>
           <label className="field">
             <span>إجازة مرضية (يوم)</span>
-            <input type="number" min="0" value={sick || String(policy.data.sick_days)} onChange={(e) => setSick(e.target.value)} disabled={!canEdit} />
+            <input
+              type="number"
+              min="0"
+              value={sick || String(policy.data.sick_days)}
+              onChange={(e) => setSick(e.target.value)}
+              disabled={!canEdit}
+            />
           </label>
           <label className="field">
             <span>إجازة طارئة (يوم)</span>
-            <input type="number" min="0" value={emergency || String(policy.data.emergency_days)} onChange={(e) => setEmergency(e.target.value)} disabled={!canEdit} />
+            <input
+              type="number"
+              min="0"
+              value={emergency || String(policy.data.emergency_days)}
+              onChange={(e) => setEmergency(e.target.value)}
+              disabled={!canEdit}
+            />
           </label>
           {canEdit && (
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saving}
+              >
                 {saving ? "جارٍ الحفظ…" : "حفظ السياسة"}
               </button>
             </div>

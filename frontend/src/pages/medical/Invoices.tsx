@@ -7,6 +7,7 @@ import {
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { AdjustmentItemsCard } from "../../components/InvoiceAdjustments";
+import { fmtDateDMY } from "../../dates";
 import {
   INVOICE_LINE_KIND_AR,
   INVOICE_STATUS_AR,
@@ -238,7 +239,7 @@ export default function InvoicesPage() {
                     <td>{inv.number || `#${inv.id}`}</td>
                     <td>{inv.visit_number || `#${inv.visit}`}</td>
                     <td>{inv.patient_name ?? "—"}</td>
-                    <td>{inv.invoice_date}</td>
+                    <td>{fmtDateDMY(inv.invoice_date)}</td>
                     <td>{fmtMoney(inv.total_amount)}</td>
                     <td>{fmtMoney(inv.patient_share)}</td>
                     <td>{fmtMoney(inv.insurance_share)}</td>

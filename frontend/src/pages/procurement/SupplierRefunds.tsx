@@ -13,6 +13,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { today, useDocAction, useLookups } from "../commercial";
+import { fmtDateDMY } from "../../dates";
 import {
   createSupplierRefund,
   listSupplierRefunds,
@@ -285,7 +286,7 @@ export default function SupplierRefundsPage() {
                 {(list.data ?? []).map((r) => (
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
-                    <td>{r.refund_date}</td>
+                    <td>{fmtDateDMY(r.refund_date)}</td>
                     <td>{r.supplier_name ?? "—"}</td>
                     <td>{r.return_number ?? r.purchase_return}</td>
                     <td>{r.method === "BANK" ? "بنك" : "نقدي"}</td>

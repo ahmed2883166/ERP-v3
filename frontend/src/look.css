@@ -245,262 +245,56 @@ h4,
   margin-bottom: 0.9rem;
 }
 
-/* ============================================================
-   معيار الجداول الموحّد — ملزم لكل جدول في البرنامج.
-   الهيكل: div.table-wrap > table.table (أو مكوّن DataTable في
-   components/ui.tsx) — بلا table عارية وبلا width ثابت.
-   1) رأس ثابت، أقصى ارتفاع للجدول 70vh، عنوان العمود يلتف على سطرين.
-   2) ممنوع nowrap على th، وعرض أدنى 7rem لكل عمود.
-   3) أعمدة كتير: width:max-content + min-width:100% وتمرير أفقي داخل
-      .table-wrap — التمرير الأفقي هو الحل الوحيد، لا ضغط الأعمدة.
-   4) فاصل 1px أسفل كل خلية، hover على الصف، الإجماليات في tfoot
-      بخلفية surface-muted، بلا zebra.
-   5) الأرقام: كل مبلغ عبر fmtMoney() وclassName="num" — محاذاة من
-      بداية الخلية، والفارغ شرطة.
-   6) النص: حد أقصى 24rem مع overflow-wrap:anywhere، بلا قص؛
-      التواريخ YYYY-MM-DD بلا قص.
-   7) جداول الطباعة مستثناة من التمرير (انظر @media print).
-   ============================================================ */
+/* ---------- الجداول ---------- */
 .table-wrap {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface);
   overflow: auto;
-  max-height: 70vh;
+  background: var(--surface);
 }
-.table-wrap > table,
 table.table,
 .table {
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 0.87rem;
   margin: 0;
 }
-.table-wrap > table th,
-.table-wrap > table td,
-.table th,
-.table td {
-  min-width: 7rem;
-  padding: 0.55rem 0.8rem;
-  border-bottom: 1px solid var(--hairline);
-  text-align: start;
-  vertical-align: middle;
-}
-.table thead th,
-.table-wrap > table thead th {
+.table thead th {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 1;
   background: var(--surface-muted);
   color: var(--muted);
   font-weight: 600;
   font-size: 0.78rem;
   letter-spacing: 0;
-  white-space: normal; /* عنوان العمود يلتف على سطرين */
-  line-height: 1.35;
-  vertical-align: bottom;
+  text-align: start;
+  padding: 0.6rem 0.8rem;
   border-bottom: 1px solid var(--border);
-}
-.table tbody tr:hover td,
-.table-wrap > table tbody tr:hover td {
-  background: var(--surface-hover);
-}
-.table tfoot td,
-.table-wrap > table tfoot td {
-  background: var(--surface-muted);
-  font-weight: 700;
-  border-top: 1px solid var(--border);
-  border-bottom: 0;
-}
-/* خلية رقمية: محاذاة واحدة من بداية الخلية وأرقام بعرض ثابت. */
-.table td.num,
-.table th.num,
-.table-wrap > table td.num,
-.table-wrap > table th.num,
-.table td[data-num],
-.table th[data-num] {
-  text-align: start;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-/* خلية نصية طويلة: تتسع لسطرين وتلتف بلا قص وبلا ellipsis. */
-.table td.cell-text,
-.table-wrap > table td.cell-text {
-  max-width: 24rem;
-  overflow-wrap: anywhere;
-}
-.table td.date,
-.table-wrap > table td.date {
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-/* جدول بلا صفوف: رسالة واحدة بدل جدول فارغ. */
-.table-empty {
-  padding: 1.1rem 0.5rem;
-  color: var(--muted);
-  text-align: center;
-  min-width: 0;
-}
-/* نوع موثّق (بموافقة أحمد): جدول بند/قيمة — يمتد بعرض الكارت كي لا
-   يبقى نصف الكارت فارغًا، وقيمة كل صف تُثبَّت على الحافة (col-pin-end)
-   فتقع الأرقام في عمود واحد والفاصل يمتد بعرض الصف كله. */
-.table--compact,
-.table-wrap > table.table--compact {
-  width: 100%;
-  min-width: 100%;
-}
-.table--compact td:first-child,
-.table--compact th:first-child {
-  width: 100%;
-}
-
-/* أعمدة مثبّتة في الجداول العريضة: التمرير الأفقي يبقى، والعمود المهم
-   لا يختفي — أول عمود (اسم العميل/المورّد) وعمود الإجمالي. */
-.table--sticky-first tbody td:first-child,
-.table--sticky-first thead th:first-child {
-  position: sticky;
-  inset-inline-start: 0;
-  background: var(--surface);
-  z-index: 1;
-  box-shadow: -1px 0 0 var(--hairline);
-}
-.table--sticky-first thead th:first-child {
-  background: var(--surface-muted);
-  z-index: 3;
-}
-.table .col-pin-end,
-.table-wrap > table .col-pin-end {
-  position: sticky;
-  inset-inline-end: 0;
-  background: var(--surface);
-  z-index: 1;
-  box-shadow: 1px 0 0 var(--hairline);
-}
-.table thead th.col-pin-end,
-.table-wrap > table thead th.col-pin-end {
-  background: var(--surface-muted);
-  z-index: 3;
-}
-.table tbody tr:hover td.col-pin-end {
-  background: var(--surface-hover);
-}
-/* ---------- معيار الجداول الموحد (ملزم لكل جدول جديد) ----------
-   1) الهيكل: div.table-wrap + table.table — بلا جدول عارٍ وبلا عرض ثابت.
-   2) الرأس: ثابت، أقصى ارتفاع للجدول 70vh، عنوان العمود يلتف على سطرين
-      (بلا nowrap)، عرض أدنى 7rem للعمود.
-   3) أعمدة كثيرة: table بعرض max-content وmin-width:100%، والتمرير الأفقي
-      داخل table-wrap — لا ضغط للأعمدة.
-   4) الصفوف: فاصل 1px أسفل كل خلية، hover، الإجماليات في tfoot، بلا zebra.
-   5) الأرقام: خلية .num وبها مبلغ من fmtMoney()، والمحاذاة من بداية الخلية.
-   6) النص: خلية .text-cell بحد أقصى 24rem وكسر الكلمات — بلا قص.
-   8) جداول الطباعة مستثناة من التمرير (انظر @media print). */
-.table-wrap {
-  max-height: 70vh;
-  overflow: auto;
-}
-.table-wrap > table.table {
-  width: max-content;
-  min-width: 100%;
-}
-.table th,
-.table td {
-  min-width: 7rem;
-}
-.table thead th {
+  /* العنوان يلتف بدل أن يُقص أو يتراكب — التفاصيل في tables.css */
   white-space: normal;
-  line-height: 1.25;
-  vertical-align: middle;
-}
-.table th.num,
-.table td.num {
-  text-align: start;
-  font-variant-numeric: tabular-nums;
-}
-/* المبلغ لا يُكسر على سطرين؛ أما عنوان العمود فيلتف (بلا nowrap على th). */
-.table td.num {
-  white-space: nowrap;
-}
-.table td.text-cell {
-  max-width: 24rem;
-  overflow-wrap: anywhere;
 }
 .table tbody td {
+  height: var(--row-h);
+  padding: 0 0.8rem;
   border-bottom: 1px solid var(--hairline);
-}
-.table tfoot td {
-  background: var(--surface-muted);
-  font-weight: 700;
-}
-@media print {
-  .table-wrap {
-    max-height: none;
-    overflow: visible;
-  }
-}
-
-
-/* ==========================================================================
-   المعيار الموحد للجداول — المصدر الوحيد لشكل أي جدول في البرنامج.
-   أي جدول جديد: <div className="table-wrap"><table className="table">،
-   أو مكوّن DataTable في components/ui.tsx (يغلّف نفس البنية).
-   لا نمط خاص بأي شاشة: الخصائص هنا تُطبَّق على كل الجداول.
-   --------------------------------------------------------------------------
-   - رأس ثابت، والجدول لا يطول أكثر من 70vh ثم يمرر عموديًا.
-   - عنوان العمود يلتف على سطرين (لا nowrap) وبعرض أدنى 7rem.
-   - الأعمدة الكثيرة: عرض الجدول max-content مع min-width 100%، والتمرير
-     الأفقي داخل table-wrap — لا ضغط أعمدة ولا نص مقطوع.
-   - فاصل صف واحد، hover، وإجماليات في tfoot بخلفية surface-muted، بلا zebra.
-   - خلية رقمية: className="num" (أرقام جدولية، محاذاة من بداية الخلية).
-   - خلية نصية: بحد أقصى 24rem مع كسر الكلمات الطويلة بلا قص.
-   - جداول الطباعة (.print-area) مستثناة من التمرير والارتفاع المحدود.
-   ========================================================================== */
-.table-wrap {
-  max-height: 70vh;
-  overflow: auto;
-}
-.table {
-  width: max-content;
-  min-width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-}
-.table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  vertical-align: bottom;
-  min-width: 7rem;
-}
-.table tbody td {
-  max-width: 24rem;
-  overflow-wrap: anywhere;
-  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  text-align: start;
 }
 .table tbody tr:last-child td {
   border-bottom: 0;
 }
-.table td.num,
-.table th.num {
-  font-variant-numeric: tabular-nums;
-  text-align: start;
-  white-space: nowrap;
+.table tbody tr:hover td {
+  background: var(--surface-hover);
 }
-.table tfoot td {
-  background: var(--surface-muted);
-  font-weight: 700;
-}
-.table tbody tr:nth-child(even) td {
-  background: transparent;
-}
-.table-empty {
-  padding: 1.5rem 1rem;
-  text-align: center;
-  color: var(--muted);
-}
+
+
+/* ==========================================================================
+   معيار الجداول انتقل إلى ملف واحد: src/tables.css
+   (المرجع المكتوب: docs/ui-table-standard-ar.md)
+   لا تُضاف قواعد جداول هنا حتى لا يتعارض مصدران.
+   ========================================================================== */
 /* جداول الطباعة: الورقة تُطبع كاملة بلا تمرير ولا ارتفاع محدد. */
 .print-area .table,
 .print-area table {
@@ -511,18 +305,6 @@ table.table,
 .print-area table th {
   position: static;
   white-space: normal;
-}
-
-@media print {
-  .table-wrap {
-    max-height: none;
-    overflow: visible;
-    border: 0;
-  }
-  .table thead th,
-  .table-wrap > table thead th {
-    position: static;
-  }
 }
 
 /* ---------- النماذج ---------- */

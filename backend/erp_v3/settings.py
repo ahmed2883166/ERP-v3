@@ -158,6 +158,8 @@ INSTALLED_APPS = [
     "rest_framework",
     "rest_framework.authtoken",
     "corsheaders",
+    # ترخيص النسخة: تطبيق نظام (ليس موديول نشاط) — لا يدخل MODULE_APPS.
+    "licensing",
     # تطبيقات النظام — من سجل الموديولات (أي موديول جديد يُضاف هناك فقط).
     *MODULE_APPS,
 ]
@@ -170,6 +172,8 @@ MIDDLEWARE = [
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
+    # حجب الـAPI عندما لا يكون الترخيص ساريًا (حماية ثانية بعد بوابة wsgi/asgi).
+    "licensing.middleware.LicenseEnforcementMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     # تأكيد صريح لترحيل يُنزل رصيد الخزينة تحت الصفر (ترويسة الطلب).
@@ -262,6 +266,14 @@ MEDIA_ROOT = BASE_DIR / "media"
 # والافتراضي backend/backups/. في Docker يُفضَّل ربطه بمجلد دائم
 # (انظر docker-compose.yml: مجلد backups).
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "") or (BASE_DIR / "backups")
+
+# --- ترخيص النسخة (licensing) ---
+# ملف الترخيص: مستند JSON موقّع بـEd25519، مربوط ببصمة الجهاز. الافتراضي
+# `backend/license/license.lic`، ويُربط في Docker بمجلد `./license` على المضيف.
+LICENSE_FILE = os.environ.get("ERP_LICENSE_FILE", "") or (BASE_DIR / "license" / "license.lic")
+# المفتاح العام للتحقق: قيمته الثابتة في `licensing/public_key.py` عمدًا.
+# لا تُقرأ من البيئة ولا من `.env` — مفتاح عام قابل للتغيير = ترخيص قابل للتزوير.
+LICENSE_PUBLIC_KEY = ""
 
 # تشفير النسخ الاحتياطية (backup/crypto.py): مفتاح مستقل عن مفتاح قاعدة
 # البيانات وعن SECRET_KEY. لا بديل مشتق: غيابه يمنع أخذ أي نسخة (لا نسخة

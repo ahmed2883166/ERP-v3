@@ -16,6 +16,8 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/auth/", include("core.auth_urls")),
     path("api/setup/", include("core.setup_urls")),
+    # حالة الترخيص: يبقى متاحًا حتى عند الحجب لتُقرأ الحالة من المتصفح.
+    path("api/licensing/", include("licensing.urls")),
 ]
 
 # مسار API لكل موديول — اكتشاف تلقائي من السجل.

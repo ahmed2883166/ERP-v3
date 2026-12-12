@@ -36,6 +36,8 @@ services:
     volumes:
       # النسخ الاحتياطية التلقائية (قبل التصفير) تبقى بعد إعادة إنشاء الحاوية.
       - backups:/app/backups
+      # ملف الترخيص: ضع license.lic في مجلد ./license على المضيف.
+      - ./license:/app/license:ro
     depends_on:
       db:
         condition: service_healthy

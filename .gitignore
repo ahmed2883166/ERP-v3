@@ -29,3 +29,9 @@ frontend/.vite/
 backend/backups/
 *.dump
 *.pgdump
+
+# الترخيص — لا مفتاح خاص ولا ملف ترخيص عميل في المستودع
+license/
+*.lic
+*.pem
+public-key.txt

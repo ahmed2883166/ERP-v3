@@ -1,5 +1,7 @@
 """نماذج نقل البضائع كوسيط: بوالص، أسعار خطوط، تسويات أصحاب عربيات."""
 
+from core.models import NumberedDocumentMixin
+
 from decimal import Decimal
 
 from django.conf import settings
@@ -8,7 +10,7 @@ from django.db import models
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
 
-class Vehicle(models.Model):
+class Vehicle(NumberedDocumentMixin, models.Model):
     class Status(models.TextChoices):
         ACTIVE = "ACTIVE", "نشطة"
         MAINTENANCE = "MAINTENANCE", "في الصيانة"
@@ -73,7 +75,7 @@ class Vehicle(models.Model):
         return self.plate_number
 
 
-class Driver(models.Model):
+class Driver(NumberedDocumentMixin, models.Model):
     company = models.ForeignKey(
         "core.Company",
         on_delete=models.CASCADE,
@@ -427,7 +429,7 @@ class RoutePrice(models.Model):
         ordering = ["shipper__name", "origin", "destination", "-effective_from"]
 
 
-class Waybill(models.Model):
+class Waybill(NumberedDocumentMixin, models.Model):
     """بوليصة نقل — المستند المركزي لعمل الوسيط.
 
     الحساب (بلا ازدواج):
@@ -851,7 +853,7 @@ class OwnerAdvance(models.Model):
         return self.amount - self.amount_recovered
 
 
-class OwnerSettlement(models.Model):
+class OwnerSettlement(NumberedDocumentMixin, models.Model):
     class Status(models.TextChoices):
         POSTED = "POSTED", "مرحّلة"
         REVERSED = "REVERSED", "معكوسة"

@@ -399,7 +399,7 @@ def build_purchase_order(order, company, template: str) -> dict:
     doc = _base(
         company,
         "purchase_order",
-        f"أمر شراء رقم {order.number or order.pk}",
+        f"أمر شراء رقم {order.display_number}",
         order.branch,
         company.currency,
         template,
@@ -437,7 +437,7 @@ def build_goods_receipt(receipt, company, template: str) -> dict:
     doc = _base(
         company,
         "goods_receipt",
-        f"إذن استلام رقم {receipt.number or receipt.pk}",
+        f"إذن استلام رقم {receipt.display_number}",
         receipt.branch,
         company.currency,
         template,
@@ -445,7 +445,10 @@ def build_goods_receipt(receipt, company, template: str) -> dict:
     doc["meta"] = [
         {"label": "التاريخ", "value": _date(receipt.receipt_date)},
         {"label": "المورّد", "value": _text(receipt.supplier.name)},
-        {"label": "أمر الشراء", "value": _text(receipt.purchase_order.number if receipt.purchase_order_id else "")},
+        {
+            "label": "أمر الشراء",
+            "value": _text(receipt.purchase_order.display_number if receipt.purchase_order_id else ""),
+        },
         {"label": "المخزن", "value": _text(receipt.warehouse.name if receipt.warehouse_id else "")},
         {"label": "المستلم", "value": _text(receipt.received_by_name)},
         {"label": "الحالة", "value": _text(receipt.get_status_display())},
@@ -473,7 +476,7 @@ def build_purchase_return(purchase_return, company, template: str) -> dict:
     doc = _base(
         company,
         "purchase_return",
-        f"مردود شراء رقم {purchase_return.number or purchase_return.pk}",
+        f"مردود شراء رقم {purchase_return.display_number}",
         purchase_return.branch,
         company.currency,
         template,
@@ -483,7 +486,9 @@ def build_purchase_return(purchase_return, company, template: str) -> dict:
         {"label": "المورّد", "value": _text(purchase_return.supplier.name)},
         {
             "label": "الفاتورة الأصلية",
-            "value": _text(purchase_return.purchase_invoice.number if purchase_return.purchase_invoice_id else ""),
+            "value": _text(
+                purchase_return.purchase_invoice.display_number if purchase_return.purchase_invoice_id else ""
+            ),
         },
         {"label": "الحالة", "value": _text(purchase_return.get_status_display())},
     ]
@@ -513,7 +518,7 @@ def build_supplier_payment(payment, company, template: str) -> dict:
     doc = _base(
         company,
         "supplier_payment",
-        f"سند صرف رقم {payment.number or payment.pk}",
+        f"سند صرف رقم {payment.display_number}",
         payment.branch,
         company.currency,
         template,

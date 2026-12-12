@@ -119,7 +119,9 @@ def check_action(action: str) -> str:
 
 def quote_label(quote) -> str:
     """وسم عرض سعر مورّد: رقم الطلب — اسم المورّد (العرض بلا رقم)."""
-    return f"{quote.rfq.number} — {quote.supplier.name}"
+    from core.numbering import display_number
+
+    return f"{display_number(quote.rfq)} — {quote.supplier.name}"
 
 
 class PurchaseAuditMixin:
@@ -135,9 +137,14 @@ class PurchaseAuditMixin:
 
     # -- أدوات -----------------------------------------------------------
     def audit_label(self, instance) -> str:
+        from core.numbering import display_number
+
         number = getattr(instance, "number", "") or ""
         if number:
             return number
+        if hasattr(instance, "number"):
+            # مستند بلا رقم بعد (مسودة): «مسودة #المعرّف» لا وسم فارغ.
+            return display_number(instance)
         if getattr(instance, "rfq_id", None) is not None and getattr(instance, "supplier_id", None) is not None:
             return quote_label(instance)
         return ""

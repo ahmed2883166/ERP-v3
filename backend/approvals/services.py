@@ -165,7 +165,7 @@ def resolve_document(company, doc_type: str, document_id: int):
         if doc is None:
             raise ValueError("فاتورة الشراء غير موجودة.")
         snapshot = {
-            "number": doc.number,
+            "number": doc.display_number,
             "supplier": doc.supplier.name,
             "invoice_date": str(doc.invoice_date),
             "status": doc.status,
@@ -179,7 +179,7 @@ def resolve_document(company, doc_type: str, document_id: int):
         if doc is None:
             raise ValueError("أمر الشراء غير موجود.")
         snapshot = {
-            "number": doc.number,
+            "number": doc.display_number,
             "supplier": doc.supplier.name,
             "order_date": str(doc.order_date),
             "status": doc.status,
@@ -193,7 +193,7 @@ def resolve_document(company, doc_type: str, document_id: int):
         if doc is None:
             raise ValueError("دفعة المورّد غير موجودة.")
         snapshot = {
-            "number": doc.number,
+            "number": doc.display_number,
             "supplier": doc.supplier.name,
             "payment_date": str(doc.payment_date),
             "status": doc.status,
@@ -390,7 +390,12 @@ def assert_approval_gate(doc, doc_type: str, amount=None) -> None:
         amount = getattr(doc, "amount", None)
     if amount is None:
         amount = getattr(doc, "original_cost", None)
-    label = getattr(doc, "number", None) or getattr(doc, "code", None) or str(doc.pk)
+    label = (
+        getattr(doc, "display_number", None)
+        or getattr(doc, "number", None)
+        or getattr(doc, "code", None)
+        or str(doc.pk)
+    )
     enforce_approval_gate(doc.company, doc_type, doc.pk, amount, label)
 
 
@@ -408,7 +413,7 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
         return
     if discount_approval_exists(invoice.company, doc_type, invoice.pk, pct, amount):
         return
-    label = getattr(invoice, "number", str(invoice.pk))
+    label = getattr(invoice, "display_number", None) or getattr(invoice, "number", None) or str(invoice.pk)
     raise ValueError(f"ترحيل {label} مرفوض: {reason} أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا.")
 
 

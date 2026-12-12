@@ -1,5 +1,7 @@
 """نماذج المشتريات: أمر شراء، فاتورة شراء (استلام)، مرتجع مورّد، دفعة مورّد."""
 
+from core.models import NumberedDocumentMixin
+
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -8,7 +10,7 @@ from django.db import models
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
 
-class PurchaseOrder(models.Model):
+class PurchaseOrder(NumberedDocumentMixin, models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         APPROVED = "APPROVED", "معتمد"
@@ -34,7 +36,7 @@ class PurchaseOrder(models.Model):
         verbose_name="المورّد",
         related_name="purchase_orders",
     )
-    number = models.CharField("رقم الأمر", max_length=32)
+    number = models.CharField("رقم الأمر", max_length=32, blank=True, default="")
     order_date = models.DateField("التاريخ")
     rfq = models.ForeignKey(
         "SupplierRFQ",
@@ -74,7 +76,14 @@ class PurchaseOrder(models.Model):
     class Meta:
         verbose_name = "أمر شراء"
         verbose_name_plural = "أوامر الشراء"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_purchasing_purchaseorder_company_number",
+            ),
+        ]
         ordering = ["-order_date", "-id"]
 
     def __str__(self):
@@ -109,7 +118,7 @@ class PurchaseOrderLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class PurchaseInvoice(models.Model):
+class PurchaseInvoice(NumberedDocumentMixin, models.Model):
     """فاتورة شراء = مستند الاستلام: الترحيل يزيد المخزون ويثبت الذمم الدائنة."""
 
     class Status(models.TextChoices):
@@ -156,7 +165,7 @@ class PurchaseInvoice(models.Model):
         verbose_name="إذن استلام البضاعة",
         related_name="invoices",
     )
-    number = models.CharField("رقم الفاتورة", max_length=32)
+    number = models.CharField("رقم الفاتورة", max_length=32, blank=True, default="")
     invoice_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(
         "price_lists.PriceList",
@@ -229,7 +238,14 @@ class PurchaseInvoice(models.Model):
     class Meta:
         verbose_name = "فاتورة شراء"
         verbose_name_plural = "فواتير الشراء"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_purchasing_purchaseinvoice_company_number",
+            ),
+        ]
         ordering = ["-invoice_date", "-id"]
         indexes = [models.Index(fields=["company", "branch", "invoice_date"])]
 
@@ -237,7 +253,7 @@ class PurchaseInvoice(models.Model):
         return f"{self.number} — {self.supplier.name}"
 
 
-class PurchaseInvoiceLine(models.Model):
+class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
     invoice = models.ForeignKey(
         PurchaseInvoice,
         on_delete=models.CASCADE,
@@ -318,7 +334,7 @@ class PurchaseInvoiceLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class PurchaseReturn(models.Model):
+class PurchaseReturn(NumberedDocumentMixin, models.Model):
     """مرتجع مورّد — يخصم المخزون ويخفّض الذمم الدائنة."""
 
     class Status(models.TextChoices):
@@ -352,7 +368,7 @@ class PurchaseReturn(models.Model):
         verbose_name="فاتورة الشراء",
         related_name="returns",
     )
-    number = models.CharField("رقم المرتجع", max_length=32)
+    number = models.CharField("رقم المرتجع", max_length=32, blank=True, default="")
     return_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -384,7 +400,14 @@ class PurchaseReturn(models.Model):
     class Meta:
         verbose_name = "مرتجع مورّد"
         verbose_name_plural = "مرتجعات الموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_purchasing_purchasereturn_company_number",
+            ),
+        ]
         ordering = ["-return_date", "-id"]
 
     def __str__(self):
@@ -439,7 +462,7 @@ class PurchaseReturnLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class SupplierPayment(models.Model):
+class SupplierPayment(NumberedDocumentMixin, models.Model):
     """دفعة لمورّد — صرف خزينة مقابل الذمم الدائنة (حساب 2000)."""
 
     class Status(models.TextChoices):
@@ -489,7 +512,7 @@ class SupplierPayment(models.Model):
         verbose_name="حركة الخزينة",
         related_name="supplier_payment",
     )
-    number = models.CharField("رقم الدفعة", max_length=32)
+    number = models.CharField("رقم الدفعة", max_length=32, blank=True, default="")
     payment_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     # جزء المستحق الأصلي بالأساسي الذي أُقفل فعلًا (يختلف عن النقد
@@ -513,7 +536,14 @@ class SupplierPayment(models.Model):
     class Meta:
         verbose_name = "دفعة مورّد"
         verbose_name_plural = "مدفوعات الموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_purchasing_supplierpayment_company_number",
+            ),
+        ]
         ordering = ["-payment_date", "-id"]
 
     def __str__(self):
@@ -526,7 +556,7 @@ class SupplierPayment(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class SupplierRFQ(models.Model):
+class SupplierRFQ(NumberedDocumentMixin, models.Model):
     """طلب عرض أسعار (RFQ): احتياج شراء يُرسل لعدة موردين لمقارنة عروضهم."""
 
     class Status(models.TextChoices):
@@ -548,7 +578,7 @@ class SupplierRFQ(models.Model):
         verbose_name="الفرع",
         related_name="supplier_rfqs",
     )
-    number = models.CharField("رقم الطلب", max_length=32)
+    number = models.CharField("رقم الطلب", max_length=32, blank=True, default="")
     title = models.CharField("العنوان", max_length=200)
     rfq_date = models.DateField("التاريخ")
     needed_by = models.DateField("مطلوب قبل", null=True, blank=True)
@@ -571,7 +601,14 @@ class SupplierRFQ(models.Model):
     class Meta:
         verbose_name = "طلب عرض أسعار"
         verbose_name_plural = "طلبات عروض الأسعار"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_purchasing_supplierrfq_company_number",
+            ),
+        ]
         ordering = ["-rfq_date", "-id"]
 
     def __str__(self):
@@ -718,7 +755,7 @@ class PaymentAllocation(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class GoodsReceiptNote(models.Model):
+class GoodsReceiptNote(NumberedDocumentMixin, models.Model):
     """إذن استلام بضاعة مرتبط بأمر شراء — استلام فعلي قبل الفاتورة.
 
     الترحيل يستلم البضاعة في المخزون عبر محرك التكلفة ويُثبت قيمتها
@@ -767,7 +804,7 @@ class GoodsReceiptNote(models.Model):
         verbose_name="مخزن الاستلام",
         related_name="goods_receipts",
     )
-    number = models.CharField("رقم إذن الاستلام", max_length=32)
+    number = models.CharField("رقم إذن الاستلام", max_length=32, blank=True, default="")
     receipt_date = models.DateField("تاريخ الاستلام")
     received_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -800,14 +837,21 @@ class GoodsReceiptNote(models.Model):
     class Meta:
         verbose_name = "إذن استلام بضاعة"
         verbose_name_plural = "أذونات استلام البضاعة"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_purchasing_goodsreceiptnote_company_number",
+            ),
+        ]
         ordering = ["-receipt_date", "-id"]
 
     def __str__(self):
         return f"{self.number} — أمر {self.purchase_order.number}"
 
 
-class GoodsReceiptLine(models.Model):
+class GoodsReceiptLine(NumberedDocumentMixin, models.Model):
     goods_receipt = models.ForeignKey(
         GoodsReceiptNote,
         on_delete=models.CASCADE,
@@ -888,7 +932,7 @@ class BranchPurchasePolicy(models.Model):
         return f"سياسة شراء {self.branch.name}: {state}"
 
 
-class SupplierAdvance(models.Model):
+class SupplierAdvance(NumberedDocumentMixin, models.Model):
     """دفعة مقدمة لمورّد قبل الفاتورة — أصل 1190 لا ذمة سالبة.
 
     الصرف: مدين دفعات مقدمة للموردين (1190) / دائن الخزينة، ولا

@@ -1,5 +1,7 @@
 """نماذج المحاسبة: دليل الحسابات، القيود، سطور القيود."""
 
+from core.models import NumberedDocumentMixin
+
 from decimal import Decimal
 
 from django.conf import settings
@@ -57,7 +59,7 @@ class ChartOfAccount(models.Model):
         return super().save(*args, **kwargs)
 
 
-class JournalEntry(models.Model):
+class JournalEntry(NumberedDocumentMixin, models.Model):
     """قيد يومية — كل مستند تجاري يمر من هنا."""
 
     class Status(models.TextChoices):

@@ -724,14 +724,23 @@ export default function App() {
                   <Route path="/medical/invoices" element={<MedicalInvoicesPage />} />
                   <Route path="/medical/claims" element={<ClaimsPage />} />
                   <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
+                  <Route path="/contracting/projects/new" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/contracts" element={<ContractingContractsPage />} />
+                  <Route path="/contracting/contracts/new" element={<ContractingContractsPage />} />
                   <Route path="/contracting/boq" element={<BoqPage />} />
+                  <Route path="/contracting/boq/new" element={<BoqPage />} />
                   <Route path="/contracting/subcontractors" element={<SubcontractorsPage />} />
+                  <Route path="/contracting/subcontractors/new" element={<SubcontractorsPage />} />
                   <Route path="/contracting/sub-contracts" element={<SubContractsPage />} />
+                  <Route path="/contracting/sub-contracts/new" element={<SubContractsPage />} />
                   <Route path="/contracting/sub-payments" element={<SubPaymentsPage />} />
+                  <Route path="/contracting/sub-payments/new" element={<SubPaymentsPage />} />
                   <Route path="/contracting/billings" element={<BillingsPage />} />
+                  <Route path="/contracting/billings/new" element={<BillingsPage />} />
                   <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
+                  <Route path="/contracting/material-issues/new" element={<MaterialIssuesPage />} />
                   <Route path="/contracting/expenses" element={<ExpensesPage />} />
+                  <Route path="/contracting/expenses/new" element={<ExpensesPage />} />
                   <Route path="/contracting/cost-report" element={<CostReportPage />} />
                   <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />

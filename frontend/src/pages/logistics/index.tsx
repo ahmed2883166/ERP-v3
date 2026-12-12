@@ -25,6 +25,8 @@ import { DateInput } from "../../components/DateInput";
 
 type Row = Record<string, any>;
 const today = () => todayISO();
+// حالات المركبة كما في Vehicle.Status بالخادم — تُعرض بالعربي لا بالكود.
+const VEHICLE_STATUS_LABELS: Record<string, string> = { ACTIVE: "نشطة", MAINTENANCE: "في الصيانة", INACTIVE: "متوقفة" };
 const money = (v: unknown) => fmtMoney(v as number | string | null | undefined);
 const asList = (v: unknown): Employee[] => (Array.isArray(v) ? (v as Employee[]) : ((v as { results: Employee[] }).results ?? []));
 const tone = (status: string): BadgeTone =>
@@ -589,7 +591,7 @@ export function VehiclesDriversPage() {
       <Field label="دورية الصيانة (كم)" type="number" step="0.1" value={vehicle.maintenance_interval_km} onChange={(v)=>setVehicle({...vehicle,maintenance_interval_km:v})}/>
       <Field label="عداد آخر صيانة (كم)" type="number" step="0.1" value={vehicle.last_maintenance_km} onChange={(v)=>setVehicle({...vehicle,last_maintenance_km:v})}/>
       <button className="btn btn-primary">حفظ العربية</button></form>
-      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th></tr></thead><tbody>{(common.vehicles.data??[]).map((v)=><tr key={v.id}><td>{v.plate_number}</td><td>{v.owner_name||"—"}</td><td>{v.vehicle_type||"—"}</td><td>{v.model||"—"}</td><td>{v.odometer_km??"—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km??0)>0?Number(v.last_maintenance_km??0)+Number(v.maintenance_interval_km):"—"}</td><td>{v.status}</td></tr>)}</tbody></table></div></Card>
+      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th></tr></thead><tbody>{(common.vehicles.data??[]).map((v)=><tr key={v.id}><td>{v.plate_number}</td><td>{v.owner_name||"—"}</td><td>{v.vehicle_type||"—"}</td><td>{v.model||"—"}</td><td>{v.odometer_km??"—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km??0)>0?Number(v.last_maintenance_km??0)+Number(v.maintenance_interval_km):"—"}</td><td>{VEHICLE_STATUS_LABELS[String(v.status)] ?? v.status}</td></tr>)}</tbody></table></div></Card>
     <Card title="سائق جديد"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/drivers/",{...driver,owner:driver.owner?Number(driver.owner):null,vehicle:driver.vehicle?Number(driver.vehicle):null,branch:driver.branch?Number(driver.branch):null}),"تم حفظ السائق");}}>
       <Select label="صاحب العربية" value={driver.owner} onChange={(v)=>setDriver({...driver,owner:v,vehicle:""})} options={common.suppliers.data??[]}/>
       <Select label="العربية" value={driver.vehicle} onChange={(v)=>setDriver({...driver,vehicle:v})} options={(common.vehicles.data??[]).filter((v)=>!driver.owner||String(v.owner)===driver.owner).map((v)=>({id:v.id,name:v.plate_number}))}/>
@@ -609,7 +611,7 @@ export function LogisticsReportsPage() {
   // الأعمدة العددية (عدد البوالص) تُعرض عددًا صحيحًا، وباقي الأرقام مبالغ.
   const cell=(key:string,v:unknown)=> key==="waybills"
     ? Number(v ?? 0).toLocaleString("en-US",{maximumFractionDigits:0})
-    : (/^\d{4}-\d{2}-\d{2}$/.test(String(v??"")) ? fmtDateDMY(String(v)) : (typeof v==="number"||String(v??"").match(/^-?\d+\.\d+$/) ? money(v) : String(v??"—")));
+    : (/^\d{4}-\d{2}$/.test(String(v??"")) ? `${String(v).slice(5, 7)}/${String(v).slice(0, 4)}` : /^\d{4}-\d{2}-\d{2}$/.test(String(v??"")) ? fmtDateDMY(String(v)) : (typeof v==="number"||String(v??"").match(/^-?\d+\.\d+$/) ? money(v) : String(v??"—")));
   const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table className="table"><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
   return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
     <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><div className="form-actions"><ReportExport path="/logistics/reports/" query={query} disabled={!report.data}/></div></Card>
@@ -626,7 +628,7 @@ export function LogisticsReportsPage() {
         <div className="form-actions"><ReportExport path="/logistics/reports/unbilled/" query={`company=${companyId ?? 0}&as_of=${asOf}`} disabled={!unbilled.data}/></div>
         {unbilled.loading?<Loading/>:unbilled.error?<ErrorBox message={unbilled.error}/>:<>
           {table("البوالص المسلمة غير المفوترة",unbilled.data?.rows,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["delivery_date","تاريخ التسليم"],["unbilled_revenue","إيراد غير مفوتر"],["accrued_cost","تكلفة مستحقة"],["profit","الربح"],["invoice_status","حالة الفاتورة"]])}
-          <p className="muted">الإجمالي كما في {asOf}: إيراد غير مفوتر {money(unbilled.data?.totals?.unbilled_revenue)} — تكلفة مستحقة {money(unbilled.data?.totals?.accrued_cost)} — ربح {money(unbilled.data?.totals?.profit)}.</p>
+          <p className="muted">الإجمالي كما في {fmtDateDMY(asOf)}: إيراد غير مفوتر {money(unbilled.data?.totals?.unbilled_revenue)} — تكلفة مستحقة {money(unbilled.data?.totals?.accrued_cost)} — ربح {money(unbilled.data?.totals?.profit)}.</p>
           {unbilled.data?.gl?.available?<p className="muted">مطابقة الدفاتر: حساب {unbilled.data.gl.revenue_account.code} رصيده {money(unbilled.data.gl.revenue_account.balance)} وفرق المستندات {money(unbilled.data.gl.revenue_difference)}؛ حساب {unbilled.data.gl.receivable_account.code} رصيده {money(unbilled.data.gl.receivable_account.balance)} وفرق المستندات {money(unbilled.data.gl.receivable_difference)}.</p>:<p className="muted">{unbilled.data?.gl?.detail ?? "حسابا الاستحقاق غير مربوطين — اربطهما من دليل الحسابات."}</p>}
         </>}
       </Card>

@@ -17,6 +17,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
+import { DateInput } from "../components/DateInput";
 
 interface DraftLine {
   account: string;
@@ -195,12 +196,7 @@ export default function JournalsPage() {
             <div className="form-grid">
               <label className="field">
                 <span>التاريخ *</span>
-                <input
-                  type="date"
-                  value={entryDate}
-                  onChange={(e) => setEntryDate(e.target.value)}
-                  required
-                />
+                <DateInput value={entryDate} onChange={(v) => setEntryDate(v)} required />
               </label>
               <label className="field">
                 <span>البيان</span>

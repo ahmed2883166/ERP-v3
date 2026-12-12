@@ -6,6 +6,7 @@ import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { InventoryNrvPanel } from "./InventoryNrv";
 import { todayISO } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 // صف المخزون مع المخزن (الحقول تأتي من retail/serializers — بلا تعديل على api.ts المركزي).
 type OpeningStockRow = { id: number; product_name: string; branch: number; branch_name?: string; warehouse_name?: string | null; quantity: string; unit_cost: string; value: string; opening_date: string; status: string; reversal_reason?: string };
@@ -213,7 +214,7 @@ export default function StockPage() {
           <label className="field"><span>المنتج</span><select value={opForm.product} onChange={(e) => setOpForm({ ...opForm, product: e.target.value })}><option value="">— اختر —</option>{(products.data ?? []).map((p) => <option key={p.id} value={String(p.id)}>{p.name}</option>)}</select></label>
           <label className="field"><span>الكمية</span><input type="number" min="0" step="any" value={opForm.quantity} onChange={(e) => setOpForm({ ...opForm, quantity: e.target.value })} /></label>
           <label className="field"><span>تكلفة الوحدة</span><input type="number" min="0" step="any" value={opForm.unit_cost} onChange={(e) => setOpForm({ ...opForm, unit_cost: e.target.value })} /></label>
-          <label className="field"><span>التاريخ</span><input type="date" value={opForm.opening_date} onChange={(e) => setOpForm({ ...opForm, opening_date: e.target.value })} /></label>
+          <label className="field"><span>التاريخ</span><DateInput value={opForm.opening_date} onChange={(v) => setOpForm({ ...opForm, opening_date: v })} /></label>
           <label className="field"><span>ملاحظات</span><input value={opForm.notes} onChange={(e) => setOpForm({ ...opForm, notes: e.target.value })} /></label>
         </div>
         <button className="btn" onClick={submitOpening}>إنشاء الرصيد الافتتاحي</button>

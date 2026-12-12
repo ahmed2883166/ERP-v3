@@ -14,6 +14,7 @@ import {
   useContractingLookups,
 } from "./shared";
 import { fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 interface ProjectForm {
   name: string;
@@ -155,11 +156,11 @@ export default function ProjectsPage() {
             </label>
             <label className="field">
               <span>تاريخ البداية</span>
-              <input type="date" value={form.start_date} onChange={(e) => setF("start_date", e.target.value)} />
+              <DateInput value={form.start_date} onChange={(v) => setF("start_date", v)} />
             </label>
             <label className="field">
               <span>تاريخ النهاية</span>
-              <input type="date" value={form.end_date} onChange={(e) => setF("end_date", e.target.value)} />
+              <DateInput value={form.end_date} onChange={(v) => setF("end_date", v)} />
             </label>
             <label className="field">
               <span>الميزانية</span>

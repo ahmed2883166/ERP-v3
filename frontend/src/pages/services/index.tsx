@@ -30,6 +30,7 @@ import {
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { ReportExport } from "../../components/ReportExport";
+import { DateInput } from "../../components/DateInput";
 
 type Money = string | number | null | undefined;
 
@@ -543,11 +544,11 @@ export function ServiceContractsPage() {
             </label>
             <label className="field">
               <span>تاريخ البدء</span>
-              <input type="date" value={form.start_date} onChange={(e) => setF("start_date", e.target.value)} />
+              <DateInput value={form.start_date} onChange={(v) => setF("start_date", v)} />
             </label>
             <label className="field">
               <span>تاريخ الانتهاء</span>
-              <input type="date" value={form.end_date} onChange={(e) => setF("end_date", e.target.value)} />
+              <DateInput value={form.end_date} onChange={(v) => setF("end_date", v)} />
             </label>
             {form.billing_mode === "MONTHLY" && (
               <label className="field">
@@ -585,7 +586,7 @@ export function ServiceContractsPage() {
           <div className="d-flex flex-wrap gap-2 align-items-end">
             <label className="field">
               <span>حتى تاريخ</span>
-              <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+              <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
             </label>
             <button type="button" className="btn btn-primary" onClick={() => void generateDue()}>
               توليد الفواتير المستحقة
@@ -693,7 +694,7 @@ export function ServiceContractsPage() {
               <div className="d-flex flex-wrap gap-2 align-items-end mb-3">
                 <label className="field">
                   <span>أي يوم داخل شهر الدورة</span>
-                  <input type="date" value={cyclePeriod} onChange={(e) => setCyclePeriod(e.target.value)} />
+                  <DateInput value={cyclePeriod} onChange={(v) => setCyclePeriod(v)} />
                 </label>
                 <button type="button" className="btn btn-primary" onClick={() => void generateCycle()}>
                   توليد دورة الشهر
@@ -1097,7 +1098,7 @@ export function ServiceOrdersPage() {
             </label>
             <label className="field">
               <span>تاريخ التنفيذ المخطط</span>
-              <input type="date" value={form.scheduled_date} onChange={(e) => setF("scheduled_date", e.target.value)} />
+              <DateInput value={form.scheduled_date} onChange={(v) => setF("scheduled_date", v)} />
             </label>
             <label className="field">
               <span>الأولوية</span>
@@ -1618,11 +1619,11 @@ export function ServiceReportsPage() {
         <div className="form-grid">
           <label className="field">
             <span>من</span>
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+            <DateInput value={dateFrom} onChange={(v) => setDateFrom(v)} />
           </label>
           <label className="field">
             <span>إلى</span>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+            <DateInput value={dateTo} onChange={(v) => setDateTo(v)} />
           </label>
         </div>
         <div className="form-actions">

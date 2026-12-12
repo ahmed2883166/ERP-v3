@@ -6,6 +6,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 // تقييم مخزون بصافي القيمة البيعية (NRV): الترحيل يخفّض طبقات
 // التكلفة/المتوسط إلى NRV ويرحّل قيدًا مدين 5200 / دائن 1200،
@@ -132,12 +133,7 @@ export function InventoryNrvPanel() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input
-                  type="date"
-                  value={assessmentDate}
-                  onChange={(e) => setAssessmentDate(e.target.value)}
-                  required
-                />
+                <DateInput value={assessmentDate} onChange={(v) => setAssessmentDate(v)} required />
               </label>
               <label className="field">
                 <span>ملاحظات</span>

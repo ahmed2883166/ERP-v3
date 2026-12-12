@@ -23,6 +23,7 @@ import {
   useMedicalLookups,
   VISIT_STATUS_AR,
 } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 interface VisitForm {
   branch: string;
@@ -241,7 +242,7 @@ export default function VisitsPage() {
             </label>
             <label className="field">
               <span>تاريخ الزيارة *</span>
-              <input type="date" value={form.visit_date} onChange={(e) => setF("visit_date", e.target.value)} required />
+              <DateInput value={form.visit_date} onChange={(v) => setF("visit_date", v)} required />
             </label>
             <label className="field">
               <span>كود التشخيص (ICD)</span>

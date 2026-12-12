@@ -13,6 +13,7 @@ import {
   today,
   useContractingLookups,
 } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 export default function ExpensesPage() {
   const { hasPerm } = usePermissions();
@@ -137,7 +138,7 @@ export default function ExpensesPage() {
             </label>
             <label className="field">
               <span>التاريخ *</span>
-              <input type="date" value={expenseDate} onChange={(e) => setExpenseDate(e.target.value)} required />
+              <DateInput value={expenseDate} onChange={(v) => setExpenseDate(v)} required />
             </label>
             <label className="field">
               <span>ملاحظات</span>

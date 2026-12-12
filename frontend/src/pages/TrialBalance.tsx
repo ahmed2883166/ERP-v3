@@ -4,6 +4,7 @@ import { apiGet, companyIdOf, fmtMoney, type TrialBalance } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { ACCOUNT_KIND_AR, labelOf } from "../labels";
+import { DateInput } from "../components/DateInput";
 
 /** تاريخ محلي بصيغة YYYY-MM-DD (بلا إزاحة منطقة زمنية من toISOString). */
 function isoDate(d: Date): string {
@@ -142,19 +143,11 @@ export default function TrialBalancePage() {
         <form className="form-grid" onSubmit={(e) => void load(e)}>
           <label className="field">
             <span>من تاريخ</span>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-            />
+            <DateInput value={dateFrom} onChange={(v) => setDateFrom(v)} />
           </label>
           <label className="field">
             <span>إلى تاريخ</span>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-            />
+            <DateInput value={dateTo} onChange={(v) => setDateTo(v)} />
           </label>
           <div className="form-actions">
             <button

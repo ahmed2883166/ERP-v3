@@ -5,6 +5,8 @@ import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney } from "../../api
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { DateInput } from "../../components/DateInput";
+import { fmtDateDMY } from "../../dates";
 
 interface ZakatReturn {
   id: number;
@@ -78,13 +80,11 @@ export function ZakatPage() {
             <div className="row g-3">
               <div className="col-md-3">
                 <label className="form-label">بداية الفترة</label>
-                <input className="form-control" type="date" required value={values.period_start}
-                  onChange={(e) => setValues({ ...values, period_start: e.target.value })} />
+                <DateInput value={values.period_start} onChange={(v) => setValues({ ...values, period_start: v })} required />
               </div>
               <div className="col-md-3">
                 <label className="form-label">نهاية الفترة</label>
-                <input className="form-control" type="date" required value={values.period_end}
-                  onChange={(e) => setValues({ ...values, period_end: e.target.value })} />
+                <DateInput value={values.period_end} onChange={(v) => setValues({ ...values, period_end: v })} required />
               </div>
               {COMPONENTS.map(([key, label]) => (
                 <div className="col-md-3" key={key}>
@@ -110,7 +110,7 @@ export function ZakatPage() {
             <tbody>
               {(returns.data ?? []).map((r) => (
                 <tr key={r.id}>
-                  <td>{r.period_start} ← {r.period_end}</td>
+                  <td>{fmtDateDMY(r.period_start)} ← {fmtDateDMY(r.period_end)}</td>
                   <td>{fmtMoney(r.base)}</td><td>{r.rate}%</td><td>{fmtMoney(r.amount)}</td>
                   <td><StatusBadge tone={r.status === "paid" ? "green" : r.status === "approved" ? "amber" : "grey"}>{r.status_display}</StatusBadge></td>
                   {canManage && (
@@ -128,7 +128,7 @@ export function ZakatPage() {
                             onClick={() => {
                               const account = (accounts.data ?? []).find((a) => String(a.id) === treasury);
                               if (!window.confirm(
-                                `سداد الزكاة عن الفترة ${r.period_start} ← ${r.period_end} بمبلغ ${fmtMoney(r.amount)} من ${account?.name ?? "الخزينة"}؟ سيُرحَّل قيد صرف من الخزينة، ولا يُردّ إلا بقيد عكسي.`,
+                                `سداد الزكاة عن الفترة ${fmtDateDMY(r.period_start)} ← ${fmtDateDMY(r.period_end)} بمبلغ ${fmtMoney(r.amount)} من ${account?.name ?? "الخزينة"}؟ سيُرحَّل قيد صرف من الخزينة، ولا يُردّ إلا بقيد عكسي.`,
                               )) return;
                               void act(() => apiPost(`/integrations/zakat-returns/${r.id}/pay/`, { treasury_account: Number(treasury) }));
                             }}>سداد</button>

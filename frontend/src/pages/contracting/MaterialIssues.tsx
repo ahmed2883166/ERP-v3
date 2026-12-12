@@ -13,6 +13,7 @@ import {
   today,
   useContractingLookups,
 } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 export default function MaterialIssuesPage() {
   const { hasPerm } = usePermissions();
@@ -157,7 +158,7 @@ export default function MaterialIssuesPage() {
             </label>
             <label className="field">
               <span>التاريخ *</span>
-              <input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} required />
+              <DateInput value={issueDate} onChange={(v) => setIssueDate(v)} required />
             </label>
             <label className="field">
               <span>ملاحظات</span>

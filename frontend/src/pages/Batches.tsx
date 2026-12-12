@@ -11,6 +11,7 @@ import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { useLookups } from "./commercial";
+import { fmtDateDMY } from "../dates";
 
 const KIND_LABEL: Record<string, string> = {
   AVAILABLE: "متاح",
@@ -127,7 +128,7 @@ export default function BatchesPage() {
                     <td>{b.batch_number}</td>
                     <td>{b.branch_name ?? "—"}</td>
                     <td>{b.quantity}</td>
-                    <td>{b.expiry_date ?? "—"}</td>
+                    <td>{fmtDateDMY(b.expiry_date)}</td>
                     <td>
                       {b.is_expired ? (
                         <span style={{ color: "var(--danger, red)" }}>منتهية</span>

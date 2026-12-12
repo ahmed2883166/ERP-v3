@@ -13,6 +13,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { today } from "../commercial";
+import { fmtDateDMY } from "../../dates";
 import { insuranceClaimsApi, type AssetInsuranceClaim } from "./api";
 import { DateInput } from "../../components/DateInput";
 
@@ -159,7 +160,7 @@ export default function InsuranceClaimsPage() {
                 {(list.data ?? []).map((c) => (
                   <tr key={c.id}>
                     <td>{c.asset_code} — {c.asset_name}</td>
-                    <td>{c.incident_type_label} {c.incident_date}</td>
+                    <td>{c.incident_type_label} {fmtDateDMY(c.incident_date)}</td>
                     <td>{fmtMoney(c.net_book_value_at_incident)}</td>
                     <td>{fmtMoney(c.damage_loss_amount)}</td>
                     <td>{fmtMoney(c.claimed_amount)}</td>
@@ -198,7 +199,7 @@ export default function InsuranceClaimsPage() {
                   if (
                     !window.confirm(
                       `اعتماد تعويض تأمين بمبلغ ${fmtMoney(Number(approvedAmount) || 0)}` +
-                        ` على مطالبة الأصل ${selected.asset_code} بتاريخ ${approvalDate}؟` +
+                        ` على مطالبة الأصل ${selected.asset_code} بتاريخ ${fmtDateDMY(approvalDate)}؟` +
                         " سيُثبت الاستحقاق بقيد محاسبي ويصبح قابلًا للتحصيل.",
                     )
                   )
@@ -284,7 +285,7 @@ export default function InsuranceClaimsPage() {
               <ul>
                 {selected.collections.map((x) => (
                   <li key={x.id}>
-                    {fmtMoney(x.amount)} ({x.collection_date}، {x.treasury_name ?? ""})
+                    {fmtMoney(x.amount)} ({fmtDateDMY(x.collection_date)}، {x.treasury_name ?? ""})
                     {x.is_reversed ? (
                       " — معكوس"
                     ) : (
@@ -293,7 +294,7 @@ export default function InsuranceClaimsPage() {
                         onClick={() => {
                           if (
                             !window.confirm(
-                              `عكس تحصيل ${fmtMoney(Number(x.amount) || 0)} بتاريخ ${x.collection_date}` +
+                              `عكس تحصيل ${fmtMoney(Number(x.amount) || 0)} بتاريخ ${fmtDateDMY(x.collection_date)}` +
                                 (x.treasury_name ? ` من ${x.treasury_name}` : "") +
                                 "؟ سيُرد المبلغ من الخزينة ويعود المتبقي على المطالبة.",
                             )

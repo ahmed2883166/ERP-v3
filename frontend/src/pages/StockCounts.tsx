@@ -212,7 +212,7 @@ export default function StockCountsPage() {
                         .filter((b) => String(b.product) === it.product)
                         .map((b) => (
                           <option key={b.id} value={String(b.id)}>
-                            {b.batch_number} (تنتهي {b.expiry_date ?? "—"})
+                            {b.batch_number} (تنتهي {fmtDateDMY(b.expiry_date)})
                           </option>
                         ))}
                     </select>

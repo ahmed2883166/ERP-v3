@@ -7,6 +7,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { today, useLookups } from "../commercial";
+import { fmtDateDMY } from "../../dates";
 import {
   COUNT_RESULT_LABELS,
   assetPhysicalApi,
@@ -245,7 +246,7 @@ export default function PhysicalCountsPage() {
             style={{ borderTop: "1px solid #ddd", paddingTop: 12, marginTop: 12 }}
           >
             <div>
-              <strong>{inv.document_number}</strong> — {inv.count_date} —{" "}
+              <strong>{inv.document_number}</strong> — {fmtDateDMY(inv.count_date)} —{" "}
               {inv.branch_name ?? "كل الفروع"} — {inv.status_label} — موجود{" "}
               {inv.found_count ?? 0} / مفقود {inv.missing_count ?? 0} / منقول{" "}
               {inv.moved_count ?? 0} / بلا تسوية {inv.unresolved_count ?? 0}{" "}

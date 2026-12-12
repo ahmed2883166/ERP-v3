@@ -659,7 +659,7 @@ export default function RegisterPage() {
                   : selected.depreciation_method === "UNITS_OF_PRODUCTION"
                     ? `وحدات الإنتاج (قسط الوحدة = القسط الشهري المعروض)`
                     : "قسط ثابت"}
-                {selected.insurance_expiry ? ` — انتهاء التأمين: ${selected.insurance_expiry}` : ""}
+                {selected.insurance_expiry ? ` — انتهاء التأمين: ${fmtDateDMY(selected.insurance_expiry)}` : ""}
               </p>
               <div className="table-wrap">
                 <table className="table">
@@ -910,7 +910,7 @@ export default function RegisterPage() {
                                 onClick={() => {
                                   if (
                                     !window.confirm(
-                                      `ترحيل عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${r.event_date})` +
+                                      `ترحيل عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
                                         ` بمبلغ ${fmtMoney(r.reversal_amount)}؟ سيُرحَّل قيد دخل بعكس الاضمحلال.`,
                                     )
                                   )
@@ -930,7 +930,7 @@ export default function RegisterPage() {
                                 onClick={() => {
                                   if (
                                     !window.confirm(
-                                      `إلغاء عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${r.event_date})` +
+                                      `إلغاء عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
                                         ` بمبلغ ${fmtMoney(r.reversal_amount)}` +
                                         (r.reversal_journal_number ? ` — القيد ${r.reversal_journal_number}` : "") +
                                         "؟ سيُرحَّل قيد عكسي.",
@@ -1144,7 +1144,7 @@ function AssetCountCard({ companyId, canPost }: { companyId: number; canPost: bo
       )}
       {open && (
         <div style={{ marginTop: "1rem" }}>
-          <h3 className="card-subtitle">أسطر الجرد — {open.count_date}</h3>
+          <h3 className="card-subtitle">أسطر الجرد — {fmtDateDMY(open.count_date)}</h3>
           <div className="table-wrap">
             <table className="table">
               <thead>

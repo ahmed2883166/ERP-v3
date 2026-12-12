@@ -10,6 +10,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 // أنواع الإجازة في النظام: سنوية / مرضية / عارضة / بدون راتب.
 const KIND_LABELS: Record<string, string> = {
@@ -159,11 +160,11 @@ export default function LeavePage() {
             </label>
             <label className="field">
               <span>من تاريخ *</span>
-              <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
+              <DateInput value={startDate} onChange={(v) => setStartDate(v)} required />
             </label>
             <label className="field">
               <span>إلى تاريخ *</span>
-              <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} required />
+              <DateInput value={endDate} onChange={(v) => setEndDate(v)} required />
             </label>
             <label className="field">
               <span>عدد الأيام *</span>

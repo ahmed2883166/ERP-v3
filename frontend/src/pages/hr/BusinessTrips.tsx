@@ -4,6 +4,7 @@ import { apiGet, apiPost, companyIdOf, fmtMoney, type Currency, type Employee, t
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DateInput } from "../../components/DateInput";
 
 // مهمات العمل: بدل يومي بعملة وسعر صرف، سلفة، تسوية ورد/صرف الفرق (فجوة HR 9).
 
@@ -93,8 +94,8 @@ export default function BusinessTripsPage() {
               </select></label>
             <label className="field"><span>الوجهة *</span><input value={destination} onChange={(e) => setDestination(e.target.value)} required /></label>
             <label className="field"><span>الغرض</span><input value={purpose} onChange={(e) => setPurpose(e.target.value)} /></label>
-            <label className="field"><span>من *</span><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required /></label>
-            <label className="field"><span>إلى *</span><input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} required /></label>
+            <label className="field"><span>من *</span><DateInput value={startDate} onChange={(v) => setStartDate(v)} required /></label>
+            <label className="field"><span>إلى *</span><DateInput value={endDate} onChange={(v) => setEndDate(v)} required /></label>
             <label className="field"><span>البدل اليومي (بعملة المهمة) *</span><input type="number" step="0.01" min="0" value={dailyAllowance} onChange={(e) => setDailyAllowance(e.target.value)} required /></label>
             <label className="field"><span>عملة المهمة *</span>
               <select value={currency} onChange={(e) => setCurrency(e.target.value)} required>

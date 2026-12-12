@@ -1,7 +1,7 @@
-// حارس: نطاق التحويل الأول (البيع والشراء) لا يحتوي أي <input type="date">.
-// أي شاشة في هذا النطاق تستخدم DateInput الموحّد (dd/mm/yyyy) — انظر
-// docs/ui-table-standard-ar.md القسم 11. باقي الموديولات تُحوَّل بعد تثبيت
-// المكوّن، فلا يشملها هذا الحارس بعد.
+// حارس: نطاقات التحويل (البيع والشراء، ثم الموارد البشرية والمرتبات) لا
+// تحتوي أي <input type="date">. أي شاشة في هذه النطاقات تستخدم DateInput
+// الموحّد (dd/mm/yyyy) — انظر docs/ui-table-standard-ar.md القسم 11. باقي
+// الموديولات تُحوَّل بعد تثبيت المكوّن، فلا يشملها هذا الحارس بعد.
 import { describe, expect, it } from "vitest";
 
 const pageSources = import.meta.glob("../../pages/**/*.tsx", {
@@ -53,8 +53,30 @@ const sourceOf = (relative: string) => {
   return key ? sources[key] : null;
 };
 
-describe("نطاق البيع والشراء: كل خانات التاريخ بمكوّن DateInput", () => {
-  it.each(SCOPE)("%s", (relative) => {
+// النطاق الثاني: الموارد البشرية والمرتبات (بعد تحويله في نفس نمط النطاق الأول).
+// hr/Recruitment.tsx فيه أيضًا خانة datetime-local للمقابلة — لم تُحوَّل،
+// والحارس يقيس خانات التاريخ فقط.
+const HR_SCOPE = [
+  "pages/hr/Employees.tsx",
+  "pages/hr/Attendance.tsx",
+  "pages/hr/Leave.tsx",
+  "pages/hr/Payroll.tsx",
+  "pages/hr/Rules.tsx",
+  "pages/hr/Settlements.tsx",
+  "pages/hr/Loans.tsx",
+  "pages/hr/Recruitment.tsx",
+  "pages/hr/EndOfService.tsx",
+  "pages/hr/BusinessTrips.tsx",
+  "pages/hr/EmployeeFamilyBenefits.tsx",
+];
+
+const scopes = [
+  { name: "نطاق البيع والشراء: كل خانات التاريخ بمكوّن DateInput", files: SCOPE },
+  { name: "نطاق الموارد البشرية والمرتبات: كل خانات التاريخ بمكوّن DateInput", files: HR_SCOPE },
+];
+
+describe.each(scopes)("$name", ({ files }) => {
+  it.each(files)("%s", (relative) => {
     const source = sourceOf(relative);
     expect(source, `لم يُقرأ ملف ${relative}`).not.toBeNull();
     expect(source).not.toContain('type="date"');

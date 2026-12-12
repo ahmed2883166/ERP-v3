@@ -13,6 +13,7 @@ import {
   today,
   useContractingLookups,
 } from "./shared";
+import { fmtDateDMY } from "../../dates";
 
 interface ProjectForm {
   name: string;
@@ -215,8 +216,8 @@ export default function ProjectsPage() {
                     <td>{p.name}</td>
                     <td>{p.client_name ?? "—"}</td>
                     <td>{p.location || "—"}</td>
-                    <td>{p.start_date ?? "—"}</td>
-                    <td>{p.end_date ?? "—"}</td>
+                    <td>{fmtDateDMY(p.start_date)}</td>
+                    <td>{fmtDateDMY(p.end_date)}</td>
                     <td>{fmtMoney(p.budget)}</td>
                     <td><StatusPill status={p.status} labels={PROJECT_STATUS_AR} /></td>
                     <td>

@@ -11,6 +11,7 @@ import {
   StatusPill,
   useMedicalLookups,
 } from "./shared";
+import { fmtDateDMY } from "../../dates";
 
 export default function ClaimsPage() {
   const { hasPerm } = usePermissions();
@@ -94,8 +95,8 @@ export default function ClaimsPage() {
           <p className="muted">
             المبلغ المطالب به {fmtMoney(selected.claimed_amount)} — المبلغ المعتمد {fmtMoney(selected.approved_amount ?? 0)} — الحالة {" "}
             <StatusPill status={selected.status} labels={CLAIM_STATUS_AR} />
-            {selected.submitted_date && ` — أُرسلت ${selected.submitted_date}`}
-            {selected.decision_date && ` — قُررت ${selected.decision_date}`}
+            {selected.submitted_date && ` — أُرسلت ${fmtDateDMY(selected.submitted_date)}`}
+            {selected.decision_date && ` — قُررت ${fmtDateDMY(selected.decision_date)}`}
           </p>
           {selected.decision_notes && <p>ملاحظات القرار: {selected.decision_notes}</p>}
           {selected.status === "SUBMITTED" && canApprove && (

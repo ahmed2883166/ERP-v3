@@ -5,7 +5,7 @@
 // المسجّل بالمصروفات المرحّلة فقط.
 import { useState, type FormEvent } from "react";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Account, type TreasuryAccount } from "../../api";
-import { todayISO } from "../../dates";
+import { fmtDateDMY, todayISO } from "../../dates";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { AttachmentsCard } from "../../components/Attachments";
@@ -126,7 +126,7 @@ function useTripData() {
 
 /* ---- أعمدة الجداول (كل الأرقام عبر money/pct أي fmtMoney) ---- */
 const TRIP_COLUMNS = (onSelect: (row: Row) => void): DataTableColumn<Row>[] => [
-  { key: "trip_date", label: "التاريخ" },
+  { key: "trip_date", label: "التاريخ", render: (r) => fmtDateDMY(r.trip_date as string) },
   { key: "vehicle_plate", label: "المركبة" },
   {
     key: "route",
@@ -159,7 +159,7 @@ const EXPENSE_COLUMNS = (
   canReverse: boolean,
   onReverse: (row: Row) => void,
 ): DataTableColumn<Row>[] => [
-  { key: "expense_date", label: "التاريخ" },
+  { key: "expense_date", label: "التاريخ", render: (r) => fmtDateDMY(r.expense_date as string) },
   { key: "kind_display", label: "النوع", wrap: true },
   { key: "description", label: "البيان", wrap: true },
   { key: "amount", label: "المبلغ", num: true, render: (row) => money(row.amount) },
@@ -209,7 +209,7 @@ const TOTAL_COLUMNS: DataTableColumn<Row>[] = [
 ];
 
 const BY_TRIP_COLUMNS: DataTableColumn<Row>[] = [
-  { key: "trip_date", label: "التاريخ" },
+  { key: "trip_date", label: "التاريخ", render: (r) => fmtDateDMY(r.trip_date as string) },
   {
     key: "vehicle_plate",
     label: "المركبة والخط",

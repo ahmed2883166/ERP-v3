@@ -447,7 +447,7 @@ export function ServiceContractsPage() {
       );
       await refresh();
       setMessage(
-        `دورة ${cycle.period_start} إلى ${cycle.period_end}: فاتورة مسودة ${cycle.invoice_number || ""} بإجمالي ${money(cycle.invoice_total)}.`,
+        `دورة ${fmtDateDMY(cycle.period_start)} إلى ${fmtDateDMY(cycle.period_end)}: فاتورة مسودة ${cycle.invoice_number || ""} بإجمالي ${money(cycle.invoice_total)}.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر توليد دورة الفوترة");
@@ -642,7 +642,7 @@ export function ServiceContractsPage() {
                     <td>{contract.branch_name || "—"}</td>
                     <td>{contract.billing_mode_display}</td>
                     <td>{money(contract.price)}</td>
-                    <td>{contract.start_date || "—"} ← {contract.end_date || "مفتوح"}</td>
+                    <td>{fmtDateDMY(contract.start_date)} ← {contract.end_date ? fmtDateDMY(contract.end_date) : "مفتوح"}</td>
                     <td>{contract.open_orders_count}</td>
                     <td>{contract.cycles_count}</td>
                     <td><ServiceStatus status={contract.status} label={contract.status_display} /></td>
@@ -713,7 +713,7 @@ export function ServiceContractsPage() {
                   <tbody>
                     {(cycles.data ?? []).map((cycle) => (
                       <tr key={cycle.id}>
-                        <td>{cycle.period_start} ← {cycle.period_end}</td>
+                        <td>{fmtDateDMY(cycle.period_start)} ← {fmtDateDMY(cycle.period_end)}</td>
                         <td>{money(cycle.amount)}</td>
                         <td>{cycle.invoice_number || "—"}</td>
                         <td>{money(cycle.invoice_total)}</td>
@@ -1222,7 +1222,7 @@ export function ServiceOrdersPage() {
                       <td>{order.title}<div className="muted">{order.branch_name || ""}</div></td>
                       <td>{order.customer_name || "—"}<div className="muted">{order.contract_title || "مستقل"}</div></td>
                       <td>{order.technician_name || "—"}</td>
-                      <td>{order.scheduled_date || "—"}</td>
+                      <td>{fmtDateDMY(order.scheduled_date)}</td>
                       <td>{order.priority_display}</td>
                       <td>{order.actual_hours}</td>
                       <td>{money(order.billable_amount)}</td>

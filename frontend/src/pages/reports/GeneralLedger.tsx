@@ -300,11 +300,11 @@ export function GeneralLedgerPage() {
       {showPrint && printReport && (
         <PrintPreview
           docType="general_ledger"
-          title={`دفتر الأستاذ العام — ${printReport.account} ${printReport.account_name} (${printReport.date_from} ← ${printReport.date_to})`}
+          title={`دفتر الأستاذ العام — ${printReport.account} ${printReport.account_name} (${fmtDateDMY(printReport.date_from)} ← ${fmtDateDMY(printReport.date_to)})`}
           companyName={typeof user?.company === "object" ? user.company?.name : ""}
           meta={[
             { label: "الحساب", value: `${printReport.account} — ${printReport.account_name}` },
-            { label: "الفترة", value: `${printReport.date_from} ← ${printReport.date_to}` },
+            { label: "الفترة", value: `${fmtDateDMY(printReport.date_from)} ← ${fmtDateDMY(printReport.date_to)}` },
           ]}
           totals={[
             { label: "رصيد افتتاحي", value: fmtMoney(printReport.opening_balance) },

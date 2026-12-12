@@ -8,6 +8,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
+import { fmtDateDMY } from "../../dates";
 
 interface RatioItem {
   key: string;
@@ -132,8 +133,8 @@ export default function RatiosPage() {
         ) : (
           <>
             <p className="muted">
-              الفترة: {rep.data.date_from} ← {rep.data.date_to} ({rep.data.days} يوم) — تقارن بـ{" "}
-              {rep.data.prior_date_from} ← {rep.data.prior_date_to}
+              الفترة: {fmtDateDMY(rep.data.date_from)} ← {fmtDateDMY(rep.data.date_to)} ({rep.data.days} يوم) — تقارن بـ{" "}
+              {fmtDateDMY(rep.data.prior_date_from)} ← {fmtDateDMY(rep.data.prior_date_to)}
             </p>
             {categories.map((cat) => {
               const items = rep.data!.ratios.filter((r) => r.category_ar === cat);

@@ -8,6 +8,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
+import { fmtDateDMY } from "../../dates";
 
 interface CashFlowSection {
   inflows: string;
@@ -197,8 +198,8 @@ export function CashFlowPage() {
         ) : (
           <>
             <p className="muted">
-              الفترة: {rep.data.date_from} ← {rep.data.date_to} — تقارن بـ{" "}
-              {rep.data.prior_date_from} ← {rep.data.prior_date_to}
+              الفترة: {fmtDateDMY(rep.data.date_from)} ← {fmtDateDMY(rep.data.date_to)} — تقارن بـ{" "}
+              {fmtDateDMY(rep.data.prior_date_from)} ← {fmtDateDMY(rep.data.prior_date_to)}
             </p>
             <div className="table-wrap">
               <table className="table">

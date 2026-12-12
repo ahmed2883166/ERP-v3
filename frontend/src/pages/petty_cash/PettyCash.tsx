@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -38,6 +39,9 @@ export default function PettyCashPage() {
   const debouncedSearch = useDebouncedValue(search);
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/petty_cash/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
 
   const [name, setName] = useState("");
@@ -130,6 +134,8 @@ export default function PettyCashPage() {
       setApprovedAmount("");
       setFundingAmount("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/petty_cash");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر إنشاء الصندوق");
     } finally {
@@ -287,14 +293,19 @@ export default function PettyCashPage() {
   return (
     <div>
       <PageHeader
-        title="صندوق النثريات"
-        subtitle="صندوق نقدي صغير مستقل (حساب 1020) — غير الخزينة العامة (1000) وغير عهد الموظفين (1160)"
+        title={isNew ? "صندوق نثريات جديد" : "صندوق النثريات"}
+        subtitle={isNew ? "صندوق نقدي صغير — التمويل من الخزينة عند الإنشاء" : "صندوق نقدي صغير مستقل (حساب 1020) — غير الخزينة العامة (1000) وغير عهد الموظفين (1160)"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/petty_cash">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={formError} />
       {success && <div className="alert-success">{success}</div>}
 
-      {canCreate && (
-        <Card title="صندوق نثريات جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الصندوق">
           <form onSubmit={submitCreate} className="form-grid">
             <label>
               اسم الصندوق
@@ -343,7 +354,12 @@ export default function PettyCashPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="الصناديق">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/petty_cash/new">+ صندوق نثريات</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -357,6 +373,7 @@ export default function PettyCashPage() {
             setFilterStatus("");
           }}
         />
+        <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
@@ -394,6 +411,7 @@ export default function PettyCashPage() {
             ))}
           </tbody>
         </table>
+        </div>
         {(funds.data ?? []).length === 0 && <p className="muted">لا توجد صناديق نثريات بعد.</p>}
       </Card>
 
@@ -594,6 +612,8 @@ export default function PettyCashPage() {
             <p className="muted">لا جرد ولا تسليم بعد.</p>
           )}
         </Card>
+      )}
+        </>
       )}
     </div>
   );

@@ -1,6 +1,7 @@
 // مطالبات تأمين الأصول: حادث/تلف ← مطالبة (بلا قيد) ← اعتماد شركة
 // التأمين يثبت الاستحقاق ← تحصيل جزئي/كامل للخزينة بلا إيراد ثانٍ.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   assetsApi,
@@ -21,6 +22,9 @@ export default function InsuranceClaimsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("assets:create");
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/assets/insurance-claims/new"));
+  const navigate = useNavigate();
   const canPost = hasPerm("assets:post");
   const companyId = companyIdOf(user);
 
@@ -64,6 +68,8 @@ export default function InsuranceClaimsPage() {
       await fn();
       setSuccess(msg);
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/assets/insurance-claims");
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّرت العملية");
     }
@@ -89,14 +95,19 @@ export default function InsuranceClaimsPage() {
   return (
     <div>
       <PageHeader
-        title="مطالبات تأمين الأصول"
-        subtitle="حادث أو تلف مرتبط بالأصل، ثم مطالبة. التعويض لا يُثبت إيرادًا إلا عند اعتماد شركة التأمين، والتحصيل يدخل الخزينة بلا إيراد ثانٍ ولا مساس بقيمة الأصل."
+        title={isNew ? "تسجيل حادث ومطالبة" : "مطالبات تأمين الأصول"}
+        subtitle={isNew ? "حادث أو تلف مرتبط بالأصل ثم مطالبة — التعويض يُعتمد عند موافقة شركة التأمين" : "حادث أو تلف مرتبط بالأصل، ثم مطالبة. التعويض لا يُثبت إيرادًا إلا عند اعتماد شركة التأمين، والتحصيل يدخل الخزينة بلا إيراد ثانٍ ولا مساس بقيمة الأصل."}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/assets/insurance-claims">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
       {success && <div className="success-box">{success}</div>}
 
-      {canCreate && (
-        <Card title="تسجيل حادث ومطالبة">
+      {isNew && canCreate && (
+        <Card title="بيانات الحادث والمطالبة">
           <form onSubmit={create} className="form-grid">
             <label>
               الأصل
@@ -144,12 +155,17 @@ export default function InsuranceClaimsPage() {
         </Card>
       )}
 
+{!isNew && (
+        <>
       <Card title="المطالبات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/assets/insurance-claims/new">+ مطالبة جديدة</Link>
+        </div>
         {list.loading ? (
           <Loading />
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="table">
               <thead>
                 <tr>
                   <th>الأصل</th><th>الحادث</th><th>القيمة الدفترية</th><th>خسارة التلف</th>
@@ -179,7 +195,10 @@ export default function InsuranceClaimsPage() {
             </table>
           </div>
         )}
+        {(list.data ?? []).length === 0 && <p className="muted">لا توجد مطالبات بعد.</p>}
       </Card>
+        </>
+      )}
 
       {selected && canPost && (
         <Card title={`إجراءات مطالبة ${selected.asset_code} — ${selected.status_label}`}>

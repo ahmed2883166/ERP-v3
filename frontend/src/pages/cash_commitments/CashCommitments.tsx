@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -54,6 +55,9 @@ export default function CashCommitmentsPage() {
   const debouncedSearch = useDebouncedValue(search);
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/cash_commitments/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
 
   const [type, setType] = useState("OTHER");
@@ -155,6 +159,8 @@ export default function CashCommitmentsPage() {
       setAmount("");
       setExchangeRate("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/cash_commitments");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر تسجيل الالتزام");
     } finally {
@@ -213,14 +219,19 @@ export default function CashCommitmentsPage() {
   return (
     <div>
       <PageHeader
-        title="الالتزامات النقدية المجدولة"
-        subtitle="ضرائب وإيجارات ومرتبات مستحقة بتواريخ — دفعات جزئية من الخزينة، مع تقرير تخطيط نقدي شهري"
+        title={isNew ? "التزام نقدي جديد" : "الالتزامات النقدية المجدولة"}
+        subtitle={isNew ? "التزام بتاريخ استحقاق — الدفعات من الخزينة بعد ذلك" : "ضرائب وإيجارات ومرتبات مستحقة بتواريخ — دفعات جزئية من الخزينة، مع تقرير تخطيط نقدي شهري"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/cash_commitments">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={formError} />
       {success && <div className="alert-success">{success}</div>}
 
-      {canCreate && (
-        <Card title="التزام نقدي جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الالتزام">
           <form onSubmit={submitCreate} className="form-grid">
             <label>
               النوع
@@ -279,7 +290,12 @@ export default function CashCommitmentsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="الالتزامات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/cash_commitments/new">+ التزام نقدي</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -305,6 +321,7 @@ export default function CashCommitmentsPage() {
             </button>
           ))}
         </div>
+        <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
@@ -339,6 +356,7 @@ export default function CashCommitmentsPage() {
             ))}
           </tbody>
         </table>
+        </div>
         {(commitments.data ?? []).length === 0 && <p className="muted">لا توجد التزامات نقدية بعد.</p>}
       </Card>
 
@@ -464,6 +482,8 @@ export default function CashCommitmentsPage() {
           <p className="muted">تعذر تحميل التخطيط.</p>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

@@ -545,6 +545,7 @@ export default function App() {
                   <Route path="/me" element={<UserPanelPage />} />
                   <Route path="/modules" element={<ModulesPage />} />
                   <Route path="/retail/products" element={<ProductsPage />} />
+                  <Route path="/retail/products/new" element={<ProductsPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
                   <Route path="/retail/pos" element={<PosPage />} />
                   <Route path="/retail/stock" element={<StockPage />} />
@@ -614,6 +615,7 @@ export default function App() {
                   <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
                   <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />
                   <Route path="/currency" element={<CurrencyPage />} />
+                  <Route path="/currency/new" element={<CurrencyPage />} />
                   <Route path="/budgets" element={<BudgetsPage />} />
                   <Route path="/budgets/grid" element={<BudgetsPage />} />
                   <Route path="/tax/vat-return" element={<VatReturnPage />} />
@@ -623,9 +625,12 @@ export default function App() {
                   <Route path="/tax/tax-codes/new" element={<TaxCodesPage />} />
                   <Route path="/integrations/e-invoice" element={<EInvoicePage />} />
                   <Route path="/integrations/zakat" element={<ZakatPage />} />
+                  <Route path="/integrations/zakat/new" element={<ZakatPage />} />
                   <Route path="/integrations/fingerprint" element={<FingerprintPage />} />
                   <Route path="/petty_cash" element={<PettyCashPage />} />
+                  <Route path="/petty_cash/new" element={<PettyCashPage />} />
                   <Route path="/cash_commitments" element={<CashCommitmentsPage />} />
+                  <Route path="/cash_commitments/new" element={<CashCommitmentsPage />} />
                   <Route path="/procurement/requisitions" element={<RequisitionsPage />} />
                   <Route path="/procurement/requisitions/new" element={<RequisitionsPage />} />
                   <Route path="/procurement/landed-costs" element={<LandedCostsPage />} />
@@ -646,6 +651,7 @@ export default function App() {
                   <Route path="/assets/movements" element={<AssetsTransfersPage />} />
                   <Route path="/assets/movements/new" element={<AssetsTransfersPage />} />
                   <Route path="/assets/physical-counts" element={<AssetsPhysicalCountsPage />} />
+                  <Route path="/assets/physical-counts/new" element={<AssetsPhysicalCountsPage />} />
                   <Route path="/audit-log" element={<AuditLogPage />} />
                   <Route path="/backup" element={<BackupPage />} />
                   <Route path="/reconciliation" element={<ReconciliationPage />} />
@@ -658,6 +664,7 @@ export default function App() {
                   <Route path="/assets/depreciation/run" element={<AssetsDepreciationPage />} />
                   <Route path="/assets/reports" element={<AssetsReportsPage />} />
                   <Route path="/assets/insurance-claims" element={<AssetsInsuranceClaimsPage />} />
+                  <Route path="/assets/insurance-claims/new" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/hr/employees" element={<EmployeesPage />} />
                   <Route path="/hr/attendance" element={<AttendancePage />} />
                   <Route path="/hr/attendance/new" element={<AttendancePage />} />

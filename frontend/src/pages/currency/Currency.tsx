@@ -4,6 +4,7 @@
 // إعادة التقييم: قيد واحد متوازن بفروق الصرف (4710 ربح / 5710 خسارة)،
 // قابل للعكس كأي قيد، وإعادة التشغيل بالسعر نفسه لا ترحّل شيئًا.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -60,6 +61,9 @@ export function CurrencyPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("currency:manage");
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/currency/new"));
+  const navigate = useNavigate();
   const companyId = companyIdOf(user);
 
   const [currencyId, setCurrencyId] = useState("");
@@ -112,6 +116,8 @@ export function CurrencyPage() {
       await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ سعر الصرف");
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/currency");
     } finally {
       setSaving(false);
     }
@@ -177,14 +183,22 @@ export function CurrencyPage() {
   return (
     <div>
       <PageHeader
-        title="العملات وأسعار الصرف"
+        title={isNew ? "سعر صرف جديد" : "العملات وأسعار الصرف"}
         subtitle={
-          base
-            ? `عملة الشركة الأساسية: ${base.name_ar} (${base.code}) — الأسعار يدوية حسب التاريخ`
-            : "أسعار الصرف اليدوية وإعادة تقييم الأرصدة الأجنبية"
+          isNew
+            ? "سجّل سعر صرف يدويًا بتاريخه — الأسعار تُقرأ حسب التاريخ"
+            : base
+              ? `عملة الشركة الأساسية: ${base.name_ar} (${base.code}) — الأسعار يدوية حسب التاريخ`
+              : "أسعار الصرف اليدوية وإعادة تقييم الأرصدة الأجنبية"
         }
       />
-      <Card title="سعر صرف جديد">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/currency">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && (
+      <Card title="بيانات سعر الصرف">
         {data.loading ? (
           <Loading />
         ) : data.error ? (
@@ -233,7 +247,13 @@ export function CurrencyPage() {
           </form>
         )}
       </Card>
+      )}
+{!isNew && (
+        <>
       <Card title="أسعار الصرف المسجلة">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/currency/new">+ سعر صرف</Link>
+        </div>
         {data.loading ? (
           <Loading />
         ) : !data.data || data.data.rates.length === 0 ? (
@@ -275,6 +295,8 @@ export function CurrencyPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
       <Card title="إعادة تقييم أرصدة عملة أجنبية">
         <div className="form-grid">
           <label className="field">

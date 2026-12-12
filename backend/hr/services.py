@@ -1654,11 +1654,18 @@ def seed_default_ruleset(company):
     ).first()
     if existing:
         return existing, False
+    # السريان من أول السنة المالية (أو أول يناير): مجموعة القواعد تُبذر مرة
+    # واحدة عند أول استخدام، فلو سُرّت من «اليوم» تعذّر إنشاء دورة مرتبات
+    # للشهر الجاري — الفترة تبدأ قبل تاريخ البذر دائمًا.
+    from core.models import FiscalYear
+
+    fiscal_year = FiscalYear.objects.filter(company=company).order_by("-start_date").first()
+    effective_from = fiscal_year.start_date if fiscal_year else date(timezone.localdate().year, 1, 1)
     ruleset = PayrollRuleSet.objects.create(
         company=company,
         country=company.country,
         name=f"قواعد افتراضية — {pack['name_ar']}",
-        effective_from=timezone.localdate(),
+        effective_from=effective_from,
         effective_to=None,
         configuration={"insurance": dict(pack["insurance"])}
         if company.country == "EG"

@@ -25,6 +25,7 @@ from core.permissions import (
     fill_branch,
 )
 from partners.models import Supplier
+from reports.exporting import export_response
 from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
 
@@ -663,14 +664,15 @@ class LogisticsReportsView(CompanyScopedMixin, APIView):
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            logistics_reports(
-                company,
-                branch=branch_from_request(request),
-                date_from=_date(request.query_params.get("date_from"), "date_from"),
-                date_to=_date(request.query_params.get("date_to"), "date_to"),
-            )
+        branch = branch_from_request(request)
+        payload = logistics_reports(
+            company,
+            branch=branch,
+            date_from=_date(request.query_params.get("date_from"), "date_from"),
+            date_to=_date(request.query_params.get("date_to"), "date_to"),
         )
+        exported = export_response(request, payload, "logistics-reports", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
 
 
 class LogisticsUnbilledRevenueView(CompanyScopedMixin, APIView):
@@ -682,13 +684,14 @@ class LogisticsUnbilledRevenueView(CompanyScopedMixin, APIView):
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            unbilled_revenue_report(
-                company,
-                as_of_date=_date(request.query_params.get("as_of"), "as_of"),
-                branch=branch_from_request(request),
-            )
+        branch = branch_from_request(request)
+        payload = unbilled_revenue_report(
+            company,
+            as_of_date=_date(request.query_params.get("as_of"), "as_of"),
+            branch=branch,
         )
+        exported = export_response(request, payload, "logistics-unbilled", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
 
 
 class TransportInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

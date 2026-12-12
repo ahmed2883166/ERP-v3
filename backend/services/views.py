@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 from hr.models import Employee
+from reports.exporting import export_response
 from retail.serializers import SalesInvoiceSerializer
 
 from .models import ServiceBillingCycle, ServiceContract, ServiceOrder, ServiceWorkOrderMaterial
@@ -368,11 +369,12 @@ class ServiceReportsView(APIView):
             date_to = _parse_date(request.query_params.get("date_to"), "date_to")
         except DRFValidationError as exc:
             return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            service_reports(
-                company=company,
-                branch=branch_from_request(request),
-                date_from=date_from,
-                date_to=date_to,
-            )
+        branch = branch_from_request(request)
+        payload = service_reports(
+            company=company,
+            branch=branch,
+            date_from=date_from,
+            date_to=date_to,
         )
+        exported = export_response(request, payload, "service-reports", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)

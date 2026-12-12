@@ -19,6 +19,7 @@ from core.permissions import (
     fill_branch,
 )
 from permissions.services import user_has_permission
+from reports.exporting import export_response
 
 from .models import (
     Category,
@@ -1720,7 +1721,9 @@ class ZReportView(APIView):
             report_date = datetime.date.fromisoformat(date_str)
         except ValueError:
             return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(z_report(company=company, branch=branch, report_date=report_date))
+        payload = z_report(company=company, branch=branch, report_date=report_date)
+        exported = export_response(request, payload, "z-report", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
 
 
 # ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@ from core.permissions import (
     company_from_request,
     report_branch_from_request,
 )
+from reports.exporting import export_response
 from treasury.models import TreasuryAccount
 
 from .models import TaxCode, VatReturn, WithholdingTaxRate
@@ -253,7 +254,10 @@ class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.M
             period_end = datetime.date.fromisoformat(request.query_params.get("period_end", ""))
         except ValueError:
             return Response({"detail": "تواريخ الفترة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(vat_preview(company, period_start, period_end))
+        payload = vat_preview(company, period_start, period_end)
+        # الإقرار على مستوى الشركة كلها (لا فرع)، فالترويسة "كل الفروع".
+        exported = export_response(request, payload, "vat-return", company=company, branch=None)
+        return exported if exported is not None else Response(payload)
 
     @action(detail=True, methods=["post"])
     def refresh(self, request, pk=None):
@@ -331,4 +335,7 @@ class WithholdingTaxReportView(APIView):
             date_to = datetime.date.fromisoformat(request.query_params.get("date_to", ""))
         except ValueError:
             return Response({"detail": "تواريخ الفترة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(withholding_tax_report(company, date_from, date_to, branch=report_branch_from_request(request)))
+        branch = report_branch_from_request(request)
+        payload = withholding_tax_report(company, date_from, date_to, branch=branch)
+        exported = export_response(request, payload, "wht-report", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)

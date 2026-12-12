@@ -19,22 +19,32 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { PrintPreview } from "../components/PrintPreview";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
+import { ReportExport } from "../components/ReportExport";
 
 function ReportShell({
   title,
   subtitle,
   children,
   filters,
+  exportUrl,
 }: {
   title: string;
   subtitle: string;
   children: ReactNode;
   filters: ReactNode;
+  /** مسار التقرير مع فلاتر الشاشة المطبَّقة — لأزرار التصدير. */
+  exportUrl: string;
 }) {
+  const [exportPath, exportQuery] = exportUrl.split("?");
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
-      <Card title="الفترة">{filters}</Card>
+      <Card title="الفترة">
+        {filters}
+        <div className="form-actions">
+          <ReportExport path={exportPath} query={exportQuery ?? ""} />
+        </div>
+      </Card>
       <Card title="النتيجة">{children}</Card>
     </div>
   );
@@ -88,7 +98,7 @@ function MoneyRow({ label, value, bold }: { label: string; value: number; bold?:
   return (
     <tr>
       <td>{label}</td>
-      <td>{bold ? <strong>{fmtMoney(value)}</strong> : fmtMoney(value)}</td>
+      <td className="num col-pin-end">{bold ? <strong>{fmtMoney(value)}</strong> : fmtMoney(value)}</td>
     </tr>
   );
 }
@@ -104,6 +114,7 @@ export function IncomeStatementPage() {
   return (
     <ReportShell
       title="قائمة الدخل"
+      exportUrl={`/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
       subtitle="إيرادات − تكلفة البضاعة − مصروفات = صافي الربح"
       filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
     >
@@ -115,7 +126,7 @@ export function IncomeStatementPage() {
         <p className="muted">لا توجد بيانات.</p>
       ) : (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table table--compact">
             <tbody>
               <MoneyRow label="الإيرادات" value={rep.data.revenue} />
               <MoneyRow label="تكلفة البضاعة المباعة" value={rep.data.cogs} />
@@ -144,6 +155,7 @@ export function BalanceSheetPage() {
   return (
     <ReportShell
       title="الميزانية العمومية"
+      exportUrl={`/reports/balance-sheet/?company=${companyId}&as_of=${applied}`}
       subtitle="الأصول = الخصوم + حقوق الملكية"
       filters={
         <div className="form-grid">
@@ -172,7 +184,7 @@ export function BalanceSheetPage() {
           )}
           {rep.data.balanced && <div className="success-box">الميزانية متوازنة.</div>}
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--compact">
               <tbody>
                 <MoneyRow label="الأصول" value={rep.data.assets} />
                 <MoneyRow label="الخصوم" value={rep.data.liabilities} />
@@ -240,6 +252,7 @@ export function EquityStatementPage() {
   return (
     <ReportShell
       title="قائمة التغيرات في حقوق الملكية"
+      exportUrl={`/reports/equity-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
       subtitle="رصيد أول الفترة + حركات الفترة = رصيد آخر الفترة لكل مكوّن"
       filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
     >
@@ -319,6 +332,7 @@ export function ArAgingPage() {
     <>
     <ReportShell
       title="أعمار الذمم المدينة"
+      exportUrl={`/reports/ar-aging/?company=${companyId}&as_of=${applied}`}
       subtitle="مستحقات العملاء حسب عمر الفاتورة"
       filters={
         <div className="form-grid">
@@ -351,10 +365,10 @@ export function ArAgingPage() {
       ) : (
         <>
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--compact">
               <thead>
                 <tr>
-                  <th>الشريحة</th><th>المبلغ</th>
+                  <th>الشريحة</th><th className="col-pin-end">المبلغ</th>
                 </tr>
               </thead>
               <tbody>
@@ -372,10 +386,10 @@ export function ArAgingPage() {
             <p className="muted">لا توجد مستحقات.</p>
           ) : (
             <div className="table-wrap">
-              <table className="table">
+              <table className="table table--sticky-first">
                 <thead>
                   <tr>
-                    <th>العميل</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+                    <th>العميل</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -388,7 +402,7 @@ export function ArAgingPage() {
                       <td>{fmtMoney(c["61_90"])}</td>
                       <td>{fmtMoney(c.over_90)}</td>
                       <td>{fmtMoney(c.overdue ?? 0)}</td>
-                      <td><strong>{fmtMoney(c.total)}</strong></td>
+                      <td className="col-pin-end"><strong>{fmtMoney(c.total)}</strong></td>
                     </tr>
                   ))}
                 </tbody>
@@ -460,6 +474,7 @@ export function ApAgingPage() {
     <>
     <ReportShell
       title="أعمار الذمم الدائنة"
+      exportUrl={`/reports/ap-aging/?company=${companyId}&as_of=${applied}`}
       subtitle="مستحقات الموردين حسب عمر الفاتورة — مرآة أعمار الذمم المدينة"
       filters={
         <div className="form-grid">
@@ -492,10 +507,10 @@ export function ApAgingPage() {
       ) : (
         <>
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--compact">
               <thead>
                 <tr>
-                  <th>الشريحة</th><th>المبلغ</th>
+                  <th>الشريحة</th><th className="col-pin-end">المبلغ</th>
                 </tr>
               </thead>
               <tbody>
@@ -514,10 +529,10 @@ export function ApAgingPage() {
             <p className="muted">لا توجد مستحقات.</p>
           ) : (
             <div className="table-wrap">
-              <table className="table">
+              <table className="table table--sticky-first">
                 <thead>
                   <tr>
-                    <th>المورد</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+                    <th>المورد</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -530,7 +545,7 @@ export function ApAgingPage() {
                       <td>{fmtMoney(s["61_90"])}</td>
                       <td>{fmtMoney(s.over_90)}</td>
                       <td>{fmtMoney(s.overdue ?? 0)}</td>
-                      <td><strong>{fmtMoney(s.total)}</strong></td>
+                      <td className="col-pin-end"><strong>{fmtMoney(s.total)}</strong></td>
                     </tr>
                   ))}
                 </tbody>
@@ -594,6 +609,7 @@ export function SalesByProductPage() {
   return (
     <ReportShell
       title="المبيعات حسب المنتج"
+      exportUrl={`/reports/sales-by-product/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
       subtitle="الإيراد وتكلفة البضاعة ومجمل الربح لكل منتج"
       filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
     >
@@ -646,6 +662,7 @@ export function SalesByCustomerPage() {
   return (
     <ReportShell
       title="المبيعات حسب العميل"
+      exportUrl={`/reports/sales-by-customer/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
       subtitle="مبيعات كل عميل مطروحًا منها المرتجعات"
       filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
     >
@@ -661,7 +678,7 @@ export function SalesByCustomerPage() {
             إجمالي صافي المبيعات: <strong>{fmtMoney(rep.data?.total_net_sales ?? 0)}</strong>
           </div>
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--sticky-first">
               <thead>
                 <tr>
                   <th>العميل</th><th>عدد الفواتير</th><th>المبيعات</th><th>المرتجعات</th><th>صافي المبيعات</th>
@@ -699,6 +716,7 @@ export function SalesByPeriodPage() {
   return (
     <ReportShell
       title="المبيعات حسب الفترة"
+      exportUrl={`/reports/sales-by-period/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}&group=${appliedGroup}`}
       subtitle="إجمالي المبيعات مجمّعة بالشهر أو باليوم"
       filters={
         <div className="form-grid">
@@ -776,6 +794,7 @@ export function StockReportPage() {
   return (
     <ReportShell
       title="تقرير المخزون"
+      exportUrl={`/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`}
       subtitle="قيمة المخزون حسب المنتج والفرع والمخزن"
       filters={
         <div className="form-grid">

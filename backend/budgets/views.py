@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 
 from accounting.services import get_account
 from core.models import FiscalYear
+from reports.exporting import export_response
 from core.permissions import (
     CompanyScopedMixin,
     CompanyWideWriteMixin,
@@ -232,4 +233,8 @@ class BudgetReportView(APIView):
                     raise ValueError
             except ValueError:
                 return Response({"detail": "الشهر يجب أن يكون 1..12."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(budget_vs_actual(company, fiscal_year, up_to_month, branch=report_branch_from_request(request)))
+        branch = report_branch_from_request(request)
+        payload = budget_vs_actual(company, fiscal_year, up_to_month, branch=branch)
+        # التصدير من نفس النتيجة المعروضة (نفس السنة المالية والشهر والفرع).
+        exported = export_response(request, payload, "budget-report", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)

@@ -6,6 +6,7 @@ import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { monthStart, today } from "../commercial";
+import { ReportExport } from "../../components/ReportExport";
 
 interface RatioItem {
   key: string;
@@ -105,6 +106,11 @@ export default function RatiosPage() {
             />
           </label>
           <div className="form-actions">
+            <ReportExport
+              path="/reports/ratios/"
+              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
+              disabled={!rep.data}
+            />
             <button
               className="btn btn-primary"
               type="button"

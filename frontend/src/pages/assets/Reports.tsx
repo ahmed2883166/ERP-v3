@@ -10,6 +10,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportExport } from "../../components/ReportExport";
 
 const SOURCE_LABELS: Record<string, string> = {
   CASH: "نقدي",
@@ -109,6 +110,13 @@ export default function ReportsPage() {
         title="تقارير الأصول الثابتة"
         subtitle="سجل الأصول بقيمه الدفترية، جدول الإهلاك، وسجل الاستبعادات والاستبدالات"
       />
+      <div className="form-actions">
+        <ReportExport
+          path="/assets/reports/register/"
+          query={`company=${companyId ?? 0}`}
+          disabled={!register.data}
+        />
+      </div>
       <ErrorBox message={actionError} />
       {success && <div className="alert-success">{success}</div>}
       <Card title="سجل الأصول">

@@ -123,7 +123,6 @@ export function DataTable<T>({
 export function Loading({ label = "جارٍ التحميل…" }: { label?: string }) {
   return <div className="loading">{label}</div>;
 }
-
 /* ------------------------------------------------------------------ */
 /* شارات الحالة الملوّنة — مكون مشترك لكل قوائم المستندات والمخزون.  */
 /* الألوان هي نفسها المستخدمة في صفحة فواتير المبيعات (Invoices.tsx): */

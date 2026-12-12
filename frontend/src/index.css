@@ -775,34 +775,10 @@ textarea:focus {
   padding: 1rem 0;
 }
 
-.table-wrap {
-  overflow-x: auto;
-}
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.93rem;
-}
-.table th,
-.table td {
-  text-align: start;
-  padding: 0.65rem 0.8rem;
-  border-bottom: 1px solid var(--border);
-  vertical-align: middle;
-}
-.table thead th {
-  background: var(--surface-hover);
-  color: var(--muted);
-  font-size: 0.85rem;
-  font-weight: 700;
-}
-.table tbody tr:hover {
-  background: var(--surface-hover);
-}
-.table tfoot td {
-  background: var(--surface-muted);
-  font-weight: 700;
-}
+/* الجداول: النمط الوحيد في look.css (قسم «معيار الجداول الموحّد»).
+   حُذفت قواعد table هنا لأنها كانت width:100% بلا حد أدنى للعمود —
+   وهي سبب ضغط الأعمدة وتلزيق الأرقام. */
+
 .row-actions {
   display: flex;
   gap: 0.4rem;

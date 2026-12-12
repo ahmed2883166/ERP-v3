@@ -177,12 +177,14 @@ class RequisitionTests(ProcurementBaseTests):
         req = self._create_req()
         self.assertEqual(req["status"], "DRAFT")
         self.assertEqual(req["total"], "250.00")
-        self.assertTrue(req["number"].startswith("PRQ-"))
+        # المسودة بلا رقم؛ الرقم يُولَّد عند التقديم (أول خروج من المسودة).
+        self.assertEqual(req["number"], "")
         resp = self.client.post(f"/api/procurement/requisitions/{req['id']}/review/")
         self.assertEqual(resp.status_code, 400)  # لا مراجعة قبل التقديم
         resp = self.client.post(f"/api/procurement/requisitions/{req['id']}/submit/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "SUBMITTED")
+        self.assertTrue(resp.data["number"].startswith("PRQ-"))
         resp = self._as_approver(f"/api/procurement/requisitions/{req['id']}/review/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVIEWED")

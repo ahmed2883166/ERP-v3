@@ -218,7 +218,8 @@ class ApprovalTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         req_id = resp.data["id"]
         self.assertEqual(resp.data["status"], "DRAFT")
-        self.assertEqual(resp.data["document_number"], inv["number"])
+        # الفاتورة مسودة بلا رقم: طلب الاعتماد يحمل «مسودة #<المعرّف>».
+        self.assertEqual(resp.data["document_number"], f"مسودة #{inv['id']}")
         self.assertEqual(resp.data["requested_amount"], "100.00")
         self.assertIn("supplier", resp.data["snapshot"])
         # طلب مفتوح ثانٍ على المستند نفسه مرفوض.

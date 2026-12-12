@@ -509,10 +509,12 @@ class WarehouseApiTests(TestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         transfer_id = resp.data["id"]
-        self.assertTrue(resp.data["number"].startswith("WT-"))
+        # المسودة بلا رقم — الرقم يُولَّد عند الترحيل.
+        self.assertEqual(resp.data["number"], "")
         resp = self.client.post(f"/api/warehouses/transfers/{transfer_id}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "POSTED")
+        self.assertTrue(resp.data["number"].startswith("WT-"))
         self.assertEqual(
             Stock.objects.get(branch=self.branch, warehouse=wh_b, product=self.product).quantity, Decimal("4")
         )

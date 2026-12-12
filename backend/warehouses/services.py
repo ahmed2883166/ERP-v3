@@ -13,7 +13,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.db.models import Sum
 
-from core.numbering import display_number, assert_posting_date_not_before_last, assign_number
+from core.numbering import display_number, assert_posting_date_not_before_last
 from retail.costing import transfer_stock
 
 from audit.services import log_action, log_model_change
@@ -382,7 +382,10 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         posted_statuses=(WarehouseTransfer.Status.POSTED,),
         exclude_pk=transfer.pk,
     )
-    assign_number(transfer, "warehouse_transfer_counter", "WHT")
+    if not (transfer.number or "").strip():
+        # نفس مخطط الترقيم القائم (WT-<المعرّف>) لكن عند الترحيل لا عند الإنشاء.
+        transfer.number = f"WT-{transfer.pk:05d}"
+        transfer.save(update_fields=["number"])
     if transfer.from_warehouse_id == transfer.to_warehouse_id:
         raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
     if transfer.from_warehouse.branch_id != transfer.branch_id:

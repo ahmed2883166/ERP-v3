@@ -7,6 +7,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { fmtDateTimeDMY } from "../../dates";
 
 const ACTIONS = [
   { value: "create", label: "إنشاء" },
@@ -44,15 +45,8 @@ const RESOURCE_TYPES = [
 ];
 
 function fmtDateTime(value: string): string {
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  return d.toLocaleString("ar-EG", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  // صيغة موحّدة: DD/MM/YYYY HH:MM بأرقام لاتينية.
+  return fmtDateTimeDMY(value);
 }
 
 function renderDetails(entry: AuditLogEntry) {

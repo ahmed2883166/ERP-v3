@@ -2,6 +2,7 @@
 // العدّ أعمى: العادّ لا يرى الكمية الدفترية) ← إدخال المعدود ←
 // مراجعة الفروق ← اعتماد يرحّل تسوية مخزون عبر المسار القائم.
 import { Fragment, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -28,6 +29,9 @@ export default function StockCountsPage() {
   const canPost = hasPerm("retail:post");
   const canApprove = hasPerm("retail:approve");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/retail/stock-counts/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -99,6 +103,8 @@ export default function StockCountsPage() {
       setItems([{ product: "", batch: "" }]);
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/retail/stock-counts");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الجلسة");
     } finally {
@@ -152,11 +158,16 @@ export default function StockCountsPage() {
   return (
     <div>
       <PageHeader
-        title="الجرد الفعلي"
-        subtitle="جلسة جرد أعمى: العادّ لا يرى الكمية الدفترية أثناء العدّ، ثم مراجعة الفروق واعتمادها كتسوية مخزون"
+        title={isNew ? "جلسة جرد جديدة" : "الجرد الفعلي"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "جلسة جرد أعمى: العادّ لا يرى الكمية الدفترية أثناء العدّ، ثم مراجعة الفروق واعتمادها كتسوية مخزون"}
       />
-      {canCreate && (
-        <Card title="جلسة جرد جديدة">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/stock-counts">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات الجلسة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -221,12 +232,18 @@ export default function StockCountsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الجلسة (مسودة)"}
               </button>
+                <Link className="btn btn-outline-secondary" to="/retail/stock-counts">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="جلسات الجرد">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/retail/stock-counts/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -439,6 +456,8 @@ export default function StockCountsPage() {
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

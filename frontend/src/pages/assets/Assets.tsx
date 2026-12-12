@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   assetsApi,
@@ -43,6 +44,9 @@ export default function RegisterPage() {
   const canPost = hasPerm("assets:post");
   const canReverse = hasPerm("assets:reverse");
   const companyId = companyIdOf(user);
+  // شاشتان: سجل الأصول، وإنشاء أصل في مسار مستقل.
+  const isNew = Boolean(useMatch("/assets/register/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -196,6 +200,8 @@ export default function RegisterPage() {
       setLocation("");
       setCustodian("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للسجل.
+      navigate("/assets/register");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الأصل");
     } finally {
@@ -222,13 +228,22 @@ export default function RegisterPage() {
   return (
     <div>
       <PageHeader
-        title="سجل الأصول الثابتة"
-        subtitle="الأصول ومكوناتها، الاقتناء نقدًا من أي حساب خزينة أو بنك أو بفاتورة مورّد، والاستبعاد والاستبدال"
+        title={isNew ? "أصل ثابت جديد" : "سجل الأصول الثابتة"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للسجل تلقائيًا"
+            : "الأصول ومكوناتها، الاقتناء نقدًا من أي حساب خزينة أو بنك أو بفاتورة مورّد، والاستبعاد والاستبدال"
+        }
       />
       {success && <div className="alert alert-success">{success}</div>}
 
-      {canCreate && (
-        <Card title="أصل جديد">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/assets/register">← رجوع للسجل</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات الأصل">
           <ErrorBox message={formError} />
           <form onSubmit={submitAsset} className="form-grid">
             <label>
@@ -312,11 +327,17 @@ export default function RegisterPage() {
             <button className="btn btn-primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "إنشاء الأصل"}
             </button>
+            <Link className="btn btn-outline-secondary" to="/assets/register">رجوع للسجل</Link>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="الأصول">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/assets/register/new">+ أصل جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -1001,6 +1022,8 @@ export default function RegisterPage() {
       )}
 
       <AssetCountCard companyId={companyId ?? 0} canPost={canPost} />
+        </>
+      )}
     </div>
   );
 }
@@ -1056,7 +1079,11 @@ function AssetCountCard({ companyId, canPost }: { companyId: number; canPost: bo
   const open = (counts.data ?? []).find((c) => c.id === openId) ?? null;
 
   return (
-    <Card title="الجرد الفعلي للأصول">
+    <Card title="جرد سريع (موجود / مفقود)">
+      <p className="muted small">
+        للجرد الكامل بالتسوية استخدم{" "}
+        <Link to="/assets/physical-counts">جرد الأصول الفعلي</Link>.
+      </p>
       <p className="muted">
         الجرد تقرير فقط: يُقارن السجل بالموجود الفعلي ويُظهر المفقود — لا
         يغيّر السجل ولا يرحّل قيودًا. الأصل المفقود يُستبعد يدويًا من بطاقته.

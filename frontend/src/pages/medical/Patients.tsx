@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   fmtMoney,
@@ -54,6 +55,9 @@ export default function PatientsPage() {
   const { companyId } = useMedicalLookups();
 
   const [formError, setFormError] = useState<string | null>(null);
+  // شاشتان: القائمة ومسار الإضافة (التعديل يفضل في القائمة من صف الجدول).
+  const isNew = Boolean(useMatch("/medical/patients/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<MedicalPatient | null>(null);
   const [form, setForm] = useState<PatientForm>(EMPTY_FORM);
@@ -135,6 +139,8 @@ export default function PatientsPage() {
       setForm(EMPTY_FORM);
       setEditing(null);
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/medical/patients");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ المريض");
     } finally {
@@ -154,9 +160,17 @@ export default function PatientsPage() {
 
   return (
     <div>
-      <PageHeader title="المرضى" subtitle="ملفات المرضى — البيانات والتأمين ونسبة التغطية وجهة اتصال الطوارئ" />
+      <PageHeader
+        title={isNew ? "إضافة مريض" : "المرضى"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "ملفات المرضى — البيانات والتأمين ونسبة التغطية وجهة اتصال الطوارئ"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/medical/patients">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {(canCreate || canEdit) && (
+      {(isNew || editing) && (canCreate || canEdit) && (
         <Card title={editing ? `تعديل المريض ${editing.name}` : "إضافة مريض"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
@@ -231,6 +245,7 @@ export default function PatientsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ المريض"}
               </button>
+          <Link className="btn btn-outline-secondary" to="/medical/patients">رجوع للقائمة</Link>
               {editing && (
                 <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
                   إلغاء التعديل
@@ -242,7 +257,12 @@ export default function PatientsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة المرضى">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/medical/patients/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -298,6 +318,8 @@ export default function PatientsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

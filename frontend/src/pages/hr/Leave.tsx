@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   companyIdOf,
   hrApi,
@@ -35,6 +36,9 @@ export default function LeavePage() {
   const canApprove = hasPerm("hr:approve");
   const canDelete = hasPerm("hr:delete");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/hr/leave/new"));
+  const navigate = useNavigate();
 
   const [filterEmployee, setFilterEmployee] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
@@ -86,6 +90,8 @@ export default function LeavePage() {
       });
       setReason("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/leave");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ طلب الإجازة");
     } finally {
@@ -119,10 +125,18 @@ export default function LeavePage() {
 
   return (
     <div>
-      <PageHeader title="الإجازات" subtitle="طلبات إجازات الموظفين واعتمادها" />
+      <PageHeader
+        title={isNew ? "طلب إجازة جديد" : "الإجازات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "طلبات إجازات الموظفين واعتمادها"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/leave">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {canCreate && (
-        <Card title="طلب إجازة جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الطلب">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الموظف *</span>
@@ -163,13 +177,19 @@ export default function LeavePage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "تقديم الطلب"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/hr/leave">رجوع للقائمة</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="طلبات الإجازات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/leave/new">+ جديد</Link>
+        </div>
         <form
           className="form-grid"
           onSubmit={(e) => {
@@ -266,6 +286,8 @@ export default function LeavePage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

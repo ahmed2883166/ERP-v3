@@ -1,6 +1,7 @@
 // S9-03: اعتماد طلب موافقة يحتاج تأكيدًا صريحًا يعرض نوع الطلب والمبلغ.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -56,7 +57,11 @@ describe("RequestsPage — تأكيد الاعتماد", () => {
 
   it("لا تعتمد عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<RequestsPage />);
+    render(
+      <MemoryRouter initialEntries={["/approvals/requests"]}>
+        <RequestsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "اعتماد" }));
     expect(window.confirm).toHaveBeenCalledTimes(1);
     expect(apiPostNoBody).not.toHaveBeenCalled();
@@ -64,7 +69,11 @@ describe("RequestsPage — تأكيد الاعتماد", () => {
 
   it("تعرض نوع الطلب والمبلغ في نص التأكيد ثم تعتمد", async () => {
     vi.mocked(window.confirm).mockReturnValue(true);
-    render(<RequestsPage />);
+    render(
+      <MemoryRouter initialEntries={["/approvals/requests"]}>
+        <RequestsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "اعتماد" }));
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith("/approvals/requests/9/approve/"),

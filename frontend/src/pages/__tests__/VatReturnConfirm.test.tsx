@@ -1,6 +1,7 @@
 // S2-12: تقديم إقرار القيمة المضافة وتسويته من الخزينة يحتاجان تأكيدًا صريحًا.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -67,7 +68,11 @@ describe("VatReturnPage — تأكيد التقديم والتسوية", () => {
   });
 
   const openReturn = async (periodKey: string) => {
-    render(<VatReturnPage />);
+    render(
+      <MemoryRouter initialEntries={["/tax/vat-return"]}>
+        <VatReturnPage />
+      </MemoryRouter>,
+    );
     const cells = await screen.findAllByText(periodKey);
     const row = cells[0].closest("tr")!;
     fireEvent.click(row.querySelector("button")!);

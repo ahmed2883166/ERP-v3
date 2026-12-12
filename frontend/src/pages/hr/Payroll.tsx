@@ -1,4 +1,5 @@
 import { Fragment, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -41,6 +42,9 @@ export default function PayrollPage() {
   const canReverse = hasPerm("hr:reverse");
   const canDelete = hasPerm("hr:delete");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/hr/payroll/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -96,6 +100,8 @@ export default function PayrollPage() {
       setPeriodEnd("");
       setRuleSet("");
       await refreshCycles();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/payroll");
       setSelectedId(created.id);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الدورة");
@@ -133,14 +139,22 @@ export default function PayrollPage() {
 
   return (
     <div>
-      <PageHeader title="دورات المرتبات" subtitle="احتساب ومراجعة واعتماد وترحيل وصرف المرتبات الشهرية" />
+      <PageHeader
+        title={isNew ? "دورة مرتبات جديدة" : "دورات المرتبات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "احتساب ومراجعة واعتماد وترحيل وصرف المرتبات الشهرية"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/payroll">← رجوع للقائمة</Link>
+        </div>
+      )}
       <p className="muted small">
         مسار الدورة: احتساب ← إرسال للمراجعة ← اعتماد ← ترحيل ← صرف.
         عكس الصرف يعيد الدورة لمرحّلة، وعكس الترحيل يعيدها لمعتمدة.
       </p>
 
-      {canCreate && (
-        <Card title="دورة مرتبات جديدة">
+      {isNew && canCreate && (
+        <Card title="بيانات الدورة">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>بداية الفترة *</span>
@@ -169,13 +183,19 @@ export default function PayrollPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الإنشاء…" : "إنشاء الدورة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/hr/payroll">رجوع للقائمة</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="الدورات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/payroll/new">+ جديد</Link>
+        </div>
         <ErrorBox message={actionError} />
         {cycles.loading ? (
           <Loading />
@@ -393,6 +413,8 @@ export default function PayrollPage() {
             </>
           )}
         </Card>
+      )}
+        </>
       )}
     </div>
   );

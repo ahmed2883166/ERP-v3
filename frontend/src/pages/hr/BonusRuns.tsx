@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee, type PayrollComponent } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -23,6 +24,9 @@ export default function BonusRunsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/hr/bonus-runs/new"));
+  const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
   const canApprove = hasPerm("hr:approve");
   const [reloadKey, setReloadKey] = useState(0);
@@ -59,15 +63,25 @@ export default function BonusRunsPage() {
         calculation, value: Number(value),
       });
       setTitle(""); setValue(""); setSelected([]);
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/bonus-runs");
     });
   };
 
   return (
     <div>
-      <PageHeader title="دورات المكافآت" subtitle="المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف — مرة واحدة فقط" />
+      <PageHeader
+        title={isNew ? "دورة مكافآت جديدة" : "دورات المكافآت"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف — مرة واحدة فقط"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/bonus-runs">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
-      {canCreate && (
-        <Card title="دورة مكافآت جديدة">
+      {isNew && canCreate && (
+        <Card title="بيانات الدورة">
           <form className="form-grid" onSubmit={submit}>
             <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
             <label className="field"><span>عنصر المرتب (استحقاق) *</span>
@@ -110,10 +124,16 @@ export default function BonusRunsPage() {
               </div>
             )}
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button></div>
+            <Link className="btn btn-outline-secondary" to="/hr/bonus-runs">رجوع للقائمة</Link>
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="الدورات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/bonus-runs/new">+ جديد</Link>
+        </div>
         {runs.loading ? <Loading /> : runs.error ? <ErrorBox message={runs.error} /> : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>العنوان</th><th>العنصر</th><th>النطاق</th><th>الإجمالي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
@@ -150,6 +170,8 @@ export default function BonusRunsPage() {
           </table></div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 // المخازن ومواقع التخزين: إنشاء/تعديل مخزن + تعيين الافتراضي + إدارة المواقع الهرمية.
 import { Fragment, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -24,6 +25,9 @@ export default function WarehousesPage() {
   const canEdit = hasPerm("warehouses:edit");
   const canDelete = hasPerm("warehouses:delete");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/warehouses/warehouses/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [search, setSearch] = useState("");
@@ -96,6 +100,8 @@ export default function WarehousesPage() {
       setIsTransit(false);
       setIsDefault(false);
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/warehouses/warehouses");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر إنشاء المخزن.");
     } finally {
@@ -134,11 +140,16 @@ export default function WarehousesPage() {
   return (
     <div>
       <PageHeader
-        title="المخازن"
-        subtitle="مخازن كل فرع ومواقع التخزين داخلها — المخزن الافتراضي يستقبل كل الحركات بلا مخزن محدد"
+        title={isNew ? "مخزن جديد" : "المخازن"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مخازن كل فرع ومواقع التخزين داخلها — المخزن الافتراضي يستقبل كل الحركات بلا مخزن محدد"}
       />
-      {canCreate && (
-        <Card title="مخزن جديد">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/warehouses/warehouses">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات المخزن">
           <form onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -173,10 +184,16 @@ export default function WarehousesPage() {
             <button className="btn btn-primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "إنشاء المخزن"}
             </button>
+              <Link className="btn btn-outline-secondary" to="/warehouses/warehouses">رجوع للقائمة</Link>
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="المخازن">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/warehouses/warehouses/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -337,6 +354,8 @@ export default function WarehousesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

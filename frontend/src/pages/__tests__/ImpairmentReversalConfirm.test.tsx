@@ -2,6 +2,7 @@
 // قبل الترحيل، ولا ينفذان إلا بعد التأكيد.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -82,7 +83,11 @@ describe("AssetsPage — تأكيد عكس الاضمحلال", () => {
   });
 
   const openAsset = async () => {
-    render(<AssetsPage />);
+    render(
+      <MemoryRouter initialEntries={["/assets/register"]}>
+        <AssetsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "التفاصيل" }));
     return screen.findByRole("button", { name: "ترحيل" });
   };

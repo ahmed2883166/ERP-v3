@@ -3,6 +3,7 @@ import { apiGet, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { fmtDateTimeDMY } from "../../dates";
 
 function asList<T>(data: T[] | { results?: T[] } | null): T[] {
   if (!data) return [];
@@ -121,7 +122,7 @@ export default function EmailLogPage() {
                   {r.status_display}
                   {r.status === "FAILED" && r.error ? <div className="muted small">{r.error}</div> : null}
                 </td>
-                <td>{new Date(r.created_at).toLocaleString("ar-EG")}</td>
+                <td>{fmtDateTimeDMY(r.created_at)}</td>
               </tr>
             ))}
             {rows.length === 0 && (

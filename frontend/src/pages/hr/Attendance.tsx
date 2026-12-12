@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   companyIdOf,
   hrApi,
@@ -30,6 +31,9 @@ export default function AttendancePage() {
   const canCreate = hasPerm("hr:create");
   const canDelete = hasPerm("hr:delete");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/hr/attendance/new"));
+  const navigate = useNavigate();
 
   const [filterEmployee, setFilterEmployee] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -87,6 +91,8 @@ export default function AttendancePage() {
       });
       setNotes("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/attendance");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الحضور");
     } finally {
@@ -106,14 +112,22 @@ export default function AttendancePage() {
 
   return (
     <div>
-      <PageHeader title="الحضور" subtitle="تسجيل حضور الموظفين ومتابعته حسب الفترة" />
+      <PageHeader
+        title={isNew ? "تسجيل حضور جديد" : "الحضور"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "تسجيل حضور الموظفين ومتابعته حسب الفترة"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/attendance">← رجوع للقائمة</Link>
+        </div>
+      )}
       <p className="muted small">
         لا يمكن تعديل أو حذف الحضور بعد ترحيل أو صرف مرتبات الفترة — راجع
         خدمة التصحيح الموثق في تلك الحالة.
       </p>
 
-      {canCreate && (
-        <Card title="تسجيل حضور">
+      {isNew && canCreate && (
+        <Card title="بيانات الحضور">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الموظف *</span>
@@ -162,13 +176,19 @@ export default function AttendancePage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الحضور"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/hr/attendance">رجوع للقائمة</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="سجل الحضور">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/attendance/new">+ جديد</Link>
+        </div>
         <form
           className="form-grid"
           onSubmit={(e) => {
@@ -244,6 +264,8 @@ export default function AttendancePage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

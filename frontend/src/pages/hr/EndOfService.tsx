@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Employee, type TreasuryAccount } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -26,6 +27,9 @@ export default function EndOfServicePage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/hr/end-of-service/new"));
+  const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
   const canPost = hasPerm("hr:post");
   const canReverse = hasPerm("hr:reverse");
@@ -37,6 +41,8 @@ export default function EndOfServicePage() {
   const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId}`), [companyId]);
   const treasury = useLoad<TreasuryAccount[]>(() => apiGet(`/treasury/accounts/?company=${companyId}`), [companyId]);
 
+  // الصرف: اختيار حساب الخزينة يظهر داخل الصف نفسه عند الضغط على «صرف الصافي».
+  const [payFor, setPayFor] = useState<number | null>(null);
   const [employee, setEmployee] = useState("");
   const [terminationDate, setTerminationDate] = useState(todayISO());
   const [reason, setReason] = useState("resignation");
@@ -58,15 +64,25 @@ export default function EndOfServicePage() {
         unused_leave_days: unusedDays === "" ? null : Number(unusedDays),
       });
       setEmployee(""); setUnusedDays("");
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/end-of-service");
     });
   };
 
   return (
     <div>
-      <PageHeader title="تسويات نهاية الخدمة" subtitle="مسودة بلقطات كاملة، ثم ترحيل صريح، ثم صرف من الخزينة — لا شيء تلقائيًا" />
+      <PageHeader
+        title={isNew ? "تسوية نهاية خدمة جديدة" : "تسويات نهاية الخدمة"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مسودة بلقطات كاملة، ثم ترحيل صريح، ثم صرف من الخزينة — لا شيء تلقائيًا"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/end-of-service">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
-      {canCreate && (
-        <Card title="تسوية جديدة (مسودة)">
+      {isNew && canCreate && (
+        <Card title="بيانات التسوية">
           <form className="form-grid" onSubmit={submit}>
             <label className="field"><span>الموظف *</span>
               <select value={employee} onChange={(e) => setEmployee(e.target.value)} required>
@@ -82,19 +98,20 @@ export default function EndOfServicePage() {
               </select></label>
             <label className="field"><span>أيام إجازة غير مستخدمة (فارغ = الرصيد)</span><input type="number" step="0.5" min="0" value={unusedDays} onChange={(e) => setUnusedDays(e.target.value)} /></label>
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة التسوية</button></div>
+            <Link className="btn btn-outline-secondary" to="/hr/end-of-service">رجوع للقائمة</Link>
           </form>
           <p className="muted small">المكافأة حسب دولة الشركة وسبب الانتهاء: السعودية نصف شهر لأول 5 سنوات ثم شهر كامل مع تخفيض الاستقالة (لا شيء قبل سنتين، ثلث حتى 5، ثلثان دون 10)؛ ومصر لا مكافأة عامة — حالات قانون 14/2025 فقط (ما بعد الستين م172، وعقد محدد فوق 5 سنوات أنهاه صاحب العمل م154). على الراتب الساري وقت الانتهاء، زائد بدل الإجازات ناقص السلف.</p>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="التسويات">
-        <label className="field">
-          <span>حساب الخزينة للصرف</span>
-          <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
-            <option value="">— اختر حساب الخزينة —</option>
-            {(treasury.data ?? []).map((t) => <option key={t.id} value={String(t.id)}>{t.name}</option>)}
-          </select>
-        </label>
-        {settlements.loading ? <Loading /> : settlements.error ? <ErrorBox message={settlements.error} /> : (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/end-of-service/new">+ جديد</Link>
+        </div>
+        {settlements.loading ? <Loading /> : settlements.error ? <ErrorBox message={settlements.error} /> : (settlements.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد تسويات نهاية خدمة بعد.</p>
+        ) : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>الموظف</th><th>الانتهاء</th><th>الخدمة</th><th>المكافأة</th><th>بدل إجازات</th><th>خصم سلف</th><th>الصافي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
@@ -115,9 +132,9 @@ export default function EndOfServicePage() {
                         ترحيل
                       </button>
                     )}{" "}
-                    {s.status === "posted" && canPost && (
-                      <button className="btn btn-sm btn-primary" disabled={busy || !treasuryAccount}
-                        onClick={() => void run(() => apiPost(`/hr/eos-settlements/${s.id}/pay/`, { treasury_account: Number(treasuryAccount) }))}>
+                    {s.status === "posted" && canPost && payFor !== s.id && (
+                      <button className="btn btn-sm btn-primary" disabled={busy}
+                        onClick={() => { setTreasuryAccount(""); setPayFor(s.id); }}>
                         صرف الصافي
                       </button>
                     )}{" "}
@@ -130,10 +147,51 @@ export default function EndOfServicePage() {
                   </td>
                 </tr>
               ))}
+              {payFor != null && (settlements.data ?? []).some((x) => x.id === payFor) && (
+                <tr>
+                  <td colSpan={9}>
+                    <div className="form-grid" style={{ alignItems: "end" }}>
+                      <label className="field">
+                        <span>حساب الخزينة للصرف</span>
+                        <select
+                          value={treasuryAccount}
+                          onChange={(e) => setTreasuryAccount(e.target.value)}
+                          style={{ minWidth: "20rem" }}
+                        >
+                          <option value="">— اختر حساب الخزينة —</option>
+                          {(treasury.data ?? []).map((t) => <option key={t.id} value={String(t.id)}>{t.name}</option>)}
+                        </select>
+                      </label>
+                      <div className="form-actions">
+                        <button
+                          className="btn btn-primary"
+                          type="button"
+                          disabled={busy || !treasuryAccount}
+                          onClick={() => {
+                            const id = payFor;
+                            void run(async () => {
+                              await apiPost(`/hr/eos-settlements/${id}/pay/`, { treasury_account: Number(treasuryAccount) });
+                              setPayFor(null);
+                              setTreasuryAccount("");
+                            });
+                          }}
+                        >
+                          تأكيد الصرف
+                        </button>
+                        <button className="btn btn-outline-secondary" type="button" onClick={() => { setPayFor(null); setTreasuryAccount(""); }}>
+                          إلغاء
+                        </button>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table></div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

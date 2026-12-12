@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Currency, type Employee, type TreasuryAccount } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -22,6 +23,9 @@ export default function BusinessTripsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/hr/business-trips/new"));
+  const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
   const canPost = hasPerm("hr:post");
   const canReverse = hasPerm("hr:reverse");
@@ -62,15 +66,25 @@ export default function BusinessTripsPage() {
         exchange_rate: Number(exchangeRate), advance_amount: Number(advance),
       });
       setDestination(""); setPurpose(""); setDailyAllowance(""); setAdvance("0");
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/business-trips");
     });
   };
 
   return (
     <div>
-      <PageHeader title="مهمات العمل" subtitle="بدل يومي بعملة المهمة وسعر صرفها، سلفة من الخزينة على عهدة الموظف، ثم تسوية الفعلي ورد/صرف الفرق" />
+      <PageHeader
+        title={isNew ? "مهمة جديدة" : "مهمات العمل"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "بدل يومي بعملة المهمة وسعر صرفها، سلفة من الخزينة على عهدة الموظف، ثم تسوية الفعلي ورد/صرف الفرق"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/business-trips">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
-      {canCreate && (
-        <Card title="مهمة جديدة">
+      {isNew && canCreate && (
+        <Card title="بيانات المهمة">
           <form className="form-grid" onSubmit={submit}>
             <label className="field"><span>الموظف *</span>
               <select value={employee} onChange={(e) => setEmployee(e.target.value)} required>
@@ -90,10 +104,16 @@ export default function BusinessTripsPage() {
             <label className="field"><span>سعر الصرف (أساسي لكل وحدة) *</span><input type="number" step="0.000001" min="0" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} required /></label>
             <label className="field"><span>السلفة (بالعملة الأساسية)</span><input type="number" step="0.01" min="0" value={advance} onChange={(e) => setAdvance(e.target.value)} /></label>
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء المهمة</button></div>
+            <Link className="btn btn-outline-secondary" to="/hr/business-trips">رجوع للقائمة</Link>
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="المهمات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/business-trips/new">+ جديد</Link>
+        </div>
         <label className="field">
           <span>حساب الخزينة (للسلفة ورد/صرف الفرق)</span>
           <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
@@ -195,6 +215,8 @@ export default function BusinessTripsPage() {
         )}
         <p className="muted small">التسوية بلا مبلغ فعلي تعتمد إجمالي البدل المستحق. الفرق الموجب مستحق للموظف على حساب المستحقات، والسالب يبقى بعهدته حتى يرده.</p>
       </Card>
+        </>
+      )}
     </div>
   );
 }

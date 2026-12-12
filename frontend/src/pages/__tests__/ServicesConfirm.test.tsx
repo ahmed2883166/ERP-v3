@@ -2,6 +2,7 @@
 // مع إظهار الإجمالي، وحماية من الضغط المزدوج.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -97,7 +98,11 @@ describe("ServiceContractsPage — تأكيد إجراءات العقد", () => 
 
   it("لا تفعّل العقد عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<ServiceContractsPage />);
+    render(
+      <MemoryRouter initialEntries={["/services/contracts"]}>
+        <ServiceContractsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "تفعيل" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(apiPost).not.toHaveBeenCalled();
@@ -112,7 +117,11 @@ describe("ServiceContractsPage — تأكيد إجراءات العقد", () => 
           resolvePost = () => resolve(undefined as never);
         }),
     );
-    render(<ServiceContractsPage />);
+    render(
+      <MemoryRouter initialEntries={["/services/contracts"]}>
+        <ServiceContractsPage />
+      </MemoryRouter>,
+    );
     const button = await screen.findByRole("button", { name: "تفعيل" });
     fireEvent.click(button);
     fireEvent.click(button);
@@ -134,7 +143,11 @@ describe("ServiceOrdersPage — تأكيد إنشاء الفاتورة", () => {
   });
 
   const selectOrder = async () => {
-    render(<ServiceOrdersPage />);
+    render(
+      <MemoryRouter initialEntries={["/services/orders"]}>
+        <ServiceOrdersPage />
+      </MemoryRouter>,
+    );
     const checkbox = await screen.findByRole("checkbox");
     fireEvent.click(checkbox);
     return screen.findByRole("button", { name: /إنشاء فاتورة مسودة/ });

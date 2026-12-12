@@ -23,6 +23,7 @@ vi.mock("../../permissions", () => ({
 
 import { apiGet, apiPost, apiPostNoBody } from "../../api";
 import WarehouseTransfersPage from "../warehouses/Transfers";
+import { MemoryRouter } from "react-router-dom";
 
 const warehouses = [
   { id: 1, code: "A", name: "مخزن أ", branch: 1, branch_name: "الفرع الرئيسي", is_default: true },
@@ -51,7 +52,11 @@ describe("WarehouseTransfersPage — إنشاء ثم ترحيل", () => {
   });
 
   const fillForm = async () => {
-    render(<WarehouseTransfersPage />);
+    render(
+      <MemoryRouter initialEntries={["/warehouses/transfers/new"]}>
+        <WarehouseTransfersPage />
+      </MemoryRouter>,
+    );
     const selects = await screen.findAllByRole("combobox");
     // فرع المصدر، مخزن المصدر، مخزن الوجهة
     fireEvent.change(selects[0], { target: { value: "1" } });

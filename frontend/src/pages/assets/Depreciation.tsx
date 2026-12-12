@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch } from "react-router-dom";
 import {
   assetsApi,
   companyIdOf,
@@ -14,6 +15,8 @@ export default function DepreciationPage() {
   const { hasPerm } = usePermissions();
   const canPost = hasPerm("assets:post");
   const companyId = companyIdOf(user);
+  // شاشتان: سجل الأقساط، وتشغيل الشهر في مسار مستقل.
+  const isRun = Boolean(useMatch("/assets/depreciation/run"));
 
   const now = new Date();
   const [year, setYear] = useState(String(now.getFullYear()));
@@ -64,10 +67,15 @@ export default function DepreciationPage() {
   return (
     <div>
       <PageHeader
-        title="الإهلاك الشهري"
+        title={isRun ? "تشغيل إهلاك شهر" : "الإهلاك الشهري"}
         subtitle="تشغيل القسط الثابت لكل الأصول النشطة المقتناة — قيد واحد لكل أصل (مصروف الإهلاك / مجمع الإهلاك). إعادة التشغيل للشهر نفسه آمنة: الوحدات المرحّلة تُتخطّى."
       />
-      {canPost && (
+      {isRun && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/assets/depreciation">← رجوع لسجل الأقساط</Link>
+        </div>
+      )}
+      {isRun && canPost && (
         <Card title="تشغيل شهر">
           <ErrorBox message={runError} />
           <form onSubmit={run} className="form-grid">
@@ -134,7 +142,12 @@ export default function DepreciationPage() {
         </Card>
       )}
 
+      {!isRun && (
+        <>
       <Card title="أقساط الإهلاك المرحّلة">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/assets/depreciation/run">+ تشغيل إهلاك شهر</Link>
+        </div>
         {depreciations.loading ? (
           <Loading />
         ) : depreciations.error ? (
@@ -170,6 +183,8 @@ export default function DepreciationPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

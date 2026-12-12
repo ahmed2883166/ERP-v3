@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import {
   apiGet,
   fmtMoney,
@@ -13,7 +13,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AdjustmentSelection, useAdjustmentSelection } from "../../components/InvoiceAdjustments";
-import { fmtDateDMY } from "../../dates";
+import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
 import {
   LAB_KIND_AR,
   LAB_STATUS_AR,
@@ -64,6 +64,9 @@ export default function VisitsPage() {
     useMedicalLookups();
 
   const [formError, setFormError] = useState<string | null>(null);
+  // شاشتان: قائمة الزيارات ومسار إنشاء زيارة.
+  const isNew = Boolean(useMatch("/medical/visits/new"));
+  const navigate = useNavigate();
   const [detailError, setDetailError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<VisitForm>(EMPTY_FORM);
@@ -154,6 +157,8 @@ export default function VisitsPage() {
       setForm({ ...EMPTY_FORM, branch: form.branch });
       setSelected(created);
       await refreshVisits();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/medical/visits");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الزيارة");
     } finally {
@@ -170,10 +175,18 @@ export default function VisitsPage() {
 
   return (
     <div>
-      <PageHeader title="الزيارات" subtitle="الكشف والتشخيص — زيارة واحدة لكل موعد، وزيارة بلا موعد تعني دخول مباشر" />
+      <PageHeader
+        title={isNew ? "إنشاء زيارة" : "الزيارات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "الكشف والتشخيص — زيارة واحدة لكل موعد، وزيارة بلا موعد تعني دخول مباشر"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/medical/visits">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {canCreate && (
-        <Card title="إنشاء زيارة">
+      {isNew && canCreate && (
+        <Card title="بيانات الزيارة">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الفرع *</span>
@@ -212,7 +225,7 @@ export default function VisitsPage() {
                   .filter((a) => a.status === "BOOKED" || a.status === "CONFIRMED")
                   .map((a) => (
                     <option key={a.id} value={String(a.id)}>
-                      {a.patient_name} — {a.doctor_name} — {new Date(a.appointment_date).toLocaleString("ar-EG")}
+                      {a.patient_name} — {a.doctor_name} — {fmtDateTimeDMY(a.appointment_date)}
                     </option>
                   ))}
               </select>
@@ -262,6 +275,7 @@ export default function VisitsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الزيارة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/medical/visits">رجوع للقائمة</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
@@ -289,7 +303,12 @@ export default function VisitsPage() {
         />
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة الزيارات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/medical/visits/new">+ زيارة جديدة</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -343,6 +362,8 @@ export default function VisitsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

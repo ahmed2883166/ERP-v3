@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -23,6 +24,9 @@ export default function SettlementsPage() {
   const canPost = hasPerm("hr:post");
   const canReverse = hasPerm("hr:reverse");
   const companyId = companyIdOf(user);
+  // شاشتان: الرصيد والسجل، وإنشاء التسوية في مسار مستقل.
+  const isNew = Boolean(useMatch("/hr/settlements/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -69,6 +73,8 @@ export default function SettlementsPage() {
       setAmount("");
       setDescription("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للسجل.
+      navigate("/hr/settlements");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ التسوية");
     } finally {
@@ -92,8 +98,17 @@ export default function SettlementsPage() {
 
   return (
     <div>
-      <PageHeader title="تسويات الالتزامات" subtitle="سداد مستحقات المرتبات من الخزينة وعكس التسويات" />
+      <PageHeader
+        title={isNew ? "تسوية التزامات جديدة" : "تسويات الالتزامات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للسجل تلقائيًا" : "سداد مستحقات المرتبات من الخزينة وعكس التسويات"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/settlements">← رجوع للسجل</Link>
+        </div>
+      )}
 
+      {!isNew && (
       <Card title="الرصيد المتاح للتسوية">
         {balance.loading ? (
           <Loading />
@@ -104,9 +119,10 @@ export default function SettlementsPage() {
         )}
         <p className="muted small">إجمالي التزامات المرتبات المرحّلة وغير المسددة بعد.</p>
       </Card>
+      )}
 
-      {canPost && (
-        <Card title="تسوية جديدة">
+      {isNew && canPost && (
+        <Card title="بيانات التسوية">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الدورة (اختياري)</span>
@@ -146,13 +162,19 @@ export default function SettlementsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "تسجيل التسوية"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/hr/settlements">رجوع للسجل</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="التسويات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/settlements/new">+ تسوية جديدة</Link>
+        </div>
         {settlements.loading ? (
           <Loading />
         ) : settlements.error ? (
@@ -199,6 +221,8 @@ export default function SettlementsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

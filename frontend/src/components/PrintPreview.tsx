@@ -15,6 +15,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { apiGet, apiPost, companyIdOf, type PrintTemplate } from "../api";
 import { useAuth } from "../auth";
 import { ErrorBox } from "./ui";
+import { fmtDateDMY } from "../dates";
 
 export type PrintDocType =
   | "sales_invoice"
@@ -224,11 +225,8 @@ export function PrintPreview({
     }
   };
 
-  const today = new Date().toLocaleDateString("ar-EG", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
+  // صيغة موحّدة للتاريخ في المطبوعات: DD/MM/YYYY بأرقام لاتينية.
+  const today = fmtDateDMY(new Date().toISOString().slice(0, 10));
 
   return (
     <div className="erp-modal-backdrop" onClick={onClose}>

@@ -1,5 +1,6 @@
 // تحويلات المخازن: نقل كمية + تكلفة بين مخزنين (داخل الفرع أو بين فرعين).
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, companyIdOf, type Branch } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -29,6 +30,9 @@ export default function WarehouseTransfersPage() {
   const canCreate = hasPerm("warehouses:create");
   const canEdit = hasPerm("warehouses:edit");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/warehouses/transfers/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [search, setSearch] = useState("");
@@ -154,6 +158,8 @@ export default function WarehouseTransfersPage() {
       );
     } finally {
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/warehouses/transfers");
       setSaving(false);
     }
   };
@@ -165,11 +171,16 @@ export default function WarehouseTransfersPage() {
   return (
     <div>
       <PageHeader
-        title="تحويلات المخازن"
-        subtitle="نقل كمية وتكلفة بين مخزنين — داخل الفرع نفسه أو بين فرعين"
+        title={isNew ? "تحويل مخازن جديد" : "تحويلات المخازن"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "نقل كمية وتكلفة بين مخزنين — داخل الفرع نفسه أو بين فرعين"}
       />
-      {canCreate && (
-        <Card title="تحويل جديد (يُرحَّل فور إنشائه)">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/warehouses/transfers">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات التحويل">
           <form onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -296,11 +307,17 @@ export default function WarehouseTransfersPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الترحيل…" : "إنشاء وترحيل التحويل"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/warehouses/transfers">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="التحويلات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/warehouses/transfers/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -391,6 +408,8 @@ export default function WarehouseTransfersPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

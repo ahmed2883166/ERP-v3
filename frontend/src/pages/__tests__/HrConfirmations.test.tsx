@@ -2,6 +2,7 @@
 // إصدار عرض الراتب، وتحقق العدد المطلوب.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -75,7 +76,11 @@ describe("BusinessTripsPage — تأكيد حركات الخزينة", () => {
   });
 
   const pickTreasury = async () => {
-    render(<BusinessTripsPage />);
+    render(
+      <MemoryRouter initialEntries={["/hr/business-trips"]}>
+        <BusinessTripsPage />
+      </MemoryRouter>,
+    );
     const select = await screen.findByRole("combobox", { name: /حساب الخزينة/ });
     fireEvent.change(select, { target: { value: "2" } });
   };
@@ -98,7 +103,11 @@ describe("BusinessTripsPage — تأكيد حركات الخزينة", () => {
 
   it("لا تسوّي المهمة عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<BusinessTripsPage />);
+    render(
+      <MemoryRouter initialEntries={["/hr/business-trips"]}>
+        <BusinessTripsPage />
+      </MemoryRouter>,
+    );
     fireEvent.change(await screen.findByPlaceholderText(/الفعلي/), { target: { value: "800" } });
     fireEvent.click(screen.getAllByRole("button", { name: "تسوية" })[0]);
     expect(window.confirm).toHaveBeenCalled();
@@ -158,7 +167,11 @@ describe("RecruitmentPage — عرض الراتب والعدد المطلوب", 
   });
 
   it("يرفض العدد المطلوب صفر أو أقل قبل الإرسال", async () => {
-    render(<RecruitmentPage />);
+    render(
+      <MemoryRouter initialEntries={["/hr/recruitment/new"]}>
+        <RecruitmentPage />
+      </MemoryRouter>,
+    );
     fireEvent.change(await screen.findByLabelText("العنوان *"), { target: { value: "محاسب" } });
     fireEvent.change(screen.getByLabelText("العدد المطلوب *"), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: "إنشاء مسودة" }));

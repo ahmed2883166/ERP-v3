@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -245,6 +246,9 @@ export function ServiceContractsPage() {
   const [selected, setSelected] = useState<ServiceContract | null>(null);
   const [cyclePeriod, setCyclePeriod] = useState(today());
   const [dueDate, setDueDate] = useState(today());
+  // شاشتان: قائمة العقود ومسار إنشاء عقد.
+  const isNew = Boolean(useMatch("/services/contracts/new"));
+  const navigate = useNavigate();
   const [form, setForm] = useState({
     customer: "",
     branch: "",
@@ -371,6 +375,8 @@ export function ServiceContractsPage() {
       resetForm();
       await refresh();
       setMessage("تم حفظ عقد الخدمة.");
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/services/contracts");
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر حفظ العقد");
     } finally {
@@ -469,13 +475,18 @@ export function ServiceContractsPage() {
   return (
     <div>
       <PageHeader
-        title="عقود الخدمات"
-        subtitle="عقود مرة واحدة أو اشتراك شهري — فواتير الاشتراك تتولد مسودات للمراجعة ولا تُرحّل تلقائيًا"
+        title={isNew ? "عقد خدمة جديد" : "عقود الخدمات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "عقود مرة واحدة أو اشتراك شهري — فواتير الاشتراك تتولد مسودات للمراجعة ولا تُرحّل تلقائيًا"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/services/contracts">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
       {message && <div className="alert alert-success">{message}</div>}
 
-      {(canCreate || canEdit) && (
+      {isNew && (canCreate || canEdit) && (
         <Card title={editing ? "تعديل عقد خدمة" : "عقد خدمة جديد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
@@ -553,6 +564,7 @@ export function ServiceContractsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء العقد"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/services/contracts">رجوع للقائمة</Link>
               {editing && (
                 <button type="button" className="btn btn-outline-secondary" onClick={resetForm}>
                   إلغاء التعديل
@@ -563,6 +575,8 @@ export function ServiceContractsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       {canPost && (
         <Card title="فواتير الاشتراكات المستحقة">
           <div className="d-flex flex-wrap gap-2 align-items-end">
@@ -579,6 +593,9 @@ export function ServiceContractsPage() {
       )}
 
       <Card title="عقود الخدمات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/services/contracts/new">+ عقد جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -709,6 +726,8 @@ export function ServiceContractsPage() {
           <AttachmentsCard model="services.servicecontract" objectId={selected.id} />
         </>
       )}
+        </>
+      )}
     </div>
   );
 }
@@ -752,6 +771,9 @@ export function ServiceOrdersPage() {
     tax_rate: "",
     is_billable: true,
   });
+  // شاشتان: قائمة أوامر الشغل ومسار إنشاء أمر.
+  const isNew = Boolean(useMatch("/services/orders/new"));
+  const navigate = useNavigate();
   const [form, setForm] = useState({
     contract: "",
     customer: "",
@@ -871,6 +893,8 @@ export function ServiceOrdersPage() {
       resetForm();
       await refresh(saved.id);
       setMessage("تم حفظ أمر الشغل.");
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/services/orders");
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر حفظ أمر الشغل");
     } finally {
@@ -1008,13 +1032,22 @@ export function ServiceOrdersPage() {
   return (
     <div>
       <PageHeader
-        title="أوامر شغل الخدمات"
-        subtitle="إسناد للفني، تنفيذ وقائمة مهام، صرف خامات من المخزون، ثم فوترة بلا ازدواج"
+        title={isNew ? "أمر شغل جديد" : "أوامر شغل الخدمات"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+            : "إسناد للفني، تنفيذ وقائمة مهام، صرف خامات من المخزون، ثم فوترة بلا ازدواج"
+        }
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/services/orders">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
       {message && <div className="alert alert-success">{message}</div>}
 
-      {(canCreate || canEdit) && (
+      {isNew && (canCreate || canEdit) && (
         <Card title={editing ? "تعديل أمر شغل" : "أمر شغل جديد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
@@ -1098,6 +1131,7 @@ export function ServiceOrdersPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء أمر الشغل"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/services/orders">رجوع للقائمة</Link>
               {editing && (
                 <button type="button" className="btn btn-outline-secondary" onClick={resetForm}>
                   إلغاء التعديل
@@ -1108,7 +1142,12 @@ export function ServiceOrdersPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="أوامر الشغل">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/services/orders/new">+ أمر شغل جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -1452,6 +1491,8 @@ export function ServiceOrdersPage() {
             )}
           </Card>
           <AttachmentsCard model="services.serviceorder" objectId={selected.id} />
+        </>
+      )}
         </>
       )}
     </div>

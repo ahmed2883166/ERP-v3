@@ -119,7 +119,7 @@ def check_action(action: str) -> str:
 
 def quote_label(quote) -> str:
     """وسم عرض سعر مورّد: رقم الطلب — اسم المورّد (العرض بلا رقم)."""
-    return f"{quote.rfq.number} — {quote.supplier.name}"
+    return f"{quote.rfq.display_number} — {quote.supplier.name}"
 
 
 class PurchaseAuditMixin:
@@ -135,9 +135,11 @@ class PurchaseAuditMixin:
 
     # -- أدوات -----------------------------------------------------------
     def audit_label(self, instance) -> str:
-        number = getattr(instance, "number", "") or ""
-        if number:
-            return number
+        # المستند بلا رقم (مسودة لم تُرحَّل) يُعرض في السجل «مسودة #<id>»
+        # بدل وسم فارغ، فيبقى أثر التعديل والحذف معروف المستند.
+        display = getattr(instance, "display_number", "")
+        if display:
+            return display
         if getattr(instance, "rfq_id", None) is not None and getattr(instance, "supplier_id", None) is not None:
             return quote_label(instance)
         return ""

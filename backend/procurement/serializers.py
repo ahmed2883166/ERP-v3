@@ -19,7 +19,6 @@ from .models import (
     SupplierRefund,
 )
 from .services import (
-    _next_number,
     customer_refunded_total,
     supplier_refunded_total,
 )
@@ -35,9 +34,14 @@ class PurchaseRequisitionLineSerializer(CompanyScopedRelatedFieldsMixin, seriali
 
 
 class PurchaseRequisitionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = PurchaseRequisitionLineSerializer(many=True)
     requester_name = serializers.CharField(source="requester.username", read_only=True)
     reviewer_name = serializers.CharField(source="reviewer.username", read_only=True)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = PurchaseRequisition
@@ -87,7 +91,7 @@ class PurchaseRequisitionSerializer(CompanyScopedRelatedFieldsMixin, serializers
         if request is not None and getattr(request, "user", None) is not None and request.user.is_authenticated:
             # مقدِّم الطلب هو المنشئ فعلًا — لا انتحال يلتف على فصل المهام.
             validated_data["requester"] = request.user
-        validated_data["number"] = _next_number(validated_data["company"], "requisition")
+        # بلا رقم عند الإنشاء: رقم الطلب يُستهلك عند تقديمه (أول خروج من المسودة).
         req = PurchaseRequisition.objects.create(**validated_data)
         for d in lines_data:
             PurchaseRequisitionLine(requisition=req, **d).save()
@@ -147,11 +151,16 @@ class LandedCostAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializer
 
 
 class LandedCostDocumentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     cost_lines = LandedCostLineSerializer(many=True)
     allocations = LandedCostAllocationSerializer(many=True, read_only=True)
     invoice_number = serializers.CharField(source="purchase_invoice.number", read_only=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = LandedCostDocument
@@ -176,7 +185,7 @@ class LandedCostDocumentSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "allocations",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "total_amount", "journal_entry", "posted_at", "created_at"]
+        read_only_fields = ["company", "status", "total_amount", "journal_entry", "posted_at", "created_at"]
         # المستحق له افتراضيًا مورّد فاتورة الشراء.
         extra_kwargs = {"supplier": {"required": False}, "branch": {"required": False}}
 
@@ -184,7 +193,7 @@ class LandedCostDocumentSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         cost_lines = validated_data.pop("cost_lines")
         if validated_data.get("supplier") is None:
             validated_data["supplier"] = validated_data["purchase_invoice"].supplier
-        validated_data["number"] = _next_number(validated_data["company"], "landed_cost")
+        # بلا رقم عند الإنشاء: رقم المستند يُستهلك عند ترحيله.
         doc = LandedCostDocument.objects.create(**validated_data)
         total = Decimal("0")
         for d in cost_lines:
@@ -213,11 +222,16 @@ class LandedCostDocumentSerializer(CompanyScopedRelatedFieldsMixin, serializers.
 
 
 class CustomerRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     receipt_number = serializers.CharField(source="receipt.number", read_only=True)
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
     journal_number = serializers.SerializerMethodField()
     receipt_remaining = serializers.SerializerMethodField()
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = CustomerRefund
@@ -241,7 +255,7 @@ class CustomerRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "notes",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "treasury_transaction", "created_at"]
+        read_only_fields = ["company", "status", "treasury_transaction", "created_at"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
 
@@ -258,7 +272,7 @@ class CustomerRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         return str(remaining)
 
     def create(self, validated_data):
-        validated_data["number"] = _next_number(validated_data["company"], "customer_refund")
+        # بلا رقم عند الإنشاء: رقم الاسترداد يُستهلك عند ترحيله.
         return CustomerRefund.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
@@ -268,11 +282,22 @@ class CustomerRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class SupplierRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
-    return_number = serializers.CharField(source="purchase_return.number", read_only=True)
+    return_number = serializers.SerializerMethodField()
+
+    def get_return_number(self, obj):
+        """رقم المستند المرتبط للعرض — «مسودة #<id>» قبل الترقيم."""
+        related = obj.purchase_return
+        return related.display_number if related is not None else ""
+
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
     journal_number = serializers.SerializerMethodField()
     return_remaining = serializers.SerializerMethodField()
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = SupplierRefund
@@ -297,7 +322,7 @@ class SupplierRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "notes",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "treasury_transaction", "created_at"]
+        read_only_fields = ["company", "status", "treasury_transaction", "created_at"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
 
@@ -314,7 +339,7 @@ class SupplierRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         return str(remaining)
 
     def create(self, validated_data):
-        validated_data["number"] = _next_number(validated_data["company"], "supplier_refund")
+        # بلا رقم عند الإنشاء: رقم الاسترداد يُستهلك عند ترحيله.
         return SupplierRefund.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
@@ -335,10 +360,21 @@ class PurchaseServiceAcceptanceLineSerializer(CompanyScopedRelatedFieldsMixin, s
 
 
 class PurchaseServiceAcceptanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = PurchaseServiceAcceptanceLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
-    order_number = serializers.CharField(source="purchase_order.number", read_only=True)
+    order_number = serializers.SerializerMethodField()
+
+    def get_order_number(self, obj):
+        """رقم المستند المرتبط للعرض — «مسودة #<id>» قبل الترقيم."""
+        related = obj.purchase_order
+        return related.display_number if related is not None else ""
+
     received_by_name = serializers.CharField(source="received_by.username", read_only=True)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = PurchaseServiceAcceptance
@@ -359,7 +395,7 @@ class PurchaseServiceAcceptanceSerializer(CompanyScopedRelatedFieldsMixin, seria
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "received_by", "created_at"]
+        read_only_fields = ["company", "status", "received_by", "created_at"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
 
@@ -377,7 +413,7 @@ class PurchaseServiceAcceptanceSerializer(CompanyScopedRelatedFieldsMixin, seria
         request = self.context.get("request")
         if request is not None and getattr(request, "user", None) is not None and request.user.is_authenticated:
             validated_data["created_by"] = request.user
-        validated_data["number"] = _next_number(validated_data["company"], "service_acceptance")
+        # بلا رقم عند الإنشاء: رقم الاستلام يُستهلك عند اعتماده.
         acc = PurchaseServiceAcceptance.objects.create(**validated_data)
         for d in lines_data:
             PurchaseServiceAcceptanceLine(acceptance=acc, **d).save()

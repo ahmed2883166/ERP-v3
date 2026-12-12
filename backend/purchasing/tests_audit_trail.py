@@ -179,8 +179,10 @@ class PurchaseOrderAuditTests(AuditTrailBase):
         self.assertEqual(len(events), 1, events)
         event = events[0]
         self.assertEqual(event.user_id, self.user.pk)
+        # المسودة بلا رقم: الوسم يعرض «مسودة #<id>» واللقطة تحمل الرقم الفارغ.
+        self.assertEqual(event.label, f"مسودة #{order['id']}")
         self.assertEqual(event.label, order["number"])
-        self.assertEqual(event.details["snapshot"]["number"], order["number"])
+        self.assertEqual(event.details["snapshot"]["number"], "")
         self.assertEqual(event.details["snapshot"]["total"], "500.00")
         self.assertEqual(event.details["snapshot"]["supplier"], self.supplier.pk)
 
@@ -209,7 +211,8 @@ class PurchaseInvoiceAuditTests(AuditTrailBase):
         self.assertEqual(resp.status_code, 204, resp.content)
         delete = self.events("purchase_invoice", invoice["id"], "delete")
         self.assertEqual(len(delete), 1)
-        self.assertEqual(delete[0].details["snapshot"]["number"], invoice["number"])
+        self.assertEqual(delete[0].details["snapshot"]["number"], "")
+        self.assertEqual(delete[0].label, f"مسودة #{invoice['id']}")
 
     def test_posted_invoice_delete_refused_and_not_logged(self):
         invoice = self.create_invoice()
@@ -256,7 +259,8 @@ class GoodsReceiptAuditTests(AuditTrailBase):
         self.assertEqual(resp.status_code, 204, resp.content)
         delete = self.events("goods_receipt", grn["id"], "delete")
         self.assertEqual(len(delete), 1)
-        self.assertEqual(delete[0].details["snapshot"]["number"], grn["number"])
+        self.assertEqual(delete[0].details["snapshot"]["number"], "")
+        self.assertEqual(delete[0].label, f"مسودة #{grn['id']}")
         self.assertEqual(delete[0].details["snapshot"]["purchase_order"], order["id"])
         self.assertEqual(self.actions("goods_receipt", grn["id"]), ["create", "update", "delete"])
 
@@ -365,13 +369,14 @@ class AwardRfqAuditTests(AuditTrailBase):
         po_events = self.events("purchase_order", order.pk, "create")
         self.assertEqual(len(po_events), 1)
         self.assertEqual(po_events[0].user_id, self.user.pk)
-        self.assertEqual(po_events[0].label, order.number)
+        # أمر الترسية مسودة بلا رقم بعد — يُعرض «مسودة #<id>».
+        self.assertEqual(po_events[0].label, order.display_number)
         self.assertEqual(po_events[0].details["rfq"], self.rfq.number)
         self.assertEqual(po_events[0].details["snapshot"]["total"], "400.00")
 
         winner_events = self.events("supplier_quote", self.winner.pk, "approve")
         self.assertEqual(len(winner_events), 1)
-        self.assertEqual(winner_events[0].details["order"], order.number)
+        self.assertEqual(winner_events[0].details["order"], order.display_number)
 
         loser_events = self.events("supplier_quote", self.loser.pk, "reject")
         self.assertEqual(len(loser_events), 1)

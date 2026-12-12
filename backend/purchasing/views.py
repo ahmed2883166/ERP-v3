@@ -62,6 +62,7 @@ from .services import (
     reverse_purchase_return,
     reverse_supplier_payment,
     rfq_comparison,
+    send_rfq,
     supplier_outstanding,
 )
 
@@ -101,7 +102,7 @@ class PurchaseOrderViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedM
             resource_type="purchase_order",
             object_id=order.pk,
             branch=getattr(order, "branch", None),
-            label=order.number,
+            label=order.display_number,
             details={"total": str(order.total)},
         )
 
@@ -165,7 +166,7 @@ class PurchaseInvoiceViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScope
             resource_type="purchase_invoice",
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
-            label=invoice.number,
+            label=invoice.display_number,
             details={"total": str(invoice.total)},
         )
 
@@ -383,7 +384,7 @@ class SupplierRFQViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMix
             resource_type="supplier_rfq",
             object_id=rfq.pk,
             branch=getattr(rfq, "branch", None),
-            label=rfq.number,
+            label=rfq.display_number,
             details={},
         )
 
@@ -395,13 +396,11 @@ class SupplierRFQViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMix
     @action(detail=True, methods=["post"])
     def send(self, request, pk=None):
         rfq = self.get_object()
-        if rfq.status != SupplierRFQ.Status.DRAFT:
-            return Response({"detail": "الطلب أُرسل بالفعل."}, status=status.HTTP_400_BAD_REQUEST)
-        if not rfq.lines.exists():
-            return Response({"detail": "الطلب بلا بنود."}, status=status.HTTP_400_BAD_REQUEST)
         previous_status = rfq.status
-        rfq.status = SupplierRFQ.Status.SENT
-        rfq.save(update_fields=["status"])
+        try:
+            rfq = send_rfq(rfq, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         self.log_status_change(rfq, "submit", from_status=previous_status)
         return Response(self.get_serializer(rfq).data)
 
@@ -550,7 +549,7 @@ class GoodsReceiptNoteViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScop
             resource_type="goods_receipt",
             object_id=grn.pk,
             branch=getattr(grn, "branch", None),
-            label=grn.number,
+            label=grn.display_number,
             details={"purchase_order": grn.purchase_order.number},
         )
 
@@ -639,7 +638,7 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             resource_type="supplier_advance",
             object_id=advance.pk,
             branch=getattr(advance, "branch", None),
-            label=advance.number,
+            label=advance.display_number,
             details={"amount": str(advance.amount), "supplier": advance.supplier.name},
         )
 

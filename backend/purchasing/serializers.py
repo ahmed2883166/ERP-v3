@@ -8,7 +8,6 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import default_branch_for_create, write_branch_from_request
-from core.services import next_number
 
 from .models import (
     BranchPurchasePolicy,
@@ -74,9 +73,14 @@ class PurchaseOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
 
 
 class PurchaseOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = PurchaseOrderLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = PurchaseOrder
@@ -99,7 +103,7 @@ class PurchaseOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "price_list",
             "rfq",
         ]
-        read_only_fields = ["company", "number", "status", "subtotal", "tax_total", "total", "created_at", "rfq"]
+        read_only_fields = ["company", "status", "subtotal", "tax_total", "total", "created_at", "rfq"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
 
@@ -108,7 +112,7 @@ class PurchaseOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
 
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_order_counter", "PO")
+        # بلا رقم عند الإنشاء: رقم المستند يُستهلك عند الترحيل لا عند إنشاء المسودة.
         order = PurchaseOrder.objects.create(**validated_data)
         lines = []
         for d in lines_data:
@@ -240,17 +244,28 @@ def _line_duplicate_signature(line):
 
 
 class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = PurchaseInvoiceLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
     # حالة السداد — محسوبة للعرض فقط (تخصيص مدفوعات المورّد FIFO)؛
     # انظر purchasing/services.py::purchase_invoice_payment_map.
-    goods_receipt_number = serializers.CharField(source="goods_receipt.number", read_only=True)
+    goods_receipt_number = serializers.SerializerMethodField()
+
+    def get_goods_receipt_number(self, obj):
+        """رقم المستند المرتبط للعرض — «مسودة #<id>» قبل الترقيم."""
+        related = obj.goods_receipt
+        return related.display_number if related is not None else ""
+
     payment_status = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     excess_amount = serializers.SerializerMethodField()
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = PurchaseInvoice
@@ -375,7 +390,7 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     def create(self, validated_data):
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_invoice_counter", "PI")
+        # بلا رقم عند الإنشاء: رقم المستند يُستهلك عند الترحيل لا عند إنشاء المسودة.
         # تاريخ الاستحقاق من شرط سداد المورّد إن لم يُرسل صراحةً.
         if "due_date" not in validated_data:
             from partners.services import due_date_for
@@ -488,10 +503,15 @@ class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
 
 
 class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = PurchaseReturnLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = PurchaseReturn
@@ -560,7 +580,7 @@ class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_return_counter", "PR")
+        # بلا رقم عند الإنشاء: رقم المستند يُستهلك عند الترحيل لا عند إنشاء المسودة.
         pr = PurchaseReturn.objects.create(**validated_data)
         lines = [PurchaseReturnLine(purchase_return=pr, **d) for d in lines_data]
         for line in lines:
@@ -607,6 +627,7 @@ class PaymentAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
 
 
 class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
@@ -621,6 +642,10 @@ class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     # مسودة بلا حركة خزينة/قيد حتى يُعتمد طلب الاعتماد المالي عليها،
     # ثم تُرحَّل بإجراء post. غيابه = السلوك القائم (ترحيل فوري).
     draft = serializers.BooleanField(write_only=True, required=False, default=False)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = SupplierPayment
@@ -645,7 +670,7 @@ class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "allocations_input",
             "draft",
         ]
-        read_only_fields = ["company", "number", "treasury_transaction", "status", "reversal_entry", "created_at"]
+        read_only_fields = ["company", "treasury_transaction", "status", "reversal_entry", "created_at"]
         extra_kwargs = {"branch": {"required": False}}
 
     def validate(self, attrs):
@@ -698,9 +723,14 @@ class SupplierRFQLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
 
 class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SupplierRFQLineSerializer(many=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     quotes_count = serializers.IntegerField(source="quotes.count", read_only=True)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = SupplierRFQ
@@ -719,7 +749,7 @@ class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "quotes_count",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "created_at"]
+        read_only_fields = ["company", "status", "created_at"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         # العنوان اختياري هنا رغم أن الموديل بلا blank: نموذج الواجهة
         # لا يرسله، وإلزامه يرفض إنشاء الطلبات القائمة (400) بلا مدخل
@@ -733,7 +763,7 @@ class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("الطلب يحتاج بندًا واحدًا على الأقل.")
-        validated_data["number"] = next_number(validated_data["company"], "rfq_counter", "RFQ")
+        # بلا رقم عند الإنشاء: رقم طلب العروض يُستهلك عند إرساله للموردين.
         rfq = SupplierRFQ.objects.create(**validated_data)
         for d in lines_data:
             SupplierRFQLine.objects.create(rfq=rfq, **d)
@@ -875,12 +905,23 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
 
 
 class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = GoodsReceiptLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
-    purchase_order_number = serializers.CharField(source="purchase_order.number", read_only=True)
+    purchase_order_number = serializers.SerializerMethodField()
+
+    def get_purchase_order_number(self, obj):
+        """رقم المستند المرتبط للعرض — «مسودة #<id>» قبل الترقيم."""
+        related = obj.purchase_order
+        return related.display_number if related is not None else ""
+
     warehouse_name = serializers.SerializerMethodField()
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = GoodsReceiptNote
@@ -906,7 +947,7 @@ class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+        read_only_fields = ["company", "status", "journal_entry", "created_at"]
         extra_kwargs = {"branch": {"required": False}}
 
     def get_warehouse_name(self, obj):
@@ -949,9 +990,8 @@ class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         lines_data = validated_data.pop("lines")
         if not lines_data:
             raise serializers.ValidationError("إذن الاستلام يحتاج بندًا واحدًا على الأقل.")
+        # بلا رقم عند الإنشاء: رقم الإذن يُستهلك عند ترحيله (GRN-<id>).
         grn = GoodsReceiptNote.objects.create(number="", **validated_data)
-        grn.number = f"GRN-{grn.pk:05d}"
-        grn.save(update_fields=["number"])
         self._create_lines(grn, lines_data)
         return grn
 
@@ -1008,11 +1048,16 @@ class SupplierAdvanceConsumptionSerializer(CompanyScopedRelatedFieldsMixin, seri
 
 
 class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     consumptions = SupplierAdvanceConsumptionSerializer(many=True, read_only=True)
+
+    def get_number(self, obj):
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return obj.display_number
 
     class Meta:
         model = SupplierAdvance

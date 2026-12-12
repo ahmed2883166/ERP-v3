@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from accounting.services import get_account, post_journal, reverse_journal
 from audit.services import log_action
+from core.document_numbering import assign_number, assert_posting_date_not_before_last
 from core.services import assert_not_self_approval, next_number
 from purchasing.services import compute_totals
 from retail.costing import resolve_cost_method
@@ -20,6 +21,7 @@ from .models import (
     CustomerRefund,
     DocumentCounter,
     LandedCostAllocation,
+    LandedCostDocument,
     PurchaseRequisition,
     PurchaseServiceAcceptance,
     SupplierRefund,
@@ -39,18 +41,15 @@ _COUNTER_PREFIX = {
 
 @transaction.atomic
 def _next_number(company, kind: str) -> str:
-    """رقم متسلسل من عدّاد الموديول الداخلي (صف مقفول — آمن للتزامن).
+    """رقم متسلسل من عدّاد الشركة الموحّد (core.services.next_number).
 
-    ذرية صراحةً مثل core.next_number — فـ select_for_update لا يعمل
-    خارج معاملة، ومسلسلات الإنشاء تُستدعى من الطلب مباشرةً بلا
-    معاملة (اختبارات TestCase وحدها تلفّ كل اختبار بمعاملة).
+    كان العدّاد الداخلي للموديول (DocumentCounter) ثم وُحِّد مع بقية
+    الموديولات: صف Sequence لكل (شركة، نوع مستند) مقفول وحده، فتترقى
+    الأرقام ذريًا وبلا تعارض مع ترقيم بقية المستندات. القيم القائمة في
+    DocumentCounter نُقلت إلى Sequence في ميجريشن البيانات، فلا تتكرر
+    أرقام قديمة.
     """
-    counter, _ = DocumentCounter.objects.select_for_update().get_or_create(
-        company=company, kind=kind, defaults={"value": 0}
-    )
-    counter.value += 1
-    counter.save(update_fields=["value"])
-    return f"{_COUNTER_PREFIX[kind]}-{counter.value:05d}"
+    return next_number(company, f"{kind}_counter", _COUNTER_PREFIX[kind])
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +63,17 @@ def submit_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
         raise ValueError("لا يمكن تقديم طلب ليس في حالة مسودة.")
     if not req.lines.exists():
         raise ValueError("طلب الشراء بلا بنود.")
+    # الترقيم عند أول خروج من المسودة (التقديم)، والطلب المقدَّم بتاريخ
+    # أقدم من آخر طلب خرج من المسودة مرفوض.
+    assert_posting_date_not_before_last(
+        PurchaseRequisition,
+        req.company,
+        req.requisition_date,
+        date_field="requisition_date",
+        exclude_pk=req.pk,
+        label="طلب شراء داخلي",
+    )
+    assign_number(req, "requisition_counter", _COUNTER_PREFIX[DocumentCounter.Kind.REQUISITION])
     req.status = PurchaseRequisition.Status.SUBMITTED
     req.save(update_fields=["status"])
     log_action(
@@ -72,7 +82,7 @@ def submit_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
         action="submit",
         resource_type="purchase_requisition",
         object_id=req.pk,
-        label=req.number,
+        label=req.display_number,
         details={"department": req.department},
     )
     return req
@@ -93,7 +103,7 @@ def review_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
         action="approve",
         resource_type="purchase_requisition",
         object_id=req.pk,
-        label=req.number,
+        label=req.display_number,
         details={},
     )
     return req
@@ -111,7 +121,7 @@ def cancel_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
         action="cancel",
         resource_type="purchase_requisition",
         object_id=req.pk,
-        label=req.number,
+        label=req.display_number,
         details={},
     )
     return req
@@ -137,11 +147,12 @@ def convert_requisition_to_rfq(req: PurchaseRequisition, user=None, title: str =
     rfq = SupplierRFQ.objects.create(
         company=req.company,
         branch=req.branch,
-        number=next_number(req.company, "rfq_counter", "RFQ"),
-        title=title or f"طلب عرض أسعار — {req.number} ({req.department})",
+        # طلب العروض الناتج مسودة: رقمه يُستهلك عند إرساله لا عند إنشائه.
+        number="",
+        title=title or f"طلب عرض أسعار — {req.display_number} ({req.department})",
         rfq_date=req.requisition_date,
         status=SupplierRFQ.Status.DRAFT,
-        notes=f"من طلب شراء داخلي {req.number} — {req.purpose}",
+        notes=f"من طلب شراء داخلي {req.display_number} — {req.purpose}",
         created_by=user,
     )
     for line in lines:
@@ -155,7 +166,7 @@ def convert_requisition_to_rfq(req: PurchaseRequisition, user=None, title: str =
         action="convert",
         resource_type="purchase_requisition",
         object_id=req.pk,
-        label=req.number,
+        label=req.display_number,
         details={"rfq": rfq.number},
     )
     return rfq
@@ -182,10 +193,11 @@ def convert_requisition_to_order(req: PurchaseRequisition, supplier, user=None):
         company=req.company,
         branch=req.branch,
         supplier=supplier,
-        number=next_number(req.company, "purchase_order_counter", "PO"),
+        # أمر الشراء الناتج مسودة: رقمه يُستهلك عند اعتماده لا عند إنشائه.
+        number="",
         order_date=req.requisition_date,
         status=PurchaseOrder.Status.DRAFT,
-        notes=f"من طلب شراء داخلي {req.number} — {req.department}: {req.purpose}",
+        notes=f"من طلب شراء داخلي {req.display_number} — {req.department}: {req.purpose}",
         created_by=user,
     )
     created = []
@@ -213,7 +225,7 @@ def convert_requisition_to_order(req: PurchaseRequisition, supplier, user=None):
         action="convert",
         resource_type="purchase_requisition",
         object_id=req.pk,
-        label=req.number,
+        label=req.display_number,
         details={"order": order.number, "supplier": supplier.name},
     )
     return order
@@ -456,6 +468,16 @@ def post_landed_cost(doc, user=None):
 
     if doc.status != doc.Status.DRAFT:
         raise ValueError("مستند التكاليف الإضافية ليس في حالة مسودة.")
+    # رقم المستند عند الترحيل، وترحيل بتاريخ أقدم من آخر مستند مرحّل مرفوض.
+    assert_posting_date_not_before_last(
+        LandedCostDocument,
+        doc.company,
+        doc.document_date,
+        date_field="document_date",
+        exclude_pk=doc.pk,
+        label="مستند تكاليف إضافية",
+    )
+    assign_number(doc, "landed_cost_counter", _COUNTER_PREFIX[DocumentCounter.Kind.LANDED_COST])
     if doc.purchase_invoice.status != doc.purchase_invoice.Status.POSTED:
         raise ValueError("فاتورة الشراء المصدر ليست مرحّلة.")
     if not doc.cost_lines.exists():
@@ -588,7 +610,7 @@ def post_landed_cost(doc, user=None):
         action="post",
         resource_type="landed_cost",
         object_id=doc.pk,
-        label=doc.number,
+        label=doc.display_number,
         details={"total": str(doc.total_amount)},
     )
     return doc
@@ -683,7 +705,7 @@ def reverse_landed_cost(doc, user=None):
         action="reverse",
         resource_type="landed_cost",
         object_id=doc.pk,
-        label=doc.number,
+        label=doc.display_number,
         details={},
     )
     return doc
@@ -729,6 +751,16 @@ def post_customer_refund(ref, user=None):
     ref._state.fields_cache.clear()
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
+    # رقم الاسترداد عند الترحيل، وترحيل بتاريخ أقدم من آخر استرداد مرحّل مرفوض.
+    assert_posting_date_not_before_last(
+        CustomerRefund,
+        ref.company,
+        ref.refund_date,
+        date_field="refund_date",
+        exclude_pk=ref.pk,
+        label="استرداد نقدي لعميل",
+    )
+    assign_number(ref, "customer_refund_counter", _COUNTER_PREFIX[DocumentCounter.Kind.CUSTOMER_REFUND])
     # قفل صف إيصال التحصيل قبل حساب المتبقي وإعادة الحساب تحت القفل:
     # استردادان متزامنان على نفس الإيصال (1000 وكلٌّ منهما 700)
     # يتسلسلان، والثاني يرى الأول مرحّلًا فيُرفض بدل صرف 1400.
@@ -764,7 +796,7 @@ def post_customer_refund(ref, user=None):
         action="post",
         resource_type="customer_refund",
         object_id=ref.pk,
-        label=ref.number,
+        label=ref.display_number,
         details={"amount": str(amount), "customer": ref.customer.name},
     )
     return ref
@@ -787,7 +819,7 @@ def reverse_customer_refund(ref, user=None):
         action="reverse",
         resource_type="customer_refund",
         object_id=ref.pk,
-        label=ref.number,
+        label=ref.display_number,
         details={},
     )
     return ref
@@ -809,6 +841,16 @@ def post_supplier_refund(ref, user=None):
     ref._state.fields_cache.clear()
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
+    # رقم الاسترداد عند الترحيل، وترحيل بتاريخ أقدم من آخر استرداد مرحّل مرفوض.
+    assert_posting_date_not_before_last(
+        SupplierRefund,
+        ref.company,
+        ref.refund_date,
+        date_field="refund_date",
+        exclude_pk=ref.pk,
+        label="استرداد نقدي من مورّد",
+    )
+    assign_number(ref, "supplier_refund_counter", _COUNTER_PREFIX[DocumentCounter.Kind.SUPPLIER_REFUND])
     # قفل مرتجع الشراء قبل حساب المتبقي: استردادان متزامنان على نفس
     # المرتجع كانا يقرآن نفس الإجمالي فيتجاوزا قيمته (نفس نمط
     # post_customer_refund مع إيصال التحصيل).
@@ -852,7 +894,7 @@ def post_supplier_refund(ref, user=None):
         action="post",
         resource_type="supplier_refund",
         object_id=ref.pk,
-        label=ref.number,
+        label=ref.display_number,
         details={"amount": str(amount), "supplier": ref.supplier.name},
     )
     return ref
@@ -875,7 +917,7 @@ def reverse_supplier_refund(ref, user=None):
         action="reverse",
         resource_type="supplier_refund",
         object_id=ref.pk,
-        label=ref.number,
+        label=ref.display_number,
         details={},
     )
     return ref
@@ -909,6 +951,17 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
     acc = PurchaseServiceAcceptance.objects.select_for_update().get(pk=acc.pk)
     if acc.status != acc.Status.DRAFT:
         raise ValueError("لا يمكن اعتماد استلام ليس في حالة مسودة.")
+    # الترقيم عند أول خروج من المسودة (الاعتماد)، والاعتماد بتاريخ أقدم
+    # من آخر استلام خارج من المسودة مرفوض.
+    assert_posting_date_not_before_last(
+        PurchaseServiceAcceptance,
+        acc.company,
+        acc.acceptance_date,
+        date_field="acceptance_date",
+        exclude_pk=acc.pk,
+        label="استلام خدمة",
+    )
+    assign_number(acc, "service_acceptance_counter", _COUNTER_PREFIX[DocumentCounter.Kind.SERVICE_ACCEPTANCE])
     assert_not_self_approval(acc.company_id, acc.created_by_id, user)
     from purchasing.models import PurchaseOrder, PurchaseOrderLine
 
@@ -937,7 +990,7 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
     for pol_id, quantity in requested.items():
         pol = locked_lines.get(pol_id)
         if pol is None:
-            raise ValueError(f"بند أمر الشراء {pol_id} لا يتبع الأمر {order.number}.")
+            raise ValueError(f"بند أمر الشراء {pol_id} لا يتبع الأمر {order.display_number}.")
         remaining = pol.quantity - already.get(pol.pk, Decimal("0"))
         if quantity > remaining:
             raise ValueError(
@@ -952,7 +1005,7 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
         action="approve",
         resource_type="service_acceptance",
         object_id=acc.pk,
-        label=acc.number,
+        label=acc.display_number,
         details={"order": acc.purchase_order.number},
     )
     return acc
@@ -970,7 +1023,7 @@ def cancel_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
         action="cancel",
         resource_type="service_acceptance",
         object_id=acc.pk,
-        label=acc.number,
+        label=acc.display_number,
         details={},
     )
     return acc
@@ -1000,7 +1053,7 @@ def require_service_acceptance(invoice) -> None:
         have = accepted.get(pol.pk, Decimal("0"))
         if have < line.quantity:
             raise ValueError(
-                f"أمر الشراء {order.number} خدمة — يلزم استلام معتمد "
+                f"أمر الشراء {order.display_number} خدمة — يلزم استلام معتمد "
                 f"قبل ترحيل الفاتورة: المستلَم المعتمد من {pol.product.name} "
                 f"({have}) أقل من كمية الفاتورة ({line.quantity})."
             )

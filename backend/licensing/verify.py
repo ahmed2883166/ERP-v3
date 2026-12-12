@@ -20,7 +20,12 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 FORMAT = "erp-v3-license/1"
+# خوارزميتان: Ed25519 (أداة المرخِّص ببايثون) وRS256 (حزمة ويندوز المستقلة
+# التي تعمل بلا بايثون ولا Docker عبر .NET). الملف يعلن خوارزميته في `alg`.
 ALG = "Ed25519"
+ALG_RSA = "RS256"
+SUPPORTED_ALGS = (ALG, ALG_RSA)
+RSA_KEY_PREFIX = "rsa2048:"
 DEFAULT_THRESHOLD = 2
 CLOCK_TOLERANCE_DAYS = 2
 
@@ -122,23 +127,53 @@ def parse_document(document: dict) -> LicenseInfo:
     )
 
 
+def load_public_key(public_key_b64: str):
+    """يبني المفتاح العام من نصّه: Ed25519 خام، أو `rsa2048:<modulus>:<exponent>`."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    text = str(public_key_b64 or "").strip()
+    if not text:
+        raise LicenseError("المفتاح العام غير مضبوط في بناء البرنامج — لا يمكن التحقق من أي ترخيص.")
+    if text.lower().startswith(RSA_KEY_PREFIX):
+        parts = text.split(":")
+        if len(parts) != 3:
+            raise LicenseError("صيغة المفتاح العام غير صالحة.")
+        modulus = int.from_bytes(b64d(parts[1]), "big")
+        exponent = int.from_bytes(b64d(parts[2]), "big")
+        try:
+            return rsa.RSAPublicNumbers(exponent, modulus).public_key()
+        except ValueError as exc:
+            raise LicenseError("المفتاح العام في البناء غير صالح.") from exc
+    try:
+        return Ed25519PublicKey.from_public_bytes(b64d(text))
+    except ValueError as exc:
+        raise LicenseError("المفتاح العام في البناء غير صالح.") from exc
+
+
 def verify_document(document: dict, public_key_b64: str) -> LicenseInfo:
     """يتحقق من التوقيع بالمفتاح العام ثم يعيد بيانات الترخيص."""
     from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
     info = parse_document(document)
-    if document.get("alg") != ALG:
+    algorithm = document.get("alg")
+    if algorithm not in SUPPORTED_ALGS:
         raise LicenseError("خوارزمية توقيع غير مدعومة.")
-    if not str(public_key_b64 or "").strip():
-        raise LicenseError("المفتاح العام غير مضبوط في بناء البرنامج — لا يمكن التحقق من أي ترخيص.")
+    key = load_public_key(public_key_b64)
     signature = b64d(document.get("signature"))
+    data = canonical_payload(document["payload"])
     try:
-        key = Ed25519PublicKey.from_public_bytes(b64d(public_key_b64))
-    except ValueError as exc:
-        raise LicenseError("المفتاح العام في البناء غير صالح.") from exc
-    try:
-        key.verify(signature, canonical_payload(document["payload"]))
+        if isinstance(key, Ed25519PublicKey):
+            if algorithm != ALG:
+                raise LicenseError("المفتاح المبني لا يطابق الخوارزمية المعلنة في الترخيص.")
+            key.verify(signature, data)
+        else:
+            if algorithm != ALG_RSA:
+                raise LicenseError("المفتاح المبني لا يطابق الخوارزمية المعلنة في الترخيص.")
+            key.verify(signature, data, padding.PKCS1v15(), hashes.SHA256())
     except InvalidSignature as exc:
         raise LicenseError("توقيع الترخيص غير صحيح — الملف معدَّل أو ليس صادرًا عن المرخِّص.") from exc
     return info

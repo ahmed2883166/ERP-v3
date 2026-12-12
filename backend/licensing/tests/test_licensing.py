@@ -77,6 +77,45 @@ class VerifyTests(SimpleTestCase):
         with self.assertRaises(LicenseError):
             verify_document(_document(other), self.public)
 
+    def _rsa_public_line(self, key):
+        numbers = key.public_key().public_numbers()
+        return "rsa2048:" + b64e(numbers.n.to_bytes(256, "big")) + ":" + b64e(numbers.e.to_bytes(3, "big"))
+
+    def test_rsa_license_verifies(self):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        payload = _document(self.private)["payload"]
+        signature = key.sign(canonical_payload(payload), padding.PKCS1v15(), hashes.SHA256())
+        document = {"format": FORMAT, "alg": "RS256", "key_id": "rsa", "payload": payload, "signature": b64e(signature)}
+        info = verify_document(document, self._rsa_public_line(key))
+        self.assertEqual(info.customer, "عميل تجريبي")
+
+    def test_rsa_license_with_ed25519_key_is_rejected(self):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        payload = _document(self.private)["payload"]
+        signature = key.sign(canonical_payload(payload), padding.PKCS1v15(), hashes.SHA256())
+        document = {"format": FORMAT, "alg": "RS256", "key_id": "rsa", "payload": payload, "signature": b64e(signature)}
+        with self.assertRaises(LicenseError):
+            verify_document(document, self.public)
+
+    def test_ed25519_license_with_rsa_key_is_rejected(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        with self.assertRaises(LicenseError):
+            verify_document(_document(self.private), self._rsa_public_line(key))
+
+    def test_unknown_algorithm_is_rejected(self):
+        document = _document(self.private)
+        document["alg"] = "HS256"
+        with self.assertRaises(LicenseError):
+            verify_document(document, self.public)
+
     def test_missing_public_key_is_rejected(self):
         with self.assertRaises(LicenseError):
             verify_document(_document(self.private), "")

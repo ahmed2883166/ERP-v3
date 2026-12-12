@@ -25,11 +25,7 @@ from accounting.models import JournalEntry
 from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
 from audit.decorators import audited
 from audit.services import log_action
-from core.document_numbers import (
-    assert_posting_date_not_backdated,
-    assign_document_number,
-    document_reference,
-)
+from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.services import next_number
 from retail.costing import consume_stock
 from retail.models import Stock
@@ -693,7 +689,7 @@ def apply_visit_invoice_adjustments(invoice, adjustments=None):
     fields=VISIT_INVOICE_AUDIT_FIELDS,
     log_document="result",
     # المسودة بلا رقم: السجل يحمل «مسودة #<المعرّف>» حتى يُرقّم عند الترحيل.
-    label=lambda before, after, result: document_reference(result),
+    label=lambda before, after, result: display_number(result),
 )
 def create_visit_invoice(
     *, company, branch, visit, invoice_date, examination_fee, notes="", user=None, adjustments=None, branch_scope=None
@@ -840,17 +836,15 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
         raise ValueError("إجمالي الفاتورة يجب أن يكون أكبر من صفر.")
     # الرقم والتاريخ قبل أي قيد: فاتورة مسودة بتاريخ أقدم من آخر فاتورة
     # مرحّلة تُرفض ولا تُرحَّل.
-    assert_posting_date_not_backdated(
-        model=VisitInvoice,
-        company=invoice.company,
-        date_field="invoice_date",
-        posting_date=invoice.invoice_date,
-        document_label="فاتورة زيارة",
-        status_field="status",
-        posted_values=(VisitInvoice.Status.POSTED,),
+    assert_not_before_last_numbered(
+        invoice.company,
+        VisitInvoice,
+        "invoice_date",
+        invoice.invoice_date,
+        label="فاتورة زيارة",
         exclude_pk=invoice.pk,
     )
-    assign_document_number(invoice, counter_field="medical_invoice_counter", prefix="MINV")
+    assign_number(invoice, "medical_invoice_counter", "MINV")
     patient = invoice.visit.patient
     pct = patient.insurance_coverage_pct or Decimal("0")
     if pct < 0 or pct > 100:
@@ -901,6 +895,7 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     invoice.status = VisitInvoice.Status.POSTED
     invoice.save(
         update_fields=(
+            "number",
             "adjustments_total",
             "tax_total",
             "total_amount",

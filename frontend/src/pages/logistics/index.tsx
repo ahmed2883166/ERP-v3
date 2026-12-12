@@ -15,6 +15,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { fmtDateDMY } from "../../dates";
+import { docNumber } from "../../labels";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
@@ -354,20 +355,20 @@ export function WaybillsPage() {
               )}
         {(list.data ?? []).map((w)=><tr key={w.id}>
           <td>{!w.sales_invoice && ["DELIVERED","SETTLED"].includes(w.status) && <input type="checkbox" checked={invoiceIds.includes(w.id)} onChange={(e)=>setInvoiceIds(e.target.checked?[...invoiceIds,w.id]:invoiceIds.filter((id)=>id!==w.id))} />}</td>
-          <td>{w.number}</td><td>{w.shipper_name}</td><td>{w.origin} ← {w.destination}</td>
+          <td>{docNumber(w)}</td><td>{w.shipper_name}</td><td>{w.origin} ← {w.destination}</td>
           <td className="num"><strong>{money(w.grand_total)}</strong></td>
           <td><StatusBadge tone={tone(w.status)}>{w.status_display}</StatusBadge></td>
           <td><PrintDocumentButton docType="waybill" id={w.id} /> <button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(w)}>فتح</button></td></tr>)}
       </tbody></table></div>}
     </Card>
-    {selected && <Card title={`بوليصة ${selected.number} — ${selected.shipper_name}`}>
+    {selected && <Card title={`بوليصة ${docNumber(selected)} — ${selected.shipper_name}`}>
       <p><strong>الشركة:</strong> {selected.shipper_name} · <strong>المندوب:</strong> {selected.delegate_name || "—"} · <strong>صاحب العربية:</strong> {selected.owner_name} · <strong>الخط:</strong> {selected.origin} ← {selected.destination} · <strong>سعر الشركة:</strong> {money(selected.client_price)}{selected.price_overridden ? " (معدّل يدويًا)" : ""} · <strong>مجموع الإضافات:</strong> {money(selected.additions_subtotal)} · <strong>الربح:</strong> {money(selected.profit_amount)}</p>
       <p>سعر الشركة {money(selected.client_price)} · سعر صاحب العربية {money(selected.owner_price)} · {selected.pricing_mode_display} · العمولة {money(selected.commission_amount)} · الربح {money(selected.profit_amount)} · مستحق صاحب العربية قبل الخصومات {money(selected.owner_gross)}</p>
       <div style={{display:"flex",gap:".5rem",flexWrap:"wrap"}}>
-        {selected.status==="DRAFT" && <button className="btn btn-sm btn-primary" onClick={()=>{if(!window.confirm(`تأكيد البوليصة ${selected.number}؟ التأكيد يُغلقها ويجعلها قابلة للتحميل والتسليم.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id);}}>تأكيد</button>}
+        {selected.status==="DRAFT" && <button className="btn btn-sm btn-primary" onClick={()=>{if(!window.confirm(`تأكيد البوليصة ${docNumber(selected)}؟ التأكيد يُغلقها ويجعلها قابلة للتحميل والتسليم.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id);}}>تأكيد</button>}
         {selected.status==="CONFIRMED" && <button className="btn btn-sm btn-primary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/start-transit/`,{}),"البوليصة في الطريق",selected.id)}>بدء الرحلة</button>}
         {selected.status==="IN_TRANSIT" && ownerExtrasPaidByUs.length>0 && <Select label="خزينة دفع المصروفات المدفوعة عن صاحب العربية" value={deliverTreasury} onChange={setDeliverTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>}
-        {selected.status==="IN_TRANSIT" && <button className="btn btn-sm btn-success" onClick={()=>{if(ownerExtrasPaidByUs.length>0&&!deliverTreasury){setError("البوليصة فيها مصروفات دفعتها الشركة عن صاحب العربية — اختر خزينة الصرف قبل التسليم.");return;}if(!window.confirm(`تسليم البوليصة ${selected.number} بتاريخ ${fmtDateDMY(today())}؟ التسليم يُثبت مستحق صاحب العربية ويفتح البوليصة للفوترة.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today(),...(deliverTreasury?{treasury_account:Number(deliverTreasury)}:{})}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id);}}>تسليم</button>}
+        {selected.status==="IN_TRANSIT" && <button className="btn btn-sm btn-success" onClick={()=>{if(ownerExtrasPaidByUs.length>0&&!deliverTreasury){setError("البوليصة فيها مصروفات دفعتها الشركة عن صاحب العربية — اختر خزينة الصرف قبل التسليم.");return;}if(!window.confirm(`تسليم البوليصة ${docNumber(selected)} بتاريخ ${fmtDateDMY(today())}؟ التسليم يُثبت مستحق صاحب العربية ويفتح البوليصة للفوترة.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today(),...(deliverTreasury?{treasury_account:Number(deliverTreasury)}:{})}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id);}}>تسليم</button>}
         {["DRAFT","CONFIRMED"].includes(selected.status) && <button className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm("إلغاء البوليصة؟ الملغاة لا تُفوتر ولا تدخل التسويات."))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/cancel/`,{}),"تم الإلغاء",selected.id);}}>إلغاء</button>}
         {selected.sales_invoice && <button className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</button>}
       </div>
@@ -466,7 +467,7 @@ export function OwnerSettlementsPage() {
       <Select label="الفرع" value={branch} onChange={setBranch} options={common.branches.data??[]}/>
       <Select label="حساب الخزينة للصرف" value={treasury} onChange={setTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
     </div>
-    <h3>بوالص مسلمة غير مسوّاة</h3><div className="table-wrap"><table className="table"><thead><tr><th></th><th>البوليصة</th><th>الشركة</th><th>الخط</th><th>مجموع الإضافات</th><th>مستحق صاحب العربية</th><th>تأمين/ادخار</th></tr></thead><tbody>{(waybills.data??[]).map((w)=><tr key={w.id}><td><input type="checkbox" checked={waybillIds.includes(w.id)} onChange={(e)=>toggle(waybillIds,setWaybillIds,w.id,e.target.checked)}/></td><td>{w.number}</td><td><strong>{w.shipper_name}</strong></td><td>{w.origin} ← {w.destination}</td><td>{money(w.additions_subtotal)}</td><td>{money(w.owner_gross)}</td><td>{money(w.withholding_amount)}</td></tr>)}</tbody></table></div>
+    <h3>بوالص مسلمة غير مسوّاة</h3><div className="table-wrap"><table className="table"><thead><tr><th></th><th>البوليصة</th><th>الشركة</th><th>الخط</th><th>مجموع الإضافات</th><th>مستحق صاحب العربية</th><th>تأمين/ادخار</th></tr></thead><tbody>{(waybills.data??[]).map((w)=><tr key={w.id}><td><input type="checkbox" checked={waybillIds.includes(w.id)} onChange={(e)=>toggle(waybillIds,setWaybillIds,w.id,e.target.checked)}/></td><td>{docNumber(w)}</td><td><strong>{w.shipper_name}</strong></td><td>{w.origin} ← {w.destination}</td><td>{money(w.additions_subtotal)}</td><td>{money(w.owner_gross)}</td><td>{money(w.withholding_amount)}</td></tr>)}</tbody></table></div>
     <h3>خصومات موثقة تختارها بنفسك</h3>
     <p>مطالبات معتمدة: {(claims.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={claimIds.includes(c.id)} onChange={(e)=>toggle(claimIds,setClaimIds,c.id,e.target.checked)}/> {c.kind_display} {money(c.remaining)} ({c.waybill_number})</label>)}</p>
     <p>عهد سائقين: {(custodies.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={custodyIds.includes(c.id)} onChange={(e)=>toggle(custodyIds,setCustodyIds,c.id,e.target.checked)}/> {c.driver_name} {money(c.remaining)}</label>)}</p>

@@ -16,6 +16,18 @@ export function labelOf(map: LabelMap, value: string | null | undefined, fallbac
   return map[value] ?? String(value);
 }
 
+/** رقم المستند للعرض: الرقم الفعلي، وللمسودة «مسودة #<المعرّف>».
+ *
+ * المسودة بلا رقم في الخادم (الرقم يُمنح وقت الترحيل/التأكيد)، وعرض
+ * خانة فارغة في جدول أو عنوان يبدو عطلًا لا مسودة — فالتسمية موحّدة هنا.
+ */
+export function docNumber(doc: { number?: string | null; id?: number | string | null } | null | undefined): string {
+  if (!doc) return "—";
+  const number = (doc.number ?? "").trim();
+  if (number) return number;
+  return doc.id === null || doc.id === undefined ? "مسودة" : `مسودة #${doc.id}`;
+}
+
 /** نوع الحساب في دليل الحسابات وميزان المراجعة. */
 export const ACCOUNT_KIND_AR: LabelMap = {
   asset: "أصول",

@@ -14,6 +14,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AdjustmentSelection, useAdjustmentSelection } from "../../components/InvoiceAdjustments";
 import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
+import { docNumber } from "../../labels";
 import {
   LAB_KIND_AR,
   LAB_STATUS_AR,
@@ -340,7 +341,7 @@ export default function VisitsPage() {
               <tbody>
                 {(visits.data ?? []).map((v) => (
                   <tr key={v.id}>
-                    <td>{v.number || `#${v.id}`}</td>
+                    <td>{docNumber(v)}</td>
                     <td>{v.patient_name ?? `#${v.patient}`}</td>
                     <td>{v.doctor_name ?? `#${v.doctor}`}</td>
                     <td>{fmtDateDMY(v.visit_date)}</td>
@@ -466,7 +467,7 @@ function VisitDetail({
     });
 
   return (
-    <Card title={`تفاصيل الزيارة ${visit.number || `#${visit.id}`} — ${visit.patient_name ?? ""}`}>
+    <Card title={`تفاصيل الزيارة ${docNumber(visit)} — ${visit.patient_name ?? ""}`}>
       <p className="muted">
         التشخيص: {visit.diagnosis || "—"} {visit.diagnosis_code ? `(${visit.diagnosis_code})` : ""} —{" "}
         حرارة {visit.temperature ?? "—"} — نبض {visit.pulse ?? "—"} — ضغط {visit.blood_pressure || "—"} — وزن {visit.weight_kg ?? "—"}

@@ -16,11 +16,7 @@ from django.db.models import Sum
 from retail.costing import transfer_stock
 
 from audit.services import log_action, log_model_change
-from core.document_numbers import (
-    assert_posting_date_not_backdated,
-    assign_document_number,
-    document_reference,
-)
+from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 
 from .models import StorageLocation, Warehouse, WarehouseTransfer
 
@@ -389,17 +385,16 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             raise ValueError(f"المنتج {line.product.name} لا ينتمي إلى شركة التحويل.")
     # الترقيم والتحقق من التاريخ قبل تحريك أي كمية: مسودة بتاريخ أقدم
     # من آخر تحويل مرحّل تُرفض قبل أن تلمس المخزون.
-    assert_posting_date_not_backdated(
-        model=WarehouseTransfer,
-        company=transfer.company,
-        date_field="transfer_date",
-        posting_date=transfer.transfer_date,
-        document_label="تحويل مخازن",
-        status_field="status",
-        posted_values=(WarehouseTransfer.Status.POSTED,),
+    assert_not_before_last_numbered(
+        transfer.company,
+        WarehouseTransfer,
+        "transfer_date",
+        transfer.transfer_date,
+        label="تحويل مخازن",
         exclude_pk=transfer.pk,
     )
-    assign_document_number(transfer, counter_field="warehouse_transfer_counter", prefix="WT")
+    assign_number(transfer, "warehouse_transfer_counter", "WT")
+    transfer.save(update_fields=["number"])
     cross_branch = transfer.to_warehouse.branch_id != transfer.from_warehouse.branch_id
     total_all = Decimal("0")
     for line in lines:
@@ -479,7 +474,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         post_journal(
             company=transfer.company,
             entry_date=transfer.transfer_date,
-            description=f"تحويل مخازن {document_reference(transfer)}",
+            description=f"تحويل مخازن {display_number(transfer)}",
             source_type="warehouse_transfer",
             source_id=transfer.number,
             created_by=created_by,
@@ -508,7 +503,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         action="post",
         resource_type="warehouse_transfer",
         user=created_by,
-        label=document_reference(transfer),
+        label=display_number(transfer),
         details={
             "total_value": str(total_all),
             "lines": [
@@ -550,7 +545,7 @@ def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -
         action="cancel",
         resource_type="warehouse_transfer",
         user=created_by,
-        label=document_reference(transfer),
+        label=display_number(transfer),
         details={"from_status": WarehouseTransfer.Status.DRAFT},
     )
     return transfer

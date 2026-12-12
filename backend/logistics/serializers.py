@@ -5,7 +5,7 @@ from rest_framework import serializers
 from rest_framework.reverse import reverse
 
 from accounting.models import ChartOfAccount
-from core.document_numbers import document_reference
+from core.numbering import display_number
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from core.permissions import default_branch_for_create
 from .models import (
@@ -753,7 +753,7 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
 
     def get_waybill_number(self, obj):
         # بوليصة مسودة بلا رقم تظهر «مسودة #<المعرّف>» لا فراغًا.
-        return document_reference(obj.waybill) if obj.waybill_id else ""
+        return display_number(obj.waybill) if obj.waybill_id else ""
 
     class Meta:
         model = OwnerClaim
@@ -822,7 +822,7 @@ class DriverCustodySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     status_display = serializers.CharField(source="get_status_display", read_only=True)
 
     def get_waybill_number(self, obj):
-        return document_reference(obj.waybill) if obj.waybill_id else ""
+        return display_number(obj.waybill) if obj.waybill_id else ""
 
     class Meta:
         model = DriverCustody

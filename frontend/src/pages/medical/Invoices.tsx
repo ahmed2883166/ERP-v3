@@ -8,6 +8,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { AdjustmentItemsCard } from "../../components/InvoiceAdjustments";
 import { fmtDateDMY } from "../../dates";
+import { docNumber } from "../../labels";
 import {
   INVOICE_LINE_KIND_AR,
   INVOICE_STATUS_AR,
@@ -91,7 +92,7 @@ export default function InvoicesPage() {
       <PageHeader title="فواتير الزيارات" subtitle="فاتورة واحدة لكل زيارة — الكشف + الفحوصات + الأدوية المصروفة، مع تقسيم حصة المريض والتأمين" />
 
       {selected && (
-        <Card title={`فاتورة ${selected.number || `#${selected.id}`} — ${selected.patient_name ?? ""}`}>
+        <Card title={`فاتورة ${docNumber(selected)} — ${selected.patient_name ?? ""}`}>
           <p className="muted">
             الإجمالي {fmtMoney(selected.total_amount)} — حصة المريض {fmtMoney(selected.patient_share)} — حصة التأمين {fmtMoney(selected.insurance_share)}
             {selected.insurance_coverage_pct != null && ` (تغطية ${String(selected.insurance_coverage_pct)}%)`}
@@ -125,7 +126,7 @@ export default function InvoicesPage() {
               <button type="button" className="btn btn-primary" onClick={() => {
                 if (
                   !window.confirm(
-                    `ترحيل فاتورة الطبيب ${selected.number ?? selected.id}` +
+                    `ترحيل فاتورة الطبيب ${docNumber(selected)}` +
                       (selected.patient_name ? ` للعميل ${selected.patient_name}` : "") +
                       ` بإجمالي ${fmtMoney(selected.total_amount ?? 0)}؟ الترحيل يُثبت الإيراد ويستهلك المخزون المرتبط.`,
                   )
@@ -140,7 +141,7 @@ export default function InvoicesPage() {
               <button type="button" className="btn btn-outline-danger" onClick={() => {
                 if (
                   !window.confirm(
-                    `عكس فاتورة الطبيب ${selected.number ?? selected.id}؟ سيُرحَّل قيد عكسي، والأدوية المصروفة تبقى هالكة ولا تعود للمخزون.`,
+                    `عكس فاتورة الطبيب ${docNumber(selected)}؟ سيُرحَّل قيد عكسي، والأدوية المصروفة تبقى هالكة ولا تعود للمخزون.`,
                   )
                 )
                   return;
@@ -153,7 +154,7 @@ export default function InvoicesPage() {
               <button type="button" className="btn btn-outline-primary" onClick={() => {
                 if (
                   !window.confirm(
-                    `تقديم مطالبة تأمين على فاتورة ${selected.number ?? selected.id}` +
+                    `تقديم مطالبة تأمين على فاتورة ${docNumber(selected)}` +
                       ` بحصة تأمين ${fmtMoney(selected.insurance_share ?? 0)}؟ المطالبة تُرسل لشركة التأمين وتنتظر قرارها.`,
                   )
                 )
@@ -165,7 +166,7 @@ export default function InvoicesPage() {
             )}
             {canDelete && selected.status === "DRAFT" && (
               <button type="button" className="btn btn-outline-danger" onClick={() => {
-                if (!window.confirm(`حذف مسودة الفاتورة ${selected.number ?? selected.id}؟ لا يمكن التراجع.`)) return;
+                if (!window.confirm(`حذف مسودة الفاتورة ${docNumber(selected)}؟ لا يمكن التراجع.`)) return;
                 void wrap(() => medicalApi.invoices.remove(selected.id));
               }} disabled={busy}>
                 حذف المسودة
@@ -237,7 +238,7 @@ export default function InvoicesPage() {
               <tbody>
                 {(invoices.data ?? []).map((inv) => (
                   <tr key={inv.id}>
-                    <td>{inv.number || `#${inv.id}`}</td>
+                    <td>{docNumber(inv)}</td>
                     <td>{inv.visit_number || `#${inv.visit}`}</td>
                     <td>{inv.patient_name ?? "—"}</td>
                     <td>{fmtDateDMY(inv.invoice_date)}</td>

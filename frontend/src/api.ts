@@ -2159,6 +2159,7 @@ export interface ContractingContract {
   project: number;
   project_name?: string;
   number: string;
+  display_number?: string;
   title: string;
   amount: number;
   retention_rate: number;
@@ -2211,6 +2212,7 @@ export interface SubcontractorContract {
   project: number;
   project_name?: string;
   number: string;
+  display_number?: string;
   title: string;
   amount: number;
   retention_rate: number;
@@ -2257,6 +2259,7 @@ export interface ProgressBilling {
   contract?: number | null;
   contract_number?: string;
   number: string;
+  display_number?: string;
   billing_date: string;
   retention_rate: number;
   tax_rate?: number;
@@ -2291,6 +2294,7 @@ export interface BillingCollection {
   billing_number?: string;
   treasury_account: number;
   number?: string;
+  display_number?: string;
   collection_date: string;
   amount: number;
   notes?: string;

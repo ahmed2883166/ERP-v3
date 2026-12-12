@@ -15,6 +15,7 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action, log_model_change
+from core.numbering import assign_number, assert_not_before_last_numbered, display_number
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
 from retail.costing import (
@@ -193,7 +194,7 @@ def refresh_order_receipt_status(order: PurchaseOrder, user=None) -> None:
             resource_type="purchase_order",
             object_id=order.pk,
             branch=getattr(order, "branch", None),
-            label=order.number,
+            label=display_number(order),
             details={
                 "event": "receipt_status_refresh",
                 "status_from": previous_status,
@@ -218,8 +219,13 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
     assert_approval_gate(order, FinancialApprovalRequest.DocType.PURCHASE_ORDER)
     if not locked_lines:
         raise ValueError("أمر الشراء بلا بنود.")
+    # رقم أمر الشراء يُمنح عند الاعتماد (أول خروج من المسودة).
+    assert_not_before_last_numbered(
+        order.company, PurchaseOrder, "order_date", order.order_date, label="أمر الشراء", exclude_pk=order.pk
+    )
+    assign_number(order, "purchase_order_counter", "PO")
     order.status = PurchaseOrder.Status.APPROVED
-    order.save(update_fields=["status"])
+    order.save(update_fields=["number", "status"])
     log_action(
         user=user,
         company=order.company,
@@ -227,7 +233,7 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
         resource_type="purchase_order",
         object_id=order.pk,
         branch=getattr(order, "branch", None),
-        label=order.number,
+        label=display_number(order),
         details={"total": str(order.total)},
     )
     return order
@@ -256,7 +262,7 @@ def cancel_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
         resource_type="purchase_order",
         object_id=order.pk,
         branch=getattr(order, "branch", None),
-        label=order.number,
+        label=display_number(order),
         details={"total": str(order.total), "previous_status": previous_status},
     )
     return order
@@ -312,6 +318,16 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         raise ValueError("المورّد من شركة أخرى — اختر مورّدًا من شركة الفاتورة.")
     if invoice.status != PurchaseInvoice.Status.DRAFT:
         raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
+    # الرقم يُمنح عند الترحيل، وبتاريخ لا يسبق آخر فاتورة شراء مرحّلة.
+    assert_not_before_last_numbered(
+        invoice.company,
+        PurchaseInvoice,
+        "invoice_date",
+        invoice.invoice_date,
+        label="فاتورة الشراء",
+        exclude_pk=invoice.pk,
+    )
+    assign_number(invoice, "purchase_invoice_counter", "PI")
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate
 
@@ -383,7 +399,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         )
         invoice.journal_entry = entry
         invoice.status = PurchaseInvoice.Status.POSTED
-        invoice.save(update_fields=["journal_entry", "status", "total", "subtotal", "total_fc", "subtotal_fc"])
+        invoice.save(
+            update_fields=["number", "journal_entry", "status", "total", "subtotal", "total_fc", "subtotal_fc"]
+        )
         if not is_replacement:
             mark_asset_acquired_by_invoice(asset, entry, user=user)
             recalculate_depreciation_after_capitalization(asset, invoice.invoice_date, user=user)
@@ -798,6 +816,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     invoice.status = PurchaseInvoice.Status.POSTED
     invoice.save(
         update_fields=[
+            "number",
             "subtotal",
             "tax_total",
             "total",
@@ -817,7 +836,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         resource_type="purchase_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
 
@@ -940,7 +959,7 @@ def reverse_purchase_invoice(
             resource_type="purchase_invoice",
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
-            label=invoice.number,
+            label=display_number(invoice),
             details={"total": str(invoice.total)},
         )
         return invoice
@@ -1015,7 +1034,7 @@ def reverse_purchase_invoice(
         resource_type="purchase_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     if invoice.purchase_order_id:
@@ -1259,6 +1278,11 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     pr._state.fields_cache.clear()
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
+    # الرقم يُمنح عند الترحيل، وبتاريخ لا يسبق آخر مرتجع مرحّل.
+    assert_not_before_last_numbered(
+        pr.company, PurchaseReturn, "return_date", pr.return_date, label="مرتجع الشراء", exclude_pk=pr.pk
+    )
+    assign_number(pr, "purchase_return_counter", "PR")
     lines = list(
         pr.lines.select_related(
             "product",
@@ -1541,6 +1565,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     pr.status = PurchaseReturn.Status.POSTED
     pr.save(
         update_fields=[
+            "number",
             "subtotal",
             "tax_total",
             "total",
@@ -1555,7 +1580,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         resource_type="purchase_return",
         object_id=pr.pk,
         branch=getattr(pr, "branch", None),
-        label=pr.number,
+        label=display_number(pr),
         details={"total": str(pr.total)},
     )
     return pr
@@ -1629,7 +1654,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         resource_type="purchase_return",
         object_id=pr.pk,
         branch=getattr(pr, "branch", None),
-        label=pr.number,
+        label=display_number(pr),
         details={"total": str(pr.total)},
     )
     return pr
@@ -2261,7 +2286,6 @@ def create_supplier_payment(
         branch=branch,
         supplier=supplier,
         treasury_account=treasury_account,
-        number=next_number(company, "supplier_payment_counter", "SP"),
         payment_date=payment_date,
         amount=amount,
         settled_base=settled_total if checked_allocations else None,
@@ -2285,7 +2309,7 @@ def create_supplier_payment(
         resource_type="supplier_payment",
         object_id=payment.pk,
         branch=getattr(payment, "branch", None),
-        label=payment.number,
+        label=display_number(payment),
         details={"amount": str(amount), "supplier": supplier.name, "draft": bool(draft)},
     )
     if draft:
@@ -2311,6 +2335,16 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         raise ValueError("دفعة المورّد مرحّلة بالفعل.")
     if payment.status == SupplierPayment.Status.REVERSED:
         raise ValueError("دفعة المورّد معكوسة — لا تُرحَّل.")
+    # الرقم يُمنح عند الترحيل لا عند الإنشاء.
+    assert_not_before_last_numbered(
+        payment.company,
+        SupplierPayment,
+        "payment_date",
+        payment.payment_date,
+        label="دفعة المورّد",
+        exclude_pk=payment.pk,
+    )
+    assign_number(payment, "supplier_payment_counter", "SP")
     assert_approval_gate(payment, FinancialApprovalRequest.DocType.SUPPLIER_PAYMENT)
     stored_allocations = [
         {"invoice": alloc.invoice_id, "amount": alloc.amount, "amount_fc": alloc.amount_fc}
@@ -2375,7 +2409,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
     payment.settled_base = settled_total if checked_allocations else None
     payment.settled_carrying = settled_carrying
     payment.status = SupplierPayment.Status.POSTED
-    payment.save(update_fields=["treasury_transaction", "settled_base", "settled_carrying", "status"])
+    payment.save(update_fields=["number", "treasury_transaction", "settled_base", "settled_carrying", "status"])
     log_action(
         user=user,
         company=payment.company,
@@ -2383,7 +2417,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         resource_type="supplier_payment",
         object_id=payment.pk,
         branch=getattr(payment, "branch", None),
-        label=payment.number,
+        label=display_number(payment),
         details={"amount": str(payment.amount), "supplier": supplier.name},
     )
     return payment
@@ -2443,7 +2477,7 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPay
         resource_type="supplier_payment",
         object_id=payment.pk,
         branch=getattr(payment, "branch", None),
-        label=payment.number,
+        label=display_number(payment),
         details={"amount": str(payment.amount), "reversal_entry": reversal.number},
     )
     return payment
@@ -2572,7 +2606,6 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         branch=rfq.branch,
         supplier=quote.supplier,
         rfq=rfq,
-        number=next_number(rfq.company, "purchase_order_counter", "PO"),
         order_date=rfq.rfq_date,
         status=PurchaseOrder.Status.DRAFT,
         notes=f"ترسية طلب عروض الأسعار {rfq.number} — {quote.supplier.name}",
@@ -2602,7 +2635,7 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         resource_type="purchase_order",
         user=user,
         company=rfq.company,
-        label=order.number,
+        label=display_number(order),
         details={"rfq": rfq.number, "quote": quote.pk, "supplier": quote.supplier.name},
     )
     quote.status = SupplierQuote.Status.AWARDED
@@ -2644,7 +2677,7 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         resource_type="supplier_rfq",
         object_id=rfq.pk,
         branch=getattr(rfq, "branch", None),
-        label=rfq.number,
+        label=display_number(rfq),
         details={"quote": quote.pk, "supplier": quote.supplier.name, "order": order.number, "total": str(order.total)},
     )
     return order
@@ -2709,6 +2742,10 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
     grn = _adopt_locked(grn, _locked_grn)
     if grn.status != GoodsReceiptNote.Status.DRAFT:
         raise ValueError("إذن الاستلام هذا ليس في حالة مسودة.")
+    assert_not_before_last_numbered(
+        grn.company, GoodsReceiptNote, "receipt_date", grn.receipt_date, label="إذن الاستلام", exclude_pk=grn.pk
+    )
+    assign_number(grn, "goods_receipt_counter", "GRN")
     order, locked_pols = _lock_purchase_order(grn.purchase_order_id)
     grn.purchase_order = order
     if order.company_id != grn.company_id or order.branch_id != grn.branch_id or order.supplier_id != grn.supplier_id:
@@ -2806,7 +2843,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
     )
     grn.journal_entry = entry
     grn.status = GoodsReceiptNote.Status.POSTED
-    grn.save(update_fields=["journal_entry", "status"])
+    grn.save(update_fields=["number", "journal_entry", "status"])
     for line in lines:
         pol = line.purchase_order_line
         pol.received_quantity += line.received_quantity
@@ -2819,7 +2856,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         resource_type="goods_receipt",
         object_id=grn.pk,
         branch=getattr(grn, "branch", None),
-        label=grn.number,
+        label=display_number(grn),
         details={"value": str(grni_value), "purchase_order": order.number},
     )
     return grn
@@ -2910,7 +2947,7 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         resource_type="goods_receipt",
         object_id=grn.pk,
         branch=getattr(grn, "branch", None),
-        label=grn.number,
+        label=display_number(grn),
         details={"purchase_order": order.number},
     )
     return grn
@@ -2989,7 +3026,7 @@ def create_supplier_advance(
         resource_type="supplier_advance",
         object_id=advance.pk,
         branch=getattr(advance, "branch", None),
-        label=advance.number,
+        label=display_number(advance),
         details={"amount": str(amount), "supplier": supplier.name},
     )
     return advance
@@ -3063,7 +3100,7 @@ def consume_supplier_advances(invoice, user=None):
             resource_type="supplier_advance",
             object_id=advance.pk,
             branch=getattr(advance, "branch", None),
-            label=advance.number,
+            label=display_number(advance),
             details={
                 "event": "consume_on_invoice",
                 "invoice": invoice.pk,
@@ -3113,7 +3150,7 @@ def _log_advance_consumption_reversed(consumption, advance, user, journal_number
         resource_type="supplier_advance",
         object_id=advance.pk,
         branch=getattr(advance, "branch", None),
-        label=advance.number,
+        label=display_number(advance),
         details={
             "event": "reverse_consumption",
             "invoice": consumption.invoice_id,
@@ -3151,7 +3188,7 @@ def reverse_supplier_advance(advance, user=None, confirm_negative_treasury=None)
         resource_type="supplier_advance",
         object_id=advance.pk,
         branch=getattr(advance, "branch", None),
-        label=advance.number,
+        label=display_number(advance),
         details={"amount": str(advance.amount)},
     )
     return advance

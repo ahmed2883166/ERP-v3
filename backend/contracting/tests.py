@@ -87,7 +87,6 @@ class ContractingBillingTests(TestCase):
             "/api/contracting/contracts/",
             {
                 "project": self.project_id,
-                "number": "C-1",
                 "title": "عقد البرج",
                 "amount": "100000",
                 "retention_rate": "10",
@@ -352,7 +351,6 @@ class SubcontractorFlowTests(TestCase):
             {
                 "subcontractor": self.sub_id,
                 "project": self.project_id,
-                "number": "SC-1",
                 "title": "أعمال حدادة",
                 "amount": "50000",
                 "retention_rate": "10",

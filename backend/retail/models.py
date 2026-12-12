@@ -1,5 +1,7 @@
 """نماذج التجزئة: تصنيف، منتج، مخزون، فاتورة مبيعات وبنودها."""
 
+from core.models import NumberedDocumentMixin
+
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -407,7 +409,7 @@ class OpeningStock(models.Model):
         ordering = ["-opening_date", "-id"]
 
 
-class SalesInvoice(models.Model):
+class SalesInvoice(NumberedDocumentMixin, models.Model):
     class PaymentMethod(models.TextChoices):
         CASH = "CASH", "نقدي"
         BANK = "BANK", "بنك"
@@ -681,7 +683,7 @@ class SalesPayment(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class SalesQuotation(models.Model):
+class SalesQuotation(NumberedDocumentMixin, models.Model):
     """عرض سعر — لا يؤثر على المخزون أو الحسابات حتى يُقبل ويتحول لأمر."""
 
     class Status(models.TextChoices):
@@ -791,7 +793,7 @@ class SalesQuotationLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class SalesOrder(models.Model):
+class SalesOrder(NumberedDocumentMixin, models.Model):
     """أمر بيع — من عرض سعر مقبول أو مباشر. لا يرحّل قيدًا ولا يخصم مخزونًا."""
 
     class Status(models.TextChoices):
@@ -915,7 +917,7 @@ class SalesOrderLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class SalesReturn(models.Model):
+class SalesReturn(NumberedDocumentMixin, models.Model):
     """مرتجع مبيعات — يعيد المخزون بتكلفة البيع الأصلية ويعكس قيد البيع."""
 
     class Status(models.TextChoices):
@@ -1069,7 +1071,7 @@ class SalesReturnLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class CustomerReceipt(models.Model):
+class CustomerReceipt(NumberedDocumentMixin, models.Model):
     """إيصال تحصيل من عميل — يخفّض الذمم المدينة (حساب 1100) عبر الخزينة."""
 
     company = models.ForeignKey(
@@ -1150,7 +1152,7 @@ class CustomerReceipt(models.Model):
         return f"{self.number} — {self.amount}"
 
 
-class StockTransfer(models.Model):
+class StockTransfer(NumberedDocumentMixin, models.Model):
     """تحويل مخزون بين فرعين — ينقل الكمية والتكلفة معًا، بلا قيد (نفس الشركة).
 
     مساران:
@@ -1311,7 +1313,7 @@ class StockTransferLine(models.Model):
         return self.shipped_quantity - self.received_quantity
 
 
-class StockAdjustment(models.Model):
+class StockAdjustment(NumberedDocumentMixin, models.Model):
     """تسوية/جرد مخزون — زيادة أو عجز عن الرصيد الدفتري، مع قيد للفرق."""
 
     class Kind(models.TextChoices):
@@ -1487,7 +1489,7 @@ class PosSession(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class ProductBatch(models.Model):
+class ProductBatch(NumberedDocumentMixin, models.Model):
     """تشغيلة (Batch) من منتج في فرع — كمية + تاريخ صلاحية.
 
     رصيد التشغيلة يُحدَّث في نفس معاملات حركات المخزون (استلام/بيع/
@@ -1535,7 +1537,7 @@ class ProductBatch(models.Model):
         return self.expiry_date is not None and self.expiry_date < timezone.localdate()
 
 
-class ProductSerial(models.Model):
+class ProductSerial(NumberedDocumentMixin, models.Model):
     """وحدة واحدة برقم سيريال فريد — لمنتج متتبع بالسيريال."""
 
     class Status(models.TextChoices):
@@ -1630,7 +1632,7 @@ class InvoiceLineSerial(models.Model):
         return f"{self.invoice_line_id} — {self.serial.serial_number}"
 
 
-class DeliveryNote(models.Model):
+class DeliveryNote(NumberedDocumentMixin, models.Model):
     """إذن تسليم من أمر بيع — ترحيله يخصم المخزون عبر محرك التكلفة.
 
     القيد عند الترحيل: مدين 1210 «بضاعة مسلّمة لم تُفوتر» / دائن 1200
@@ -1766,7 +1768,7 @@ class DeliveryNoteLine(models.Model):
         return f"{self.product.name} × {self.quantity}"
 
 
-class StockCountSession(models.Model):
+class StockCountSession(NumberedDocumentMixin, models.Model):
     """جلسة جرد فعلي — عدّ أعمى ثم مراجعة ثم اعتماد.
 
     - العدّ أعمى: الكمية الدفترية تُلتقط عند البدء ولا تُعرض على العادّ.
@@ -1920,7 +1922,7 @@ class ReceiptAllocation(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class InventoryValuationAssessment(models.Model):
+class InventoryValuationAssessment(NumberedDocumentMixin, models.Model):
     """تقييم مخزون منتج بصافي القيمة البيعية (NRV) مع تخفيض دفتري بقيد.
 
     الترحيل: طبقات التكلفة (FIFO) أو متوسط التكلفة (AVG) الأعلى من
@@ -2019,7 +2021,7 @@ class InventoryValuationAssessment(models.Model):
         return f"{self.number} — {self.product.name}: NRV {self.nrv_per_unit}"
 
 
-class StockTransferReceipt(models.Model):
+class StockTransferReceipt(NumberedDocumentMixin, models.Model):
     """استلام تحويل مخزون — تأكيد فرع الوجهة لما وصله فعلًا (خطوة ثانية).
 
     كل استلام ينقل الكمية المؤكدة من المخزن العابر إلى مخزن الوجهة
@@ -2109,7 +2111,7 @@ class StockTransferReceiptLine(models.Model):
         verbose_name_plural = "بنود استلامات تحويلات المخزون"
 
 
-class CustomerAdvance(models.Model):
+class CustomerAdvance(NumberedDocumentMixin, models.Model):
     """دفعة مقدمة من عميل قبل وجود فاتورة — التزام إيراد مقدم (2140).
 
     مستند مستقل: النقدية مدين مقابل التزام الإيراد المقدم دائن،

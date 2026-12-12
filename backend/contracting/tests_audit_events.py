@@ -17,6 +17,8 @@ from audit.models import AuditLog
 from partners.services import create_customer_with_opening, create_supplier_with_opening
 from treasury.models import TreasuryAccount
 
+from .models import ProgressBilling, SubcontractorContract
+
 from .tests import make_approver, make_company
 
 
@@ -52,7 +54,6 @@ class ContractingAuditTests(TestCase):
             "/api/contracting/contracts/",
             {
                 "project": self.project_id,
-                "number": "C-1",
                 "title": "عقد البرج",
                 "amount": "100000",
                 "retention_rate": "10",
@@ -110,7 +111,10 @@ class ContractingAuditTests(TestCase):
         self.assertEqual(submit.details["status_to"], "SUBMITTED")
 
         self.assertEqual(approve.user, self.approver)
-        self.assertEqual(approve.label, billing["number"])
+        # الرقم يُستهلك عند التقديم/الاعتماد لا عند الإنشاء: المقارنة برقم المستخلص بعد الترحيل.
+        approved = ProgressBilling.objects.get(pk=billing["id"])
+        self.assertEqual(approved.number, "BILL-00001")
+        self.assertEqual(approve.label, approved.number)
         self.assertEqual(approve.details["status_from"], "SUBMITTED")
         self.assertEqual(approve.details["status_to"], "APPROVED")
         self.assertEqual(Decimal(approve.details["gross"]), Decimal("40000"))
@@ -143,7 +147,7 @@ class ContractingAuditTests(TestCase):
         self.assertEqual(row.action, "create")
         self.assertEqual(row.user, self.user)
         self.assertEqual(row.details["billing"], billing["id"])
-        self.assertEqual(row.details["billing_number"], billing["number"])
+        self.assertEqual(row.details["billing_number"], ProgressBilling.objects.get(pk=billing["id"]).number)
         self.assertEqual(Decimal(row.details["amount"]), Decimal("36000"))
         self.assertEqual(row.details["billing_status_after"], "PAID")
 
@@ -171,7 +175,6 @@ class ContractingAuditTests(TestCase):
             {
                 "subcontractor": sub_id,
                 "project": self.project_id,
-                "number": "SC-1",
                 "title": "أعمال حدادة",
                 "amount": "50000",
                 "retention_rate": "10",
@@ -195,7 +198,7 @@ class ContractingAuditTests(TestCase):
         self.assertEqual(approve.details["status_to"], "APPROVED")
         self.assertEqual(Decimal(approve.details["amount"]), Decimal("10000"))
         self.assertEqual(Decimal(approve.details["retention_amount"]), Decimal("1000"))
-        self.assertEqual(approve.details["contract_number"], "SC-1")
+        self.assertEqual(approve.details["contract_number"], SubcontractorContract.objects.get(pk=contract_id).number)
 
     def test_viewset_edits_of_master_data_are_logged_with_changes(self):
         created = events(self.company, "project", self.project_id)

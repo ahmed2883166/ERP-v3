@@ -143,7 +143,7 @@ def pre_close_check(company, fiscal_year):
         "/accounting/journals",
         drafts,
         lambda e: {
-            "label": e.number,
+            "label": e.display_number,
             "date": str(e.entry_date),
             "detail": e.description or "",
         },
@@ -364,7 +364,7 @@ def pre_close_check(company, fiscal_year):
         "/contracting/billings",
         billings,
         lambda b: {
-            "label": b.number if hasattr(b, "number") else str(b.pk),
+            "label": getattr(b, "display_number", str(b.pk)),
             "date": str(b.billing_date),
             "detail": f"{b.project.name if b.project else ''} — {b.net_amount}",
         },

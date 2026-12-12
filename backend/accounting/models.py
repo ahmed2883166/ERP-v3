@@ -1,10 +1,13 @@
 """نماذج المحاسبة: دليل الحسابات، القيود، سطور القيود."""
 
+from core.models import NumberedDocumentMixin
+
 from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+
 
 
 class ChartOfAccount(models.Model):
@@ -57,7 +60,7 @@ class ChartOfAccount(models.Model):
         return super().save(*args, **kwargs)
 
 
-class JournalEntry(models.Model):
+class JournalEntry(NumberedDocumentMixin, models.Model):
     """قيد يومية — كل مستند تجاري يمر من هنا."""
 
     class Status(models.TextChoices):
@@ -83,7 +86,8 @@ class JournalEntry(models.Model):
         verbose_name="الفرع",
         related_name="journal_entries",
     )
-    number = models.CharField("رقم القيد", max_length=32)
+    # فارغ = مسودة لم تُرحّل بعد (لا NULL: القاعدة «نص فارغ» فقط).
+    number = models.CharField("رقم القيد", max_length=32, blank=True, default="")
     entry_date = models.DateField("تاريخ القيد")
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
     description = models.CharField("البيان", max_length=500, blank=True)
@@ -129,7 +133,6 @@ class JournalEntry(models.Model):
     class Meta:
         verbose_name = "قيد يومية"
         verbose_name_plural = "القيود اليومية"
-        unique_together = [("company", "number")]
         ordering = ["-entry_date", "-id"]
         # فهرس التقارير الساخن: الشركة + الحالة + التاريخ يغطي
         # effective_journal_lines + ميزان المراجعة + القوائم المالية.
@@ -138,6 +141,13 @@ class JournalEntry(models.Model):
             models.Index(fields=["company", "branch", "entry_date"], name="acc_je_branch_date_idx"),
         ]
         constraints = [
+            # تفرد الرقم على (الشركة، الرقم) بفهرس جزئي يستثني الفارغ:
+            # كل القيود المسودة بلا رقم تتشارك النص الفارغ ولا تتعارض.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_journal_entry_company_number",
+            ),
             # عكس واحد لكل قيد أصلي على مستوى البيانات أيضًا، لا
             # بفحص الخدمة وحده (أي مسار آخر قد ينشئ عكسًا ثانيًا).
             models.UniqueConstraint(
@@ -148,7 +158,7 @@ class JournalEntry(models.Model):
         ]
 
     def __str__(self):
-        return f"{self.number} ({self.get_status_display()})"
+        return f"{self.display_number} ({self.get_status_display()})"
 
     @property
     def total_debit(self) -> Decimal:

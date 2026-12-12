@@ -455,7 +455,7 @@ class ContractingScenarioTests(ActivityScenarioBase):
             "/api/contracting/contracts/",
             {
                 "project": project["id"],
-                "number": "SCN-C-1",
+                
                 "title": "عقد البرج",
                 "amount": "100000",
                 "retention_rate": "10",

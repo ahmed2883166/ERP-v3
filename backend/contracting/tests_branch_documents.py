@@ -294,7 +294,7 @@ class ContractingBranchDocumentTests(TestCase):
         """الإنشاء والتعديل على مشروع فرع آخر مرفوض (400) ولا صف يُكتب."""
         own, other = self.docs["own"], self.docs["other"]
         writes = [
-            ("contracts", {"project": other["project"].pk, "number": "C-X", "title": "عقد", "amount": "1000"}),
+            ("contracts", {"project": other["project"].pk, "title": "عقد", "amount": "1000"}),
             ("boq-items", {"project": other["project"].pk, "code": "B-X", "description": "بند", "unit": "م"}),
             ("billings", {"project": other["project"].pk, "billing_date": str(TODAY), "retention_rate": "10"}),
             (
@@ -302,7 +302,6 @@ class ContractingBranchDocumentTests(TestCase):
                 {
                     "subcontractor": other["subcontract"].subcontractor_id,
                     "project": other["project"].pk,
-                    "number": "SC-X",
                     "title": "أعمال",
                     "amount": "1000",
                 },
@@ -365,7 +364,7 @@ class ContractingBranchDocumentTests(TestCase):
         own = self.docs["own"]
         resp = self.client.post(
             "/api/contracting/contracts/",
-            {"project": own["project"].pk, "number": "C-OK", "title": "عقد جديد", "amount": "5000"},
+            {"project": own["project"].pk, "title": "عقد جديد", "amount": "5000"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content[:300])
@@ -580,7 +579,7 @@ class ContractingBranchDocumentTests(TestCase):
 
         resp = client.post(
             "/api/contracting/contracts/",
-            {"project": other["project"].pk, "number": "C-ADM", "title": "عقد", "amount": "1000"},
+            {"project": other["project"].pk, "title": "عقد", "amount": "1000"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content[:300])
@@ -854,7 +853,6 @@ class ContractingBranchDocumentTests(TestCase):
             {
                 "subcontractor": own["subcontract"].subcontractor_id,
                 "project": own["project"].pk,
-                "number": "SC-DRAFT",
                 "title": "أعمال إضافية",
                 "amount": "1000",
             },
@@ -920,7 +918,6 @@ class ContractingBranchDocumentTests(TestCase):
             {
                 "subcontractor": own["subcontract"].subcontractor_id,
                 "project": own["project"].pk,
-                "number": "SC-MIX",
                 "title": "أعمال",
                 "amount": "1000",
                 "lines": [

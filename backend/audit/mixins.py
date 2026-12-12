@@ -10,6 +10,8 @@
 يجب أن يستدعي super() أو يسجّل الحدث بنفسه عبر log_audit.
 """
 
+from core.numbering import document_label
+
 from .services import audit_changes, audit_values, log_action
 
 
@@ -47,6 +49,9 @@ class AuditLogMixin:
         elif after:
             payload["snapshot"] = after
         label = getattr(instance, self.audit_label_field, "") if self.audit_label_field else ""
+        if not label and self.audit_label_field == "number":
+            # مسودة بلا رقم: «مسودة #<المعرّف>» بدل ملصق فارغ في سجل التدقيق.
+            label = document_label(instance)
         return log_action(
             user=self.audit_actor(),
             company=self.audit_company(instance),

@@ -8,12 +8,14 @@
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.decorators import audited
 from core.services import assert_not_self_approval, next_number
+from core.numbering import assert_posting_date_order, document_label
+from core.numbering import assign_number as _assign_number_shared
 from retail.costing import (
     assert_stock_not_restored,
     consume_stock_detail,
@@ -260,7 +262,6 @@ def create_subcontractor_certificate(
     certificate = SubcontractorCertificate.objects.create(
         company=company,
         contract=contract,
-        number=_next_number(company, "subcontractor_certificate_counter", "SCT"),
         certificate_date=certificate_date,
         amount=amount,
         notes=notes,
@@ -315,6 +316,18 @@ def approve_subcontractor_certificate(
     if rate < 0 or rate > 100:
         raise ValueError("نسبة محجوز الضمان في العقد يجب أن تكون بين 0 و 100.")
     retention = _money(certificate.amount * rate / Decimal("100"))
+    # الترقيم عند الاعتماد لا عند الإنشاء: المسودة تبقى بلا رقم، ولا
+    # يُستهلك رقم من المسلسل لمستند قد لا يُعتمد أبدًا.
+    assert_posting_date_order(
+        certificate.company,
+        SubcontractorCertificate,
+        "certificate_date",
+        certificate.certificate_date,
+        posted_q=Q(status=SubcontractorCertificate.Status.APPROVED),
+        label="شهادة أعمال مقاول باطن",
+        exclude_pk=certificate.pk,
+    )
+    _assign_number_shared(certificate, "subcontractor_certificate_counter", "SCT")
     accounts = _accounts(certificate.company)
     lines = [
         {"account": accounts["project_cost"], "debit": certificate.amount, "credit": Decimal("0")},
@@ -329,7 +342,7 @@ def approve_subcontractor_certificate(
     entry = post_journal(
         company=certificate.company,
         entry_date=certificate.certificate_date,
-        description=f"استحقاق أعمال مقاول باطن — شهادة {certificate.number} عقد {certificate.contract.number}",
+        description=f"استحقاق أعمال مقاول باطن — شهادة {document_label(certificate)} عقد {document_label(certificate.contract)}",
         lines=lines,
         source_type="subcontractor_certificate",
         source_id=certificate.pk,
@@ -340,7 +353,7 @@ def approve_subcontractor_certificate(
     certificate.journal_entry = entry
     certificate.retention_amount = retention
     certificate.status = SubcontractorCertificate.Status.APPROVED
-    certificate.save(update_fields=("journal_entry", "retention_amount", "status"))
+    certificate.save(update_fields=("number", "journal_entry", "retention_amount", "status"))
     return certificate
 
 
@@ -421,6 +434,14 @@ def create_subcontractor_payment(
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding}).")
         counterpart = get_or_create_account(company, "6300")
         retention_debit = get_or_create_account(company, "6300")
+    assert_posting_date_order(
+        company,
+        SubcontractorPayment,
+        "payment_date",
+        payment_date,
+        posted_q=Q(status=SubcontractorPayment.Status.POSTED),
+        label="دفعة مقاول باطن",
+    )
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -428,7 +449,7 @@ def create_subcontractor_payment(
         amount=amount,
         transaction_date=payment_date,
         counterpart_account=counterpart,
-        description=f"دفعة لمقاول الباطن {contract.subcontractor.name} — عقد {contract.number}",
+        description=f"دفعة لمقاول الباطن {contract.subcontractor.name} — عقد {document_label(contract)}",
         created_by=user,
         branch=branch,
     )
@@ -437,7 +458,7 @@ def create_subcontractor_payment(
         post_journal(
             company=company,
             entry_date=payment_date,
-            description=f"محجوز ضمان من دفعة مقاول الباطن — عقد {contract.number}",
+            description=f"محجوز ضمان من دفعة مقاول الباطن — عقد {document_label(contract)}",
             lines=[
                 {"account": retention_debit, "debit": retention_held, "credit": Decimal("0")},
                 {"account": accounts["retention_payable"], "debit": Decimal("0"), "credit": retention_held},
@@ -503,7 +524,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
         # تاريخ العكس الافتراضي = تاريخ الدفعة الأصلية (سياسة المشروع:
         # العكس بتاريخ القيد الأصلي) — لا تاريخ اليوم.
         transaction_date=payment.payment_date,
-        description=f"عكس دفعة مقاول باطن {payment.number} بتاريخ {payment.payment_date}",
+        description=f"عكس دفعة مقاول باطن {document_label(payment)} بتاريخ {payment.payment_date}",
         counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,
     )
@@ -512,7 +533,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
         post_journal(
             company=payment.company,
             entry_date=payment.payment_date,
-            description=f"عكس محجوز ضمان دفعة مقاول الباطن {payment.number} بتاريخ {payment.payment_date}",
+            description=f"عكس محجوز ضمان دفعة مقاول الباطن {document_label(payment)} بتاريخ {payment.payment_date}",
             lines=[
                 {"account": accounts["retention_payable"], "debit": payment.retention_held, "credit": Decimal("0")},
                 {
@@ -701,8 +722,18 @@ def submit_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pro
         raise ValueError("لا يمكن تقديم مستخلص ليس مسودة.")
     if not billing.lines.exists():
         raise ValueError("المستخلص بلا سطور — أضف كميات منفَّذة أولًا.")
+    assert_posting_date_order(
+        company,
+        ProgressBilling,
+        "billing_date",
+        billing.billing_date,
+        posted_q=Q(status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID)),
+        label="مستخلص",
+        exclude_pk=billing.pk,
+    )
+    _assign_number_shared(billing, "billing_counter", "BILL")
     billing.status = ProgressBilling.Status.SUBMITTED
-    billing.save(update_fields=("status",))
+    billing.save(update_fields=("number", "status"))
     return billing
 
 
@@ -802,6 +833,16 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
                 f"يتجاوز قيمة العقد ({contract.amount})."
             )
     retention = _money(gross * billing.retention_rate / Decimal("100"))
+    assert_posting_date_order(
+        billing.company,
+        ProgressBilling,
+        "billing_date",
+        billing.billing_date,
+        posted_q=Q(status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID)),
+        label="مستخلص",
+        exclude_pk=billing.pk,
+    )
+    _assign_number_shared(billing, "billing_counter", "BILL")
     adjustments = list(billing.adjustments.select_related("account", "item"))
     for adj in adjustments:
         if adj.account.company_id != billing.company_id:
@@ -837,7 +878,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     entry = post_journal(
         company=billing.company,
         entry_date=billing.billing_date,
-        description=f"مستخلص {billing.number} — مشروع {billing.project.name}",
+        description=f"مستخلص {document_label(billing)} — مشروع {billing.project.name}",
         lines=journal_lines,
         source_type="progress_billing",
         source_id=billing.pk,
@@ -853,6 +894,7 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
     billing.status = ProgressBilling.Status.APPROVED
     billing.save(
         update_fields=(
+            "number",
             "amount",
             "retention_amount",
             "net_amount",
@@ -949,13 +991,21 @@ def collect_billing(
     outstanding = billing_outstanding(billing)
     if amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق على المستخلص ({outstanding}).")
+    assert_posting_date_order(
+        company,
+        BillingCollection,
+        "collection_date",
+        collection_date,
+        posted_q=Q(status=BillingCollection.Status.POSTED),
+        label="تحصيل مستخلص",
+    )
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
         kind="RECEIPT",
         amount=amount,
         transaction_date=collection_date,
-        description=f"تحصيل مستخلص {billing.number}",
+        description=f"تحصيل مستخلص {document_label(billing)}",
         counterpart_account=get_or_create_account(company, "1100"),
         created_by=user,
         branch=branch,
@@ -1013,7 +1063,7 @@ def reverse_collection(collection_id, *, company, actor=None, branch_scope=None)
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=collection.amount,
         transaction_date=timezone.localdate(),
-        description=f"عكس تحصيل مستخلص {collection.billing.number}",
+        description=f"عكس تحصيل مستخلص {document_label(collection.billing)}",
         counterpart_account=get_or_create_account(collection.company, "1100"),
         created_by=actor,
     )
@@ -1068,7 +1118,7 @@ def release_retention(
     entry = post_journal(
         company=billing.company,
         entry_date=release_date or timezone.localdate(),
-        description=f"إفراج عن محجوز ضمان مستخلص {billing.number}",
+        description=f"إفراج عن محجوز ضمان مستخلص {document_label(billing)}",
         lines=[
             {"account": accounts["receivable"], "debit": amount, "credit": Decimal("0")},
             {"account": accounts["retention_receivable"], "debit": Decimal("0"), "credit": amount},
@@ -1166,6 +1216,16 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
         raise ValueError("لا يمكن ترحيل صرفية ليست مسودة.")
     if issue.quantity <= 0:
         raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+    assert_posting_date_order(
+        issue.company,
+        MaterialIssue,
+        "issue_date",
+        issue.issue_date,
+        posted_q=Q(status=MaterialIssue.Status.POSTED),
+        label="صرفية مواد",
+        exclude_pk=issue.pk,
+    )
+    _assign_number_shared(issue, "material_issue_counter", "MI")
     total_cost, breakdown = consume_stock_detail(
         company=issue.company,
         branch=issue.branch,
@@ -1196,7 +1256,7 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
     issue.layer_breakdown = breakdown
     issue.journal_entry = entry
     issue.status = MaterialIssue.Status.POSTED
-    issue.save(update_fields=("unit_cost", "total_cost", "layer_breakdown", "journal_entry", "status"))
+    issue.save(update_fields=("number", "unit_cost", "total_cost", "layer_breakdown", "journal_entry", "status"))
     return issue
 
 
@@ -1307,6 +1367,14 @@ def create_direct_expense(
     # branch_scope: فرع المستخدم المحدود بفرع — مصروف على فرع آخر خارج
     # نطاقه يُرفض ولو أرسل رقم الفرع في الطلب.
     _require_branch_scope(branch, branch_scope, "المصروف المباشر")
+    assert_posting_date_order(
+        company,
+        DirectExpense,
+        "expense_date",
+        expense_date,
+        posted_q=Q(status=DirectExpense.Status.POSTED),
+        label="مصروف مباشر",
+    )
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -1368,7 +1436,7 @@ def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=expense.amount,
         transaction_date=timezone.localdate(),
-        description=f"عكس مصروف مباشر {expense.number}",
+        description=f"عكس مصروف مباشر {document_label(expense)}",
         counterpart_account=get_or_create_account(expense.company, "6300"),
         created_by=actor,
     )

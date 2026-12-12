@@ -1446,8 +1446,6 @@ def dashboard_summary(company, branch=None) -> dict:
     (Project.branch)؛ مشروع بلا فرع يظهر في «كل الفروع» فقط —
     نفس سياسة القيود بلا فرع (افتتاحي عام/قيود قديمة).
     """
-    import calendar
-
     from contracting.models import ProgressBilling
     from contracting.services import billing_outstanding
     from medical.models import Appointment, VisitInvoice
@@ -1460,7 +1458,10 @@ def dashboard_summary(company, branch=None) -> dict:
 
     tb = trial_balance(company, branch=branch)
     today_stmt = income_statement(company, today, today, branch=branch)
-    month_stmt = income_statement(company, month_start, today, branch=branch)
+    # نطاق الرسم (آخر ٦ أشهر) يُجمَّع مرة واحدة، ومنه يأتي إيراد ومصروف
+    # الشهر الحالي أيضًا بدل استدعاء قائمة دخل ثانية.
+    window_start = _six_month_window_start(today)
+    monthly = monthly_income_totals(company, window_start, today, branch=branch)
     aging = ar_aging(company, today, branch=branch)
     stock = stock_report(company, branch_id=branch.pk if branch else None)
     top = sales_by_product(company, month_start, today, branch=branch)
@@ -1484,31 +1485,18 @@ def dashboard_summary(company, branch=None) -> dict:
     chart = []
     for i in range(5, -1, -1):
         first = datetime.date(today.year, today.month, 1)
-        # تراجع i شهرًا عن أول الشهر الحالي.
         y, m = first.year, first.month - i
         while m <= 0:
             m += 12
             y -= 1
-        start = datetime.date(y, m, 1)
-        if i == 0:
-            end = today
-        else:
-            end = datetime.date(y, m, calendar.monthrange(y, m)[1])
-        stmt = income_statement(company, start, end, branch=branch)
-        rev = Decimal(stmt["revenue"])
-        exp = (
-            Decimal(stmt["cogs"])
-            + Decimal(stmt["project_costs"])
-            + Decimal(stmt["standard_cost_variance"])
-            + Decimal(stmt["stock_difference"])
-            + Decimal(stmt["other_expenses"])
-        )
+        key = f"{y}-{m:02d}"
+        month_values = monthly.get(key, {"revenue": ZERO, "expenses": ZERO})
         chart.append(
             {
-                "key": f"{y}-{m:02d}",
+                "key": key,
                 "label": f"{ar_months[m - 1]} {y}",
-                "revenue": _money(rev),
-                "expenses": _money(exp),
+                "revenue": _money(month_values["revenue"]),
+                "expenses": _money(month_values["expenses"]),
             }
         )
 
@@ -1587,15 +1575,9 @@ def dashboard_summary(company, branch=None) -> dict:
             "credit": _money(tb["totals"]["credit"]),
         },
         "today_revenue": _money(today_stmt["revenue"]),
-        "month_revenue": _money(month_stmt["revenue"]),
-        "month_expenses": _money(
-            Decimal(month_stmt["cogs"])
-            + Decimal(month_stmt["project_costs"])
-            + Decimal(month_stmt["standard_cost_variance"])
-            + Decimal(month_stmt["stock_difference"])
-            + Decimal(month_stmt["other_expenses"])
-        ),
-        "month_net": _money(month_stmt["net_income"]),
+        "month_revenue": _money(_current_month(monthly, today)["revenue"]),
+        "month_expenses": _money(_current_month(monthly, today)["expenses"]),
+        "month_net": _money(_current_month(monthly, today)["revenue"] - _current_month(monthly, today)["expenses"]),
         "ar_total": _money(aging["total"]),
         "ar_buckets": aging["buckets"],
         "chart": chart,
@@ -1666,6 +1648,55 @@ def _balance_map(company, date_from=None, date_to=None, branch=None):
 
 def _sum_codes(balances, codes):
     return sum((balances.get(code, ZERO) for code in codes), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _six_month_window_start(today):
+    """أول يوم في الشهر قبل خمسة أشهر من الشهر الحالي."""
+    y, m = today.year, today.month - 5
+    while m <= 0:
+        m += 12
+        y -= 1
+    return datetime.date(y, m, 1)
+
+
+def _current_month(monthly, today):
+    return monthly.get(today.strftime("%Y-%m"), {"revenue": ZERO, "expenses": ZERO})
+
+
+def monthly_income_totals(company, start_date, end_date, branch=None):
+    """إيراد ومصروف كل شهر في نطاق واحد — استعلام تجميع واحد.
+
+    لوحة التحكم كانت تبني رسم آخر ٦ أشهر باستدعاء ``income_statement``
+    لكل شهر، وكل استدعاء يمر على ميزان المراجعة (استعلامان على الأقل):
+    ١٧ استعلامًا لرسم واحد. هنا يُجمَّع كل النطاق مرة واحدة على مستوى
+    (الشهر، نوع الحساب) بنفس فلاتر ميزان المراجعة: القيود الفعّالة،
+    بلا قيود الإقفال، وبنطاق الفرع نفسه.
+    """
+    from django.db.models.functions import TruncMonth
+
+    base = effective_journal_lines(company)
+    if branch is not None:
+        base = base.filter(branch_line_q(branch))
+    base = base.exclude(entry__source_type="closing")
+    rows = (
+        base.filter(entry__entry_date__gte=start_date, entry__entry_date__lte=end_date)
+        .annotate(month=TruncMonth("entry__entry_date"))
+        .values("month", "account__kind")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"revenue": ZERO, "expenses": ZERO})
+    for row in rows:
+        key = row["month"].strftime("%Y-%m")
+        debit = row["debit"] or ZERO
+        credit = row["credit"] or ZERO
+        if row["account__kind"] == "revenue":
+            totals[key]["revenue"] += credit - debit
+        elif row["account__kind"] == "expense":
+            totals[key]["expenses"] += debit - credit
+    return {
+        key: {name: value.quantize(CENT, rounding=ROUND_HALF_UP) for name, value in values.items()}
+        for key, values in totals.items()
+    }
 
 
 def income_statement_comparison(company, date_from, date_to, compare_year, branch=None):

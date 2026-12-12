@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -109,6 +110,9 @@ export default function EmployeesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("hr:create");
+  // شاشتان: قائمة الموظفين ومسار إضافة/تعديل موظف.
+  const isNew = Boolean(useMatch("/hr/employees/new"));
+  const navigate = useNavigate();
   const canEdit = hasPerm("hr:edit");
   const canDelete = hasPerm("hr:delete");
   const companyId = companyIdOf(user);
@@ -305,6 +309,8 @@ export default function EmployeesPage() {
       setForm(EMPTY_FORM);
       setEditing(null);
       await refreshEmployees();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/employees");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الموظف");
     } finally {
@@ -468,19 +474,28 @@ export default function EmployeesPage() {
   return (
     <div>
       <PageHeader
-        title="الموظفون"
-        subtitle="ملفات الموظفين والإدارات والمسميات الوظيفية وتاريخ الرواتب"
+        title={isNew ? "إضافة موظف" : "الموظفون"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+            : "ملفات الموظفين والإدارات والمسميات الوظيفية وتاريخ الرواتب"
+        }
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/employees">← رجوع للقائمة</Link>
+        </div>
+      )}
       {companyCountry === "SA" && (
         <p className="muted">
           الشركة سعودية — تُطبق قواعد GOSI ولا توجد ضريبة دخل على الرواتب.
         </p>
       )}
 
-      {(canCreate || canEdit) && (
+      {isNew && (canCreate || canEdit) && (
         <Card
           title={
-            editing ? `تعديل الموظف ${editing.full_name_ar}` : "إضافة موظف"
+            editing ? `تعديل الموظف ${editing.full_name_ar}` : "بيانات الموظف"
           }
         >
           <form className="form-grid" onSubmit={submitEmployee}>
@@ -703,7 +718,12 @@ export default function EmployeesPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة الموظفين">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/employees/new">+ موظف جديد</Link>
+        </div>
         <form
           className="form-grid"
           onSubmit={(e) => {
@@ -1219,6 +1239,8 @@ export default function EmployeesPage() {
       </Card>
 
       <LeavePolicyCard companyId={companyId ?? 0} canEdit={canEdit} />
+        </>
+      )}
     </div>
   );
 }

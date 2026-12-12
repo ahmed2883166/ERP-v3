@@ -666,6 +666,7 @@ export default function App() {
                   <Route path="/assets/insurance-claims" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/assets/insurance-claims/new" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/hr/employees" element={<EmployeesPage />} />
+                  <Route path="/hr/employees/new" element={<EmployeesPage />} />
                   <Route path="/hr/attendance" element={<AttendancePage />} />
                   <Route path="/hr/attendance/new" element={<AttendancePage />} />
                   <Route path="/hr/leave" element={<LeavePage />} />
@@ -752,6 +753,7 @@ export default function App() {
                   <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                   <Route path="/permissions/roles" element={<RolesPage />} />
+                  <Route path="/permissions/roles/new" element={<RolesPage />} />
                   <Route path="/core/companies" element={<CompaniesPage />} />
                   <Route path="/users" element={<RequirePerm perm="core:manage"><UsersPage /></RequirePerm>} />
                   <Route path="/email-log" element={<EmailLogPage />} />

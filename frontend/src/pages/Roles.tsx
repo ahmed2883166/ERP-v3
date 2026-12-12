@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -22,6 +23,9 @@ export default function RolesPage() {
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const canCreate = hasPerm("permissions:create");
+  // شاشتان: قائمة الأدوار ومسار إضافة دور.
+  const isNew = Boolean(useMatch("/permissions/roles/new"));
+  const navigate = useNavigate();
   const canDelete = hasPerm("permissions:delete");
 
   const [nameAr, setNameAr] = useState("");
@@ -78,6 +82,8 @@ export default function RolesPage() {
       setCode("");
       setSelected([]);
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/permissions/roles");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الدور");
     } finally {
@@ -100,11 +106,19 @@ export default function RolesPage() {
 
   return (
     <div>
-      <PageHeader title="الأدوار والصلاحيات" subtitle="أدوار الشركة المخصصة والصلاحيات الممنوحة لكل دور" />
+      <PageHeader
+        title={isNew ? "إضافة دور" : "الأدوار والصلاحيات"}
+        subtitle={isNew ? "اسم الدور وصلاحياته — الحفظ يرجع للقائمة" : "أدوار الشركة المخصصة والصلاحيات الممنوحة لكل دور"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/permissions/roles">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={formError} />
 
-      {canCreate && (
-        <Card title="إضافة دور">
+      {isNew && canCreate && (
+        <Card title="بيانات الدور">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>اسم الدور *</span>
@@ -155,7 +169,12 @@ export default function RolesPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="الأدوار">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/permissions/roles/new">+ دور جديد</Link>
+        </div>
         {roles.loading ? (
           <Loading />
         ) : roles.error ? (
@@ -209,6 +228,8 @@ export default function RolesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

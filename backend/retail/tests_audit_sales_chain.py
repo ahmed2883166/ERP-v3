@@ -33,7 +33,7 @@ class SalesChainAuditTests(BundleBBase):
         self.assertEqual([e.action for e in events], ["create"])
         created = events[0]
         self.assertEqual(created.user, self.user)
-        self.assertEqual(created.label, resp.data["number"])
+        self.assertEqual(created.label, f"مسودة #{qid}")
         self.assertEqual(created.details["snapshot"]["status"], "DRAFT")
         self.assertEqual(len(created.details["snapshot"]["audit_lines"]), 1)
 
@@ -84,7 +84,7 @@ class SalesChainAuditTests(BundleBBase):
 
     def test_quotation_reject_and_delete_are_audited(self):
         resp = self.client.post("/api/retail/quotations/", self._quotation_body(), format="json")
-        qid, number = resp.data["id"], resp.data["number"]
+        qid = resp.data["id"]
         self.assertEqual(self.client.post(f"/api/retail/quotations/{qid}/reject/").status_code, 200)
         reject = self._events("sales_quotation", qid)[-1]
         self.assertEqual((reject.action, reject.details["to_status"]), ("reject", "REJECTED"))
@@ -92,7 +92,7 @@ class SalesChainAuditTests(BundleBBase):
         self.assertEqual(resp.status_code, 204, resp.content)
         delete = self._events("sales_quotation", qid)[-1]
         self.assertEqual(delete.action, "delete")
-        self.assertEqual(delete.label, number)
+        self.assertEqual(delete.label, f"مسودة #{qid}")
         self.assertEqual(delete.object_id, qid)
         self.assertEqual(len(delete.details["snapshot"]["audit_lines"]), 1)
 

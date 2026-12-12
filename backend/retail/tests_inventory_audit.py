@@ -63,7 +63,7 @@ class InventoryAuditTests(TestCase):
         log = AuditLog.objects.get(resource_type="stock_transfer", action="create", object_id=transfer["id"])
         self.assertEqual(log.user, self.user)
         self.assertEqual(log.company, self.company)
-        self.assertEqual(log.label, transfer["number"])
+        self.assertEqual(log.label, f"مسودة #{transfer['id']}")
         self.assertEqual(log.details["snapshot"]["from_branch"], self.branch.pk)
         self.assertEqual(log.details["snapshot"]["to_branch"], self.branch_b.pk)
         self.assertEqual(len(log.details["lines"]), 1)
@@ -91,7 +91,7 @@ class InventoryAuditTests(TestCase):
         resp = self.client.delete(f"/api/retail/transfers/{transfer['id']}/")
         self.assertEqual(resp.status_code, 204, resp.content)
         log = AuditLog.objects.get(resource_type="stock_transfer", action="delete", object_id=transfer["id"])
-        self.assertEqual(log.label, transfer["number"])
+        self.assertEqual(log.label, f"مسودة #{transfer['id']}")
         self.assertEqual(log.details["snapshot"]["lines"][0]["product"], self.product.pk)
         self.assertFalse(StockTransfer.objects.filter(pk=transfer["id"]).exists())
 

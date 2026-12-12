@@ -18,6 +18,7 @@ from retail.models import (
     PosSession,
     Product,
     SalesInvoice,
+    SalesQuotation,
     Stock,
     StockCountLine,
     StockCountSession,
@@ -52,7 +53,6 @@ class QuotationConvertAuditTests(BundleBBase):
         resp = self.client.post("/api/retail/quotations/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         qid = resp.data["id"]
-        number = resp.data["number"]
         self.client.post(f"/api/retail/quotations/{qid}/accept/")
         resp = self.client.post(f"/api/retail/quotations/{qid}/convert_to_order/")
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -63,7 +63,8 @@ class QuotationConvertAuditTests(BundleBBase):
         self.assertEqual(len(rows), 1, [(e.action, e.details) for e in events(self.company, "sales_quotation", qid)])
         row = rows[0]
         self.assertEqual(row.user, self.user)
-        self.assertEqual(row.label, number)
+        # العرض رُقّم عند القبول (أول خروج من المسودة)، فالملصق يحمل رقمه.
+        self.assertEqual(row.label, SalesQuotation.objects.get(pk=qid).number)
         self.assertEqual(row.details["target"]["resource_type"], "sales_order")
         self.assertEqual(row.details["target"]["object_id"], resp.data["id"])
         self.assertEqual(row.details["to_status"], "CONVERTED")

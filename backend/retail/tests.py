@@ -184,8 +184,13 @@ class RetailInvoiceTests(TestCase):
         self.assertEqual(self._stock(), Decimal("7"))
 
     def test_invoice_number_sequence(self):
+        # المسودة بلا رقم؛ الرقم يُولَّد عند الترحيل بترتيب الترحيل.
         r1 = self._create_invoice()
         r2 = self._create_invoice()
-        self.assertEqual(r1.data["number"], "INV-00001")
-        self.assertEqual(r2.data["number"], "INV-00002")
+        self.assertEqual(r1.data["number"], "")
+        self.assertEqual(r2.data["number"], "")
+        self._post_approved(r1.data["id"])
+        self._post_approved(r2.data["id"])
+        self.assertEqual(SalesInvoice.objects.get(pk=r1.data["id"]).number, "INV-00001")
+        self.assertEqual(SalesInvoice.objects.get(pk=r2.data["id"]).number, "INV-00002")
         self.assertNotEqual(ChartOfAccount.objects.count(), 0)

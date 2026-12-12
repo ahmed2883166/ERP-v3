@@ -249,10 +249,10 @@ export default function LoansPage() {
                     <td>{loan.reference}</td>
                     <td>{loan.employee_name ?? loan.employee}</td>
                     <td>{loan.issue_date}</td>
-                    <td>{fmtMoney(loan.principal)}</td>
+                    <td className="num">{fmtMoney(loan.principal)}</td>
                     <td>{loan.installment_count}</td>
-                    <td>{fmtMoney(loan.installment_amount)}</td>
-                    <td>{fmtMoney(loan.outstanding_balance ?? loan.principal)}</td>
+                    <td className="num">{fmtMoney(loan.installment_amount)}</td>
+                    <td className="num">{fmtMoney(loan.outstanding_balance ?? loan.principal)}</td>
                     <td>{STATUS_LABELS[loan.status ?? ""] ?? loan.status ?? "—"}</td>
                     <td>
                       {canPost && !loan.disbursed_at && (

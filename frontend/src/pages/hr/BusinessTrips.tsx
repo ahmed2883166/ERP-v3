@@ -109,8 +109,8 @@ export default function BusinessTripsPage() {
                 <tr key={t.id}>
                   <td>{t.employee_name}</td><td>{t.destination}</td>
                   <td>{t.start_date} — {t.end_date} ({t.days} يوم)</td>
-                  <td>{fmtMoney(t.allowance_total)} {t.currency_code} = {fmtMoney(t.allowance_total_base)}</td>
-                  <td>{fmtMoney(t.advance_amount)}</td>
+                  <td className="num">{fmtMoney(t.allowance_total)} {t.currency_code} = {fmtMoney(t.allowance_total_base)}</td>
+                  <td className="num">{fmtMoney(t.advance_amount)}</td>
                   <td>{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</td>
                   <td>{t.difference_amount ? fmtMoney(t.difference_amount) : "—"}</td>
                   <td>{STATUS[t.status] ?? t.status}</td>

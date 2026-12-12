@@ -91,9 +91,9 @@ export function AccrualInstallmentsPanel({
                 <tr key={i.id}>
                   <td>{i.sequence}</td>
                   <td>{i.due_date}{i.overdue ? " (متأخر)" : ""}</td>
-                  <td>{fmtMoney(i.amount)}</td>
-                  <td>{fmtMoney(i.paid_amount)}</td>
-                  <td>{fmtMoney(i.remaining_balance)}</td>
+                  <td className="num">{fmtMoney(i.amount)}</td>
+                  <td className="num">{fmtMoney(i.paid_amount)}</td>
+                  <td className="num">{fmtMoney(i.remaining_balance)}</td>
                   <td>{STATUS[i.status] ?? i.status}</td>
                 </tr>
               ))}

@@ -641,7 +641,7 @@ export default function EmployeesPage() {
                     <td>{emp.department_name ?? "—"}</td>
                     <td>{emp.position_name ?? "—"}</td>
                     <td>{emp.branch_name ?? "—"}</td>
-                    <td>{fmtMoney(emp.basic_salary)}</td>
+                    <td className="num">{fmtMoney(emp.basic_salary)}</td>
                     <td>{EMP_STATUS_LABELS[emp.status ?? ""] ?? emp.status ?? "—"}</td>
                     <td>
                       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelected(emp)}>
@@ -789,8 +789,8 @@ export default function EmployeesPage() {
                   {(salaryHistory.data ?? []).map((h) => (
                     <tr key={h.id}>
                       <td>{h.effective_date}</td>
-                      <td>{fmtMoney(h.previous_salary)}</td>
-                      <td>{fmtMoney(h.new_salary)}</td>
+                      <td className="num">{fmtMoney(h.previous_salary)}</td>
+                      <td className="num">{fmtMoney(h.new_salary)}</td>
                       <td>{CHANGE_TYPE_LABELS[h.change_type] ?? h.change_type}</td>
                       <td>{h.reason ?? "—"}</td>
                     </tr>
@@ -822,7 +822,7 @@ export default function EmployeesPage() {
                       <td>{CONTRACT_LABELS[c.contract_type] ?? c.contract_type}</td>
                       <td>{c.start_date}</td>
                       <td>{c.end_date ?? "—"}</td>
-                      <td>{fmtMoney(c.salary)}</td>
+                      <td className="num">{fmtMoney(c.salary)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1107,7 +1107,7 @@ export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canE
               <tr key={`b-${b.id}`}>
                 <td>مكافأة</td>
                 <td>{b.bonus_date}</td>
-                <td>{fmtMoney(b.amount)}</td>
+                <td className="num">{fmtMoney(b.amount)}</td>
                 <td>{b.reason ?? "—"}</td>
               </tr>
             ))}

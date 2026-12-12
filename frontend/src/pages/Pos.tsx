@@ -7,8 +7,7 @@ import {
   type PosSession,
   type Product,
   type SalesInvoice,
-  type ZReport,
-} from "../api";
+  type ZReport, fmtQty} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
@@ -454,10 +453,10 @@ export default function PosPage() {
                   {(receipt.lines ?? []).map((l, i) => (
                     <tr key={l.id ?? i}>
                       <td>{l.product_name ?? l.product}</td>
-                      <td>{l.quantity}</td>
-                      <td>{fmtMoney(l.unit_price)}</td>
-                      <td>{fmtMoney(l.discount_amount ?? 0)}</td>
-                      <td>{fmtMoney(l.line_total ?? l.quantity * Number(l.unit_price))}</td>
+                      <td className="num">{fmtQty(l.quantity)}</td>
+                      <td className="num">{fmtMoney(l.unit_price)}</td>
+                      <td className="num">{fmtMoney(l.discount_amount ?? 0)}</td>
+                      <td className="num">{fmtMoney(l.line_total ?? l.quantity * Number(l.unit_price))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -591,7 +590,7 @@ export default function PosPage() {
                                 }}
                               />
                             </td>
-                            <td>{fmtMoney(lineTotal)}</td>
+                            <td className="num">{fmtMoney(lineTotal)}</td>
                             <td>
                               <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => removeLine(l.product.id)}>
                                 حذف
@@ -706,14 +705,14 @@ export default function PosPage() {
             <table className="table">
               <tbody>
                 <tr><td>عدد فواتير البيع</td><td>{zReport.sales_count}</td></tr>
-                <tr><td>إجمالي المبيعات</td><td>{fmtMoney(zReport.sales_total)}</td></tr>
-                <tr><td>الخصم</td><td>{fmtMoney(zReport.discount_total)}</td></tr>
-                <tr><td>الضريبة</td><td>{fmtMoney(zReport.tax_total)}</td></tr>
-                <tr><td>النقدية</td><td>{fmtMoney(zReport.cash_total)}</td></tr>
-                <tr><td>البنك</td><td>{fmtMoney(zReport.bank_total)}</td></tr>
+                <tr><td>إجمالي المبيعات</td><td className="num">{fmtMoney(zReport.sales_total)}</td></tr>
+                <tr><td>الخصم</td><td className="num">{fmtMoney(zReport.discount_total)}</td></tr>
+                <tr><td>الضريبة</td><td className="num">{fmtMoney(zReport.tax_total)}</td></tr>
+                <tr><td>النقدية</td><td className="num">{fmtMoney(zReport.cash_total)}</td></tr>
+                <tr><td>البنك</td><td className="num">{fmtMoney(zReport.bank_total)}</td></tr>
                 <tr><td>عدد المرتجعات</td><td>{zReport.returns_count}</td></tr>
-                <tr><td>إجمالي المرتجعات</td><td>{fmtMoney(zReport.returns_total)}</td></tr>
-                <tr><td>مرتجعات نقدية</td><td>{fmtMoney(zReport.cash_returns)}</td></tr>
+                <tr><td>إجمالي المرتجعات</td><td className="num">{fmtMoney(zReport.returns_total)}</td></tr>
+                <tr><td>مرتجعات نقدية</td><td className="num">{fmtMoney(zReport.cash_returns)}</td></tr>
                 <tr><td>صافي النقدية</td><td><strong>{fmtMoney(zReport.net_cash)}</strong></td></tr>
                 <tr><td>صافي الإجمالي</td><td><strong>{fmtMoney(zReport.net_total)}</strong></td></tr>
               </tbody>
@@ -741,7 +740,7 @@ export default function PosPage() {
                     <td>{s.branch_name ?? s.branch}</td>
                     <td>{s.treasury_account_name ?? "—"}</td>
                     <td>{statusAr(s.status)}</td>
-                    <td>{fmtMoney(s.opening_balance)}</td>
+                    <td className="num">{fmtMoney(s.opening_balance)}</td>
                     <td>{s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"}</td>
                     <td>{s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"}</td>
                     <td>{s.cash_difference != null ? fmtMoney(s.cash_difference) : "—"}</td>

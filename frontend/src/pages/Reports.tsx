@@ -12,8 +12,7 @@ import {
   type SalesByCustomerRow,
   type SalesByPeriodRow,
   type SalesByProductRow,
-  type StockReportRow,
-} from "../api";
+  type StockReportRow, fmtQty} from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { PrintPreview } from "../components/PrintPreview";
@@ -230,11 +229,11 @@ export function EquityStatementPage() {
   );
   const movementCells = (m: EquityMovements) => (
     <>
-      <td>{fmtMoney(m.period_profit)}</td>
-      <td>{fmtMoney(m.profit_closing)}</td>
-      <td>{fmtMoney(m.capital_movements)}</td>
-      <td>{fmtMoney(m.revaluation_movements)}</td>
-      <td>{fmtMoney(m.other_movements)}</td>
+      <td className="num">{fmtMoney(m.period_profit)}</td>
+      <td className="num">{fmtMoney(m.profit_closing)}</td>
+      <td className="num">{fmtMoney(m.capital_movements)}</td>
+      <td className="num">{fmtMoney(m.revaluation_movements)}</td>
+      <td className="num">{fmtMoney(m.other_movements)}</td>
     </>
   );
   return (
@@ -282,9 +281,9 @@ export function EquityStatementPage() {
                       {c.label}
                       {c.codes.length > 0 ? ` (${c.codes.join("، ")})` : ""}
                     </td>
-                    <td>{fmtMoney(c.opening)}</td>
+                    <td className="num">{fmtMoney(c.opening)}</td>
                     {movementCells(c.movements)}
-                    <td>{fmtMoney(c.movement_total)}</td>
+                    <td className="num">{fmtMoney(c.movement_total)}</td>
                     <td><strong>{fmtMoney(c.closing)}</strong></td>
                   </tr>
                 ))}
@@ -382,12 +381,12 @@ export function ArAgingPage() {
                   {rep.data.customers.map((c, i) => (
                     <tr key={`${c.customer_name}-${i}`}>
                       <td>{c.customer_name}</td>
-                      <td>{fmtMoney(c.current)}</td>
-                      <td>{fmtMoney(c["1_30"])}</td>
-                      <td>{fmtMoney(c["31_60"])}</td>
-                      <td>{fmtMoney(c["61_90"])}</td>
-                      <td>{fmtMoney(c.over_90)}</td>
-                      <td>{fmtMoney(c.overdue ?? 0)}</td>
+                      <td className="num">{fmtMoney(c.current)}</td>
+                      <td className="num">{fmtMoney(c["1_30"])}</td>
+                      <td className="num">{fmtMoney(c["31_60"])}</td>
+                      <td className="num">{fmtMoney(c["61_90"])}</td>
+                      <td className="num">{fmtMoney(c.over_90)}</td>
+                      <td className="num">{fmtMoney(c.overdue ?? 0)}</td>
                       <td><strong>{fmtMoney(c.total)}</strong></td>
                     </tr>
                   ))}
@@ -428,12 +427,12 @@ export function ArAgingPage() {
             {rep.data.customers.map((c, i) => (
               <tr key={`${c.customer_name}-${i}`}>
                 <td>{c.customer_name}</td>
-                <td>{fmtMoney(c.current)}</td>
-                      <td>{fmtMoney(c["1_30"])}</td>
-                <td>{fmtMoney(c["31_60"])}</td>
-                <td>{fmtMoney(c["61_90"])}</td>
-                <td>{fmtMoney(c.over_90)}</td>
-                <td>{fmtMoney(c.overdue ?? 0)}</td>
+                <td className="num">{fmtMoney(c.current)}</td>
+                      <td className="num">{fmtMoney(c["1_30"])}</td>
+                <td className="num">{fmtMoney(c["31_60"])}</td>
+                <td className="num">{fmtMoney(c["61_90"])}</td>
+                <td className="num">{fmtMoney(c.over_90)}</td>
+                <td className="num">{fmtMoney(c.overdue ?? 0)}</td>
                 <td><strong>{fmtMoney(c.total)}</strong></td>
               </tr>
             ))}
@@ -524,12 +523,12 @@ export function ApAgingPage() {
                   {rep.data.suppliers.map((s, i) => (
                     <tr key={`${s.supplier_name}-${i}`}>
                       <td>{s.supplier_name}</td>
-                      <td>{fmtMoney(s.current)}</td>
-                      <td>{fmtMoney(s["1_30"])}</td>
-                      <td>{fmtMoney(s["31_60"])}</td>
-                      <td>{fmtMoney(s["61_90"])}</td>
-                      <td>{fmtMoney(s.over_90)}</td>
-                      <td>{fmtMoney(s.overdue ?? 0)}</td>
+                      <td className="num">{fmtMoney(s.current)}</td>
+                      <td className="num">{fmtMoney(s["1_30"])}</td>
+                      <td className="num">{fmtMoney(s["31_60"])}</td>
+                      <td className="num">{fmtMoney(s["61_90"])}</td>
+                      <td className="num">{fmtMoney(s.over_90)}</td>
+                      <td className="num">{fmtMoney(s.overdue ?? 0)}</td>
                       <td><strong>{fmtMoney(s.total)}</strong></td>
                     </tr>
                   ))}
@@ -566,12 +565,12 @@ export function ApAgingPage() {
             {rep.data.suppliers.map((s, i) => (
               <tr key={`${s.supplier_name}-${i}`}>
                 <td>{s.supplier_name}</td>
-                <td>{fmtMoney(s.current)}</td>
-                      <td>{fmtMoney(s["1_30"])}</td>
-                <td>{fmtMoney(s["31_60"])}</td>
-                <td>{fmtMoney(s["61_90"])}</td>
-                <td>{fmtMoney(s.over_90)}</td>
-                <td>{fmtMoney(s.overdue ?? 0)}</td>
+                <td className="num">{fmtMoney(s.current)}</td>
+                      <td className="num">{fmtMoney(s["1_30"])}</td>
+                <td className="num">{fmtMoney(s["31_60"])}</td>
+                <td className="num">{fmtMoney(s["61_90"])}</td>
+                <td className="num">{fmtMoney(s.over_90)}</td>
+                <td className="num">{fmtMoney(s.overdue ?? 0)}</td>
                 <td><strong>{fmtMoney(s.total)}</strong></td>
               </tr>
             ))}
@@ -620,10 +619,10 @@ export function SalesByProductPage() {
                   <tr key={`${r.product_name}-${i}`}>
                     <td>{r.product_name}</td>
                     <td>{r.sku ?? "—"}</td>
-                    <td>{r.quantity}</td>
-                    <td>{fmtMoney(r.revenue)}</td>
-                    <td>{fmtMoney(r.cogs)}</td>
-                    <td>{fmtMoney(r.gross_profit)}</td>
+                    <td className="num">{fmtQty(r.quantity)}</td>
+                    <td className="num">{fmtMoney(r.revenue)}</td>
+                    <td className="num">{fmtMoney(r.cogs)}</td>
+                    <td className="num">{fmtMoney(r.gross_profit)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -672,8 +671,8 @@ export function SalesByCustomerPage() {
                   <tr key={`${r.customer_name}-${i}`}>
                     <td>{r.customer_name}</td>
                     <td>{r.invoices_count}</td>
-                    <td>{fmtMoney(r.sales)}</td>
-                    <td>{fmtMoney(r.returns)}</td>
+                    <td className="num">{fmtMoney(r.sales)}</td>
+                    <td className="num">{fmtMoney(r.returns)}</td>
                     <td><strong>{fmtMoney(r.net_sales)}</strong></td>
                   </tr>
                 ))}
@@ -748,7 +747,7 @@ export function SalesByPeriodPage() {
                   <tr key={r.period}>
                     <td>{r.period}</td>
                     <td>{r.count}</td>
-                    <td>{fmtMoney(r.total)}</td>
+                    <td className="num">{fmtMoney(r.total)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -821,10 +820,10 @@ export function StockReportPage() {
                     <td>{r.sku ?? "—"}</td>
                     <td>{r.branch_name ?? "—"}</td>
                     <td>{r.warehouse_name ? `${r.warehouse_name}${r.warehouse_code ? ` (${r.warehouse_code})` : ""}` : "—"}</td>
-                    <td>{r.quantity}</td>
-                    <td>{r.branch_quantity ?? r.quantity}</td>
-                    <td>{fmtMoney(r.unit_cost)}</td>
-                    <td>{fmtMoney(r.value)}</td>
+                    <td className="num">{fmtQty(r.quantity)}</td>
+                    <td className="num">{fmtQty(r.branch_quantity ?? r.quantity)}</td>
+                    <td className="num">{fmtMoney(r.unit_cost)}</td>
+                    <td className="num">{fmtMoney(r.value)}</td>
                     <td>{r.reorder_level ?? "—"}</td>
                     <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>
                   </tr>

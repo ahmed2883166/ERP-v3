@@ -235,7 +235,7 @@ export default function ContractsPage() {
                     <td>{c.number}</td>
                     <td>{c.title}</td>
                     <td>{c.project_name ?? "—"}</td>
-                    <td>{fmtMoney(c.amount)}</td>
+                    <td className="num">{fmtMoney(c.amount)}</td>
                     <td>{Number(c.retention_rate ?? 0)}%</td>
                     <td>{c.start_date ?? "—"}</td>
                     <td>{c.end_date ?? "—"}</td>

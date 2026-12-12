@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { Fragment, useMemo, useState, type FormEvent } from "react";
 import {
   apiDelete,
   apiGet,
@@ -30,6 +30,7 @@ export default function RolesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState<number | null>(null);
 
   const roles = useLoad<Role[]>(
     () => apiGet<Role[] | { results: Role[] }>(`/permissions/roles/?company=${companyId}`).then(asList),
@@ -176,17 +177,29 @@ export default function RolesPage() {
               </thead>
               <tbody>
                 {(roles.data ?? []).map((r) => (
-                  <tr key={r.id}>
+                  <Fragment key={r.id}>
+                  <tr>
                     <td>{r.name_ar}</td>
                     <td dir="ltr">{r.code}</td>
                     <td>{r.is_default ? <span className="badge badge-core">افتراضي</span> : "مخصص"}</td>
                     <td>
+                      {/* الصف يبقى بارتفاع طبيعي: أول ٣ صلاحيات وزر للباقي. */}
                       <span className="tag-list">
-                        {(r.permissions ?? []).map((p) => (
+                        {(r.permissions ?? []).slice(0, 3).map((p) => (
                           <span key={p} className="tag" dir="ltr">
                             {p}
                           </span>
                         ))}
+                        {(r.permissions ?? []).length > 3 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-secondary"
+                            aria-expanded={expanded === r.id}
+                            onClick={() => setExpanded(expanded === r.id ? null : r.id)}
+                          >
+                            {expanded === r.id ? "إخفاء" : `عرض (${(r.permissions ?? []).length})`}
+                          </button>
+                        )}
                       </span>
                     </td>
                     {canDelete && (
@@ -203,6 +216,20 @@ export default function RolesPage() {
                       </td>
                     )}
                   </tr>
+                  {expanded === r.id && (
+                    <tr>
+                      <td colSpan={canDelete ? 5 : 4}>
+                        <div className="tag-list">
+                          {(r.permissions ?? []).map((p) => (
+                            <span key={p} className="tag" dir="ltr">
+                              {p}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

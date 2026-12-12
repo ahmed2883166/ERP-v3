@@ -486,7 +486,7 @@ export default function RFQsPage() {
                                   {comparison.totals.map((t) => (
                                     <tr key={t.quote_id}>
                                       <td>{t.supplier_name}</td>
-                                      <td>{fmtMoney(Number(t.total))}</td>
+                                      <td className="num">{fmtMoney(Number(t.total))}</td>
                                       <td>{t.delivery_days} يوم</td>
                                       <td>
                                         {canApprove && r.status !== "AWARDED" && (

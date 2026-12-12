@@ -400,7 +400,7 @@ export default function RulesPage() {
                     <td>{v.table_code ?? v.tax_table}</td>
                     <td>{v.valid_from}</td>
                     <td>{v.valid_to ?? "—"}</td>
-                    <td>{fmtMoney(v.annual_personal_exemption)}</td>
+                    <td className="num">{fmtMoney(v.annual_personal_exemption)}</td>
                   </tr>
                 ))}
               </tbody>

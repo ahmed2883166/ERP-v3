@@ -258,9 +258,9 @@ export default function CustomerAdvancesPage() {
                         <td>{adv.advance_date}</td>
                         <td>{adv.customer_name ?? "—"}</td>
                         <td>{adv.treasury_account_name ?? "—"}</td>
-                        <td>{fmtMoney(adv.amount)}</td>
-                        <td>{fmtMoney(adv.recognized_amount)}</td>
-                        <td>{fmtMoney(remaining)}</td>
+                        <td className="num">{fmtMoney(adv.amount)}</td>
+                        <td className="num">{fmtMoney(adv.recognized_amount)}</td>
+                        <td className="num">{fmtMoney(remaining)}</td>
                         <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
                         <td>
                           {canPost && adv.status !== "REVERSED" && remaining > 0 && (

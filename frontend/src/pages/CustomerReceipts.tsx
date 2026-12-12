@@ -201,8 +201,8 @@ export default function CustomerReceiptsPage() {
                               </td>
                               <td>{inv.number ?? inv.id}</td>
                               <td>{inv.invoice_date}</td>
-                              <td>{fmtMoney(inv.total)}</td>
-                              <td>{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
+                              <td className="num">{fmtMoney(inv.total)}</td>
+                              <td className="num">{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
                               <td>
                                 {checked && (
                                   <input
@@ -289,7 +289,7 @@ export default function CustomerReceiptsPage() {
                     <td>{r.receipt_date}</td>
                     <td>{r.customer_name ?? "—"}</td>
                     <td>{r.treasury_account_name ?? "—"}</td>
-                    <td>{fmtMoney(r.amount)}</td>
+                    <td className="num">{fmtMoney(r.amount)}</td>
                     <td>
                       {(r.allocations ?? []).length > 0
                         ? (r.allocations ?? [])

@@ -164,11 +164,11 @@ export function InvoiceFxRevaluationPanel({
                   <tr key={`${d.invoice_kind}-${d.invoice_id}`}>
                     <td>{d.invoice_kind === "SALES" ? "بيع" : "شراء"} {d.invoice_number}</td>
                     <td>{d.partner_name}</td>
-                    <td>{fmtMoney(d.remaining_fc)} {preview.currency}</td>
-                    <td>{fmtMoney(d.carrying_base)}</td>
-                    <td>{fmtMoney(d.target_base)}</td>
-                    <td>{fmtMoney(d.cumulative_difference)}</td>
-                    <td>{fmtMoney(d.difference)}</td>
+                    <td className="num">{fmtMoney(d.remaining_fc)} {preview.currency}</td>
+                    <td className="num">{fmtMoney(d.carrying_base)}</td>
+                    <td className="num">{fmtMoney(d.target_base)}</td>
+                    <td className="num">{fmtMoney(d.cumulative_difference)}</td>
+                    <td className="num">{fmtMoney(d.difference)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -184,8 +184,8 @@ export function InvoiceFxRevaluationPanel({
               {rows.map((r) => (
                 <tr key={r.id}>
                   <td>{r.invoice_kind === "SALES" ? "بيع" : "شراء"} {r.invoice_number}</td>
-                  <td>{r.as_of_date}</td><td>{fmtMoney(r.difference)}</td>
-                  <td>{fmtMoney(r.cumulative_difference)}</td><td>{r.journal_number ?? "—"}</td>
+                  <td>{r.as_of_date}</td><td className="num">{fmtMoney(r.difference)}</td>
+                  <td className="num">{fmtMoney(r.cumulative_difference)}</td><td>{r.journal_number ?? "—"}</td>
                   <td>{r.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>
                     {r.status === "POSTED" && (

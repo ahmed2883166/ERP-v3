@@ -8,8 +8,7 @@ import {
   type Branch,
   type Employee,
   type Partner,
-  type Product,
-} from "../../api";
+  type Product, fmtQty} from "../../api";
 import { useAuth } from "../../auth";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
@@ -1426,7 +1425,7 @@ export function ServiceOrdersPage() {
                       <tr key={material.id}>
                         <td>{material.product_name || material.product}<div className="muted">{material.product_sku || ""}</div></td>
                         <td>{material.warehouse_name || "الافتراضي"}</td>
-                        <td>{material.quantity}</td>
+                        <td className="num">{fmtQty(material.quantity)}</td>
                         <td>{material.is_billable ? money(material.unit_price) : "غير محمّلة"}</td>
                         <td>{money(material.charge_amount)}</td>
                         <td>{money(material.total_cost)}</td>

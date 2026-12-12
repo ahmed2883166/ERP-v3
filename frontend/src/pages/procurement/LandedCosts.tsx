@@ -292,7 +292,7 @@ export default function LandedCostsPage() {
                       <td>{d.invoice_number ?? d.purchase_invoice}</td>
                       <td>{d.supplier_name ?? "—"}</td>
                       <td>{d.allocation_basis === "QUANTITY" ? "بنسبة الكمية" : "بنسبة القيمة"}</td>
-                      <td>{fmtMoney(d.total_amount)}</td>
+                      <td className="num">{fmtMoney(d.total_amount)}</td>
                       <td>{procStatusAr(d.status)}</td>
                       <td>
                         <button
@@ -348,9 +348,9 @@ export default function LandedCostsPage() {
                                 {d.allocations.map((a) => (
                                   <tr key={a.id}>
                                     <td>{a.product_name ?? a.product}</td>
-                                    <td>{fmtMoney(a.allocated_amount)}</td>
+                                    <td className="num">{fmtMoney(a.allocated_amount)}</td>
                                     <td>{a.cost_method}</td>
-                                    <td>{fmtMoney(a.unit_extra)}</td>
+                                    <td className="num">{fmtMoney(a.unit_extra)}</td>
                                     <td>
                                       {a.remaining_quantity} / {a.consumed_quantity}
                                     </td>

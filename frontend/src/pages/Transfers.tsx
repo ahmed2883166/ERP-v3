@@ -3,8 +3,7 @@ import {
   apiGet,
   apiPost,
   companyIdOf,
-  type StockTransfer,
-} from "../api";
+  type StockTransfer, fmtQty} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
@@ -173,7 +172,7 @@ export default function TransfersPage() {
   const linesSummary = (t: TransferExt) =>
     (t.lines ?? [])
       .map((l) => {
-        const base = `${l.product_name ?? "?"} × ${l.quantity}`;
+        const base = `${l.product_name ?? "?"} × ${fmtQty(l.quantity)}`;
         if (t.status === "DRAFT" || t.status === "POSTED") return base;
         return `${base} (مشحون ${l.shipped_quantity ?? 0}، مستلم ${l.received_quantity ?? 0}، في الطريق ${l.in_transit_quantity ?? 0})`;
       })

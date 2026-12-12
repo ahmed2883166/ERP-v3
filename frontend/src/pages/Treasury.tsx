@@ -251,7 +251,7 @@ export default function TreasuryPage() {
                       {(currencies.data?.currencies ?? []).find((c) => c.id === a.currency)?.code
                         ?? currencies.data?.base_currency.code ?? "—"}
                     </td>
-                    <td>{fmtMoney(a.current_balance)}</td>
+                    <td className="num">{fmtMoney(a.current_balance)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -407,7 +407,7 @@ export default function TreasuryPage() {
                       <td>{t.transfer_date}</td>
                       <td>{t.from_account_name ?? t.from_account}</td>
                       <td>{t.to_account_name ?? t.to_account}</td>
-                      <td>{fmtMoney(t.amount)}</td>
+                      <td className="num">{fmtMoney(t.amount)}</td>
                       <td>{t.status_display ?? t.status}</td>
                       <td>
                         {canReverse && t.status === "POSTED" && (
@@ -471,7 +471,7 @@ export default function TreasuryPage() {
                     <td>{t.id}</td>
                     <td>{t.transaction_date}</td>
                     <td>{t.kind === "RECEIPT" ? "قبض" : t.kind === "PAYMENT" ? "صرف" : t.kind}</td>
-                    <td>{fmtMoney(t.amount)}</td>
+                    <td className="num">{fmtMoney(t.amount)}</td>
                     <td>{t.description ?? "—"}</td>
                   </tr>
                 ))}
@@ -507,8 +507,8 @@ export default function TreasuryPage() {
                     <td>{r.confirmed_by ?? "—"}</td>
                     <td>{r.journal_label}</td>
                     <td>{r.account_name}</td>
-                    <td>{fmtMoney(r.current_balance)}</td>
-                    <td>{fmtMoney(r.resulting_balance)}</td>
+                    <td className="num">{fmtMoney(r.current_balance)}</td>
+                    <td className="num">{fmtMoney(r.resulting_balance)}</td>
                   </tr>
                 ))}
               </tbody>

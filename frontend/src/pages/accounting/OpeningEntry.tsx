@@ -177,15 +177,15 @@ export function OpeningEntryPage() {
                 <tbody>
                   <tr>
                     <td>أرصدة افتتاحية — عملاء (1100)</td>
-                    <td>{fmtMoney(covered.customers_opening)}</td>
+                    <td className="num">{fmtMoney(covered.customers_opening)}</td>
                   </tr>
                   <tr>
                     <td>أرصدة افتتاحية — مورّدون (2000)</td>
-                    <td>{fmtMoney(covered.suppliers_opening)}</td>
+                    <td className="num">{fmtMoney(covered.suppliers_opening)}</td>
                   </tr>
                   <tr>
                     <td>أرصدة افتتاحية — خزينة وبنوك (كل حساب مرتبط بخزينة)</td>
-                    <td>{fmtMoney(covered.treasury_opening)}</td>
+                    <td className="num">{fmtMoney(covered.treasury_opening)}</td>
                   </tr>
                 </tbody>
               </table>

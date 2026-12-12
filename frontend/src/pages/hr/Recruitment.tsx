@@ -206,7 +206,7 @@ export default function RecruitmentPage() {
               <tbody>
                 {(offers.data ?? []).map((o) => (
                   <tr key={o.id}>
-                    <td>{fmtMoney(o.salary)}</td><td>{o.start_date}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
+                    <td className="num">{fmtMoney(o.salary)}</td><td>{o.start_date}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
                     <td>
                       {o.status === "sent" && canApprove && (
                         <button className="btn btn-sm btn-primary" disabled={busy}

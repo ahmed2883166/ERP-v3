@@ -86,8 +86,8 @@ function ComparisonTable({
             <tr key={r.label}>
               <td>{r.bold ? <strong>{r.label}</strong> : r.label}</td>
               <td>{r.bold ? <strong>{fmtMoney(r.line.current)}</strong> : fmtMoney(r.line.current)}</td>
-              <td>{fmtMoney(r.line.prior)}</td>
-              <td>{fmtMoney(r.line.variance)}</td>
+              <td className="num">{fmtMoney(r.line.prior)}</td>
+              <td className="num">{fmtMoney(r.line.variance)}</td>
               <td>{fmtPct(r.line.change_pct)}</td>
             </tr>
           ))}

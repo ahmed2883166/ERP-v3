@@ -121,7 +121,7 @@ export default function BonusRunsPage() {
               {(runs.data ?? []).map((r) => (
                 <tr key={r.id}>
                   <td>{r.title}</td><td>{r.component_name}</td><td>{SCOPE[r.scope] ?? r.scope}</td>
-                  <td>{fmtMoney(r.total_amount)}</td><td>{STATUS[r.status] ?? r.status}</td>
+                  <td className="num">{fmtMoney(r.total_amount)}</td><td>{STATUS[r.status] ?? r.status}</td>
                   <td>
                     {r.status === "draft" && canApprove && (
                       <button className="btn btn-sm btn-primary" disabled={busy}

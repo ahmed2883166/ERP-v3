@@ -105,7 +105,7 @@ export default function InvoicesPage() {
                     <tr key={l.id}>
                       <td>{INVOICE_LINE_KIND_AR[l.kind] ?? l.kind}</td>
                       <td>{l.description}</td>
-                      <td>{fmtMoney(l.amount)}</td>
+                      <td className="num">{fmtMoney(l.amount)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -239,9 +239,9 @@ export default function InvoicesPage() {
                     <td>{inv.visit_number || `#${inv.visit}`}</td>
                     <td>{inv.patient_name ?? "—"}</td>
                     <td>{inv.invoice_date}</td>
-                    <td>{fmtMoney(inv.total_amount)}</td>
-                    <td>{fmtMoney(inv.patient_share)}</td>
-                    <td>{fmtMoney(inv.insurance_share)}</td>
+                    <td className="num">{fmtMoney(inv.total_amount)}</td>
+                    <td className="num">{fmtMoney(inv.patient_share)}</td>
+                    <td className="num">{fmtMoney(inv.insurance_share)}</td>
                     <td><StatusPill status={inv.status} labels={INVOICE_STATUS_AR} /></td>
                     <td>
                       <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setSelected(inv); setCollectAccount(""); }}>

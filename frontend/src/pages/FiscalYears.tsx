@@ -231,7 +231,7 @@ export default function FiscalYearsPage() {
                           <td>{r.code}</td>
                           <td>{r.name}</td>
                           <td>{r.kind === "REVENUE" ? "إيراد" : "مصروف"}</td>
-                          <td>{fmtMoney(r.balance)}</td>
+                          <td className="num">{fmtMoney(r.balance)}</td>
                           <td>{r.kind === "REVENUE" ? "مدين" : "دائن"}</td>
                         </tr>
                       ))}

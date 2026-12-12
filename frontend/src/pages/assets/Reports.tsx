@@ -143,9 +143,9 @@ export default function ReportsPage() {
                       <td>{r.code}</td>
                       <td>{r.name}</td>
                       <td>{r.category}</td>
-                      <td>{fmtMoney(r.original_cost)}</td>
-                      <td>{fmtMoney(r.accumulated)}</td>
-                      <td>{fmtMoney(r.net_book_value)}</td>
+                      <td className="num">{fmtMoney(r.original_cost)}</td>
+                      <td className="num">{fmtMoney(r.accumulated)}</td>
+                      <td className="num">{fmtMoney(r.net_book_value)}</td>
                       <td>{r.status === "ACTIVE" ? "نشط" : "مستبعد"}</td>
                       <td>
                         <button
@@ -193,7 +193,7 @@ export default function ReportsPage() {
                         {u.projection.slice(0, 24).map((p) => (
                           <tr key={p.period}>
                             <td>{p.period}</td>
-                            <td>{fmtMoney(p.amount)}</td>
+                            <td className="num">{fmtMoney(p.amount)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -242,10 +242,10 @@ export default function ReportsPage() {
                     <td>{d.asset_code} — {d.asset_name}</td>
                     <td>{d.component_code ?? "الأصل كله"}</td>
                     <td>{d.disposal_date}</td>
-                    <td>{fmtMoney(d.proceeds)}</td>
-                    <td>{fmtMoney(d.net_book_value)}</td>
-                    <td>{fmtMoney(d.gain)}</td>
-                    <td>{fmtMoney(d.loss)}</td>
+                    <td className="num">{fmtMoney(d.proceeds)}</td>
+                    <td className="num">{fmtMoney(d.net_book_value)}</td>
+                    <td className="num">{fmtMoney(d.gain)}</td>
+                    <td className="num">{fmtMoney(d.loss)}</td>
                     <td>{d.journal_number ?? "—"}</td>
                     <td>{d.reversal_journal || d.reversed_at ? "معكوس" : "ساري"}</td>
                     <td>
@@ -302,7 +302,7 @@ export default function ReportsPage() {
                       {r.old_component_code} ← {r.new_component_code}
                     </td>
                     <td>{r.replacement_date}</td>
-                    <td>{fmtMoney(r.new_cost)}</td>
+                    <td className="num">{fmtMoney(r.new_cost)}</td>
                     <td>
                       {SOURCE_LABELS[r.purchase_source] ?? r.purchase_source}
                       {r.is_warranty ? " (ضمان)" : ""}

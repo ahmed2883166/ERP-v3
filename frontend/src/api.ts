@@ -2025,6 +2025,16 @@ export function fmtMoney(n: number | string | null | undefined): string {
   });
 }
 
+/** كمية: فواصل آلاف وبلا كسور زائدة (حتى ٣ خانات عشرية). */
+export function fmtQty(n: number | string | null | undefined): string {
+  const v = typeof n === "string" ? parseFloat(n) : n;
+  if (v == null || Number.isNaN(v)) return "—";
+  return v.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 3,
+  });
+}
+
 export function fmtDate(d: string | null | undefined): string {
   return d ?? "—";
 }

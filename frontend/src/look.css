@@ -245,25 +245,45 @@ h4,
   margin-bottom: 0.9rem;
 }
 
-/* ---------- الجداول ---------- */
+/* ---------- الجداول ----------
+   المعيار الموحّد لكل جداول البرنامج (نمط واحد، بلا استثناءات محلية):
+   ١) كل جدول داخل div.table-wrap و table.table.
+   ٢) رأس ثابت (sticky) وأقصى ارتفاع للجدول 70vh، وعنوان العمود يلتف
+      على سطرين (بلا nowrap) بعرض أدنى 7rem للعمود.
+   ٣) أعمدة كثيرة: width:max-content + min-width:100% وتمرير أفقي داخل
+      table-wrap — لا ضغط أعمدة ولا قطع نص.
+   ٤) فاصل 1px أسفل كل خلية، hover على الصف، الإجماليات في tfoot بخلفية
+      surface-muted، وبلا zebra.
+   ٥) الأرقام: كل مبلغ عبر fmtMoney من src/api.ts، والخلية الرقمية عليها
+      className="num" — المحاذاة من بداية الخلية.
+   ٦) النصوص: خلية نصية بحد أقصى 24rem مع overflow-wrap:anywhere،
+      والتواريخ YYYY-MM-DD بلا لف (className="date").
+   ٧) الجدول الفارغ يعرض «لا توجد بيانات بعد.» عبر DataTable.
+   جداول الطباعة مستثناة من التمرير (print فقط).
+   ------------------------------------------------------------------ */
 .table-wrap {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: auto;
   background: var(--surface);
+  max-width: 100%;
+  max-height: 70vh;
 }
 table.table,
 .table {
-  width: 100%;
+  /* عرض المحتوى مع حد أدنى بعرض الحاوية: التمرير بدل الانضغاط. */
+  width: max-content;
+  min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 0.87rem;
   margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 .table thead th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   background: var(--surface-muted);
   color: var(--muted);
   font-weight: 600;
@@ -272,7 +292,12 @@ table.table,
   text-align: start;
   padding: 0.6rem 0.8rem;
   border-bottom: 1px solid var(--border);
-  white-space: nowrap;
+  /* العنوان يلتف على سطرين كحد أقصى — بلا nowrap. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+  vertical-align: bottom;
+  min-width: 7rem;
 }
 .table tbody td {
   height: var(--row-h);
@@ -280,12 +305,56 @@ table.table,
   border-bottom: 1px solid var(--hairline);
   vertical-align: middle;
   text-align: start;
+  /* خلية نصية: حد أقصى 24rem ثم لف، بلا قص. */
+  max-width: 24rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .table tbody tr:last-child td {
   border-bottom: 0;
 }
 .table tbody tr:hover td {
   background: var(--surface-hover);
+}
+/* الأرقام: محاذاة من بداية الخلية وأرقام بعرض ثابت فلا تتلاصق. */
+.table td.num,
+.table th.num {
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+  white-space: nowrap;
+}
+/* الشرائح والأكواد والأزرار داخل الخلايا لا تُكسر في منتصفها. */
+.table td .badge,
+.table td code,
+.table td .chip,
+.table td .btn {
+  white-space: nowrap;
+}
+/* التواريخ YYYY-MM-DD: بلا لف وبلا قطع. */
+.table td.date,
+.table th.date {
+  white-space: nowrap;
+  direction: ltr;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+.table tfoot td {
+  background: var(--surface-muted);
+  font-weight: 700;
+  border-top: 1px solid var(--border);
+}
+.table-empty {
+  padding: 1.1rem 0.9rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+/* جداول الطباعة: بلا تمرير ولا ارتفاع محدود. */
+@media print {
+  .table-wrap {
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 

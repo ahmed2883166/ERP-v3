@@ -323,9 +323,9 @@ export default function CashCommitmentsPage() {
               <tr key={c.id}>
                 <td>{c.title}</td>
                 <td>{TYPE_LABELS[c.type] ?? c.type}</td>
-                <td>{fmtMoney(c.amount)} {c.currency_code}</td>
-                <td>{fmtMoney(c.amount_base)}</td>
-                <td>{fmtMoney(c.remaining_amount)} {c.currency_code}</td>
+                <td className="num">{fmtMoney(c.amount)} {c.currency_code}</td>
+                <td className="num">{fmtMoney(c.amount_base)}</td>
+                <td className="num">{fmtMoney(c.remaining_amount)} {c.currency_code}</td>
                 <td>{c.due_date}</td>
                 <td>{STATUS_LABELS[c.status] ?? c.status}</td>
                 <td>
@@ -393,8 +393,8 @@ export default function CashCommitmentsPage() {
               {selected.payments.map((p) => (
                 <tr key={p.id}>
                   <td>{p.payment_date}</td>
-                  <td>{fmtMoney(p.amount)}</td>
-                  <td>{fmtMoney(p.amount_base)}</td>
+                  <td className="num">{fmtMoney(p.amount)}</td>
+                  <td className="num">{fmtMoney(p.amount_base)}</td>
                   <td>{p.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>
                     {canReverse && p.status === "POSTED" && (
@@ -445,17 +445,17 @@ export default function CashCommitmentsPage() {
                 {plan.months.map((m) => (
                   <tr key={m.month}>
                     <td>{MONTH_NAMES[m.month - 1]} {plan.year}</td>
-                    <td>{fmtMoney(m.due_base)}</td>
-                    <td>{fmtMoney(m.paid_base)}</td>
-                    <td>{fmtMoney(m.remaining_base)}</td>
+                    <td className="num">{fmtMoney(m.due_base)}</td>
+                    <td className="num">{fmtMoney(m.paid_base)}</td>
+                    <td className="num">{fmtMoney(m.remaining_base)}</td>
                     <td>{m.commitments_count}</td>
                   </tr>
                 ))}
                 <tr style={{ fontWeight: "bold" }}>
                   <td>الإجمالي</td>
-                  <td>{fmtMoney(plan.totals.due_base)}</td>
-                  <td>{fmtMoney(plan.totals.paid_base)}</td>
-                  <td>{fmtMoney(plan.totals.remaining_base)}</td>
+                  <td className="num">{fmtMoney(plan.totals.due_base)}</td>
+                  <td className="num">{fmtMoney(plan.totals.paid_base)}</td>
+                  <td className="num">{fmtMoney(plan.totals.remaining_base)}</td>
                   <td></td>
                 </tr>
               </tbody>

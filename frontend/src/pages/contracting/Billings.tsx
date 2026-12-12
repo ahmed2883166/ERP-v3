@@ -488,11 +488,11 @@ export default function BillingsPage() {
                     <td>{b.number}</td>
                     <td>{b.project_name ?? "—"}</td>
                     <td>{b.billing_date}</td>
-                    <td>{fmtMoney(b.amount)}</td>
-                    <td>{fmtMoney(b.retention_amount)}</td>
-                    <td>{fmtMoney(b.net_amount)}</td>
-                    <td>{fmtMoney(b.collected)}</td>
-                    <td>{fmtMoney(b.outstanding)}</td>
+                    <td className="num">{fmtMoney(b.amount)}</td>
+                    <td className="num">{fmtMoney(b.retention_amount)}</td>
+                    <td className="num">{fmtMoney(b.net_amount)}</td>
+                    <td className="num">{fmtMoney(b.collected)}</td>
+                    <td className="num">{fmtMoney(b.outstanding)}</td>
                     <td><StatusPill status={b.status} labels={BILLING_STATUS_AR} /></td>
                     <td>
                       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelected(b)}>
@@ -532,10 +532,10 @@ export default function BillingsPage() {
           <div className="table-wrap">
             <table className="table">
               <tbody>
-                <tr><th>الإجمالي المنفَّذ</th><td>{fmtMoney(selected.amount)}</td><th>المحجوز</th><td>{fmtMoney(selected.retention_amount)}</td></tr>
-                <tr><th>الصافي القابل للتحصيل</th><td>{fmtMoney(selected.net_amount)}</td><th>المحصَّل</th><td>{fmtMoney(selected.collected)}</td></tr>
-                <tr><th>المستحق المتبقي</th><td>{fmtMoney(selected.outstanding)}</td><th>المحجوز المتبقي</th><td>{fmtMoney(selected.retention_remaining)}</td></tr>
-                <tr><th>الضريبة</th><td>{fmtMoney(selected.tax_total)} ({Number(selected.tax_rate ?? 0)}%)</td><th>نسبة المحجوز</th><td>{Number(selected.retention_rate ?? 0)}%</td><th>الحالة</th><td><StatusPill status={selected.status} labels={BILLING_STATUS_AR} /></td></tr>
+                <tr><th>الإجمالي المنفَّذ</th><td className="num">{fmtMoney(selected.amount)}</td><th>المحجوز</th><td className="num">{fmtMoney(selected.retention_amount)}</td></tr>
+                <tr><th>الصافي القابل للتحصيل</th><td className="num">{fmtMoney(selected.net_amount)}</td><th>المحصَّل</th><td className="num">{fmtMoney(selected.collected)}</td></tr>
+                <tr><th>المستحق المتبقي</th><td className="num">{fmtMoney(selected.outstanding)}</td><th>المحجوز المتبقي</th><td className="num">{fmtMoney(selected.retention_remaining)}</td></tr>
+                <tr><th>الضريبة</th><td className="num">{fmtMoney(selected.tax_total)} ({Number(selected.tax_rate ?? 0)}%)</td><th>نسبة المحجوز</th><td>{Number(selected.retention_rate ?? 0)}%</td><th>الحالة</th><td><StatusPill status={selected.status} labels={BILLING_STATUS_AR} /></td></tr>
               </tbody>
             </table>
           </div>
@@ -555,8 +555,8 @@ export default function BillingsPage() {
                       <td>{l.boq_code ?? l.boq_item}</td>
                       <td>{l.boq_description ?? "—"}</td>
                       <td>{Number(l.executed_quantity ?? 0)}</td>
-                      <td>{fmtMoney(l.unit_price)}</td>
-                      <td>{fmtMoney(l.amount ?? Number(l.executed_quantity ?? 0) * Number(l.unit_price ?? 0))}</td>
+                      <td className="num">{fmtMoney(l.unit_price)}</td>
+                      <td className="num">{fmtMoney(l.amount ?? Number(l.executed_quantity ?? 0) * Number(l.unit_price ?? 0))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -640,7 +640,7 @@ export default function BillingsPage() {
                     <tr key={c.id}>
                       <td>{c.number ?? "—"}</td>
                       <td>{c.collection_date}</td>
-                      <td>{fmtMoney(c.amount)}</td>
+                      <td className="num">{fmtMoney(c.amount)}</td>
                       <td><StatusPill status={c.status} labels={POSTED_STATUS_AR} /></td>
                       <td>
                         {canReverse && c.status === "POSTED" && (
@@ -671,7 +671,7 @@ export default function BillingsPage() {
                   {(releases.data ?? []).map((r) => (
                     <tr key={r.id}>
                       <td>{r.release_date}</td>
-                      <td>{fmtMoney(r.amount)}</td>
+                      <td className="num">{fmtMoney(r.amount)}</td>
                       <td><StatusPill status={r.status} labels={POSTED_STATUS_AR} /></td>
                       <td>
                         {canReverse && r.status === "POSTED" && (

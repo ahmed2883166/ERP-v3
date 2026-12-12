@@ -320,10 +320,10 @@ export default function PrepaidPage() {
                 <tr key={p.id}>
                   <td>{p.description}</td>
                   <td>{p.expense_account_code} — {p.expense_account_name}</td>
-                  <td>{fmtMoney(p.total_amount)}</td>
-                  <td>{fmtMoney(p.monthly_amount)}</td>
+                  <td className="num">{fmtMoney(p.total_amount)}</td>
+                  <td className="num">{fmtMoney(p.monthly_amount)}</td>
                   <td>{p.months_amortized} / {p.months}</td>
-                  <td>{fmtMoney(p.remaining_balance)}</td>
+                  <td className="num">{fmtMoney(p.remaining_balance)}</td>
                   <td>{STATUS_LABELS[p.status] ?? p.status}</td>
                   <td>
                     <button className="btn-small" onClick={() => loadSchedule(p.id)}>
@@ -370,7 +370,7 @@ export default function PrepaidPage() {
                 return (
                   <tr key={`${row.year}-${row.month}`}>
                     <td>{monthName(row.year, row.month)}</td>
-                    <td>{fmtMoney(Number(row.amount))}</td>
+                    <td className="num">{fmtMoney(Number(row.amount))}</td>
                     <td>{row.amortized ? "مُستهلك" : "لم يُستهلك"}</td>
                     <td>
                       {canReverse && posted && (

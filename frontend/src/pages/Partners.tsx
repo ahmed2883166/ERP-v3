@@ -315,12 +315,12 @@ function PartnerSection({
                   <td>{p.id}</td>
                   <td>{p.name}</td>
                   <td>{p.phone ?? "—"}</td>
-                  <td>{fmtMoney(p.opening_balance ?? 0)}</td>
+                  <td className="num">{fmtMoney(p.opening_balance ?? 0)}</td>
                   <td>{termName(p.payment_term)}</td>
                   {isCustomer && (
                     <>
                       <td>{p.credit_limit != null && Number(p.credit_limit) > 0 ? fmtMoney(p.credit_limit) : "بلا حد"}</td>
-                      <td>{fmtMoney(p.outstanding ?? 0)}</td>
+                      <td className="num">{fmtMoney(p.outstanding ?? 0)}</td>
                       <td>
                         <StatusBadge tone={CREDIT_BADGE[p.credit_status ?? "ok"].tone}>
                           {CREDIT_BADGE[p.credit_status ?? "ok"].label}

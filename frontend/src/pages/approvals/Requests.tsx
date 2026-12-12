@@ -275,7 +275,7 @@ export function RequestsPage() {
                         </button>
                       </td>
                       <td>{DOC_TYPE_LABELS[r.doc_type] ?? r.doc_type}</td>
-                      <td>{fmtMoney(r.requested_amount)}</td>
+                      <td className="num">{fmtMoney(r.requested_amount)}</td>
                       <td>
                         {r.discount_pct != null
                           ? `${r.discount_pct}% (${fmtMoney(r.discount_amount)})`

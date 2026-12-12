@@ -140,8 +140,8 @@ export function SalesTaxPage() {
                   <tr>
                     <td>فواتير المبيعات</td>
                     <td>{report.output.sales_invoices}</td>
-                    <td>{fmtMoney(report.output.sales_subtotal)}</td>
-                    <td>{fmtMoney(report.output.sales_tax)}</td>
+                    <td className="num">{fmtMoney(report.output.sales_subtotal)}</td>
+                    <td className="num">{fmtMoney(report.output.sales_tax)}</td>
                   </tr>
                   <tr>
                     <td>مرتجعات المبيعات</td>
@@ -161,8 +161,8 @@ export function SalesTaxPage() {
                   <tr>
                     <td>فواتير الشراء</td>
                     <td>{report.input.purchase_invoices}</td>
-                    <td>{fmtMoney(report.input.purchase_subtotal)}</td>
-                    <td>{fmtMoney(report.input.purchase_tax)}</td>
+                    <td className="num">{fmtMoney(report.input.purchase_subtotal)}</td>
+                    <td className="num">{fmtMoney(report.input.purchase_tax)}</td>
                   </tr>
                   <tr>
                     <td>مرتجعات الموردين</td>
@@ -175,7 +175,7 @@ export function SalesTaxPage() {
                       <tr>
                         <td>منها: ضريبة غير قابلة للاسترداد (تكلفة، لا تدخل الإقرار)</td>
                         <td colSpan={2}>—</td>
-                        <td>{fmtMoney(report.input.purchase_tax_non_recoverable)}</td>
+                        <td className="num">{fmtMoney(report.input.purchase_tax_non_recoverable)}</td>
                       </tr>
                     )}
                   <tr>
@@ -216,9 +216,9 @@ export function SalesTaxPage() {
                 {report.monthly.map((m) => (
                   <tr key={m.month}>
                     <td>{m.month}</td>
-                    <td>{fmtMoney(m.output_tax)}</td>
-                    <td>{fmtMoney(m.input_tax)}</td>
-                    <td>{fmtMoney(m.net)}</td>
+                    <td className="num">{fmtMoney(m.output_tax)}</td>
+                    <td className="num">{fmtMoney(m.input_tax)}</td>
+                    <td className="num">{fmtMoney(m.net)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -5,8 +5,7 @@ import {
   companyIdOf,
   fmtMoney,
   type PurchaseInvoice,
-  type PurchaseOrder,
-} from "../api";
+  type PurchaseOrder, fmtQty} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
@@ -487,9 +486,9 @@ export default function PurchaseInvoicesPage() {
               {(printInvoice.lines ?? []).map((line, i) => (
                 <tr key={i}>
                   <td>{line.product_name ?? line.product ?? "—"}</td>
-                  <td>{line.quantity}</td>
-                  <td>{fmtMoney(line.unit_cost)}</td>
-                  <td>{fmtMoney(line.line_total ?? line.quantity * line.unit_cost)}</td>
+                  <td className="num">{fmtQty(line.quantity)}</td>
+                  <td className="num">{fmtMoney(line.unit_cost)}</td>
+                  <td className="num">{fmtMoney(line.line_total ?? line.quantity * line.unit_cost)}</td>
                 </tr>
               ))}
             </tbody>

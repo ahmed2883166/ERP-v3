@@ -285,9 +285,9 @@ export default function CustodyPage() {
               <tr key={c.id} className={c.status === "REVERSED" ? "muted" : undefined}>
                 <td>{c.employee_name}</td>
                 <td>{c.purpose}</td>
-                <td>{fmtMoney(c.amount)}</td>
-                <td>{fmtMoney(c.remaining_balance)}</td>
-                <td>{fmtMoney(c.payable_to_employee)}</td>
+                <td className="num">{fmtMoney(c.amount)}</td>
+                <td className="num">{fmtMoney(c.remaining_balance)}</td>
+                <td className="num">{fmtMoney(c.payable_to_employee)}</td>
                 <td>
                   {c.status === "REVERSED" ? (
                     <span className="badge badge-danger">{STATUS_LABELS[c.status]}</span>
@@ -417,10 +417,10 @@ export default function CustodyPage() {
                 {settleTarget.settlements.map((s) => (
                   <tr key={s.id}>
                     <td>{s.settlement_date}</td>
-                    <td>{fmtMoney(s.total_expenses)}</td>
-                    <td>{fmtMoney(s.covered_expense)}</td>
-                    <td>{fmtMoney(s.payable_amount)}</td>
-                    <td>{fmtMoney(s.returned_amount)}</td>
+                    <td className="num">{fmtMoney(s.total_expenses)}</td>
+                    <td className="num">{fmtMoney(s.covered_expense)}</td>
+                    <td className="num">{fmtMoney(s.payable_amount)}</td>
+                    <td className="num">{fmtMoney(s.returned_amount)}</td>
                     <td>{s.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && s.status !== "REVERSED" && (

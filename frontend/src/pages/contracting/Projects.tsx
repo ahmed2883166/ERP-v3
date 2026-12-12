@@ -217,7 +217,7 @@ export default function ProjectsPage() {
                     <td>{p.location || "—"}</td>
                     <td>{p.start_date ?? "—"}</td>
                     <td>{p.end_date ?? "—"}</td>
-                    <td>{fmtMoney(p.budget)}</td>
+                    <td className="num">{fmtMoney(p.budget)}</td>
                     <td><StatusPill status={p.status} labels={PROJECT_STATUS_AR} /></td>
                     <td>
                       <Link className="btn btn-sm btn-outline-primary" to="/contracting/cost-report">

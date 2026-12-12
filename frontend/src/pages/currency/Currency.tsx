@@ -353,9 +353,9 @@ export function CurrencyPage() {
                         <td>
                           {d.balance_fc} {preview.currency}
                         </td>
-                        <td>{fmtMoney(d.balance_base)}</td>
-                        <td>{fmtMoney(d.target_base)}</td>
-                        <td>{fmtMoney(d.difference)}</td>
+                        <td className="num">{fmtMoney(d.balance_base)}</td>
+                        <td className="num">{fmtMoney(d.target_base)}</td>
+                        <td className="num">{fmtMoney(d.difference)}</td>
                       </tr>
                     ))}
                     <tr>

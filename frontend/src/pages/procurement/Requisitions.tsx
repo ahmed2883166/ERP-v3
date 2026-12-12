@@ -289,7 +289,7 @@ export default function RequisitionsPage() {
                           })),
                         )}
                       </td>
-                      <td>{fmtMoney(r.total)}</td>
+                      <td className="num">{fmtMoney(r.total)}</td>
                       <td>{procStatusAr(r.status)}</td>
                       <td>
                         <button

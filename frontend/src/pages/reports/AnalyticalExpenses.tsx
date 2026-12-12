@@ -152,7 +152,7 @@ export function AnalyticalExpensesPage() {
                             <td>
                               {a.code} — {a.name}
                             </td>
-                            <td>{fmtMoney(a.amount)}</td>
+                            <td className="num">{fmtMoney(a.amount)}</td>
                           </tr>
                         ))}
                       </tbody>

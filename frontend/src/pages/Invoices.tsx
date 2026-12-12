@@ -14,8 +14,7 @@ import {
   type PriceList,
   type Product,
   type ProductBatch,
-  type TreasuryAccount,
-} from "../api";
+  type TreasuryAccount, fmtQty} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { AttachmentsCard } from "../components/Attachments";
@@ -552,7 +551,7 @@ export default function InvoicesPage() {
                     .filter((b) => String(b.product) === l.product && Number(b.quantity) > 0 && !b.is_expired)
                     .map((b) => (
                       <option key={b.id} value={String(b.id)}>
-                        {b.batch_number} — {b.quantity} (تنتهي {b.expiry_date ?? "—"})
+                        {b.batch_number} — {fmtQty(b.quantity)} (تنتهي {b.expiry_date ?? "—"})
                       </option>
                     ))}
                 </select>
@@ -693,7 +692,7 @@ export default function InvoicesPage() {
                           </div>
                         )}
                       </td>
-                      <td>{fmtMoney(inv.total)}</td>
+                      <td className="num">{fmtMoney(inv.total)}</td>
                       {showActions && (
                         <td className="row-actions">
                           {(inv.status === "DRAFT" || inv.status === "REJECTED") &&
@@ -798,9 +797,9 @@ export default function InvoicesPage() {
                                 {(inv.lines ?? []).map((line, i) => (
                                   <tr key={i}>
                                     <td>{line.product_name ?? line.product ?? "—"}</td>
-                                    <td>{line.quantity}</td>
-                                    <td>{fmtMoney(line.price)}</td>
-                                    <td>{fmtMoney(line.quantity * line.price)}</td>
+                                    <td className="num">{fmtQty(line.quantity)}</td>
+                                    <td className="num">{fmtMoney(line.price)}</td>
+                                    <td className="num">{fmtMoney(line.quantity * line.price)}</td>
                                   </tr>
                                 ))}
                               </tbody>

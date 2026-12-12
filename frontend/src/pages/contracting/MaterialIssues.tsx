@@ -2,8 +2,7 @@ import { useState, type FormEvent } from "react";
 import {
   contractingApi,
   fmtMoney,
-  type MaterialIssue,
-} from "../../api";
+  type MaterialIssue, fmtQty} from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import {
@@ -214,9 +213,9 @@ export default function MaterialIssuesPage() {
                     <td>{it.number ?? "—"}</td>
                     <td>{it.project_name ?? "—"}</td>
                     <td>{it.product_name ?? it.product}</td>
-                    <td>{Number(it.quantity ?? 0)}</td>
-                    <td>{fmtMoney(it.unit_cost)}</td>
-                    <td>{fmtMoney(it.total_cost)}</td>
+                    <td className="num">{fmtQty(it.quantity)}</td>
+                    <td className="num">{fmtMoney(it.unit_cost)}</td>
+                    <td className="num">{fmtMoney(it.total_cost)}</td>
                     <td>{it.issue_date}</td>
                     <td><StatusPill status={it.status} labels={POSTED_STATUS_AR} /></td>
                     <td>

@@ -296,8 +296,8 @@ export default function SupplierPaymentsPage() {
                               </td>
                               <td>{inv.number ?? inv.id}</td>
                               <td>{inv.invoice_date}</td>
-                              <td>{fmtMoney(inv.total)}</td>
-                              <td>{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
+                              <td className="num">{fmtMoney(inv.total)}</td>
+                              <td className="num">{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
                               <td>
                                 {checked && (
                                   <input
@@ -389,7 +389,7 @@ export default function SupplierPaymentsPage() {
                     <td>{p.payment_date}</td>
                     <td>{p.supplier_name ?? "—"}</td>
                     <td>{p.treasury_name ?? "—"}</td>
-                    <td>{fmtMoney(p.amount)}</td>
+                    <td className="num">{fmtMoney(p.amount)}</td>
                     <td><DocumentStatusBadge status={p.status ?? "POSTED"} /></td>
                     <td>
                       {(p.allocations ?? []).length > 0

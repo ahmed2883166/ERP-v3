@@ -5,8 +5,7 @@ import {
   apiGet,
   companyIdOf,
   type ProductBatch,
-  type ProductSerial,
-} from "../api";
+  type ProductSerial, fmtQty} from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
@@ -126,7 +125,7 @@ export default function BatchesPage() {
                     <td>{b.product_name ?? b.product}</td>
                     <td>{b.batch_number}</td>
                     <td>{b.branch_name ?? "—"}</td>
-                    <td>{b.quantity}</td>
+                    <td className="num">{fmtQty(b.quantity)}</td>
                     <td>{b.expiry_date ?? "—"}</td>
                     <td>
                       {b.is_expired ? (

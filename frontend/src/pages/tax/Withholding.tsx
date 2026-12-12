@@ -242,8 +242,8 @@ export function WithholdingPage() {
                       <tr key={r.supplier_id}>
                         <td>{r.supplier_name}</td>
                         <td>{r.invoices}</td>
-                        <td>{fmtMoney(r.base)}</td>
-                        <td>{fmtMoney(r.wht_amount)}</td>
+                        <td className="num">{fmtMoney(r.base)}</td>
+                        <td className="num">{fmtMoney(r.wht_amount)}</td>
                       </tr>
                     ))}
                     <tr>
@@ -278,8 +278,8 @@ export function WithholdingPage() {
                       <tr key={r.customer_id}>
                         <td>{r.customer_name}</td>
                         <td>{r.invoices}</td>
-                        <td>{fmtMoney(r.base)}</td>
-                        <td>{fmtMoney(r.wht_amount)}</td>
+                        <td className="num">{fmtMoney(r.base)}</td>
+                        <td className="num">{fmtMoney(r.wht_amount)}</td>
                       </tr>
                     ))}
                     <tr>

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 
 interface Preview {
   total: number;
@@ -240,63 +240,84 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
             <code dir="ltr" style={{ wordBreak: "break-all" }}>{newToken}</code>
           </div>
         )}
-        {tokenList.length === 0 ? (
-          <p className="muted mt-2">لا أجهزة مسجلة بعد.</p>
-        ) : (
-          <div className="table-wrap mt-2"><table className="table">
-            <thead><tr><th>الجهاز</th><th>الرقم التسلسلي</th><th>الفرع</th><th>بداية التوكن</th><th>آخر استخدام</th><th>الحالة</th><th>إجراءات</th></tr></thead>
-            <tbody>
-              {tokenList.map((token) => (
-                <tr key={token.id}>
-                  <td>{token.label}</td>
-                  <td dir="ltr">{token.serial_number || "—"}</td>
-                  <td>{token.branch_name || "كل الفروع"}</td>
-                  <td dir="ltr">{token.prefix}…</td>
-                  <td>{token.last_used_at ? new Date(token.last_used_at).toLocaleString("ar-EG") : "—"}</td>
-                  <td>{token.active ? "مفعّل" : "ملغى"}</td>
-                  <td>
-                    {canEdit && token.active && (
-                      <button className="btn btn-sm btn-outline-danger" onClick={() => void revokeToken(token.id)}>إلغاء</button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
-        )}
+        <div className="mt-2">
+          <DataTable
+            rows={tokenList}
+            rowKey={(token) => token.id}
+            emptyLabel="لا أجهزة مسجلة بعد."
+            columns={[
+              { key: "label", header: "الجهاز", render: (token) => token.label },
+              {
+                key: "serial",
+                header: "الرقم التسلسلي",
+                render: (token) => (token.serial_number ? <span dir="ltr">{token.serial_number}</span> : "—"),
+              },
+              { key: "branch", header: "الفرع", render: (token) => token.branch_name || "كل الفروع" },
+              {
+                key: "prefix",
+                header: "بداية التوكن",
+                render: (token) => <span dir="ltr">{token.prefix}…</span>,
+              },
+              {
+                key: "last_used",
+                header: "آخر استخدام",
+                date: true,
+                render: (token) => (token.last_used_at ? new Date(token.last_used_at).toLocaleDateString("en-CA") : "—"),
+              },
+              { key: "state", header: "الحالة", render: (token) => (token.active ? "مفعّل" : "ملغى") },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (token) =>
+                  canEdit && token.active ? (
+                    <button className="btn btn-sm btn-outline-danger" onClick={() => void revokeToken(token.id)}>إلغاء</button>
+                  ) : (
+                    "—"
+                  ),
+              },
+            ]}
+          />
+        </div>
       </Card>
       <Card title="بصمات غير مطابقة — اربطها بموظف">
-        {(unmatchedRows.data?.rows ?? []).length === 0 ? (
-          <p className="muted">لا بصمات غير مطابقة — كل البصمات مرتبطة بموظفين.</p>
-        ) : (
-          <div className="table-wrap"><table className="table">
-            <thead><tr><th>كود الجهاز</th><th>الوقت</th><th>النوع</th><th>الفرع</th><th>اربط بموظف</th></tr></thead>
-            <tbody>
-              {(unmatchedRows.data?.rows ?? []).map((row) => (
-                <tr key={row.id}>
-                  <td dir="ltr">{row.device_code}</td>
-                  <td>{new Date(row.punched_at).toLocaleString("ar-EG")}</td>
-                  <td>{row.punch_type === "in" ? "دخول" : row.punch_type === "out" ? "خروج" : "غير محدد"}</td>
-                  <td>{row.branch_name || "—"}</td>
-                  <td>
-                    <div className="d-flex gap-2">
-                      <select className="form-select form-select-sm" value={picks[row.id] ?? ""} disabled={!canEdit}
-                        onChange={(e) => setPicks({ ...picks, [row.id]: e.target.value })}>
-                        <option value="">اختر موظفًا…</option>
-                        {employeeList.map((employee) => (
-                          <option key={employee.id} value={employee.id}>{employee.code} — {employee.full_name_ar}</option>
-                        ))}
-                      </select>
-                      {canEdit && (
-                        <button className="btn btn-sm btn-primary" onClick={() => void matchPunch(row)}>ربط</button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
-        )}
+        <DataTable
+          rows={unmatchedRows.data?.rows ?? []}
+          rowKey={(row) => row.id}
+          emptyLabel="لا بصمات غير مطابقة — كل البصمات مرتبطة بموظفين."
+          columns={[
+            { key: "code", header: "كود الجهاز", render: (row) => row.device_code },
+            {
+              key: "time",
+              header: "الوقت",
+              date: true,
+              render: (row) => new Date(row.punched_at).toLocaleString("en-GB", { hour12: false }).replace(",", ""),
+            },
+            {
+              key: "type",
+              header: "النوع",
+              render: (row) => (row.punch_type === "in" ? "دخول" : row.punch_type === "out" ? "خروج" : "غير محدد"),
+            },
+            { key: "branch", header: "الفرع", render: (row) => row.branch_name || "—" },
+            {
+              key: "match",
+              header: "اربط بموظف",
+              render: (row) => (
+                <div className="d-flex gap-2">
+                  <select className="form-select form-select-sm" value={picks[row.id] ?? ""} disabled={!canEdit}
+                    onChange={(e) => setPicks({ ...picks, [row.id]: e.target.value })}>
+                    <option value="">اختر موظفًا…</option>
+                    {employeeList.map((employee) => (
+                      <option key={employee.id} value={employee.id}>{employee.code} — {employee.full_name_ar}</option>
+                    ))}
+                  </select>
+                  {canEdit && (
+                    <button className="btn btn-sm btn-primary" onClick={() => void matchPunch(row)}>ربط</button>
+                  )}
+                </div>
+              ),
+            },
+          ]}
+        />
       </Card>
       <Card title="أكواد غير مطابقة محفوظة">
         {(unmatched.data?.unmatched_codes ?? []).length === 0 ? (

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { apiGet, apiPost, companyIdOf, type Branch, type Product, type StockRow } from "../api";
+import { apiGet, apiPost, companyIdOf, type Branch, type Product, type StockRow, fmtMoney, fmtQty} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
@@ -185,9 +185,9 @@ export default function StockPage() {
                         {r.warehouse_name ?? "—"}
                         {r.in_transit ? " (في الطريق)" : ""}
                       </td>
-                      <td>{r.quantity}</td>
-                      <td>{r.branch_quantity ?? r.quantity}</td>
-                      <td>{rl != null ? rl : "—"}</td>
+                      <td className="num">{fmtQty(r.quantity)}</td>
+                      <td className="num">{fmtQty(r.branch_quantity ?? r.quantity)}</td>
+                      <td className="num">{rl != null ? fmtQty(rl) : "—"}</td>
                       <td>
                         <StockStatusBadge
                           quantity={Number(r.branch_quantity ?? r.quantity)}
@@ -220,7 +220,7 @@ export default function StockPage() {
         </>)}
         {(openings.data ?? []).length ? (
           <div className="table-wrap"><table className="table"><thead><tr><th>المنتج</th><th>الفرع/المخزن</th><th>الكمية × التكلفة</th><th>القيمة</th><th>الحالة</th><th></th></tr></thead><tbody>
-            {(openings.data ?? []).map((o) => <tr key={o.id}><td>{o.product_name}</td><td>{o.branch_name ?? ""}{o.warehouse_name ? ` / ${o.warehouse_name}` : ""}</td><td>{o.quantity} × {o.unit_cost}</td><td>{o.value}</td><td>{o.status === "REVERSED" ? `معكوس: ${o.reversal_reason ?? ""}` : "مرحّل"}</td><td>{o.status !== "REVERSED" ? <button className="btn" onClick={() => reverseOpening(o.id)} disabled={!canReverseOpening}>عكس</button> : null}</td></tr>)}
+            {(openings.data ?? []).map((o) => <tr key={o.id}><td>{o.product_name}</td><td>{o.branch_name ?? ""}{o.warehouse_name ? ` / ${o.warehouse_name}` : ""}</td><td className="num">{fmtQty(o.quantity)} × {fmtMoney(o.unit_cost)}</td><td className="num">{fmtMoney(o.value)}</td><td>{o.status === "REVERSED" ? `معكوس: ${o.reversal_reason ?? ""}` : "مرحّل"}</td><td>{o.status !== "REVERSED" ? <button className="btn" onClick={() => reverseOpening(o.id)} disabled={!canReverseOpening}>عكس</button> : null}</td></tr>)}
           </tbody></table></div>
         ) : null}
       </Card>

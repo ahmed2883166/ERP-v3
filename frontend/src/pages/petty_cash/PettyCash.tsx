@@ -374,10 +374,10 @@ export default function PettyCashPage() {
               <tr key={f.id}>
                 <td>{f.name} ({f.code})</td>
                 <td>{f.custodian_name}</td>
-                <td>{fmtMoney(f.approved_amount)}</td>
-                <td>{fmtMoney(f.current_balance)}</td>
-                <td>{fmtMoney(f.spent_total)}</td>
-                <td>{fmtMoney(f.replenishment_needed)}</td>
+                <td className="num">{fmtMoney(f.approved_amount)}</td>
+                <td className="num">{fmtMoney(f.current_balance)}</td>
+                <td className="num">{fmtMoney(f.spent_total)}</td>
+                <td className="num">{fmtMoney(f.replenishment_needed)}</td>
                 <td>{STATUS_LABELS[f.status] ?? f.status}</td>
                 <td>
                   <button className="btn-small" onClick={() => setSelectedId(f.id)}>
@@ -514,7 +514,7 @@ export default function PettyCashPage() {
                   <td>{ex.expense_date}</td>
                   <td>{ex.description}</td>
                   <td>{ex.expense_account_code} — {ex.expense_account_name}</td>
-                  <td>{fmtMoney(ex.amount)}</td>
+                  <td className="num">{fmtMoney(ex.amount)}</td>
                   <td>{ex.status === "POSTED" ? "مرحّل" : "معكوس"}</td>
                   <td>
                     {canReverse && ex.status === "POSTED" && (
@@ -543,7 +543,7 @@ export default function PettyCashPage() {
               {selected.settlements.map((s) => (
                 <tr key={s.id}>
                   <td>{s.settlement_date}</td>
-                  <td>{fmtMoney(s.replenishment_amount)}</td>
+                  <td className="num">{fmtMoney(s.replenishment_amount)}</td>
                   <td>{s.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>
                     {canReverse && s.status === "POSTED" && (
@@ -574,18 +574,18 @@ export default function PettyCashPage() {
                 <tr key={`c-${c.id}`}>
                   <td>{c.count_date}</td>
                   <td>جرد</td>
-                  <td>{fmtMoney(c.counted_amount)}</td>
-                  <td>{fmtMoney(c.expected_amount)}</td>
-                  <td>{fmtMoney(c.difference)}</td>
+                  <td className="num">{fmtMoney(c.counted_amount)}</td>
+                  <td className="num">{fmtMoney(c.expected_amount)}</td>
+                  <td className="num">{fmtMoney(c.difference)}</td>
                 </tr>
               ))}
               {selected.handovers.map((h) => (
                 <tr key={`h-${h.id}`}>
                   <td>{h.handover_date}</td>
                   <td>تسليم: {h.from_employee_name} ← {h.to_employee_name}</td>
-                  <td>{fmtMoney(h.counted_amount)}</td>
-                  <td>{fmtMoney(h.expected_amount)}</td>
-                  <td>{fmtMoney(h.difference)}</td>
+                  <td className="num">{fmtMoney(h.counted_amount)}</td>
+                  <td className="num">{fmtMoney(h.expected_amount)}</td>
+                  <td className="num">{fmtMoney(h.difference)}</td>
                 </tr>
               ))}
             </tbody>

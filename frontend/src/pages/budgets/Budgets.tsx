@@ -408,9 +408,9 @@ export function BudgetsPage() {
                       <td>
                         {r.account_code} — {r.account_name}
                       </td>
-                      <td>{fmtMoney(r.budgeted)}</td>
-                      <td>{fmtMoney(r.actual)}</td>
-                      <td>{fmtMoney(r.variance)}</td>
+                      <td className="num">{fmtMoney(r.budgeted)}</td>
+                      <td className="num">{fmtMoney(r.actual)}</td>
+                      <td className="num">{fmtMoney(r.variance)}</td>
                       <td>{r.variance_pct === null ? "—" : `${r.variance_pct}%`}</td>
                       <td>{statusLabel(r)}</td>
                     </tr>

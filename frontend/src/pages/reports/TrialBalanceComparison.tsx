@@ -133,13 +133,13 @@ export function TrialBalanceComparisonPage() {
                     <tr key={r.code}>
                       <td>{r.account}</td>
                       <td>{r.code}</td>
-                      <td>{fmtMoney(r.debit)}</td>
-                      <td>{fmtMoney(r.credit)}</td>
-                      <td>{fmtMoney(r.balance)}</td>
-                      <td>{fmtMoney(r.prior_debit)}</td>
-                      <td>{fmtMoney(r.prior_credit)}</td>
-                      <td>{fmtMoney(r.prior_balance)}</td>
-                      <td>{fmtMoney(r.variance)}</td>
+                      <td className="num">{fmtMoney(r.debit)}</td>
+                      <td className="num">{fmtMoney(r.credit)}</td>
+                      <td className="num">{fmtMoney(r.balance)}</td>
+                      <td className="num">{fmtMoney(r.prior_debit)}</td>
+                      <td className="num">{fmtMoney(r.prior_credit)}</td>
+                      <td className="num">{fmtMoney(r.prior_balance)}</td>
+                      <td className="num">{fmtMoney(r.variance)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -201,13 +201,13 @@ export function TrialBalanceComparisonPage() {
                 <tr key={r.code}>
                   <td>{r.account}</td>
                   <td>{r.code}</td>
-                  <td>{fmtMoney(r.debit)}</td>
-                  <td>{fmtMoney(r.credit)}</td>
-                  <td>{fmtMoney(r.balance)}</td>
-                  <td>{fmtMoney(r.prior_debit)}</td>
-                  <td>{fmtMoney(r.prior_credit)}</td>
-                  <td>{fmtMoney(r.prior_balance)}</td>
-                  <td>{fmtMoney(r.variance)}</td>
+                  <td className="num">{fmtMoney(r.debit)}</td>
+                  <td className="num">{fmtMoney(r.credit)}</td>
+                  <td className="num">{fmtMoney(r.balance)}</td>
+                  <td className="num">{fmtMoney(r.prior_debit)}</td>
+                  <td className="num">{fmtMoney(r.prior_credit)}</td>
+                  <td className="num">{fmtMoney(r.prior_balance)}</td>
+                  <td className="num">{fmtMoney(r.variance)}</td>
                 </tr>
               ))}
             </tbody>

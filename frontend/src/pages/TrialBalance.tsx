@@ -164,12 +164,12 @@ export default function TrialBalancePage() {
                     <td>{r.account}</td>
                     <td>{r.code ?? "—"}</td>
                     <td>{r.kind ?? "—"}</td>
-                    <td>{fmtMoney(r.openingDebit)}</td>
-                    <td>{fmtMoney(r.openingCredit)}</td>
-                    <td>{fmtMoney(r.movementDebit)}</td>
-                    <td>{fmtMoney(r.movementCredit)}</td>
-                    <td>{fmtMoney(r.closingDebit)}</td>
-                    <td>{fmtMoney(r.closingCredit)}</td>
+                    <td className="num">{fmtMoney(r.openingDebit)}</td>
+                    <td className="num">{fmtMoney(r.openingCredit)}</td>
+                    <td className="num">{fmtMoney(r.movementDebit)}</td>
+                    <td className="num">{fmtMoney(r.movementCredit)}</td>
+                    <td className="num">{fmtMoney(r.closingDebit)}</td>
+                    <td className="num">{fmtMoney(r.closingCredit)}</td>
                   </tr>
                 ))}
               </tbody>

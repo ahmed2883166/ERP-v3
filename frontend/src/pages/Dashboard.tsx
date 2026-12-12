@@ -6,8 +6,7 @@ import {
   type AlertsResponse,
   type ArAging,
   type SalesByProductRow,
-  type StockReportRow,
-} from "../api";
+  type StockReportRow, fmtQty} from "../api";
 import { useAuth } from "../auth";
 import { Link } from "react-router-dom";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
@@ -553,7 +552,7 @@ export default function DashboardPage() {
                           <tr key={r.product_name}>
                             <td style={{ fontWeight: 600 }}>{r.product_name}</td>
                             <td className="dash-num">
-                              {num(r.quantity).toLocaleString("en-US")}
+                              {fmtQty(r.quantity)}
                             </td>
                             <td className="dash-num">{fmtMoney(r.revenue)}</td>
                           </tr>
@@ -653,16 +652,16 @@ export default function DashboardPage() {
                                 : "—"}
                             </td>
                             <td className="dash-num">
-                              {num(r.quantity).toLocaleString("en-US")}
+                              {fmtQty(r.quantity)}
                             </td>
                             <td
                               className="dash-num"
                               style={{ color: "#dc2626", fontWeight: 700 }}
                             >
-                              {num(r.branch_quantity ?? r.quantity).toLocaleString("en-US")}
+                              {fmtQty(r.branch_quantity ?? r.quantity)}
                             </td>
                             <td className="dash-num">
-                              {num(r.reorder_level).toLocaleString("en-US")}
+                              {fmtQty(r.reorder_level)}
                             </td>
                           </tr>
                         ))}

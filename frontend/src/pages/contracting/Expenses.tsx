@@ -191,7 +191,7 @@ export default function ExpensesPage() {
                     <td>{ex.number ?? "—"}</td>
                     <td>{ex.project_name ?? "—"}</td>
                     <td>{ex.description}</td>
-                    <td>{fmtMoney(ex.amount)}</td>
+                    <td className="num">{fmtMoney(ex.amount)}</td>
                     <td>{ex.expense_date}</td>
                     <td><StatusPill status={ex.status} labels={POSTED_STATUS_AR} /></td>
                     <td>

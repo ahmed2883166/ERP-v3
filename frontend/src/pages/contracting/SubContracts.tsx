@@ -390,8 +390,8 @@ export default function SubContractsPage() {
                     <td>{c.title}</td>
                     <td>{c.subcontractor_name ?? "—"}</td>
                     <td>{c.project_name ?? "—"}</td>
-                    <td>{fmtMoney(c.amount)}</td>
-                    <td>{fmtMoney(c.outstanding)}</td>
+                    <td className="num">{fmtMoney(c.amount)}</td>
+                    <td className="num">{fmtMoney(c.outstanding)}</td>
                     <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
                     <td>
                       {canEdit && (

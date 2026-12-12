@@ -211,8 +211,8 @@ export default function ProductsPage() {
                     <td>{p.id}</td>
                     <td>{p.name}</td>
                     <td>{p.barcode || "—"}</td>
-                    <td>{fmtMoney(p.sale_price)}</td>
-                    <td>{fmtMoney(p.purchase_price ?? 0)}</td>
+                    <td className="num">{fmtMoney(p.sale_price)}</td>
+                    <td className="num">{fmtMoney(p.purchase_price ?? 0)}</td>
                     <td>{p.tax_rate ?? 0}</td>
                     <td>
                       {p.tracking_mode === "BATCH"

@@ -251,11 +251,11 @@ export function VatReturnPage() {
               <tbody>
                 <tr>
                   <td>ضريبة المخرجات (مبيعات مرحّلة: {preview.source.sales_invoices} فاتورة، مرتجعات: {preview.source.sales_returns})</td>
-                  <td>{fmtMoney(preview.output_tax)}</td>
+                  <td className="num">{fmtMoney(preview.output_tax)}</td>
                 </tr>
                 <tr>
                   <td>ضريبة المدخلات (مشتريات مرحّلة: {preview.source.purchase_invoices} فاتورة، مرتجعات: {preview.source.purchase_returns})</td>
-                  <td>{fmtMoney(preview.input_tax)}</td>
+                  <td className="num">{fmtMoney(preview.input_tax)}</td>
                 </tr>
                 <tr>
                   <td>
@@ -298,10 +298,10 @@ export function VatReturnPage() {
                 {list.data.map((v) => (
                   <tr key={v.id}>
                     <td>{v.period_key}</td>
-                    <td>{fmtMoney(v.output_tax)}</td>
-                    <td>{fmtMoney(v.input_tax)}</td>
-                    <td>{fmtMoney(v.adjustment)}</td>
-                    <td>{fmtMoney(v.net_payable)}</td>
+                    <td className="num">{fmtMoney(v.output_tax)}</td>
+                    <td className="num">{fmtMoney(v.input_tax)}</td>
+                    <td className="num">{fmtMoney(v.adjustment)}</td>
+                    <td className="num">{fmtMoney(v.net_payable)}</td>
                     <td>{v.status === "SUBMITTED" ? "مقدَّم" : "مسودة"}</td>
                     <td>{v.settlement_number ?? "—"}</td>
                     <td>
@@ -323,11 +323,11 @@ export function VatReturnPage() {
               <tbody>
                 <tr>
                   <td>ضريبة المخرجات</td>
-                  <td>{fmtMoney(selected.output_tax)}</td>
+                  <td className="num">{fmtMoney(selected.output_tax)}</td>
                 </tr>
                 <tr>
                   <td>ضريبة المدخلات</td>
-                  <td>{fmtMoney(selected.input_tax)}</td>
+                  <td className="num">{fmtMoney(selected.input_tax)}</td>
                 </tr>
                 <tr>
                   <td>الصافي المستحق {Number(selected.net_payable) < 0 ? "(رصيد دائن يُسترد)" : ""}</td>

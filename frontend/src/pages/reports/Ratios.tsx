@@ -177,8 +177,8 @@ export default function RatiosPage() {
                   {Object.entries(COMPONENT_LABELS).map(([key, label]) => (
                     <tr key={key}>
                       <td>{label}</td>
-                      <td>{fmtMoney(rep.data!.components[key])}</td>
-                      <td>{fmtMoney(rep.data!.prior_components[key])}</td>
+                      <td className="num">{fmtMoney(rep.data!.components[key])}</td>
+                      <td className="num">{fmtMoney(rep.data!.prior_components[key])}</td>
                     </tr>
                   ))}
                 </tbody>

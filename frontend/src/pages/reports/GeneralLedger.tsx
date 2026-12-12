@@ -77,8 +77,8 @@ function LedgerTable({ lines }: { lines: LedgerLine[] }) {
               {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
             </td>
             <td>{line.description || "—"}</td>
-            <td>{fmtMoney(line.debit)}</td>
-            <td>{fmtMoney(line.credit)}</td>
+            <td className="num">{fmtMoney(line.debit)}</td>
+            <td className="num">{fmtMoney(line.credit)}</td>
             <td>
               <strong>{fmtMoney(line.balance)}</strong>
             </td>

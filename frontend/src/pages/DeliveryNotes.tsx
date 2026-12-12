@@ -8,8 +8,7 @@ import {
   fmtMoney,
   type DeliveryNote,
   type ProductBatch,
-  type SalesOrder,
-} from "../api";
+  type SalesOrder, fmtQty} from "../api";
 import { readInput } from "./commercial";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
@@ -194,9 +193,9 @@ export default function DeliveryNotesPage() {
                         <option value="">— بند الأمر —</option>
                         {(order.lines ?? []).map((x) => (
                           <option key={x.id} value={String(x.id)}>
-                            {x.product_name ?? x.product} — مطلوب {x.quantity}، سُلّم{" "}
+                            {x.product_name ?? x.product} — مطلوب {fmtQty(x.quantity)}، سُلّم{" "}
                             {x.delivered_quantity ?? 0}، متبقٍ{" "}
-                            {Number(x.quantity) - Number(x.delivered_quantity ?? 0)}
+                            {fmtQty(Number(x.quantity) - Number(x.delivered_quantity ?? 0))}
                           </option>
                         ))}
                       </select>
@@ -216,7 +215,7 @@ export default function DeliveryNotesPage() {
                             .filter((b) => String(b.product) === l.product && Number(b.quantity) > 0)
                             .map((b) => (
                               <option key={b.id} value={String(b.id)}>
-                                {b.batch_number} — {b.quantity} (تنتهي {b.expiry_date ?? "—"})
+                                {b.batch_number} — {fmtQty(b.quantity)} (تنتهي {b.expiry_date ?? "—"})
                               </option>
                             ))}
                         </select>

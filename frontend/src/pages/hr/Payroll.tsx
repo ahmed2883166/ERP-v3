@@ -342,12 +342,12 @@ export default function PayrollPage() {
                         <Fragment key={r.id}>
                           <tr>
                             <td>{r.employee_code} — {r.employee_name}</td>
-                            <td>{fmtMoney(r.basic_salary_snapshot)}</td>
-                            <td>{fmtMoney(r.earnings_total)}</td>
-                            <td>{fmtMoney(r.employee_deductions_total)}</td>
-                            <td>{fmtMoney(r.employer_share_total)}</td>
-                            <td>{fmtMoney(r.net_pay)}</td>
-                            <td>{fmtMoney(r.company_cost)}</td>
+                            <td className="num">{fmtMoney(r.basic_salary_snapshot)}</td>
+                            <td className="num">{fmtMoney(r.earnings_total)}</td>
+                            <td className="num">{fmtMoney(r.employee_deductions_total)}</td>
+                            <td className="num">{fmtMoney(r.employer_share_total)}</td>
+                            <td className="num">{fmtMoney(r.net_pay)}</td>
+                            <td className="num">{fmtMoney(r.company_cost)}</td>
                             <td>
                               <button
                                 type="button"
@@ -375,7 +375,7 @@ export default function PayrollPage() {
                                       <tr key={line.id}>
                                         <td>{line.code_snapshot} — {line.name_snapshot}</td>
                                         <td>{KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot}</td>
-                                        <td>{fmtMoney(line.amount)}</td>
+                                        <td className="num">{fmtMoney(line.amount)}</td>
                                         <td>{line.display_only ? "عرض فقط" : "—"}</td>
                                       </tr>
                                     ))}

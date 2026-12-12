@@ -269,7 +269,7 @@ export default function CustomerRefundsPage() {
                     <td>{r.customer_name ?? "—"}</td>
                     <td>{r.receipt_number ?? r.receipt}</td>
                     <td>{r.treasury_name ?? "—"}</td>
-                    <td>{fmtMoney(r.amount)}</td>
+                    <td className="num">{fmtMoney(r.amount)}</td>
                     <td>{r.receipt_remaining ? fmtMoney(r.receipt_remaining) : "—"}</td>
                     <td>{procStatusAr(r.status)}</td>
                     <td>

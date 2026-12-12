@@ -276,7 +276,7 @@ export default function PriceListsPage() {
                                 {(l.lines ?? []).map((ln: PriceListLine) => (
                                   <tr key={ln.id}>
                                     <td>{ln.product_name ?? ln.product}</td>
-                                    <td>{fmtMoney(ln.price)}</td>
+                                    <td className="num">{fmtMoney(ln.price)}</td>
                                     <td>{ln.min_quantity ?? 1}</td>
                                     <td>{ln.valid_from ?? "—"}</td>
                                     <td>{ln.valid_to ?? "—"}</td>

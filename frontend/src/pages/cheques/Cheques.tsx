@@ -407,7 +407,7 @@ export default function ChequesPage() {
                         />
                       </td>
                       <td>{inv.number ?? inv.id}</td>
-                      <td>{fmtMoney(remaining)}</td>
+                      <td className="num">{fmtMoney(remaining)}</td>
                       <td>
                         <input
                           type="number"
@@ -520,7 +520,7 @@ export default function ChequesPage() {
                     <td>{c.kind_display}</td>
                     <td>{c.partner_name || "—"}</td>
                     <td>{c.bank_name}</td>
-                    <td>{fmtMoney(c.amount)}</td>
+                    <td className="num">{fmtMoney(c.amount)}</td>
                     <td>{c.issue_date}</td>
                     <td>
                       {c.due_date}

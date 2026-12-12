@@ -206,8 +206,8 @@ export default function BoqPage() {
                     <td>{it.description}</td>
                     <td>{it.unit}</td>
                     <td>{Number(it.quantity ?? 0)}</td>
-                    <td>{fmtMoney(it.unit_price)}</td>
-                    <td>{fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0))}</td>
+                    <td className="num">{fmtMoney(it.unit_price)}</td>
+                    <td className="num">{fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0))}</td>
                     <td>
                       {canEdit && (
                         <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(it)}>

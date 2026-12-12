@@ -447,3 +447,70 @@ export function CrudPage({
     </div>
   );
 }
+
+
+// ---------------------------------------------------------------------------
+// DataTable — النمط الموحّد لكل جداول البرنامج (انظر قسم الجداول في look.css).
+// أي جدول جديد يستخدم هذا المكوّن ولا يعمل نمطًا خاصًا به.
+// ---------------------------------------------------------------------------
+
+export interface DataTableColumn<T> {
+  /** مفتاح فريد للعمود (يُستخدم في key). */
+  key: string;
+  /** عنوان العمود — يلتف على سطرين كحد أقصى. */
+  header: string;
+  /** خلية رقمية: يُضاف عليها className="num" (كل مبلغ عبر fmtMoney). */
+  numeric?: boolean;
+  /** تاريخ YYYY-MM-DD: بلا لف. */
+  date?: boolean;
+  render: (row: T) => ReactNode;
+}
+
+export function DataTable<T>({
+  columns,
+  rows,
+  rowKey,
+  footer,
+  emptyLabel = "لا توجد بيانات بعد.",
+}: {
+  columns: DataTableColumn<T>[];
+  rows: T[];
+  rowKey: (row: T, index: number) => string | number;
+  footer?: ReactNode;
+  emptyLabel?: string;
+}) {
+  if (rows.length === 0) {
+    return (
+      <div className="table-wrap">
+        <p className="table-empty">{emptyLabel}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            {columns.map((column) => (
+              <th key={column.key} className={column.numeric ? "num" : column.date ? "date" : undefined}>
+                {column.header}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={rowKey(row, index)}>
+              {columns.map((column) => (
+                <td key={column.key} className={column.numeric ? "num" : column.date ? "date" : undefined}>
+                  {column.render(row)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+        {footer && <tfoot>{footer}</tfoot>}
+      </table>
+    </div>
+  );
+}

@@ -146,7 +146,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
           <thead><tr><th>التاريخ</th><th>الإجراء</th><th>الأجر التأميني وقت الحدث</th></tr></thead>
           <tbody>
             {(events.data ?? []).map((ev) => (
-              <tr key={ev.id}><td>{ev.event_date}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td>{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
+              <tr key={ev.id}><td>{ev.event_date}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td className="num">{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
             ))}
           </tbody>
         </table></div>
@@ -171,7 +171,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
             {(benefits.data ?? []).map((b) => (
               <tr key={b.id}>
                 <td>{BENEFIT_TYPES[b.benefit_type] ?? b.benefit_type}</td><td>{b.provider || "—"}</td>
-                <td>{fmtMoney(b.monthly_cost)}</td><td>{fmtMoney(b.employee_share)}</td><td>{b.is_active ? "نعم" : "لا"}</td>
+                <td className="num">{fmtMoney(b.monthly_cost)}</td><td className="num">{fmtMoney(b.employee_share)}</td><td>{b.is_active ? "نعم" : "لا"}</td>
                 {canEdit && <td><button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف المزية؟ لا يمكن التراجع، والمزايا تدخل في حساب المرتب.")) void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`)); }}>حذف</button></td>}
               </tr>
             ))}

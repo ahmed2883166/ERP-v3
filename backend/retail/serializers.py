@@ -70,8 +70,6 @@ class DocumentNumberMixin:
     في أي شاشة أو مستند مطبوع قبل الترحيل.
     """
 
-    number = serializers.SerializerMethodField()
-
     def get_number(self, obj) -> str:
         from core.numbering import display_number
 
@@ -461,6 +459,7 @@ class SalesInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializ
 
 
 class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SalesInvoiceLineSerializer(many=True)
     payments = SalesPaymentSerializer(many=True, required=False)
     adjustments = serializers.ListField(child=serializers.DictField(), required=False, write_only=True)
@@ -894,6 +893,7 @@ class SalesQuotationLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
 
 
 class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SalesQuotationLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -1023,6 +1023,7 @@ class SalesOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SalesOrderLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -1160,6 +1161,7 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
 
 class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SalesReturnLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -1422,6 +1424,7 @@ class StockTransferLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
 
 
 class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = StockTransferLineSerializer(many=True)
     from_branch_name = serializers.CharField(source="from_branch.name", read_only=True)
     to_branch_name = serializers.CharField(source="to_branch.name", read_only=True)
@@ -1527,6 +1530,7 @@ class StockAdjustmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
 
 class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = StockAdjustmentLineSerializer(many=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
 
@@ -1706,6 +1710,7 @@ class DeliveryNoteLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
 
 
 class DeliveryNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = DeliveryNoteLineSerializer(many=True)
     sales_order_number = serializers.CharField(source="sales_order.number", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -1836,6 +1841,7 @@ class StockCountLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     # البنود قابلة للإرسال عند الإنشاء/التعديل (كانت read_only
     # فتُهمل بصمت وتبقى الجلسة بلا بنود لا يمكن إكمالها).
     lines = StockCountLineSerializer(many=True, required=False)
@@ -1938,6 +1944,7 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
 
 
 class InventoryValuationAssessmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     product_name = serializers.CharField(source="product.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)

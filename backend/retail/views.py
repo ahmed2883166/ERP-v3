@@ -889,9 +889,8 @@ class AuditedDocumentMixin:
 
     def perform_destroy(self, instance):
         # بعد الترحيل لا حذف: التصحيح بالعكس أو الإلغاء (قرار المالك ١٢/٢٠٢٦).
-        status = getattr(instance, "status", None)
-        draft = getattr(getattr(type(instance), "Status", None), "DRAFT", None)
-        if draft is not None and status != draft:
+        # المستند اللي لم يُرقَّم بعد (مسودة أو مرفوض قبل الإرسال) يُحذف بحرية.
+        if (getattr(instance, "number", "") or "").strip():
             from rest_framework.exceptions import ValidationError
 
             raise ValidationError("لا يمكن حذف مستند بعد ترحيله — اعكسه أو ألغِه بدل الحذف.")

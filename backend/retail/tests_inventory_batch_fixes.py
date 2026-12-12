@@ -114,5 +114,20 @@ class SingleTransferJournalTests(TestCase):
         entries = JournalEntry.objects.filter(source_type="stock_transfer", source_id="TRF-SINGLE-1")
         self.assertEqual(entries.count(), 1)
         entry = entries.get()
-        self.assertEqual(sum(line.debit for line in entry.lines.all()), Decimal("200"))
-        self.assertEqual(sum(line.credit for line in entry.lines.all()), Decimal("200"))
+        lines = list(entry.lines.select_related("account").all())
+        # القيد يمرّ عبر حساب جاري بين الفروع (1900): طرفان لكل فرع،
+        # فالإجمالي ٤٠٠ (٢٠٠ لكل فرع) ومتوازن، وصافي 1900 على مستوى
+        # الشركة صفر، وحركة 1200 = ٢٠٠ مدين و٢٠٠ دائن.
+        self.assertEqual(sum(line.debit for line in lines), Decimal("400"))
+        self.assertEqual(sum(line.credit for line in lines), Decimal("400"))
+        by_account = {}
+        for line in lines:
+            net = by_account.setdefault(line.account.code, Decimal("0"))
+            by_account[line.account.code] = net + line.debit - line.credit
+        self.assertEqual(by_account["1200"], Decimal("0"))
+        self.assertEqual(by_account["1900"], Decimal("0"))
+        self.assertEqual(sum(line.debit for line in lines if line.account.code == "1200"), Decimal("200"))
+        # كل فرع متوازن وحده.
+        for branch_id in {line.branch_id for line in lines}:
+            branch_lines = [line for line in lines if line.branch_id == branch_id]
+            self.assertEqual(sum(line.debit for line in branch_lines), sum(line.credit for line in branch_lines))

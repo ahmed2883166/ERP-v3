@@ -1,5 +1,7 @@
 """نماذج المشتريات: أمر شراء، فاتورة شراء (استلام)، مرتجع مورّد، دفعة مورّد."""
 
+from core.models import NumberedDocumentMixin
+
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -8,7 +10,7 @@ from django.db import models
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
 
-class PurchaseOrder(models.Model):
+class PurchaseOrder(NumberedDocumentMixin, models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         APPROVED = "APPROVED", "معتمد"
@@ -116,7 +118,7 @@ class PurchaseOrderLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class PurchaseInvoice(models.Model):
+class PurchaseInvoice(NumberedDocumentMixin, models.Model):
     """فاتورة شراء = مستند الاستلام: الترحيل يزيد المخزون ويثبت الذمم الدائنة."""
 
     class Status(models.TextChoices):
@@ -251,7 +253,7 @@ class PurchaseInvoice(models.Model):
         return f"{self.number} — {self.supplier.name}"
 
 
-class PurchaseInvoiceLine(models.Model):
+class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
     invoice = models.ForeignKey(
         PurchaseInvoice,
         on_delete=models.CASCADE,
@@ -332,7 +334,7 @@ class PurchaseInvoiceLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class PurchaseReturn(models.Model):
+class PurchaseReturn(NumberedDocumentMixin, models.Model):
     """مرتجع مورّد — يخصم المخزون ويخفّض الذمم الدائنة."""
 
     class Status(models.TextChoices):
@@ -460,7 +462,7 @@ class PurchaseReturnLine(models.Model):
         super().save(*args, **kwargs)
 
 
-class SupplierPayment(models.Model):
+class SupplierPayment(NumberedDocumentMixin, models.Model):
     """دفعة لمورّد — صرف خزينة مقابل الذمم الدائنة (حساب 2000)."""
 
     class Status(models.TextChoices):
@@ -554,7 +556,7 @@ class SupplierPayment(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class SupplierRFQ(models.Model):
+class SupplierRFQ(NumberedDocumentMixin, models.Model):
     """طلب عرض أسعار (RFQ): احتياج شراء يُرسل لعدة موردين لمقارنة عروضهم."""
 
     class Status(models.TextChoices):
@@ -753,7 +755,7 @@ class PaymentAllocation(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class GoodsReceiptNote(models.Model):
+class GoodsReceiptNote(NumberedDocumentMixin, models.Model):
     """إذن استلام بضاعة مرتبط بأمر شراء — استلام فعلي قبل الفاتورة.
 
     الترحيل يستلم البضاعة في المخزون عبر محرك التكلفة ويُثبت قيمتها
@@ -849,7 +851,7 @@ class GoodsReceiptNote(models.Model):
         return f"{self.number} — أمر {self.purchase_order.number}"
 
 
-class GoodsReceiptLine(models.Model):
+class GoodsReceiptLine(NumberedDocumentMixin, models.Model):
     goods_receipt = models.ForeignKey(
         GoodsReceiptNote,
         on_delete=models.CASCADE,
@@ -930,7 +932,7 @@ class BranchPurchasePolicy(models.Model):
         return f"سياسة شراء {self.branch.name}: {state}"
 
 
-class SupplierAdvance(models.Model):
+class SupplierAdvance(NumberedDocumentMixin, models.Model):
     """دفعة مقدمة لمورّد قبل الفاتورة — أصل 1190 لا ذمة سالبة.
 
     الصرف: مدين دفعات مقدمة للموردين (1190) / دائن الخزينة، ولا

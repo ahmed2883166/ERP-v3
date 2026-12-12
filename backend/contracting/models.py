@@ -1,5 +1,6 @@
 """نماذج المقاولات — التدفقات الكاملة (المرحلة 4).
 
+
 التصميم المحاسبي:
   - المستخلص: عند الاعتماد يرحّل قيدًا — مدين: العملاء (1100) بالصافي
     + محجوز ضمان مستخلصات (1310) بالمحجوز / دائن: إيرادات عقود (4300)
@@ -13,6 +14,7 @@
     لا يُستخدم حساب الموردين (2000) لأن الاعتماد لا ينشئ ذمة دائنة سابقة.
   - العكس دائمًا بقيد عكسي أو بحركة خزينة عكسية — لا حذف صامت أبدًا.
 """
+from core.models import NumberedDocumentMixin
 
 from decimal import Decimal
 
@@ -74,7 +76,7 @@ class Project(models.Model):
         return self.name
 
 
-class Contract(models.Model):
+class Contract(NumberedDocumentMixin, models.Model):
     """عقد مقاولات مرتبط بمشروع."""
 
     class Status(models.TextChoices):
@@ -161,7 +163,7 @@ class BOQItem(models.Model):
         return f"{self.code} — {self.description}"
 
 
-class Subcontractor(models.Model):
+class Subcontractor(NumberedDocumentMixin, models.Model):
     """مقاول باطن."""
 
     company = models.ForeignKey(
@@ -193,7 +195,7 @@ class Subcontractor(models.Model):
         return self.name
 
 
-class SubcontractorContract(models.Model):
+class SubcontractorContract(NumberedDocumentMixin, models.Model):
     """عقد مقاول باطن — نطاقه بنود مقايسة من مشروع."""
 
     class Status(models.TextChoices):
@@ -294,7 +296,7 @@ class SubcontractorContractLine(models.Model):
         return f"{self.description} — {self.total}"
 
 
-class SubcontractorCertificate(models.Model):
+class SubcontractorCertificate(NumberedDocumentMixin, models.Model):
     """شهادة أعمال معتمَدة لمقاول باطن — أساس الاستحقاق لتكلفة المشروع.
 
     قبل هذه الشهادة كانت تكلفة مقاول الباطن تُعترف بها عند الدفع
@@ -357,7 +359,7 @@ class SubcontractorCertificate(models.Model):
         return f"{self.number} — {self.amount}"
 
 
-class SubcontractorPayment(models.Model):
+class SubcontractorPayment(NumberedDocumentMixin, models.Model):
     """دفعة لمقاول باطن عبر الخزينة — تكلفة مشروع (6300) تُعترف بها عند الدفع."""
 
     class Status(models.TextChoices):
@@ -442,7 +444,7 @@ class SubcontractorPayment(models.Model):
         return f"{self.number} — {self.amount}"
 
 
-class ProgressBilling(models.Model):
+class ProgressBilling(NumberedDocumentMixin, models.Model):
     """مستخلص أعمال (فاتورة مرحلية) لمشروع.
 
     amount = الإجمالي المنفَّذ (سعر البنود)، retention_amount = المحجوز،
@@ -564,7 +566,7 @@ class BillingLine(models.Model):
         return f"{self.boq_item.code} × {self.executed_quantity}"
 
 
-class BillingCollection(models.Model):
+class BillingCollection(NumberedDocumentMixin, models.Model):
     """تحصيل من مستخلص عبر الخزينة — مقابل ذمم العميل (1100)."""
 
     class Status(models.TextChoices):
@@ -687,7 +689,7 @@ class RetentionRelease(models.Model):
         return f"إفراج {self.amount} — {self.billing.number}"
 
 
-class MaterialIssue(models.Model):
+class MaterialIssue(NumberedDocumentMixin, models.Model):
     """صرف مواد من المخزون لمشروع — بتكلفة محرك الجرد المستمر."""
 
     class Status(models.TextChoices):
@@ -756,7 +758,7 @@ class MaterialIssue(models.Model):
         return f"{self.number} — {self.product.name} × {self.quantity}"
 
 
-class DirectExpense(models.Model):
+class DirectExpense(NumberedDocumentMixin, models.Model):
     """مصروف مباشر على مشروع — صرف خزينة مقابل تكاليف المشاريع (6300)."""
 
     class Status(models.TextChoices):

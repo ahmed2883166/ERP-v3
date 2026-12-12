@@ -1,5 +1,6 @@
 """نماذج المشتريات الداخلية (حزمة النواقص العشرة — البنود 3، 5، 6، 10):
 
+
 3) طلبات شراء داخلية: PurchaseRequisition + بنودها، وتحويلها إلى
    RFQ أو أمر شراء (عبر خدمات purchasing القائمة).
 5) تكاليف إضافية على المشتريات (Landed Cost): LandedCostDocument +
@@ -10,11 +11,15 @@
 10) استلام خدمة من المورّد: PurchaseServiceAcceptance + بنودها —
     فاتورة الخدمة لا تُرحَّل قبل استلام معتمد يغطي كمياتها.
 """
+from core.models import NumberedDocumentMixin
 
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
+
+from core.numbering import display_number as _display_number
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
@@ -50,7 +55,7 @@ class DocumentCounter(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class PurchaseRequisition(models.Model):
+class PurchaseRequisition(NumberedDocumentMixin, models.Model):
     """طلب شراء داخلي: احتياج قسم قبل أمر الشراء أو طلب عروض الأسعار."""
 
     class Status(models.TextChoices):
@@ -72,7 +77,7 @@ class PurchaseRequisition(models.Model):
         verbose_name="الفرع",
         related_name="purchase_requisitions",
     )
-    number = models.CharField("رقم الطلب", max_length=32)
+    number = models.CharField("رقم الطلب", max_length=32, blank=True, default="")
     requisition_date = models.DateField("التاريخ")
     department = models.CharField("القسم", max_length=120)
     purpose = models.TextField("الغرض من الشراء")
@@ -126,14 +131,25 @@ class PurchaseRequisition(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    @property
+    def display_number(self) -> str:
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return _display_number(self)
+
     class Meta:
         verbose_name = "طلب شراء داخلي"
         verbose_name_plural = "طلبات الشراء الداخلية"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~Q(number=""),
+                name="procurement_purchaserequisition_company_number_uniq",
+            )
+        ]
         ordering = ["-requisition_date", "-id"]
 
     def __str__(self):
-        return f"{self.number} — {self.department}"
+        return f"{self.display_number} — {self.department}"
 
 
 class PurchaseRequisitionLine(models.Model):
@@ -168,7 +184,7 @@ class PurchaseRequisitionLine(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class LandedCostDocument(models.Model):
+class LandedCostDocument(NumberedDocumentMixin, models.Model):
     """مستند تكاليف إضافية على فاتورة شراء مرحّلة (شحن/تخليص/جمارك...).
 
     التكلفة الإضافية تُحمَّل على تكلفة المخزون الفعلية لبنود الفاتورة
@@ -209,7 +225,7 @@ class LandedCostDocument(models.Model):
         verbose_name="المستحق له (المورّد/الناقل)",
         related_name="landed_cost_documents",
     )
-    number = models.CharField("رقم المستند", max_length=32)
+    number = models.CharField("رقم المستند", max_length=32, blank=True, default="")
     document_date = models.DateField("التاريخ")
     allocation_basis = models.CharField(
         "أساس التوزيع",
@@ -243,14 +259,25 @@ class LandedCostDocument(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    @property
+    def display_number(self) -> str:
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return _display_number(self)
+
     class Meta:
         verbose_name = "مستند تكاليف إضافية"
         verbose_name_plural = "مستندات التكاليف الإضافية"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~Q(number=""),
+                name="procurement_landedcostdocument_company_number_uniq",
+            )
+        ]
         ordering = ["-document_date", "-id"]
 
     def __str__(self):
-        return f"{self.number} — {self.purchase_invoice.number}"
+        return f"{self.display_number} — {self.purchase_invoice.number}"
 
 
 class LandedCostLine(models.Model):
@@ -277,7 +304,7 @@ class LandedCostLine(models.Model):
         verbose_name_plural = "بنود التكاليف الإضافية"
 
 
-class LandedCostAllocation(models.Model):
+class LandedCostAllocation(NumberedDocumentMixin, models.Model):
     """توزيع التكلفة الإضافية على بند فاتورة شراء — يُنشأ عند الترحيل.
 
     يُخزَّن أثر الترحيل على المخزون هنا حتى يُعكَس بدقة:
@@ -356,7 +383,7 @@ class LandedCostAllocation(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class CustomerRefund(models.Model):
+class CustomerRefund(NumberedDocumentMixin, models.Model):
     """استرداد نقدي لعميل — مرتبط بإيصال تحصيل سابق.
 
     مستند مستقل بتدفق نقدي راجع (صرف خزينة)، لا إيصال سالب ولا قيد
@@ -407,7 +434,7 @@ class CustomerRefund(models.Model):
         verbose_name="حركة الخزينة",
         related_name="customer_refund",
     )
-    number = models.CharField("رقم الاسترداد", max_length=32)
+    number = models.CharField("رقم الاسترداد", max_length=32, blank=True, default="")
     refund_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     status = models.CharField(
@@ -426,17 +453,28 @@ class CustomerRefund(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    @property
+    def display_number(self) -> str:
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return _display_number(self)
+
     class Meta:
         verbose_name = "استرداد نقدي لعميل"
         verbose_name_plural = "استردادات نقدية للعملاء"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~Q(number=""),
+                name="procurement_customerrefund_company_number_uniq",
+            )
+        ]
         ordering = ["-refund_date", "-id"]
 
     def __str__(self):
-        return f"{self.number} — {self.customer.name} ({self.amount})"
+        return f"{self.display_number} — {self.customer.name} ({self.amount})"
 
 
-class SupplierRefund(models.Model):
+class SupplierRefund(NumberedDocumentMixin, models.Model):
     """استرداد نقدي من مورّد — مرتبط بمرتجع مورّد مرحّل.
 
     المرتجع وحده يخفّض المستحق للمورّد؛ وهذا المستند هو التدفق النقدي
@@ -497,7 +535,7 @@ class SupplierRefund(models.Model):
         verbose_name="حركة الخزينة",
         related_name="supplier_refund",
     )
-    number = models.CharField("رقم الاسترداد", max_length=32)
+    number = models.CharField("رقم الاسترداد", max_length=32, blank=True, default="")
     refund_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     status = models.CharField(
@@ -516,14 +554,25 @@ class SupplierRefund(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    @property
+    def display_number(self) -> str:
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return _display_number(self)
+
     class Meta:
         verbose_name = "استرداد نقدي من مورّد"
         verbose_name_plural = "استردادات نقدية من الموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~Q(number=""),
+                name="procurement_supplierrefund_company_number_uniq",
+            )
+        ]
         ordering = ["-refund_date", "-id"]
 
     def __str__(self):
-        return f"{self.number} — {self.supplier.name} ({self.amount})"
+        return f"{self.display_number} — {self.supplier.name} ({self.amount})"
 
 
 # ---------------------------------------------------------------------------
@@ -531,7 +580,7 @@ class SupplierRefund(models.Model):
 # ---------------------------------------------------------------------------
 
 
-class PurchaseServiceAcceptance(models.Model):
+class PurchaseServiceAcceptance(NumberedDocumentMixin, models.Model):
     """استلام خدمة من مورّد (صيانة/استشارة/نقل...): تأكيد أن الخدمة
     قُدِّمت فعلًا قبل ترحيل فاتورتها.
 
@@ -571,7 +620,7 @@ class PurchaseServiceAcceptance(models.Model):
         verbose_name="أمر الشراء",
         related_name="service_acceptances",
     )
-    number = models.CharField("رقم الاستلام", max_length=32)
+    number = models.CharField("رقم الاستلام", max_length=32, blank=True, default="")
     acceptance_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -598,14 +647,25 @@ class PurchaseServiceAcceptance(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    @property
+    def display_number(self) -> str:
+        """رقم المستند للعرض — «مسودة #<id>» قبل الترقيم."""
+        return _display_number(self)
+
     class Meta:
         verbose_name = "استلام خدمة من مورّد"
         verbose_name_plural = "استلامات الخدمات من الموردين"
-        unique_together = [("company", "number")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~Q(number=""),
+                name="procurement_purchaseserviceacceptance_company_number_uniq",
+            )
+        ]
         ordering = ["-acceptance_date", "-id"]
 
     def __str__(self):
-        return f"{self.number} — {self.purchase_order.number}"
+        return f"{self.display_number} — {self.purchase_order.number}"
 
 
 class PurchaseServiceAcceptanceLine(models.Model):

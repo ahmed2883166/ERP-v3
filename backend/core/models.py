@@ -106,6 +106,19 @@ class Company(models.Model):
         return self.name
 
 
+class NumberedDocumentMixin:
+    """مستند له رقم يُمنح عند الترحيل (core.numbering).
+
+    قبل الترقيم (مسودة) لا يكون للرقم قيمة، والعرض يكون «مسودة #المعرّف»
+    بدل حقل فارغ في أي شاشة أو مستند مطبوع أو لقطة تدقيق.
+    """
+
+    @property
+    def display_number(self) -> str:
+        number = (getattr(self, "number", "") or "").strip()
+        return number or f"مسودة #{self.pk}"
+
+
 class Sequence(models.Model):
     """عدّاد ترقيم مستندات لكل (شركة، نوع مستند).
 

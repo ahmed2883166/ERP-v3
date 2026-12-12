@@ -1,5 +1,6 @@
 """نماذج القطاع الطبي — التدفقات الكاملة (المرحلة 6).
 
+
 التصميم المحاسبي:
   - فاتورة الزيارة: عند الترحيل يرحّل قيدًا واحدًا — مدين: العملاء (1100)
     بحصة المريض + ذمم شركات التأمين (1120) بحصة التأمين / دائن: إيرادات
@@ -15,6 +16,7 @@
   - صرف الدواء يرفض الذرة كاملة إن نقص مخزون أي صنف — لا صرف جزئي ولا
     صرف وهمي (قرار تصميمي موثّق: الرفض أسلم من صرف كمية غير موجودة).
 """
+from core.models import NumberedDocumentMixin
 
 from decimal import Decimal
 
@@ -26,7 +28,7 @@ MONEY = {"max_digits": 15, "decimal_places": 2}
 QTY = {"max_digits": 12, "decimal_places": 3}
 
 
-class Patient(models.Model):
+class Patient(NumberedDocumentMixin, models.Model):
     """ملف مريض — ملف واحد للشركة كلها.
 
     التاريخ الطبي لا يتفرق بين الفروع: حساسية مسجَّلة في فرع لا بد
@@ -160,7 +162,7 @@ class Appointment(models.Model):
         return f"{self.patient} — {self.appointment_date}"
 
 
-class Visit(models.Model):
+class Visit(NumberedDocumentMixin, models.Model):
     """زيارة / كشف — زيارة واحدة لكل موعد؛ زيارة بلا موعد تعني دخول مباشر."""
 
     class Status(models.TextChoices):
@@ -380,7 +382,7 @@ class LabOrder(models.Model):
         return f"{self.get_kind_display()} — {self.test_name}"
 
 
-class VisitInvoice(models.Model):
+class VisitInvoice(NumberedDocumentMixin, models.Model):
     """فاتورة زيارة — فاتورة واحدة لكل زيارة."""
 
     class Status(models.TextChoices):
@@ -589,7 +591,7 @@ class InsuranceClaimQuerySet(models.QuerySet):
         return super().bulk_update(objs, fields, batch_size=batch_size)
 
 
-class InsuranceClaim(models.Model):
+class InsuranceClaim(NumberedDocumentMixin, models.Model):
     """مطالبة تأمين على فاتورة زيارة — مطالبة واحدة لكل فاتورة.
 
     الفاتورة ثابتة منذ الإنشاء: التقديم والقرار وقيد إعادة التصنيف

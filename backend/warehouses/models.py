@@ -1,5 +1,6 @@
 """نماذج المخازن ومواقع التخزين — حزمة النواقص العشرة (البند 4).
 
+
 - المخزن (Warehouse): كود + فرع + مخزن عابر + مخزن افتراضي للفرع.
 - موقع التخزين (StorageLocation): منطقة/رف/خانة هرمية داخل مخزن.
 - تحويل المخازن (WarehouseTransfer): نقل كمية + تكلفة بين مخزنين
@@ -11,6 +12,7 @@
 (retail.costing) الذي يحلّ المخزن المفقود إلى الافتراضي — فالبيانات
 والاختبارات القديمة تستمر بلا تغيير.
 """
+from core.models import NumberedDocumentMixin
 
 from decimal import Decimal
 
@@ -134,7 +136,7 @@ class StorageLocation(models.Model):
         return " / ".join(reversed(parts))
 
 
-class WarehouseTransfer(models.Model):
+class WarehouseTransfer(NumberedDocumentMixin, models.Model):
     """تحويل مخزون بين مخزنين — داخل الفرع نفسه أو بين فرعين.
 
     داخل الفرع: إجمالي مخزون الفرع لا يتغير (نقل بين مخزنيه فقط)،

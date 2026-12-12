@@ -2,6 +2,7 @@
 // مرحّل — قبض خزينة مقابل الموردين (2000). المرتجع وحده يخفّض
 // المستحق؛ وهذا هو التدفق النقدي الراجع فعلًا.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -29,6 +30,9 @@ export default function SupplierRefundsPage() {
   const canPost = hasPerm("procurement:post");
   const canReverse = hasPerm("procurement:reverse");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/procurement/supplier-refunds/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -108,6 +112,8 @@ export default function SupplierRefundsPage() {
       setAmount(0);
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/procurement/supplier-refunds");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الاسترداد");
     } finally {
@@ -128,12 +134,17 @@ export default function SupplierRefundsPage() {
   return (
     <div>
       <PageHeader
-        title="استرداد نقدي من الموردين"
-        subtitle="رد مبلغ من مورّد مقابل مرتجع مرحّل — قبض خزينة مستقل بقيد (مدين الخزينة / دائن الموردين)"
+        title={isNew ? "استرداد نقدي جديد" : "استرداد نقدي من الموردين"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "رد مبلغ من مورّد مقابل مرتجع مرحّل — قبض خزينة مستقل بقيد (مدين الخزينة / دائن الموردين)"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/procurement/supplier-refunds">← رجوع للقائمة</Link>
+        </div>
+      )}
       {notice && <div className="success-box">{notice}</div>}
-      {canCreate && (
-        <Card title="استرداد نقدي جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الاسترداد">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -235,12 +246,18 @@ export default function SupplierRefundsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الاسترداد (مسودة)"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/procurement/supplier-refunds">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="استردادات الموردين">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/procurement/supplier-refunds/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -321,6 +338,8 @@ export default function SupplierRefundsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

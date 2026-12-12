@@ -1,6 +1,7 @@
 // قوائم الأسعار (الحزمة ب): قائمة مسماة + بنود لكل منتج (سعر + حد أدنى
 // للكمية + فترة صلاحية). السعر الصريح في بند فاتورة/أمر يلغيها دائمًا.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -24,6 +25,9 @@ export default function PriceListsPage() {
   const canEdit = hasPerm("price_lists:edit");
   const canDelete = hasPerm("price_lists:delete");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/price-lists/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [search, setSearch] = useState("");
@@ -77,6 +81,8 @@ export default function PriceListsPage() {
       setName("");
       setTarget("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/price-lists");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ القائمة");
     } finally {
@@ -145,11 +151,16 @@ export default function PriceListsPage() {
   return (
     <div>
       <PageHeader
-        title="قوائم الأسعار"
-        subtitle="قائمة بيع أو شراء مسماة — سعر المنتج يُحلّ منها تلقائيًا في الفواتير والأوامر ما لم تُدخل سعرًا صريحًا"
+        title={isNew ? "قائمة أسعار جديدة" : "قوائم الأسعار"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "قائمة بيع أو شراء مسماة — سعر المنتج يُحلّ منها تلقائيًا في الفواتير والأوامر ما لم تُدخل سعرًا صريحًا"}
       />
-      {canCreate && (
-        <Card title="قائمة جديدة">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/price-lists">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات القائمة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -186,12 +197,18 @@ export default function PriceListsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ القائمة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/price-lists">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="القوائم">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/price-lists/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -366,6 +383,8 @@ export default function PriceListsPage() {
       <p className="muted small">
         ترتيب حلّ السعر: قائمة صريحة على المستند ← قائمة الشريك ← القائمة الافتراضية.
       </p>
+        </>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -20,6 +21,9 @@ export default function CustomerReceiptsPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/retail/receipts/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -111,6 +115,8 @@ export default function CustomerReceiptsPage() {
       setNotes("");
       setAllocations({});
       receipts.setData(await apiGet<CustomerReceipt[]>(listUrl()));
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/retail/receipts");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الإيصال");
     } finally {
@@ -120,9 +126,17 @@ export default function CustomerReceiptsPage() {
 
   return (
     <div>
-      <PageHeader title="إيصالات العملاء" subtitle="تحصيلات من العملاء تخصم من مستحقاتهم" />
-      {canCreate && (
-        <Card title="إيصال جديد">
+      <PageHeader
+        title={isNew ? "إيصال عميل جديد" : "إيصالات العملاء"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "تحصيلات من العملاء تخصم من مستحقاتهم"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/receipts">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات الإيصال">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -247,12 +261,18 @@ export default function CustomerReceiptsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الإيصال"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/retail/receipts">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة الإيصالات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/retail/receipts/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -307,6 +327,8 @@ export default function CustomerReceiptsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 // طلبات عروض أسعار الموردين (الحزمة ب): طلب RFQ لعدة موردين، عروض
 // كل مورد، مقارنة مرتبة (السعر ثم مدة التوريد)، وترسية تنشئ أمر شراء.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -41,6 +42,9 @@ export default function RFQsPage() {
   const canCreate = hasPerm("purchasing:create");
   const canApprove = hasPerm("purchasing:approve");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/purchasing/rfqs/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -149,6 +153,8 @@ export default function RFQsPage() {
       setRfqTitle("");
       setNeededBy("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/purchasing/rfqs");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الطلب");
     } finally {
@@ -200,12 +206,17 @@ export default function RFQsPage() {
   return (
     <div>
       <PageHeader
-        title="طلبات عروض أسعار الموردين"
-        subtitle="اطلب عروضًا من عدة موردين، قارنها (السعر أولًا ثم مدة التوريد)، ورسِّ على الأفضل بأمر شراء"
+        title={isNew ? "طلب عروض أسعار جديد" : "طلبات عروض أسعار الموردين"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "اطلب عروضًا من عدة موردين، قارنها (السعر أولًا ثم مدة التوريد)، ورسِّ على الأفضل بأمر شراء"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/purchasing/rfqs">← رجوع للقائمة</Link>
+        </div>
+      )}
       {notice && <div className="success-box">{notice}</div>}
-      {canCreate && (
-        <Card title="طلب عروض جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الطلب">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -274,12 +285,18 @@ export default function RFQsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الطلب (مسودة)"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/purchasing/rfqs">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="طلبات عروض الأسعار">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/purchasing/rfqs/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -523,6 +540,8 @@ export default function RFQsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

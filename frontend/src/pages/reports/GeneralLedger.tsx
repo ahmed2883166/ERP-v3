@@ -1,6 +1,8 @@
 // دفتر الأستاذ العام لحساب واحد: رصيد افتتاحي + حركات برصيد متحرك.
 // الرصيد في الاتجاه الطبيعي للحساب؛ القيد المعكوس يصفّر أثره.
 import { useState } from "react";
+import { fmtDateDMY } from "../../dates";
+import { Link } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -72,7 +74,7 @@ function LedgerTable({ lines }: { lines: LedgerLine[] }) {
       <tbody>
         {lines.map((line) => (
           <tr key={`${line.entry_id}-${line.date}`}>
-            <td>{line.date}</td>
+            <td>{fmtDateDMY(line.date)}</td>
             <td>
               {line.entry_number}
               {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
@@ -93,9 +95,14 @@ function LedgerTable({ lines }: { lines: LedgerLine[] }) {
 export function GeneralLedgerPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
-  const [dateFrom, setDateFrom] = useState(monthStart());
-  const [dateTo, setDateTo] = useState(today());
-  const [accountCode, setAccountCode] = useState("6000");
+  // الفتح من رابط يحمل الحساب والفترة (من ميزان المراجعة) يبدأ بالفلتر المطلوب.
+  const urlParams = new URLSearchParams(window.location.search);
+  const linkedAccount = urlParams.get("account") ?? "";
+  const linkedFrom = urlParams.get("date_from") ?? "";
+  const linkedTo = urlParams.get("date_to") ?? "";
+  const [dateFrom, setDateFrom] = useState(linkedFrom || monthStart());
+  const [dateTo, setDateTo] = useState(linkedTo || today());
+  const [accountCode, setAccountCode] = useState(linkedAccount || "6000");
   const [page, setPage] = useState(1);
   const [showPrint, setShowPrint] = useState(false);
   // الطباعة تحتاج الفترة كاملة، فتُجلب بلا ترقيم عند الضغط.
@@ -103,9 +110,9 @@ export function GeneralLedgerPage() {
   const [printBusy, setPrintBusy] = useState(false);
   const [printError, setPrintError] = useState<string | null>(null);
   const [applied, setApplied] = useState({
-    from: monthStart(),
-    to: today(),
-    account: "6000",
+    from: linkedFrom || monthStart(),
+    to: linkedTo || today(),
+    account: linkedAccount || "6000",
   });
 
   const accounts = useLoad<Account[]>(
@@ -195,6 +202,13 @@ export function GeneralLedgerPage() {
             >
               {printBusy ? "جاري التجهيز…" : "طباعة / PDF"}
             </button>
+            {/* رجوع لميزان المراجعة بنفس الفترة المختارة هنا */}
+            <Link
+              className="btn btn-outline-secondary"
+              to={`/accounting/trial-balance?date_from=${applied.from}&date_to=${applied.to}`}
+            >
+              ميزان المراجعة
+            </Link>
           </div>
       </div>
       <Card title="الحركات">
@@ -245,7 +259,7 @@ export function GeneralLedgerPage() {
                       // المفتاح بالفهرس: قيد واحد له أكثر من سطر بنفس التاريخ،
                       // فتكرار المفتاح كان يترك صفوف الصفحة السابقة في الجدول.
                       <tr key={`${idx}-${line.entry_id}`}>
-                        <td>{line.date}</td>
+                        <td>{fmtDateDMY(line.date)}</td>
                         <td>
                           {line.entry_number}
                           {line.entry_status === "REVERSED" ? " (معكوس)" : ""}

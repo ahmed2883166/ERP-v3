@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -24,6 +25,9 @@ export default function SupplierPaymentsPage() {
   // Reversing one maps to purchasing:post too (SupplierPaymentViewSet).
   const canReverse = hasPerm("purchasing:post");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/purchasing/payments/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -98,6 +102,8 @@ export default function SupplierPaymentsPage() {
     try {
       await apiPostNoBody<SupplierPayment>(`/purchasing/payments/${p.id}/reverse/`);
       payments.setData(await apiGet<SupplierPayment[]>(listUrl()));
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/purchasing/payments");
     } catch (err) {
       setListError(err instanceof Error ? err.message : "تعذّر عكس الدفعة");
     } finally {
@@ -202,9 +208,17 @@ export default function SupplierPaymentsPage() {
 
   return (
     <div>
-      <PageHeader title="مدفوعات الموردين" subtitle="سداد المستحق للموردين من الخزينة أو البنك" />
-      {canCreate && (
-        <Card title="دفعة جديدة">
+      <PageHeader
+        title={isNew ? "دفعة مورد جديدة" : "مدفوعات الموردين"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "سداد المستحق للموردين من الخزينة أو البنك"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/purchasing/payments">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات الدفعة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -346,12 +360,18 @@ export default function SupplierPaymentsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving || exceeds}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الدفعة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/purchasing/payments">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة المدفوعات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/purchasing/payments/new">+ دفعة جديدة</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -432,6 +452,8 @@ export default function SupplierPaymentsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

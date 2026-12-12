@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { fmtDateDMY } from "../dates";
 
 export interface StatusOption {
   value: string;
@@ -74,6 +75,14 @@ export function ListFilters(props: ListFiltersProps) {
                 value={dateTo}
                 onChange={(e) => onDateToChange?.(e.target.value)}
               />
+              {/* المتصفح يعرض خانة التاريخ بصيغة لغته؛ نورّي الصيغة المعتمدة بجوارها. */}
+              <span
+                className="muted"
+                style={{ fontSize: "0.7rem", whiteSpace: "nowrap" }}
+                data-testid="date-hint"
+              >
+                {dateTo ? fmtDateDMY(dateTo) : "dd/mm/yyyy"}
+              </span>
             </label>
           </>
         )}

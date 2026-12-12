@@ -1,6 +1,7 @@
 // طلبات الشراء الداخلية (البند 3): مسودة ← مقدَّم ← مراجَع ←
 // محوَّل إلى طلب عروض أسعار (RFQ) أو أمر شراء.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -34,6 +35,9 @@ export default function RequisitionsPage() {
   const canCreate = hasPerm("procurement:create");
   const canApprove = hasPerm("procurement:approve");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/procurement/requisitions/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -114,6 +118,8 @@ export default function RequisitionsPage() {
       setPurpose("");
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/procurement/requisitions");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الطلب");
     } finally {
@@ -148,12 +154,17 @@ export default function RequisitionsPage() {
   return (
     <div>
       <PageHeader
-        title="طلبات الشراء الداخلية"
-        subtitle="احتياج قسم قبل الشراء: مسودة ← مقدَّم ← مراجَع ← محوَّل إلى طلب عروض أسعار أو أمر شراء"
+        title={isNew ? "طلب شراء داخلي جديد" : "طلبات الشراء الداخلية"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "احتياج قسم قبل الشراء: مسودة ← مقدَّم ← مراجَع ← محوَّل إلى طلب عروض أسعار أو أمر شراء"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/procurement/requisitions">← رجوع للقائمة</Link>
+        </div>
+      )}
       {notice && <div className="success-box">{notice}</div>}
-      {canCreate && (
-        <Card title="طلب شراء داخلي جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الطلب">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -227,12 +238,18 @@ export default function RequisitionsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الطلب (مسودة)"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/procurement/requisitions">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="طلبات الشراء الداخلية">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/procurement/requisitions/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -383,6 +400,8 @@ export default function RequisitionsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

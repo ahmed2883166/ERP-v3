@@ -1,6 +1,7 @@
 // S4-01: ترحيل تقييم NRV وعكسه يكتبان قيدًا محاسبيًا — لا بد من تأكيد.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -53,7 +54,11 @@ describe("InventoryNrvPanel — تأكيد الترحيل والعكس", () => {
 
   it("لا ترحّل عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<InventoryNrvPanel />);
+    render(
+      <MemoryRouter initialEntries={["/retail/nrv-assessments"]}>
+        <InventoryNrvPanel />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(apiPostNoBody).not.toHaveBeenCalled();
@@ -61,7 +66,11 @@ describe("InventoryNrvPanel — تأكيد الترحيل والعكس", () => {
 
   it("ترحّل بعد التأكيد ورسالة التأكيد تذكر مبلغ التخفيض", async () => {
     vi.mocked(window.confirm).mockReturnValue(true);
-    render(<InventoryNrvPanel />);
+    render(
+      <MemoryRouter initialEntries={["/retail/nrv-assessments"]}>
+        <InventoryNrvPanel />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith("/retail/nrv-assessments/3/post/"),
@@ -71,7 +80,11 @@ describe("InventoryNrvPanel — تأكيد الترحيل والعكس", () => {
 
   it("لا تعكس عند إلغاء التأكيد وتعكس بعد التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<InventoryNrvPanel />);
+    render(
+      <MemoryRouter initialEntries={["/retail/nrv-assessments"]}>
+        <InventoryNrvPanel />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "عكس" }));
     expect(apiPostNoBody).not.toHaveBeenCalled();
 

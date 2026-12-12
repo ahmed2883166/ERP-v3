@@ -1,6 +1,7 @@
 // استرداد نقدي للعملاء (البند 6): مستند مستقل مرتبط بإيصال تحصيل —
 // صرف خزينة مقابل العملاء (1100)، لا إيصال سالب ولا قيد يدوي.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -28,6 +29,9 @@ export default function CustomerRefundsPage() {
   const canPost = hasPerm("procurement:post");
   const canReverse = hasPerm("procurement:reverse");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/procurement/customer-refunds/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -102,6 +106,8 @@ export default function CustomerRefundsPage() {
       setAmount(0);
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/procurement/customer-refunds");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الاسترداد");
     } finally {
@@ -122,12 +128,17 @@ export default function CustomerRefundsPage() {
   return (
     <div>
       <PageHeader
-        title="استرداد نقدي للعملاء"
-        subtitle="رد مبلغ لعميل مقابل إيصال تحصيل سابق — صرف خزينة مستقل بقيد (مدين العملاء / دائن الخزينة)"
+        title={isNew ? "استرداد نقدي جديد" : "استرداد نقدي للعملاء"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "رد مبلغ لعميل مقابل إيصال تحصيل سابق — صرف خزينة مستقل بقيد (مدين العملاء / دائن الخزينة)"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/procurement/customer-refunds">← رجوع للقائمة</Link>
+        </div>
+      )}
       {notice && <div className="success-box">{notice}</div>}
-      {canCreate && (
-        <Card title="استرداد نقدي جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الاسترداد">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -216,12 +227,18 @@ export default function CustomerRefundsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الاسترداد (مسودة)"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/procurement/customer-refunds">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="استردادات العملاء">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/procurement/customer-refunds/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -300,6 +317,8 @@ export default function CustomerRefundsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

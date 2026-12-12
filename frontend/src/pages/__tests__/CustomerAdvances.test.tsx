@@ -80,17 +80,25 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
     vi.spyOn(window, "confirm").mockReturnValue(true);
   });
 
-  async function renderPage() {
+  // شاشتان: القائمة فيها الجدول والإجراءات، و/new فيها الفورم.
+  async function renderPage(route = "/retail/customer-advances") {
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[route]}>
         <CustomerAdvancesPage />
       </MemoryRouter>,
     );
-    await waitFor(() => expect(screen.getByText("ADV-0007")).toBeInTheDocument());
+    if (route.endsWith("/new")) {
+      // شاشة الإنشاء: ننتظر الفورم نفسه لا جدول القائمة.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "حفظ الدفعة المقدمة" })).toBeInTheDocument(),
+      );
+    } else {
+      await waitFor(() => expect(screen.getByText("ADV-0007")).toBeInTheDocument());
+    }
   }
 
   it("إنشاء دفعة مقدمة ينادي API بالجسم الصحيح", async () => {
-    await renderPage();
+    await renderPage("/retail/customer-advances/new");
     fireEvent.change(screen.getByLabelText(/العميل/), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText(/الفرع/), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText(/حساب الخزينة/), { target: { value: "1" } });

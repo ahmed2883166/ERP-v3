@@ -1,4 +1,5 @@
 import { Fragment, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -56,6 +57,9 @@ export default function TransfersPage() {
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/retail/transfers/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -103,6 +107,8 @@ export default function TransfersPage() {
       });
       setLines([{ product: "", quantity: 1 }]);
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/retail/transfers");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ التحويل");
     } finally {
@@ -183,11 +189,16 @@ export default function TransfersPage() {
   return (
     <div>
       <PageHeader
-        title="تحويلات المخزون"
-        subtitle="نقل بضاعة بين الفروع — خطوة واحدة أو شحن ثم تأكيد استلام"
+        title={isNew ? "تحويل مخزون جديد" : "تحويلات المخزون"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "نقل بضاعة بين الفروع — خطوة واحدة أو شحن ثم تأكيد استلام"}
       />
-      {canCreate && (
-        <Card title="تحويل جديد">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/transfers">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات التحويل">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -214,12 +225,18 @@ export default function TransfersPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ التحويل"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/retail/transfers">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة التحويلات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/retail/transfers/new">+ تحويل جديد</Link>
+        </div>
         <ErrorBox message={actions.error} />
         {transfers.loading ? (
           <Loading />
@@ -352,6 +369,8 @@ export default function TransfersPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

@@ -552,23 +552,36 @@ export default function App() {
                   <Route path="/retail/orders" element={<SalesOrdersPage />} />
                   <Route path="/retail/returns" element={<SalesReturnsPage />} />
                   <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
+                  <Route path="/retail/receipts/new" element={<CustomerReceiptsPage />} />
                   <Route path="/retail/customer-advances" element={<CustomerAdvancesPage />} />
+                  <Route path="/retail/customer-advances/new" element={<CustomerAdvancesPage />} />
                   <Route path="/retail/transfers" element={<TransfersPage />} />
+                  <Route path="/retail/transfers/new" element={<TransfersPage />} />
                   <Route path="/retail/adjustments" element={<AdjustmentsPage />} />
+                  <Route path="/retail/adjustments/new" element={<AdjustmentsPage />} />
                   <Route path="/retail/delivery-notes" element={<DeliveryNotesPage />} />
+                  <Route path="/retail/delivery-notes/new" element={<DeliveryNotesPage />} />
                   <Route path="/retail/stock-counts" element={<StockCountsPage />} />
                   <Route path="/retail/stock-movements" element={<StockMovementsPage />} />
                   <Route path="/retail/batches" element={<BatchesPage />} />
                   <Route path="/retail/nrv-assessments" element={<InventoryNrvPage />} />
+                  <Route path="/retail/nrv-assessments/new" element={<InventoryNrvPage />} />
                   <Route path="/price-lists" element={<PriceListsPage />} />
+                  <Route path="/price-lists/new" element={<PriceListsPage />} />
                   <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
+                  <Route path="/purchasing/orders/new" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
+                  <Route path="/purchasing/payments/new" element={<SupplierPaymentsPage />} />
                   <Route path="/purchasing/supplier-advances" element={<SupplierAdvancesPage />} />
+                  <Route path="/purchasing/supplier-advances/new" element={<SupplierAdvancesPage />} />
                   <Route path="/purchasing/rfqs" element={<RFQsPage />} />
+                  <Route path="/purchasing/rfqs/new" element={<RFQsPage />} />
                   <Route path="/purchasing/goods-receipts" element={<GoodsReceiptsPage />} />
+                  <Route path="/purchasing/goods-receipts/new" element={<GoodsReceiptsPage />} />
                   <Route path="/purchasing/branch-policies" element={<BranchPurchasePoliciesPage />} />
+                  <Route path="/purchasing/branch-policies/new" element={<BranchPurchasePoliciesPage />} />
                   <Route path="/reports/purchase-analytics" element={<PurchaseAnalyticsPage />} />
                   <Route path="/reports/income-statement" element={<IncomeStatementPage />} />
                   <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
@@ -592,6 +605,7 @@ export default function App() {
                   <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />
+                  <Route path="/cost-centers/new" element={<CostCentersPage />} />
                   <Route path="/accounting/accounts" element={<ChartOfAccountsPage />} />
                   <Route path="/accounting/journals" element={<JournalsPage />} />
                   <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
@@ -602,16 +616,22 @@ export default function App() {
                   <Route path="/tax/vat-return" element={<VatReturnPage />} />
                   <Route path="/tax/withholding" element={<WithholdingPage />} />
                   <Route path="/tax/tax-codes" element={<TaxCodesPage />} />
+                  <Route path="/tax/tax-codes/new" element={<TaxCodesPage />} />
                   <Route path="/integrations/e-invoice" element={<EInvoicePage />} />
                   <Route path="/integrations/zakat" element={<ZakatPage />} />
                   <Route path="/integrations/fingerprint" element={<FingerprintPage />} />
                   <Route path="/petty_cash" element={<PettyCashPage />} />
                   <Route path="/cash_commitments" element={<CashCommitmentsPage />} />
                   <Route path="/procurement/requisitions" element={<RequisitionsPage />} />
+                  <Route path="/procurement/requisitions/new" element={<RequisitionsPage />} />
                   <Route path="/procurement/landed-costs" element={<LandedCostsPage />} />
+                  <Route path="/procurement/landed-costs/new" element={<LandedCostsPage />} />
                   <Route path="/procurement/customer-refunds" element={<CustomerRefundsPage />} />
+                  <Route path="/procurement/customer-refunds/new" element={<CustomerRefundsPage />} />
                   <Route path="/procurement/supplier-refunds" element={<SupplierRefundsPage />} />
+                  <Route path="/procurement/supplier-refunds/new" element={<SupplierRefundsPage />} />
                   <Route path="/procurement/service-acceptances" element={<ServiceAcceptancesPage />} />
+                  <Route path="/procurement/service-acceptances/new" element={<ServiceAcceptancesPage />} />
                   <Route path="/warehouses/warehouses" element={<WarehousesPage />} />
                   <Route path="/warehouses/transfers" element={<WarehouseTransfersPage />} />
                   <Route path="/approvals/requests" element={<ApprovalsRequestsPage />} />
@@ -650,6 +670,7 @@ export default function App() {
                   <Route path="/services/orders" element={<ServiceOrdersPage />} />
                   <Route path="/services/reports" element={<ServiceReportsPage />} />
                   <Route path="/logistics/waybills" element={<WaybillsPage />} />
+                  <Route path="/logistics/waybills/new" element={<WaybillsPage />} />
                   <Route path="/logistics/route-prices" element={<RoutePricesPage />} />
                   <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/claims" element={<LogisticsClaimsPage />} />

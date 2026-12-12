@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -6,6 +7,7 @@ import {
   apiPost,
   apiUploadForm,
   companyIdOf,
+  fmtMoney,
   type Branch,
   type Employee,
   type Partner,
@@ -22,7 +24,7 @@ import { ReportExport } from "../../components/ReportExport";
 
 type Row = Record<string, any>;
 const today = () => todayISO();
-const money = (v: unknown) => Number(v ?? 0).toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (v: unknown) => fmtMoney(v as number | string | null | undefined);
 const asList = (v: unknown): Employee[] => (Array.isArray(v) ? (v as Employee[]) : ((v as { results: Employee[] }).results ?? []));
 const tone = (status: string): BadgeTone =>
   status === "SETTLED" || status === "DELIVERED" || status === "APPROVED" ? "green" :
@@ -152,7 +154,7 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
     </div>
     {adj.loading ? <Loading /> : adj.items.length === 0
       ? <p>{customerFilter ? "لا بنود إضافات أو خصومات لهذه الشركة بعد — أضف أول بند من النموذج بالأسفل." : "لا بنود بعد — اختر الشركة وأضف أول بند من النموذج بالأسفل."}</p>
-      : <div className="table-wrap"><table><thead><tr><th>الشركة</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>افتراضي؟</th><th>الترتيب</th><th>الحالة</th><th></th></tr></thead><tbody>
+      : <div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>افتراضي؟</th><th>الترتيب</th><th>الحالة</th><th></th></tr></thead><tbody>
         {adj.items.map((item) => <tr key={item.id}>
           <td><strong>{item.customer_name || "—"}</strong></td><td>{item.name}</td>
           <td><StatusBadge tone={item.kind === "DEDUCTION" ? "red" : "green"}>{adjKindLabel(item.kind)}</StatusBadge></td>
@@ -186,6 +188,9 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
 export function WaybillsPage() {
   const common = useCommon();
   const { hasPerm } = usePermissions();
+  // شاشتان: /logistics/waybills القائمة، /logistics/waybills/new الفورم.
+  const isNew = Boolean(useMatch("/logistics/waybills/new"));
+  const navigate = useNavigate();
   const [search, setSearch] = useState(""); const debounced = useDebouncedValue(search);
   const [status, setStatus] = useState(""); const [dateFrom, setDateFrom] = useState(""); const [dateTo, setDateTo] = useState("");
   const [shipperFilter, setShipperFilter] = useState(""); const [delegateFilter, setDelegateFilter] = useState(""); const [ownerFilter, setOwnerFilter] = useState("");
@@ -230,6 +235,7 @@ export function WaybillsPage() {
   const create = (e: FormEvent) => { e.preventDefault(); void act(async () => {
     const payload = { ...form, branch: form.branch ? Number(form.branch) : null, shipper: Number(form.shipper), owner: Number(form.owner), vehicle: form.vehicle ? Number(form.vehicle) : null, driver: form.driver ? Number(form.driver) : null, client_price: form.client_price || null };
     const created = await apiPost<Row>("/logistics/waybills/", payload); setSelected(created);
+    navigate("/logistics/waybills");
   }, "تم إنشاء البوليصة"); };
   const addAddition = (e: FormEvent) => { e.preventDefault(); if (!selected) return; void act(async () => {
     const payload = { ...addition, waybill: selected.id, reimburse_to: addition.bearer === "OWNER" ? "NONE" : "OWNER_DRIVER" };
@@ -266,9 +272,10 @@ export function WaybillsPage() {
   );
   const statuses = [["DRAFT","مسودة"],["CONFIRMED","مؤكدة"],["IN_TRANSIT","في الطريق"],["DELIVERED","مسلمة"],["INVOICED","مفوترة"],["SETTLED","مسوّاة"],["CANCELLED","ملغاة"]].map(([value,label])=>({value,label}));
   return <div>
-    <PageHeader title="البوالص" subtitle="اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات." />
+    <PageHeader title={isNew ? "بوليصة جديدة" : "البوالص"} subtitle={isNew ? "املأ البيانات وأنشئ البوليصة — ترجع للقائمة تلقائيًا" : "اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات."} />
+    {isNew && <div style={{marginBottom:"0.75rem"}}><Link className="btn btn-outline-secondary" to="/logistics/waybills">← رجوع للقائمة</Link></div>}
     <ErrorBox message={error} />{notice && <div className="success-box">{notice}</div>}
-    <Card title="بوليصة جديدة">
+    {isNew && <Card title="بيانات البوليصة">
       <form onSubmit={create} className="form-grid">
         <Select label="الشركة المشحون لها" required value={form.shipper} onChange={(v)=>setForm({...form,shipper:v})} options={common.customers.data ?? []} />
         <Select label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v,vehicle:"",driver:""})} options={common.suppliers.data ?? []} />
@@ -288,9 +295,12 @@ export function WaybillsPage() {
         <Field label="نسبة العمولة %" type="number" value={form.commission_rate} onChange={(v)=>setForm({...form,commission_rate:v})} />
         <Field label="ضريبة الفاتورة %" type="number" value={form.tax_rate} onChange={(v)=>setForm({...form,tax_rate:v})} />
         <button className="btn btn-primary" disabled={!hasPerm("logistics:create")}>إنشاء بوليصة</button>
+        <Link className="btn btn-outline-secondary" to="/logistics/waybills">رجوع للقائمة</Link>
       </form>
-    </Card>
+    </Card>}
+    {!isNew && <>
     <Card title="قائمة البوالص">
+      <div style={{marginBottom:"0.75rem"}}><Link className="btn btn-primary" to="/logistics/waybills/new">+ بوليصة جديدة</Link></div>
       <ListFilters search={search} onSearchChange={setSearch} searchPlaceholder="ابحث برقم البوليصة أو الشركة أو الخط…" statusOptions={statuses} status={status} onStatusChange={setStatus} showDates dateFrom={dateFrom} dateTo={dateTo} onDateFromChange={setDateFrom} onDateToChange={setDateTo} count={list.data?.length ?? null} onClear={()=>{setSearch("");setStatus("");setDateFrom("");setDateTo("");setShipperFilter("");setDelegateFilter("");setOwnerFilter("");}} />
       <div className="form-grid">
         <Select label="فلتر الشركة" value={shipperFilter} onChange={setShipperFilter} options={common.customers.data ?? []} />
@@ -309,7 +319,7 @@ export function WaybillsPage() {
               ? <p>لا بنود إضافات أو خصومات معرّفة لهذه الشركة (تُعرّف من صفحة أسعار خطوط السير وبيانات الشركات).</p>
               : <>
                 <p>بنود إضافات وخصومات هذه الشركة: اختر ما يُطبق على الفاتورة، واترك مبلغ البند فارغًا ليُحسب تلقائيًا أو اكتب مبلغًا معدّلًا. إلغاء اختيار الكل يعني فاتورة بلا أي بنود.</p>
-                <div className="table-wrap"><table><thead><tr><th>يُطبق؟</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>المبلغ المعدّل (فارغ = تلقائي)</th></tr></thead><tbody>
+                <div className="table-wrap"><table className="table"><thead><tr><th>يُطبق؟</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>المبلغ المعدّل (فارغ = تلقائي)</th></tr></thead><tbody>
                   {adjItems.map((item) => {
                     const sel = invoiceAdj[item.id] ?? { checked: false, amount: "" };
                     return <tr key={item.id}>
@@ -324,17 +334,17 @@ export function WaybillsPage() {
               </>}
         <button className="btn btn-primary" disabled={invoiceShipperIds.length > 1 || (allSelectedVisible && (adj.loading || Boolean(adj.error)))} onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>
       </div>}
-      {list.loading ? <Loading /> : <div className="table-wrap"><table className="table"><thead><tr><th>فوترة</th><th>البوليصة</th><th>الشركة المشحون لها</th><th>المندوب</th><th>صاحب العربية</th><th>الخط</th><th>سعر الشركة</th><th>مجموع الإضافات</th><th>الإجمالي</th><th>الربح</th><th>الحالة</th><th></th></tr></thead><tbody>
+      {list.loading ? <Loading /> : <div className="table-wrap"><table className="table"><thead><tr><th>فوترة</th><th>البوليصة</th><th>الشركة المشحون لها</th><th>الخط</th><th className="num">الإجمالي</th><th>الحالة</th><th></th></tr></thead><tbody>
         {(list.data ?? []).map((w)=><tr key={w.id}>
           <td>{!w.sales_invoice && ["DELIVERED","SETTLED"].includes(w.status) && <input type="checkbox" checked={invoiceIds.includes(w.id)} onChange={(e)=>setInvoiceIds(e.target.checked?[...invoiceIds,w.id]:invoiceIds.filter((id)=>id!==w.id))} />}</td>
-          <td>{w.number}</td><td><strong style={{fontSize:"1.05rem"}}>{w.shipper_name}</strong></td><td>{w.delegate_name || "—"}</td><td>{w.owner_name}</td><td>{w.origin} ← {w.destination}</td>
-          <td>{money(w.client_price)}{w.price_overridden ? " (معدّل يدويًا)" : ""}</td><td>{money(w.additions_subtotal)}</td><td><strong>{money(w.grand_total)}</strong></td><td>{money(w.profit_amount)}</td>
+          <td>{w.number}</td><td>{w.shipper_name}</td><td>{w.origin} ← {w.destination}</td>
+          <td className="num"><strong>{money(w.grand_total)}</strong></td>
           <td><StatusBadge tone={tone(w.status)}>{w.status_display}</StatusBadge></td>
           <td><PrintDocumentButton docType="waybill" id={w.id} /> <button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(w)}>فتح</button></td></tr>)}
       </tbody></table></div>}
     </Card>
     {selected && <Card title={`بوليصة ${selected.number} — ${selected.shipper_name}`}>
-      <p><strong>الشركة:</strong> {selected.shipper_name} · <strong>المندوب:</strong> {selected.delegate_name || "—"} · <strong>صاحب العربية:</strong> {selected.owner_name} · <strong>الخط:</strong> {selected.origin} ← {selected.destination}</p>
+      <p><strong>الشركة:</strong> {selected.shipper_name} · <strong>المندوب:</strong> {selected.delegate_name || "—"} · <strong>صاحب العربية:</strong> {selected.owner_name} · <strong>الخط:</strong> {selected.origin} ← {selected.destination} · <strong>سعر الشركة:</strong> {money(selected.client_price)}{selected.price_overridden ? " (معدّل يدويًا)" : ""} · <strong>مجموع الإضافات:</strong> {money(selected.additions_subtotal)} · <strong>الربح:</strong> {money(selected.profit_amount)}</p>
       <p>سعر الشركة {money(selected.client_price)} · سعر صاحب العربية {money(selected.owner_price)} · {selected.pricing_mode_display} · العمولة {money(selected.commission_amount)} · الربح {money(selected.profit_amount)} · مستحق صاحب العربية قبل الخصومات {money(selected.owner_gross)}</p>
       <div style={{display:"flex",gap:".5rem",flexWrap:"wrap"}}>
         {selected.status==="DRAFT" && <button className="btn btn-sm btn-primary" onClick={()=>{if(!window.confirm(`تأكيد البوليصة ${selected.number}؟ التأكيد يُغلقها ويجعلها قابلة للتحميل والتسليم.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id);}}>تأكيد</button>}
@@ -345,7 +355,7 @@ export function WaybillsPage() {
         {selected.sales_invoice && <button className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</button>}
       </div>
       <h3>إضافات</h3>
-      <div className="table-wrap"><table><thead><tr><th>النوع</th><th>البيان</th><th>التاريخ</th><th>المبلغ</th><th>يتحمله</th><th>دفعها</th><th>التعويض</th><th>إيصال</th><th></th></tr></thead><tbody>
+      <div className="table-wrap"><table className="table"><thead><tr><th>النوع</th><th>البيان</th><th>التاريخ</th><th>المبلغ</th><th>يتحمله</th><th>دفعها</th><th>التعويض</th><th>إيصال</th><th></th></tr></thead><tbody>
         {(selected.additions ?? selected.extra_charges ?? []).map((a: Row)=><tr key={a.id}><td>{a.kind_display}</td><td>{a.description}</td><td>{a.charge_date || "—"}</td><td>{money(a.amount)}</td><td>{a.bearer_display}</td><td>{a.paid_by_display}</td><td>{a.reimburse_to_display}</td><td>{a.receipt ? <a href={a.receipt}>عرض</a> : "—"}</td><td>{!["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <button className="btn btn-sm btn-outline-danger" onClick={()=>void act(()=>apiDelete(`/logistics/waybill-additions/${a.id}/`),"تم حذف الإضافة",selected.id)}>حذف</button>}</td></tr>)}
       </tbody></table></div>
       <p><strong>مجموع الإضافات: {money(selected.additions_subtotal)}</strong> · إضافات على الشركة {money(selected.extras_client)} · علينا {money(selected.extras_user)} · على صاحب العربية {money(selected.extras_owner)}</p>
@@ -362,6 +372,7 @@ export function WaybillsPage() {
       </form>}
       <AttachmentsCard model="logistics.waybill" objectId={selected.id} title="مرفقات البوليصة" />
     </Card>}
+    </>}
   </div>;
 }
 
@@ -381,7 +392,7 @@ export function RoutePricesPage() {
       <Field label="نوع العربية" value={price.vehicle_type} onChange={(v)=>setPrice({...price,vehicle_type:v})}/><Field label="السعر" required type="number" value={price.price} onChange={(v)=>setPrice({...price,price:v})}/>
       <Field label="ساري من" type="date" value={price.effective_from} onChange={(v)=>setPrice({...price,effective_from:v})}/><Field label="ساري إلى" type="date" value={price.effective_to} onChange={(v)=>setPrice({...price,effective_to:v})}/>
       <button className="btn btn-primary">حفظ السعر</button></form></Card>
-    <Card title="أسعار الخطوط"><div className="table-wrap"><table><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th></tr></thead><tbody>{(prices.data??[]).map((p)=><tr key={p.id}><td><strong>{p.shipper_name}</strong></td><td>{p.origin} ← {p.destination}</td><td>{p.vehicle_type||"الكل"}</td><td>{money(p.price)}</td><td>{p.effective_from}</td><td>{p.effective_to||"مفتوح"}</td></tr>)}</tbody></table></div></Card>
+    <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th></tr></thead><tbody>{(prices.data??[]).map((p)=><tr key={p.id}><td><strong>{p.shipper_name}</strong></td><td>{p.origin} ← {p.destination}</td><td>{p.vehicle_type||"الكل"}</td><td>{money(p.price)}</td><td>{p.effective_from}</td><td>{p.effective_to||"مفتوح"}</td></tr>)}</tbody></table></div></Card>
     <Card title="مندوب كل شركة"><form className="form-grid" onSubmit={(e)=>void submit(e,"/logistics/shipper-profiles/",{customer:Number(profile.customer),delegate:profile.delegate?Number(profile.delegate):null,notes:profile.notes},"تم حفظ مندوب الشركة",async()=>profiles.setData(await apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`)))}>
       <Select label="الشركة" required value={profile.customer} onChange={(v)=>setProfile({...profile,customer:v})} options={common.customers.data??[]}/><Select label="المندوب من طرفنا" value={profile.delegate} onChange={(v)=>setProfile({...profile,delegate:v})} options={(common.employees.data??[]).map((x)=>({id:x.id,name:x.full_name_ar}))}/><button className="btn btn-primary">حفظ المندوب</button></form>
       <ul>{(profiles.data??[]).map((p)=><li key={p.id}><strong>{p.customer_name}</strong> — المندوب: {p.delegate_name||"—"}</li>)}</ul></Card>
@@ -438,7 +449,7 @@ export function OwnerSettlementsPage() {
       <Select label="الفرع" value={branch} onChange={setBranch} options={common.branches.data??[]}/>
       <Select label="حساب الخزينة للصرف" value={treasury} onChange={setTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
     </div>
-    <h3>بوالص مسلمة غير مسوّاة</h3><div className="table-wrap"><table><thead><tr><th></th><th>البوليصة</th><th>الشركة</th><th>الخط</th><th>مجموع الإضافات</th><th>مستحق صاحب العربية</th><th>تأمين/ادخار</th></tr></thead><tbody>{(waybills.data??[]).map((w)=><tr key={w.id}><td><input type="checkbox" checked={waybillIds.includes(w.id)} onChange={(e)=>toggle(waybillIds,setWaybillIds,w.id,e.target.checked)}/></td><td>{w.number}</td><td><strong>{w.shipper_name}</strong></td><td>{w.origin} ← {w.destination}</td><td>{money(w.additions_subtotal)}</td><td>{money(w.owner_gross)}</td><td>{money(w.withholding_amount)}</td></tr>)}</tbody></table></div>
+    <h3>بوالص مسلمة غير مسوّاة</h3><div className="table-wrap"><table className="table"><thead><tr><th></th><th>البوليصة</th><th>الشركة</th><th>الخط</th><th>مجموع الإضافات</th><th>مستحق صاحب العربية</th><th>تأمين/ادخار</th></tr></thead><tbody>{(waybills.data??[]).map((w)=><tr key={w.id}><td><input type="checkbox" checked={waybillIds.includes(w.id)} onChange={(e)=>toggle(waybillIds,setWaybillIds,w.id,e.target.checked)}/></td><td>{w.number}</td><td><strong>{w.shipper_name}</strong></td><td>{w.origin} ← {w.destination}</td><td>{money(w.additions_subtotal)}</td><td>{money(w.owner_gross)}</td><td>{money(w.withholding_amount)}</td></tr>)}</tbody></table></div>
     <h3>خصومات موثقة تختارها بنفسك</h3>
     <p>مطالبات معتمدة: {(claims.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={claimIds.includes(c.id)} onChange={(e)=>toggle(claimIds,setClaimIds,c.id,e.target.checked)}/> {c.kind_display} {money(c.remaining)} ({c.waybill_number})</label>)}</p>
     <p>عهد سائقين: {(custodies.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={custodyIds.includes(c.id)} onChange={(e)=>toggle(custodyIds,setCustodyIds,c.id,e.target.checked)}/> {c.driver_name} {money(c.remaining)}</label>)}</p>
@@ -462,18 +473,18 @@ export function OwnerSettlementsPage() {
       {!owner?<p className="muted">اختر صاحب العربية لعرض عهده ودفعاته المقدمة.</p>:<>
         <h3>عهد السائقين</h3>
         {custodies.loading?<Loading/>:(custodies.data??[]).length===0?<p className="muted">لا عهد سائقين لهذا الصاحب.</p>
-          :<div className="table-wrap"><table><thead><tr><th>السائق</th><th>البوليصة</th><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>
+          :<div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>البوليصة</th><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>
             {(custodies.data??[]).map((c)=><tr key={c.id}><td>{c.driver_name||"—"}</td><td>{c.waybill_number||"—"}</td><td>{c.custody_date}</td><td>{money(c.amount)}</td><td>{money(c.amount_recovered)}</td><td>{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>{canReverse&&c.status!=="REVERSED"&&<ReverseButton disabledReason={Number(c.amount_recovered)>0?"سبق خصم جزء منها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor({kind:"custody",row:c});}}/>}</td></tr>)}
           </tbody></table></div>}
         <h3>الدفعات المقدمة</h3>
         {advances.loading?<Loading/>:(advances.data??[]).length===0?<p className="muted">لا دفعات مقدمة لهذا الصاحب.</p>
-          :<div className="table-wrap"><table><thead><tr><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>
+          :<div className="table-wrap"><table className="table"><thead><tr><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>
             {(advances.data??[]).map((a)=><tr key={a.id}><td>{a.advance_date}</td><td>{money(a.amount)}</td><td>{money(a.amount_recovered)}</td><td>{money(a.remaining)}</td><td><StatusBadge tone={tone(a.status)}>{a.status_display}</StatusBadge></td><td>{canReverse&&a.status!=="REVERSED"&&<ReverseButton disabledReason={Number(a.amount_recovered)>0?"سبق خصم جزء منها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor({kind:"advance",row:a});}}/>}</td></tr>)}
           </tbody></table></div>}
       </>}
     </Card>
-    <Card title="أرصدة التأمين والادخار — على مستوى الشركة"><div className="table-wrap"><table><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.id ?? o.owner_id}><td>{o.name}</td><td>{money(o.insurance_balance)}</td><td>{money(o.claims_remaining ?? o.open_claims)}</td><td>{money(o.custody_remaining)}</td><td>{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
-    <Card title="التسويات"><div className="table-wrap"><table><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين/ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>صافي الصرف</th><th>الحالة</th><th></th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td>{money(s.gross_entitlement)}</td><td>{money(s.commission_total)}</td><td>{money(s.withholding_total)}</td><td>{money(s.custody_total)}</td><td>{money(s.claims_total)}</td><td>{money(s.advances_total)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td>{s.status==="POSTED"&&<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية")}>عكس</button>}</td></tr>)}</tbody></table></div></Card>
+    <Card title="أرصدة التأمين والادخار — على مستوى الشركة"><div className="table-wrap"><table className="table"><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.id ?? o.owner_id}><td>{o.name}</td><td>{money(o.insurance_balance)}</td><td>{money(o.claims_remaining ?? o.open_claims)}</td><td>{money(o.custody_remaining)}</td><td>{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
+    <Card title="التسويات"><div className="table-wrap"><table className="table"><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين/ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>صافي الصرف</th><th>الحالة</th><th></th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td>{money(s.gross_entitlement)}</td><td>{money(s.commission_total)}</td><td>{money(s.withholding_total)}</td><td>{money(s.custody_total)}</td><td>{money(s.claims_total)}</td><td>{money(s.advances_total)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td>{s.status==="POSTED"&&<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية")}>عكس</button>}</td></tr>)}</tbody></table></div></Card>
     {reverseFor&&<ReverseDialog
       id="reverse-custody-title"
       title={reverseFor.kind==="custody"?"عكس عهدة سائق":"عكس دفعة مقدمة"}
@@ -529,7 +540,7 @@ export function ClaimsPage() {
       <label>لصالح<select value={form.destination} onChange={(e)=>setForm({...form,destination:e.target.value})}><option value="SHIPPER">الشركة المشحون لها</option><option value="USER">نحن (استرداد)</option></select></label>
       <Field label="التاريخ" type="date" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button className="btn btn-primary">إنشاء مطالبة</button></form></Card>
     <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"},{value:"REVERSED",label:"معكوسة"}]} count={list.data?.length??null}/>
-    <div className="table-wrap"><table><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td>{money(c.amount)}</td><td>{money(c.amount_applied)}</td><td>{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>
+    <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td>{money(c.amount)}</td><td>{money(c.amount_applied)}</td><td>{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>
       <button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</button>{" "}
       {c.status==="DRAFT"&&<><button className="btn btn-sm btn-success" onClick={()=>{if(!window.confirm("اعتماد المطالبة؟ سيُرحَّل قيد استحقاق على 2320 ويصبح خصمًا متاحًا في التسويات."))return;void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة");}}>اعتماد</button>{" "}<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة")}>رفض</button></>}{" "}
       {canReverse&&CLAIM_REVERSIBLE.includes(c.status)&&<ReverseButton disabledReason={c.deduction_source==="SETTLEMENT"&&Number(c.amount_applied)>0?"سبقت خصمها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor(c);}}/>}
@@ -574,14 +585,14 @@ export function VehiclesDriversPage() {
       <Field label="دورية الصيانة (كم)" type="number" step="0.1" value={vehicle.maintenance_interval_km} onChange={(v)=>setVehicle({...vehicle,maintenance_interval_km:v})}/>
       <Field label="عداد آخر صيانة (كم)" type="number" step="0.1" value={vehicle.last_maintenance_km} onChange={(v)=>setVehicle({...vehicle,last_maintenance_km:v})}/>
       <button className="btn btn-primary">حفظ العربية</button></form>
-      <div className="table-wrap"><table><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th></tr></thead><tbody>{(common.vehicles.data??[]).map((v)=><tr key={v.id}><td>{v.plate_number}</td><td>{v.owner_name||"—"}</td><td>{v.vehicle_type||"—"}</td><td>{v.model||"—"}</td><td>{v.odometer_km??"—"}</td><td>{v.license_expiry||"—"}</td><td>{v.insurance_expiry||"—"}</td><td>{Number(v.maintenance_interval_km??0)>0?Number(v.last_maintenance_km??0)+Number(v.maintenance_interval_km):"—"}</td><td>{v.status}</td></tr>)}</tbody></table></div></Card>
+      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th></tr></thead><tbody>{(common.vehicles.data??[]).map((v)=><tr key={v.id}><td>{v.plate_number}</td><td>{v.owner_name||"—"}</td><td>{v.vehicle_type||"—"}</td><td>{v.model||"—"}</td><td>{v.odometer_km??"—"}</td><td>{v.license_expiry||"—"}</td><td>{v.insurance_expiry||"—"}</td><td>{Number(v.maintenance_interval_km??0)>0?Number(v.last_maintenance_km??0)+Number(v.maintenance_interval_km):"—"}</td><td>{v.status}</td></tr>)}</tbody></table></div></Card>
     <Card title="سائق جديد"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/drivers/",{...driver,owner:driver.owner?Number(driver.owner):null,vehicle:driver.vehicle?Number(driver.vehicle):null,branch:driver.branch?Number(driver.branch):null}),"تم حفظ السائق");}}>
       <Select label="صاحب العربية" value={driver.owner} onChange={(v)=>setDriver({...driver,owner:v,vehicle:""})} options={common.suppliers.data??[]}/>
       <Select label="العربية" value={driver.vehicle} onChange={(v)=>setDriver({...driver,vehicle:v})} options={(common.vehicles.data??[]).filter((v)=>!driver.owner||String(v.owner)===driver.owner).map((v)=>({id:v.id,name:v.plate_number}))}/>
       <Select label="الفرع" value={driver.branch} onChange={(v)=>setDriver({...driver,branch:v})} options={common.branches.data??[]}/>
       <Field label="اسم السائق" required value={driver.name} onChange={(v)=>setDriver({...driver,name:v})}/><Field label="الهاتف" value={driver.phone} onChange={(v)=>setDriver({...driver,phone:v})}/><Field label="رقم الرخصة" value={driver.license_number} onChange={(v)=>setDriver({...driver,license_number:v})}/>
       <button className="btn btn-primary">حفظ السائق</button></form>
-      <div className="table-wrap"><table><thead><tr><th>السائق</th><th>صاحب العربية</th><th>العربية</th><th>الهاتف</th><th>رصيد العهدة</th></tr></thead><tbody>{(common.drivers.data??[]).map((d)=><tr key={d.id}><td>{d.name}</td><td>{d.owner_name||"—"}</td><td>{d.vehicle_plate||"—"}</td><td>{d.phone||"—"}</td><td>{money(d.custody_balance)}</td></tr>)}</tbody></table></div></Card>
+      <div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>صاحب العربية</th><th>العربية</th><th>الهاتف</th><th>رصيد العهدة</th></tr></thead><tbody>{(common.drivers.data??[]).map((d)=><tr key={d.id}><td>{d.name}</td><td>{d.owner_name||"—"}</td><td>{d.vehicle_plate||"—"}</td><td>{d.phone||"—"}</td><td>{money(d.custody_balance)}</td></tr>)}</tbody></table></div></Card>
   </div>;
 }
 
@@ -593,9 +604,9 @@ export function LogisticsReportsPage() {
   const report=useLoad<Row>(()=>apiGet(`/logistics/reports/?${query}`),[query]);
   // الأعمدة العددية (عدد البوالص) تُعرض عددًا صحيحًا، وباقي الأرقام مبالغ.
   const cell=(key:string,v:unknown)=> key==="waybills"
-    ? Number(v ?? 0).toLocaleString("ar-EG",{maximumFractionDigits:0})
+    ? Number(v ?? 0).toLocaleString("en-US",{maximumFractionDigits:0})
     : (typeof v==="number"||String(v??"").match(/^-?\d+\.\d+$/) ? money(v) : String(v??"—"));
-  const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
+  const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table className="table"><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
   return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
     <Card title="الفترة"><div className="form-grid"><Field label="من" type="date" value={dateFrom} onChange={setDateFrom}/><Field label="إلى" type="date" value={dateTo} onChange={setDateTo}/></div><div className="form-actions"><ReportExport path="/logistics/reports/" query={query} disabled={!report.data}/></div></Card>
     {report.loading?<Loading/>:<>

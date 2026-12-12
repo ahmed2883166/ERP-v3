@@ -1,4 +1,5 @@
 import { Fragment, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -27,6 +28,9 @@ export default function CustomerAdvancesPage() {
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/retail/customer-advances/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -89,6 +93,8 @@ export default function CustomerAdvancesPage() {
       setAmount("");
       setNotes("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/retail/customer-advances");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الدفعة المقدمة");
     } finally {
@@ -152,11 +158,16 @@ export default function CustomerAdvancesPage() {
   return (
     <div>
       <PageHeader
-        title="الدفعات المقدمة من العملاء"
-        subtitle="مبالغ مقبوضة قبل الفاتورة — التزام إيراد مقدم (2140) يُعترف به إيرادًا عند الاستحقاق"
+        title={isNew ? "دفعة مقدمة جديدة" : "الدفعات المقدمة من العملاء"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مبالغ مقبوضة قبل الفاتورة — التزام إيراد مقدم (2140) يُعترف به إيرادًا عند الاستحقاق"}
       />
-      {canCreate && (
-        <Card title="دفعة مقدمة جديدة">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/customer-advances">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات الدفعة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -209,12 +220,18 @@ export default function CustomerAdvancesPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الدفعة المقدمة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/retail/customer-advances">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة الدفعات المقدمة">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/retail/customer-advances/new">+ دفعة مقدمة جديدة</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -344,6 +361,8 @@ export default function CustomerAdvancesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

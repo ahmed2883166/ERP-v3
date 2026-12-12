@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import SupplierPaymentsPage from "../SupplierPayments";
 
 vi.mock("../../api", async (importOriginal) => {
@@ -56,7 +57,11 @@ describe("SupplierPaymentsPage — عكس الدفعة", () => {
   });
 
   it("يعرض الحالة وزر العكس للمرحّلة فقط ويستدعي نقطة العكس بعد التأكيد", async () => {
-    render(<SupplierPaymentsPage />);
+    render(
+      <MemoryRouter initialEntries={["/purchasing/payments"]}>
+        <SupplierPaymentsPage />
+      </MemoryRouter>,
+    );
     expect(await screen.findByText("PAY-7")).toBeTruthy();
     expect(screen.getByText("مرحّلة")).toBeTruthy();
     expect(screen.getByText("معكوسة")).toBeTruthy();
@@ -73,7 +78,11 @@ describe("SupplierPaymentsPage — عكس الدفعة", () => {
 
   it("لا يعكس عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<SupplierPaymentsPage />);
+    render(
+      <MemoryRouter initialEntries={["/purchasing/payments"]}>
+        <SupplierPaymentsPage />
+      </MemoryRouter>,
+    );
     const button = await screen.findByRole("button", { name: "عكس" });
     fireEvent.click(button);
     expect(apiPostNoBody).not.toHaveBeenCalled();
@@ -105,7 +114,11 @@ describe("SupplierPaymentsPage — تأكيد ترحيل الدفعة", () => {
   });
 
   it("لا ترحّل عند إلغاء التأكيد", async () => {
-    render(<SupplierPaymentsPage />);
+    render(
+      <MemoryRouter initialEntries={["/purchasing/payments"]}>
+        <SupplierPaymentsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(apiPostNoBody).not.toHaveBeenCalled();
@@ -113,7 +126,11 @@ describe("SupplierPaymentsPage — تأكيد ترحيل الدفعة", () => {
 
   it("ترحّل بعد التأكيد ورسالة التأكيد تذكر المبلغ والمورد", async () => {
     vi.mocked(window.confirm).mockReturnValue(true);
-    render(<SupplierPaymentsPage />);
+    render(
+      <MemoryRouter initialEntries={["/purchasing/payments"]}>
+        <SupplierPaymentsPage />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith("/purchasing/payments/9/post/"),

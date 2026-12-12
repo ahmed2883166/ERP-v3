@@ -1,6 +1,7 @@
 // مراكز التكلفة — إدارة القائمة المسطحة (كود فريد لكل شركة + اسم).
 // لا بذرة افتراضية: كل شركة تعرّف مراكزها بنفسها.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -19,6 +20,9 @@ export default function CostCentersPage() {
   const canEdit = hasPerm("cost_centers:edit");
   const canDelete = hasPerm("cost_centers:delete");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/cost-centers/new"));
+  const navigate = useNavigate();
 
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -58,6 +62,8 @@ export default function CostCentersPage() {
       setCode("");
       setName("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/cost-centers");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ مركز التكلفة");
     } finally {
@@ -94,11 +100,16 @@ export default function CostCentersPage() {
   return (
     <div>
       <PageHeader
-        title="مراكز التكلفة"
-        subtitle="المصروف التحليلي — إسناد مصروفات القيود إلى مراكز"
+        title={isNew ? "مركز تكلفة جديد" : "مراكز التكلفة"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "المصروف التحليلي — إسناد مصروفات القيود إلى مراكز"}
       />
-      {canCreate && (
-        <Card title="مركز جديد">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/cost-centers">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات المركز">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -123,11 +134,17 @@ export default function CostCentersPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إضافة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/cost-centers">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
+      {!isNew && (
+        <>
       <Card title="المراكز">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/cost-centers/new">+ مركز تكلفة جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -192,6 +209,8 @@ export default function CostCentersPage() {
           </>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

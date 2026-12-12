@@ -2,6 +2,7 @@
 // شحن/تخليص/جمارك تُوزَّع على بنود فاتورة شراء مرحّلة (بنسبة القيمة
 // أو الكمية) فترفع تكلفة المخزون الفعلية (FIFO/المتوسط).
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -38,6 +39,9 @@ export default function LandedCostsPage() {
   const canPost = hasPerm("procurement:post");
   const canReverse = hasPerm("procurement:reverse");
   const companyId = companyIdOf(user);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/procurement/landed-costs/new"));
+  const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -119,6 +123,8 @@ export default function LandedCostsPage() {
       setCostLines([{ kind: "FREIGHT", description: "", amount: 0 }]);
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/procurement/landed-costs");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء المستند");
     } finally {
@@ -151,12 +157,17 @@ export default function LandedCostsPage() {
   return (
     <div>
       <PageHeader
-        title="التكاليف الإضافية على المشتريات"
-        subtitle="شحن وتخليص وجمارك تُوزَّع على بنود فاتورة الشراء فترفع تكلفة المخزون الفعلية — لا مصروفًا منفصلًا"
+        title={isNew ? "مستند تكاليف إضافية جديد" : "التكاليف الإضافية على المشتريات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "شحن وتخليص وجمارك تُوزَّع على بنود فاتورة الشراء فترفع تكلفة المخزون الفعلية — لا مصروفًا منفصلًا"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/procurement/landed-costs">← رجوع للقائمة</Link>
+        </div>
+      )}
       {notice && <div className="success-box">{notice}</div>}
-      {canCreate && (
-        <Card title="مستند تكاليف إضافية جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات المستند">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -240,12 +251,18 @@ export default function LandedCostsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء المستند (مسودة)"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/procurement/landed-costs">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="مستندات التكاليف الإضافية">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/procurement/landed-costs/new">+ جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -371,6 +388,8 @@ export default function LandedCostsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

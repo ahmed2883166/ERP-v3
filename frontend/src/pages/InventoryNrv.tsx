@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
@@ -39,6 +40,9 @@ export function InventoryNrvPanel() {
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/retail/nrv-assessments/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useState("");
   const [product, setProduct] = useState("");
@@ -77,6 +81,8 @@ export function InventoryNrvPanel() {
       setNrv("");
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/retail/nrv-assessments");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ التقييم");
     } finally {
@@ -86,8 +92,13 @@ export function InventoryNrvPanel() {
 
   return (
     <>
-      {canCreate && (
-        <Card title="تقييم NRV جديد (تخفيض لصافي القيمة البيعية)">
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/nrv-assessments">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title="بيانات التقييم">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
               <label className="field">
@@ -144,12 +155,18 @@ export function InventoryNrvPanel() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ التقييم"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/retail/nrv-assessments">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="تقييمات NRV">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/retail/nrv-assessments/new">+ تقييم جديد</Link>
+        </div>
         <ErrorBox message={actions.error} />
         {assessments.loading ? (
           <Loading />
@@ -211,16 +228,19 @@ export function InventoryNrvPanel() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </>
   );
 }
 
 export default function InventoryNrvPage() {
+  const isNew = Boolean(useMatch("/retail/nrv-assessments/new"));
   return (
     <div>
       <PageHeader
-        title="تقييم المخزون (NRV)"
-        subtitle="تخفيض المخزون لصافي القيمة البيعية بقيد محاسبي"
+        title={isNew ? "تقييم NRV جديد" : "تقييم المخزون (NRV)"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "تخفيض المخزون لصافي القيمة البيعية بقيد محاسبي"}
       />
       <InventoryNrvPanel />
     </div>

@@ -30,7 +30,7 @@
 import functools
 import inspect
 
-from core.document_numbers import document_label
+from core.numbering import display_number
 
 from .registry import register_audited
 from .services import audit_changes, audit_values, log_action
@@ -81,7 +81,7 @@ def _label_for(label, label_field, target, before, after, result):
             return value
         # مستند مسودة بلا رقم بعد: يُسمّى «مسودة #<المعرّف>» بدل ملصق فارغ.
         if label_field == "number":
-            return document_label(target)
+            return display_number(target)
     return ""
 
 

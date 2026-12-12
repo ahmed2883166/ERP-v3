@@ -19,7 +19,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models
 
-from core.document_numbers import DraftNumberMixin
+from core.document_display import DraftNumberMixin
 
 MONEY = {"max_digits": 15, "decimal_places": 2}
 QTY = {"max_digits": 12, "decimal_places": 3}

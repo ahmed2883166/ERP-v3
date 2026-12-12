@@ -2,7 +2,7 @@ from decimal import Decimal, InvalidOperation
 
 from rest_framework import serializers
 
-from core.document_numbers import number_on_draft_exit
+from core.numbering import assign_number
 from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
 
 from .models import (
@@ -169,12 +169,16 @@ class ContractSerializer(
 
     def create(self, validated_data):
         contract = super().create(validated_data)
-        number_on_draft_exit(contract, "contract_counter", "CT")
+        if contract.status != Contract.Status.DRAFT and not contract.number:
+            assign_number(contract, "contract_counter", "CT")
+            contract.save(update_fields=["number"])
         return contract
 
     def update(self, instance, validated_data):
         contract = super().update(instance, validated_data)
-        number_on_draft_exit(contract, "contract_counter", "CT")
+        if contract.status != Contract.Status.DRAFT and not contract.number:
+            assign_number(contract, "contract_counter", "CT")
+            contract.save(update_fields=["number"])
         return contract
 
 
@@ -316,7 +320,9 @@ class SubcontractorContractSerializer(
         contract = super().create(validated_data)
         for line in lines:
             SubcontractorContractLine.objects.create(contract=contract, **line)
-        number_on_draft_exit(contract, "subcontractor_contract_counter", "SC")
+        if contract.status != SubcontractorContract.Status.DRAFT and not contract.number:
+            assign_number(contract, "subcontractor_contract_counter", "SC")
+            contract.save(update_fields=["number"])
         return contract
 
     def update(self, instance, validated_data):
@@ -328,7 +334,9 @@ class SubcontractorContractSerializer(
             contract.lines.all().delete()
             for line in lines:
                 SubcontractorContractLine.objects.create(contract=contract, **line)
-        number_on_draft_exit(contract, "subcontractor_contract_counter", "SC")
+        if contract.status != SubcontractorContract.Status.DRAFT and not contract.number:
+            assign_number(contract, "subcontractor_contract_counter", "SC")
+            contract.save(update_fields=["number"])
         return contract
 
 

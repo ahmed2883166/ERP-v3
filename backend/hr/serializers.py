@@ -229,6 +229,16 @@ class EmployeeSalaryHistorySerializer(CompanyScopedRelatedFieldsMixin, serialize
 
 
 class PayrollComponentSerializer(ValidatedModelSerializer):
+    # الطرق التي يحسبها النظام من قواعد التأمينات والضرائب: كود البند
+    # ونوعه وطريقة حسابه تُقفل بعد الإنشاء، لأن تغييرها من الشاشة يغيّر
+    # حساب المرتب بصمت. الاسم والقيمة الافتراضية والحسابات والحالة تبقى
+    # قابلة للتعديل.
+    SYSTEM_METHODS = (
+        PayrollComponent.Method.EMPLOYEE_INSURANCE,
+        PayrollComponent.Method.EMPLOYER_INSURANCE,
+        PayrollComponent.Method.PROGRESSIVE_TAX,
+    )
+
     class Meta:
         model = PayrollComponent
         fields = [
@@ -247,6 +257,32 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "payable_account",
         ]
         read_only_fields = ["company"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        instance = self.instance
+        if instance is not None and instance.method in self.SYSTEM_METHODS:
+            for field in ("code", "kind", "method"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {
+                            field: "بند مرتبط بالنظام: لا يمكن تغيير الكود أو النوع أو "
+                            "طريقة الحساب — عدّل الاسم أو القيمة أو الحسابات أو الحالة."
+                        }
+                    )
+        # كل بند مرتبط بحساب من دليل الحسابات: الاستحقاق على حساب مصروف،
+        # والاستقطاع على حساب التزام، وحصة صاحب العمل تحتاج الاثنين.
+        kind = attrs.get("kind", getattr(instance, "kind", None))
+        expense = attrs.get("expense_account", getattr(instance, "expense_account", None))
+        payable = attrs.get("payable_account", getattr(instance, "payable_account", None))
+        errors = {}
+        if kind in (PayrollComponent.Kind.EARNING, PayrollComponent.Kind.EMPLOYER_SHARE) and expense is None:
+            errors["expense_account"] = "اربط البند بحساب محاسبي (حساب مصروف) من دليل الحسابات."
+        if kind in (PayrollComponent.Kind.DEDUCTION, PayrollComponent.Kind.EMPLOYER_SHARE) and payable is None:
+            errors["payable_account"] = "اربط البند بحساب محاسبي (حساب التزام) من دليل الحسابات."
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
 
 
 class EmployeeComponentSerializer(ValidatedModelSerializer):

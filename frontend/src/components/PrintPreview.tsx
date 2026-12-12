@@ -1,23 +1,36 @@
-// معاينة الطباعة المشتركة — قوالب ورق (كلاسيكي/عصري/مدمج) للفواتير والتقارير.
+// معاينة الطباعة المشتركة — قوالب ورق (كلاسيكي/عصري/مدمج) للمستندات والتقارير.
 //
 // اختيار القالب يُحفظ لكل نوع مستند ولكل شركة (printing.PrintTemplateSetting)
 // ويُطبَّق عند فتح المعاينة التالية. الطباعة عبر نافذة طباعة المتصفح
 // (window.print مع CSS طباعة يحصر المطبوع في منطقة المستند)، والـ PDF
 // هو "حفظ كملف PDF" من نافذة الطباعة نفسها — نفس المعاينة التي يراها
 // المستخدم هي ما يُطبع، بلا محرك عرض ثانٍ قد يختلف عنها.
+//
+// مساران للعرض:
+// 1) document: ورقة يبنيها الخادم (printing/documents.py) — الترويسة
+//    والفرع والعملة والمبلغ بالحروف ورمز QR للفاتورة الإلكترونية.
+//    هذا ما تستخدمه مستندات التشغيل (عرض سعر، أوامر، سندات، شيكات…).
+// 2) children/meta/totals: تقارير تُبنى في الصفحة نفسها كما كانت.
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  apiGet,
-  apiPost,
-  companyIdOf,
-  type PrintTemplate,
-} from "../api";
+import { apiGet, apiPost, companyIdOf, type PrintTemplate } from "../api";
 import { useAuth } from "../auth";
 import { ErrorBox } from "./ui";
 
 export type PrintDocType =
   | "sales_invoice"
   | "purchase_invoice"
+  | "sales_quotation"
+  | "sales_order"
+  | "purchase_order"
+  | "goods_receipt"
+  | "sales_return"
+  | "purchase_return"
+  | "customer_receipt"
+  | "supplier_payment"
+  | "cheque"
+  | "subcontractor_certificate"
+  | "waybill"
+  | "payslip"
   | "trial_balance"
   | "income_statement"
   | "balance_sheet"
@@ -29,6 +42,18 @@ export type PrintDocType =
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
   purchase_invoice: "فاتورة شراء",
+  sales_quotation: "عرض سعر",
+  sales_order: "أمر بيع",
+  purchase_order: "أمر شراء",
+  goods_receipt: "إذن استلام",
+  sales_return: "مردود بيع",
+  purchase_return: "مردود شراء",
+  customer_receipt: "سند قبض",
+  supplier_payment: "سند صرف",
+  cheque: "شيك",
+  subcontractor_certificate: "مستخلص مقاول",
+  waybill: "بوليصة نقل",
+  payslip: "قسيمة راتب",
   trial_balance: "ميزان المراجعة",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
@@ -38,8 +63,49 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   ap_aging: "أعمار الذمم الدائنة",
 };
 
+/** ورقة مستند جاهزة من الخادم (GET /printing/documents/<النوع>/<المعرّف>/). */
+export interface PrintDocument {
+  doc_type: string;
+  title: string;
+  template: string;
+  company: {
+    name: string;
+    name_en?: string;
+    tax_number?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+    /** شعار الشركة كـdata URI (فارغ لو لا شعار). */
+    logo?: string;
+  };
+  branch: { name: string; address?: string; phone?: string } | null;
+  currency: { code: string; name_ar: string; symbol: string };
+  meta: { label: string; value: string }[];
+  columns: string[];
+  rows: { cells: string[]; strong?: boolean }[];
+  totals: { label: string; value: string; strong?: boolean }[];
+  amount_in_words: string;
+  qr_svg?: string;
+  qr_note?: string;
+}
+
+/** مقاس الورق المطبوع: A4 للتقرير والمستندات، A5 للمستندات الصغيرة، 80mm للكاشير. */
+export type PrintPaper = "a4" | "a5" | "roll80";
+
+const PAPER_RULES: Record<PrintPaper, string> = {
+  a4: "@page { size: A4 portrait; margin: 12mm; }",
+  a5: "@page { size: A5 portrait; margin: 8mm; }",
+  // ارتفاع ثابت لأن Chrome لا يقبل size بعرض فقط؛ وعلى طابعة حرارية حقيقية
+  // يقصّ السائق الورق على الطول الفعلي.
+  roll80: "@page { size: 80mm 260mm; margin: 3mm; }",
+};
+
 interface PrintPreviewProps {
   docType: PrintDocType;
+  /** مقاس الورق — الافتراضي A4. */
+  paper?: PrintPaper;
+  /** ورقة يبنيها الخادم — تُغني عن title/meta/totals/children. */
+  document?: PrintDocument;
   /** عنوان المستند الظاهر في الترويسة، مثل "فاتورة بيع رقم INV-00001". */
   title: string;
   companyName?: string;
@@ -48,24 +114,80 @@ interface PrintPreviewProps {
   /** كتلة الإجماليات أسفل الجدول (الإجمالي الفرعي، الخصم، الضريبة، الإجمالي). */
   totals?: { label: string; value: string; strong?: boolean }[];
   /** جدول المستند (نفس بيانات الصفحة). */
-  children: ReactNode;
+  children?: ReactNode;
   onClose: () => void;
+}
+
+/** يضبط @page للمقاس المطلوب وقت الطباعة، ويُزيله عند الإغلاق. */
+function usePaperRule(paper: PrintPaper) {
+  useEffect(() => {
+    const style = document.createElement("style");
+    style.id = "print-paper-rule";
+    style.textContent = PAPER_RULES[paper];
+    document.head.appendChild(style);
+    return () => {
+      style.remove();
+    };
+  }, [paper]);
+}
+
+/** بيانات تواصل الشركة في الترويسة — كل حقل يظهر فقط لو معبّى. */
+function PrintContact({ company }: { company: PrintDocument["company"] }) {
+  const items = [
+    company.tax_number ? `الرقم الضريبي: ${company.tax_number}` : "",
+    company.phone ? `ت: ${company.phone}` : "",
+    company.email ? company.email : "",
+    company.address ? company.address : "",
+  ].filter(Boolean);
+  if (items.length === 0) return null;
+  return (
+    <span className="print-contact">
+      {items.map((item) => (
+        <span key={item}>{item}</span>
+      ))}
+    </span>
+  );
 }
 
 export function PrintPreview({
   docType,
+  document,
   title,
   companyName,
   meta,
   totals,
   children,
   onClose,
+  paper = "a4",
 }: PrintPreviewProps) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
+  usePaperRule(paper);
   const [templates, setTemplates] = useState<PrintTemplate[]>([]);
-  const [template, setTemplate] = useState("classic");
+  const [template, setTemplate] = useState(document?.template ?? "classic");
   const [saveError, setSaveError] = useState<string | null>(null);
+  // ترويسة التقارير: الشعار وبيانات التواصل من الخادم (نفس ترويسة المستندات).
+  const [header, setHeader] = useState<PrintDocument["company"] | null>(null);
+
+  useEffect(() => {
+    if (document || !companyId) return;
+    let active = true;
+    apiGet<PrintDocument["company"]>(`/printing/company-header/?company=${companyId}`)
+      .then((data) => {
+        if (active) setHeader(data);
+      })
+      .catch(() => setHeader(null));
+    return () => {
+      active = false;
+    };
+  }, [document, companyId]);
+
+  const sheetTitle = document?.title ?? title;
+  const sheetCompany = document?.company.name ?? companyName;
+  const sheetBranch = document?.branch;
+  const sheetCurrency = document?.currency;
+  const sheetMeta = document?.meta ?? meta;
+  const sheetTotals = document?.totals ?? totals;
 
   useEffect(() => {
     if (!companyId) return;
@@ -113,15 +235,14 @@ export function PrintPreview({
       <div
         className="erp-modal print-modal"
         role="dialog"
-        aria-label={`معاينة طباعة — ${title}`}
+        aria-label={`معاينة طباعة — ${sheetTitle}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="erp-modal-head no-print">
           <div>
-            <h2>معاينة الطباعة — {title}</h2>
+            <h2>معاينة الطباعة — {sheetTitle}</h2>
             <p className="muted small">
-              اختر شكل الورقة، ثم اطبع أو احفظها PDF (من نافذة الطباعة اختر
-              «حفظ كملف PDF»).
+              اختر شكل الورقة، ثم اطبع أو احفظها PDF (من نافذة الطباعة اختر «حفظ كملف PDF»).
             </p>
           </div>
           <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClose}>
@@ -174,15 +295,39 @@ export function PrintPreview({
         </div>
 
         {/* منطقة المستند — الوحيدة التي تُطبع (انظر @media print في index.css). */}
-        <div className={`print-area print-${template}`} dir="rtl">
+        <div className={`print-area print-${template} paper-${paper}`} dir="rtl">
           <div className="print-head">
-            <div className="print-company">{companyName || "شركتي"}</div>
-            <div className="print-title">{title}</div>
+            <div className="print-company">
+              {(document?.company.logo ?? header?.logo) && (
+                <img
+                  className="print-logo"
+                  src={(document?.company.logo ?? header?.logo) as string}
+                  alt={`شعار ${sheetCompany ?? ""}`}
+                />
+              )}
+              <span className="print-company-name">{sheetCompany || "شركتي"}</span>
+              {sheetBranch && <span className="print-branch">فرع: {sheetBranch.name}</span>}
+              {sheetBranch?.address && <span className="print-branch-address">{sheetBranch.address}</span>}
+              {document ? <PrintContact company={document.company} /> : header ? <PrintContact company={header} /> : null}
+            </div>
+            <div className="print-title">{sheetTitle}</div>
             <div className="print-date">{today}</div>
+            {document?.qr_svg && (
+              <div className="print-qr">
+                <img src={document.qr_svg} alt="رمز الفاتورة الإلكترونية" width={96} height={96} />
+                <span>{document.qr_note ?? "رمز QR"}</span>
+              </div>
+            )}
           </div>
-          {meta && meta.length > 0 && (
+          {sheetCurrency?.code && (
+            <div className="print-currency">
+              العملة: {sheetCurrency.name_ar} ({sheetCurrency.code})
+              {sheetCurrency.symbol ? ` — ${sheetCurrency.symbol}` : ""}
+            </div>
+          )}
+          {sheetMeta && sheetMeta.length > 0 && (
             <div className="print-meta">
-              {meta.map((m) => (
+              {sheetMeta.map((m) => (
                 <div key={m.label} className="print-meta-row">
                   <span className="print-meta-label">{m.label}</span>
                   <span>{m.value}</span>
@@ -190,10 +335,33 @@ export function PrintPreview({
               ))}
             </div>
           )}
-          <div className="print-body">{children}</div>
-          {totals && totals.length > 0 && (
+          <div className="print-body">
+            {document ? (
+              <table>
+                <thead>
+                  <tr>
+                    {document.columns.map((column) => (
+                      <th key={column}>{column}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {document.rows.map((row, index) => (
+                    <tr key={index} className={row.strong ? "print-row-strong" : undefined}>
+                      {row.cells.map((cell, cellIndex) => (
+                        <td key={cellIndex}>{cell}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              children
+            )}
+          </div>
+          {sheetTotals && sheetTotals.length > 0 && (
             <div className="print-totals">
-              {totals.map((t) => (
+              {sheetTotals.map((t) => (
                 <div key={t.label} className="print-total-row">
                   <span>{t.label}</span>
                   <strong>{t.value}</strong>
@@ -201,12 +369,19 @@ export function PrintPreview({
               ))}
             </div>
           )}
+          {document?.amount_in_words && (
+            <div className="print-words">
+              <span className="print-words-label">المبلغ بالحروف</span>
+              <span>{document.amount_in_words}</span>
+            </div>
+          )}
           <div className="print-foot">
             <span>توقيع المحاسب: ______________</span>
             <span>توقيع المدير: ______________</span>
           </div>
           <div className="print-page-foot">
-            {companyName || "شركتي"} — {title}
+            {sheetCompany || "شركتي"}
+            {sheetBranch ? ` — ${sheetBranch.name}` : ""} — {sheetTitle}
           </div>
         </div>
       </div>

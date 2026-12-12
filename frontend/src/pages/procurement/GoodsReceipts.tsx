@@ -5,6 +5,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { statusAr, today, useDocAction } from "../commercial";
+import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 
 // إذن استلام بضاعة (GRN) مرتبط بأمر شراء: الترحيل يستلم البضاعة في
 // المخزون مقابل حساب 2020 «بضاعة مستلمة لم تُفوتر» — بلا ذمم مورّد
@@ -295,7 +296,7 @@ export default function GoodsReceiptsPage() {
                   <th>الرقم</th><th>التاريخ</th><th>أمر الشراء</th><th>المورّد</th>
                   <th>الفرع</th><th>المستلِم</th><th>البنود</th><th>القيمة</th>
                   <th>الحالة</th><th>القيد</th>
-                  {(canPost || canReverse) && <th>إجراءات</th>}
+                  <th>طباعة</th>{(canPost || canReverse) && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -318,6 +319,7 @@ export default function GoodsReceiptsPage() {
                     </td>
                     <td>{statusAr(r.status)}</td>
                     <td>{r.journal_number ?? "—"}</td>
+<td><PrintDocumentButton docType="goods_receipt" id={r.id} /></td>
                     {(canPost || canReverse) && (
                       <td className="row-actions">
                         {canPost && r.status === "DRAFT" && (

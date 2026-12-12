@@ -21,7 +21,7 @@ import { usePermissions } from "../permissions";
 import { AttachmentsCard } from "../components/Attachments";
 import { Card, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
-import { PrintPreview } from "../components/PrintPreview";
+import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
 import { AdjustmentItemsCard, AdjustmentSelection, useAdjustmentSelection } from "../components/InvoiceAdjustments";
 
 interface DraftLine {
@@ -81,7 +81,20 @@ export default function InvoicesPage() {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [historyById, setHistoryById] = useState<Record<number, AuditLogEntry[]>>({});
   const [rejectReason, setRejectReason] = useState("");
-  const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);
+  // ورقة الفاتورة تُبنى في الخادم (ترويسة + بنود + إجماليات + المبلغ
+  // بالحروف + رمز QR للفاتورة الإلكترونية) — لا نسخة محلية من البيانات.
+  const [printSheet, setPrintSheet] = useState<PrintDocument | null>(null);
+
+  const openPrintSheet = async (inv: Invoice) => {
+    setPrintError(null);
+    try {
+      const query = companyId ? `?company=${companyId}` : "";
+      setPrintSheet(await apiGet<PrintDocument>(`/printing/documents/sales_invoice/${inv.id}/${query}`));
+    } catch (err) {
+      setPrintError(err instanceof Error ? err.message : "تعذّر تجهيز ورقة الفاتورة");
+    }
+  };
+  const [printError, setPrintError] = useState<string | null>(null);
   // فاتورة رفض ترحيلها لتجاوز حد الائتمان — يظهر زر التجاوز الصريح.
   const [overLimitId, setOverLimitId] = useState<number | null>(null);
 
@@ -728,7 +741,7 @@ export default function InvoicesPage() {
                           </button>
                           <button
                             className="btn btn-sm btn-outline-secondary"
-                            onClick={() => setPrintInvoice(inv)}
+                            onClick={() => void openPrintSheet(inv)}
                           >
                             طباعة
                           </button>
@@ -853,47 +866,14 @@ export default function InvoicesPage() {
           </div>
         )}
       </Card>
-      {printInvoice && (
+      {printError && <ErrorBox message={printError} />}
+      {printSheet && (
         <PrintPreview
           docType="sales_invoice"
-          title={`فاتورة بيع رقم ${printInvoice.number ?? printInvoice.id}`}
-          companyName={typeof user?.company === "object" ? user.company?.name : ""}
-          meta={[
-            { label: "التاريخ", value: printInvoice.invoice_date },
-            { label: "العميل", value: printInvoice.customer_name ?? "—" },
-            { label: "طريقة الدفع", value: printInvoice.payment_method ?? "—" },
-            { label: "تاريخ الاستحقاق", value: printInvoice.due_date ?? "—" },
-            { label: "الحالة", value: STATUS_LABELS[printInvoice.status ?? ""] ?? printInvoice.status ?? "—" },
-          ]}
-          totals={[
-            { label: "الإجمالي الفرعي", value: fmtMoney(printInvoice.subtotal ?? printInvoice.total) },
-            { label: "الخصم", value: fmtMoney(printInvoice.discount_total ?? 0) },
-            { label: "الضريبة", value: fmtMoney(printInvoice.tax_total ?? 0) },
-            { label: "الإجمالي", value: fmtMoney(printInvoice.total), strong: true },
-          ]}
-          onClose={() => setPrintInvoice(null)}
-        >
-          <table>
-            <thead>
-              <tr>
-                <th>المنتج</th>
-                <th>الكمية</th>
-                <th>السعر</th>
-                <th>الإجمالي</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(printInvoice.lines ?? []).map((line, i) => (
-                <tr key={i}>
-                  <td>{line.product_name ?? line.product ?? "—"}</td>
-                  <td>{line.quantity}</td>
-                  <td>{fmtMoney(line.price)}</td>
-                  <td>{fmtMoney(line.quantity * line.price)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </PrintPreview>
+          document={printSheet}
+          title={printSheet.title}
+          onClose={() => setPrintSheet(null)}
+        />
       )}
     </div>
   );

@@ -487,6 +487,7 @@ class CompanyViewSet(viewsets.ModelViewSet):
         "update": ("core", "manage"),
         "partial_update": ("core", "manage"),
         "destroy": ("core", "manage"),
+        "logo": ("core", "manage"),
     }
 
     def get_queryset(self):
@@ -496,6 +497,58 @@ class CompanyViewSet(viewsets.ModelViewSet):
         if user.company_id:
             return Company.objects.filter(pk=user.company_id)
         return Company.objects.none()
+
+    # حدود شعار الشركة: صورة فقط، وبحجم يسمح بطبعه دون إثقال الورقة.
+    LOGO_MAX_BYTES = 1024 * 1024
+    LOGO_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/svg+xml": ".svg"}
+
+    @action(detail=True, methods=["post", "delete"], url_path="logo")
+    def logo(self, request, pk=None):
+        """رفع شعار الشركة (multipart: file) أو حذفه.
+
+        الشعار يُطبع في ترويسة كل مستند وتقرير، ويُقرأ من الخادم ويُرسل
+        داخل ورقة الطباعة نفسها (base64) — فلا رابط عام ولا صلاحية ملف
+        إضافية تُفتح لعرضه.
+        """
+        company = self.get_object()
+        if request.method == "DELETE":
+            if company.logo:
+                company.logo.delete(save=True)
+            log_action(
+                user=request.user,
+                company=company,
+                action="update",
+                resource_type="company_logo",
+                object_id=company.pk,
+                label=f"حذف شعار {company.name}",
+            )
+            return Response({"logo": None})
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response({"detail": "أرسل الصورة في الحقل file."}, status=status.HTTP_400_BAD_REQUEST)
+        content_type = (getattr(upload, "content_type", "") or "").split(";")[0].strip().lower()
+        extension = self.LOGO_TYPES.get(content_type)
+        if extension is None:
+            return Response(
+                {"detail": "صيغة غير مدعومة — PNG أو JPG أو WEBP أو SVG."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if upload.size > self.LOGO_MAX_BYTES:
+            return Response({"detail": "حجم الشعار أكبر من 1 ميجابايت."}, status=status.HTTP_400_BAD_REQUEST)
+        if company.logo:
+            company.logo.delete(save=False)
+        company.logo.save(f"company-{company.pk}-logo{extension}", upload, save=True)
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="company_logo",
+            object_id=company.pk,
+            label=f"رفع شعار {company.name}",
+            details={"content_type": content_type, "bytes": upload.size},
+        )
+        return Response({"logo": company.logo.url if company.logo else None})
 
     def destroy(self, request, *args, **kwargs):
         """حذف شركة: للمشرف العام وحده، ويُسجَّل قبل الحذف.

@@ -22,6 +22,7 @@ import {
   useLookups,
   type PricedLineDraft,
 } from "./commercial";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -196,7 +197,7 @@ export default function PurchaseOrdersPage() {
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
                   <th>البنود</th><th>الإجمالي</th>
-                  {canApprove && <th>إجراءات</th>}
+                  <th>طباعة</th>{canApprove && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -208,6 +209,7 @@ export default function PurchaseOrdersPage() {
                     <td>{statusAr(o.status)}</td>
                     <td>{linesSummary(o.lines ?? [])}</td>
                     <td>{fmtMoney(o.total ?? 0)}</td>
+                    <td><PrintDocumentButton docType="purchase_order" id={o.id} /></td>
                     {canApprove && (
                       <td className="row-actions">
                         {o.status === "DRAFT" && (

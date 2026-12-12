@@ -1,0 +1,786 @@
+"""بيانات المستند المطبوع الموحّدة لكل نوع مستند.
+
+الورقة تُطبع في المتصفح من معاينة واحدة (components/PrintPreview في
+الواجهة)، لكن ترويستها ومبالغها تُبنى هنا: الشركة، الفرع، العملة،
+المبلغ بالحروف، وسطور الجدول والإجماليات. سبب البناء في الخادم:
+
+- المبلغ بالحروف يُحسب مرة واحدة بقاعدة واحدة (printing.tafqeet) لا
+  تختلف بين الواجهة والتقارير، ولا يُترك لصيغة عميل قد تنحرف.
+- نطاق الشركة والفرع يُفرض هنا (branch_read_scope)، فلا تُطبع ورقة
+  بمستند خارج نطاق المستخدم.
+- رمز QR للفاتورة الإلكترونية حمولته تُبنى في الخادم
+  (integrations.services.build_qr_payload)، فيُعاد استخدامها بدل نسخة ثانية.
+
+كل باني يُرجع القاموس نفسه (title/company/branch/currency/meta/columns/
+rows/totals/amount_in_words/qr_svg)، فتقرأ الواجهة شكلًا واحدًا لكل
+المستندات.
+"""
+
+import base64
+import mimetypes
+from decimal import Decimal
+
+from .qr import qr_svg_data_uri
+from .tafqeet import amount_in_words
+
+MONEY = Decimal("0.01")
+
+
+def _money(value) -> Decimal:
+    return Decimal(value or 0).quantize(MONEY)
+
+
+def fmt_money(value) -> str:
+    """صيغة المال في الورقة: فاصل آلاف وقرشان، بلا رمز عملة (له عموده)."""
+    return f"{_money(value):,.2f}"
+
+
+def fmt_qty(value) -> str:
+    """الكمية على الورقة: بلا أصفار زائدة («5» لا «5.000»، و«1.25» تبقى)."""
+    quantity = Decimal(value or 0)
+    normalized = quantity.normalize()
+    if normalized == normalized.to_integral_value():
+        return f"{int(normalized)}"
+    return f"{normalized:f}"
+
+
+# طرق الدفع كما تُطبع على الورقة (القيم المخزّنة إنجليزية).
+PAYMENT_METHOD_LABELS = {
+    "cash": "نقدي",
+    "bank": "تحويل بنكي",
+    "credit": "آجل",
+    "cheque": "شيك",
+    "card": "بطاقة",
+    "wallet": "محفظة إلكترونية",
+}
+
+
+def payment_method_label(invoice) -> str:
+    """اسم طريقة الدفع بالعربية، وأي قيمة غير معروفة تظهر كما هي."""
+    raw = (getattr(invoice, "payment_method", "") or "").strip()
+    return PAYMENT_METHOD_LABELS.get(raw, raw or "—")
+
+
+def _date(value) -> str:
+    return value.isoformat() if value else "—"
+
+
+def _text(value, empty="—") -> str:
+    value = (value or "").strip() if isinstance(value, str) else value
+    return value if value not in (None, "") else empty
+
+
+def logo_data_uri(company) -> str:
+    """شعار الشركة كـdata URI لترويسة الورقة (فارغ لو لا شعار).
+
+    يُقرأ الملف من الخادم ويُضمَّن في الورقة نفسها بدل رابط /media/ عام:
+    الورقة تُطبع من المتصفح، ورابط ملف مفتوح للجميع ليس لازمًا لعرض شعار.
+    """
+    logo = getattr(company, "logo", None)
+    if not logo:
+        return ""
+    try:
+        with logo.open("rb") as handle:
+            data = handle.read()
+    except (FileNotFoundError, OSError, ValueError):
+        return ""
+    if not data:
+        return ""
+    mime = mimetypes.guess_type(logo.name)[0] or "image/png"
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def company_block(company) -> dict:
+    return {
+        "name": company.name,
+        "name_en": company.name_en or "",
+        "tax_number": company.tax_number or "",
+        "phone": company.phone or "",
+        "email": company.email or "",
+        "address": company.address or "",
+        "logo": logo_data_uri(company),
+    }
+
+
+def branch_block(branch) -> dict | None:
+    if branch is None:
+        return None
+    return {"name": branch.name, "address": branch.address or "", "phone": branch.phone or ""}
+
+
+def currency_block(currency) -> dict:
+    if currency is None:
+        return {"code": "", "name_ar": "", "symbol": ""}
+    return {"code": currency.code, "name_ar": currency.name_ar, "symbol": currency.symbol or ""}
+
+
+def party_block(party) -> dict | None:
+    if party is None:
+        return None
+    return {
+        "name": party.name,
+        "phone": party.phone or "",
+        "address": party.address or "",
+        "tax_number": party.tax_number or "",
+    }
+
+
+def _row(*cells, strong=False) -> dict:
+    return {"cells": [str(cell) for cell in cells], "strong": strong}
+
+
+def _totals(rows) -> list[dict]:
+    return [{"label": label, "value": fmt_money(value), "strong": bool(strong)} for label, value, strong in rows]
+
+
+def _document_branch(obj, branch_path: str):
+    """فرع المستند من مسار حقله (بعض المستندات تورّث فرعها من مشروعها)."""
+    current = obj
+    for part in branch_path.split("__"):
+        current = getattr(current, part, None)
+        if current is None:
+            return None
+    return current
+
+
+def _qr_for_sales_invoice(invoice) -> str:
+    """رمز QR للفاتورة الإلكترونية — من نفس باني الحمولة المستخدم في الإرسال."""
+    from integrations.services import build_qr_payload
+
+    try:
+        payload = build_qr_payload(invoice)
+    except Exception:  # noqa: BLE001 — ورقة بلا رمز أفضل من فاتورة لا تُطبع
+        return ""
+    return qr_svg_data_uri(payload)
+
+
+def _base(company, doc_type: str, title: str, branch, currency, template: str) -> dict:
+    return {
+        "doc_type": doc_type,
+        "title": title,
+        "template": template,
+        "company": company_block(company),
+        "branch": branch_block(branch),
+        "currency": currency_block(currency),
+        "meta": [],
+        "columns": [],
+        "rows": [],
+        "totals": [],
+        "amount_in_words": "",
+        "qr_svg": "",
+    }
+
+
+def _invoice_currency(invoice, company):
+    """عملة المستند ومبلغه للتفقيط: الأجنبي بعملته، وإلا عملة الشركة."""
+    if invoice.currency_id and invoice.currency_id != company.currency_id and invoice.total_fc is not None:
+        return invoice.currency, invoice.total_fc
+    return company.currency, invoice.total
+
+
+# ---------------------------------------------------------------------------
+# المبيعات
+# ---------------------------------------------------------------------------
+
+
+def build_sales_invoice(invoice, company, template: str) -> dict:
+    currency, words_total = _invoice_currency(invoice, company)
+    doc = _base(
+        company,
+        "sales_invoice",
+        f"فاتورة بيع رقم {invoice.number or invoice.pk}",
+        invoice.branch,
+        currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(invoice.invoice_date)},
+        {"label": "تاريخ الاستحقاق", "value": _date(invoice.due_date)},
+        {"label": "العميل", "value": _text(invoice.customer.name)},
+        {"label": "الرقم الضريبي للعميل", "value": _text(invoice.customer.tax_number)},
+        {"label": "طريقة الدفع", "value": payment_method_label(invoice)},
+        {"label": "الحالة", "value": _text(invoice.get_status_display())},
+    ]
+    if invoice.currency_id and invoice.currency_id != company.currency_id:
+        doc["meta"].append({"label": "سعر الصرف", "value": f"{invoice.exchange_rate}"})
+    doc["columns"] = ["المنتج", "الكمية", "السعر", "الخصم", "الضريبة %", "الإجمالي"]
+    doc["rows"] = [
+        _row(
+            _text(line.description or (line.product.name if line.product_id else "")),
+            fmt_qty(line.quantity),
+            fmt_money(line.unit_price),
+            fmt_money(line.discount_amount),
+            line.tax_rate,
+            fmt_money(line.line_total),
+        )
+        for line in invoice.lines.all()
+    ]
+    totals = [
+        ("الإجمالي الفرعي", invoice.subtotal, False),
+        ("الخصم", invoice.discount_total, False),
+        ("الضريبة", invoice.tax_total, False),
+    ]
+    if invoice.wht_amount:
+        totals.append(("خصم ضريبة الخصم والإضافة", invoice.wht_amount, False))
+    totals.append(("الإجمالي", invoice.total, True))
+    if invoice.currency_id and invoice.currency_id != company.currency_id:
+        totals.append(("الإجمالي بالأساسي", invoice.total * invoice.exchange_rate, True))
+    doc["totals"] = _totals(totals)
+    doc["amount_in_words"] = amount_in_words(words_total, currency)
+    doc["qr_svg"] = _qr_for_sales_invoice(invoice)
+    doc["qr_note"] = "رمز الفاتورة الإلكترونية (ETA)"
+    return doc
+
+
+def build_sales_quotation(quotation, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "sales_quotation",
+        f"عرض سعر رقم {quotation.number or quotation.pk}",
+        quotation.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(quotation.quotation_date)},
+        {"label": "صالح حتى", "value": _date(quotation.valid_until)},
+        {"label": "العميل", "value": _text(quotation.customer.name)},
+        {"label": "الرقم الضريبي للعميل", "value": _text(quotation.customer.tax_number)},
+        {"label": "الحالة", "value": _text(quotation.get_status_display())},
+    ]
+    doc["columns"] = ["المنتج", "الكمية", "السعر", "الخصم", "الضريبة %", "الإجمالي"]
+    doc["rows"] = [
+        _row(
+            _text(line.product.name if line.product_id else ""),
+            fmt_qty(line.quantity),
+            fmt_money(line.unit_price),
+            fmt_money(line.discount_amount),
+            line.tax_rate,
+            fmt_money(line.line_total),
+        )
+        for line in quotation.lines.all()
+    ]
+    doc["totals"] = _totals(
+        [
+            ("الإجمالي الفرعي", quotation.subtotal, False),
+            ("الخصم", quotation.discount_total, False),
+            ("الضريبة", quotation.tax_total, False),
+            ("الإجمالي", quotation.total, True),
+        ]
+    )
+    doc["amount_in_words"] = amount_in_words(quotation.total, company.currency)
+    return doc
+
+
+def build_sales_order(order, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "sales_order",
+        f"أمر بيع رقم {order.number or order.pk}",
+        order.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(order.order_date)},
+        {"label": "العميل", "value": _text(order.customer.name)},
+        {"label": "الرقم الضريبي للعميل", "value": _text(order.customer.tax_number)},
+        {"label": "عرض السعر", "value": _text(order.quotation.number if order.quotation_id else "")},
+        {"label": "الحالة", "value": _text(order.get_status_display())},
+    ]
+    doc["columns"] = ["المنتج", "الكمية", "المفوتر", "المسلَّم", "السعر", "الضريبة %", "الإجمالي"]
+    doc["rows"] = [
+        _row(
+            _text(line.product.name if line.product_id else ""),
+            line.quantity,
+            fmt_qty(line.invoiced_quantity),
+            fmt_qty(line.delivered_quantity),
+            fmt_money(line.unit_price),
+            line.tax_rate,
+            fmt_money(line.line_total),
+        )
+        for line in order.lines.all()
+    ]
+    doc["totals"] = _totals(
+        [
+            ("الإجمالي الفرعي", order.subtotal, False),
+            ("الخصم", order.discount_total, False),
+            ("الضريبة", order.tax_total, False),
+            ("الإجمالي", order.total, True),
+        ]
+    )
+    doc["amount_in_words"] = amount_in_words(order.total, company.currency)
+    return doc
+
+
+def build_sales_return(sales_return, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "sales_return",
+        f"مردود بيع رقم {sales_return.number or sales_return.pk}",
+        sales_return.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(sales_return.return_date)},
+        {"label": "العميل", "value": _text(sales_return.customer.name)},
+        {
+            "label": "الفاتورة الأصلية",
+            "value": _text(sales_return.sales_invoice.number if sales_return.sales_invoice_id else ""),
+        },
+        {"label": "الحالة", "value": _text(sales_return.get_status_display())},
+    ]
+    doc["columns"] = ["المنتج", "الكمية", "السعر", "الضريبة %", "الإجمالي"]
+    doc["rows"] = [
+        _row(
+            _text(line.product.name if line.product_id else ""),
+            fmt_qty(line.quantity),
+            fmt_money(line.unit_price),
+            line.tax_rate,
+            fmt_money(line.line_total),
+        )
+        for line in sales_return.lines.all()
+    ]
+    totals = [
+        ("الإجمالي الفرعي", sales_return.subtotal, False),
+        ("الخصم", sales_return.discount_total, False),
+    ]
+    if sales_return.adjustments_total:
+        totals.append(("تسويات", sales_return.adjustments_total, False))
+        totals.append(("ضريبة التسويات", sales_return.adjustments_tax_total, False))
+    totals.append(("الضريبة", sales_return.tax_total, False))
+    totals.append(("الإجمالي", sales_return.total, True))
+    doc["totals"] = _totals(totals)
+    doc["amount_in_words"] = amount_in_words(sales_return.total, company.currency)
+    return doc
+
+
+def build_customer_receipt(receipt, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "customer_receipt",
+        f"سند قبض رقم {receipt.number or receipt.pk}",
+        receipt.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(receipt.receipt_date)},
+        {"label": "العميل", "value": _text(receipt.customer.name)},
+        {
+            "label": "الخزينة/البنك",
+            "value": _text(receipt.treasury_account.name if receipt.treasury_account_id else ""),
+        },
+        {"label": "الحالة", "value": _text(receipt.get_status_display())},
+    ]
+    allocations = list(receipt.allocations.all())
+    if allocations:
+        doc["columns"] = ["الفاتورة", "المبلغ المسدد"]
+        doc["rows"] = [
+            _row(_text(allocation.invoice.number if allocation.invoice_id else ""), fmt_money(allocation.amount))
+            for allocation in allocations
+        ]
+    doc["totals"] = _totals([("المبلغ المحصَّل", receipt.amount, True)])
+    doc["amount_in_words"] = amount_in_words(receipt.amount, company.currency)
+    return doc
+
+
+# ---------------------------------------------------------------------------
+# المشتريات
+# ---------------------------------------------------------------------------
+
+
+def build_purchase_order(order, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "purchase_order",
+        f"أمر شراء رقم {order.number or order.pk}",
+        order.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(order.order_date)},
+        {"label": "المورّد", "value": _text(order.supplier.name)},
+        {"label": "الرقم الضريبي للمورّد", "value": _text(order.supplier.tax_number)},
+        {"label": "الحالة", "value": _text(order.get_status_display())},
+    ]
+    doc["columns"] = ["المنتج", "الكمية", "المستلم", "سعر الوحدة", "الضريبة %", "الإجمالي"]
+    doc["rows"] = [
+        _row(
+            _text(line.product.name if line.product_id else ""),
+            fmt_qty(line.quantity),
+            fmt_qty(line.received_quantity),
+            fmt_money(line.unit_cost),
+            line.tax_rate,
+            fmt_money(line.line_total),
+        )
+        for line in order.lines.all()
+    ]
+    doc["totals"] = _totals(
+        [
+            ("الإجمالي الفرعي", order.subtotal, False),
+            ("الضريبة", order.tax_total, False),
+            ("الإجمالي", order.total, True),
+        ]
+    )
+    doc["amount_in_words"] = amount_in_words(order.total, company.currency)
+    return doc
+
+
+def build_goods_receipt(receipt, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "goods_receipt",
+        f"إذن استلام رقم {receipt.number or receipt.pk}",
+        receipt.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(receipt.receipt_date)},
+        {"label": "المورّد", "value": _text(receipt.supplier.name)},
+        {"label": "أمر الشراء", "value": _text(receipt.purchase_order.number if receipt.purchase_order_id else "")},
+        {"label": "المخزن", "value": _text(receipt.warehouse.name if receipt.warehouse_id else "")},
+        {"label": "المستلم", "value": _text(receipt.received_by_name)},
+        {"label": "الحالة", "value": _text(receipt.get_status_display())},
+    ]
+    doc["columns"] = ["المنتج", "الكمية المستلمة", "سعر الوحدة", "الإجمالي", "الدفعة", "الصلاحية"]
+    lines = list(receipt.lines.all())
+    doc["rows"] = [
+        _row(
+            _text(line.product.name if line.product_id else ""),
+            fmt_qty(line.received_quantity),
+            fmt_money(line.unit_cost),
+            fmt_money(Decimal(line.received_quantity or 0) * Decimal(line.unit_cost or 0)),
+            _text(line.batch_number),
+            _date(line.expiry_date),
+        )
+        for line in lines
+    ]
+    total = sum((Decimal(line.received_quantity or 0) * Decimal(line.unit_cost or 0) for line in lines), Decimal("0"))
+    doc["totals"] = _totals([("قيمة المستلم", total, True)])
+    doc["amount_in_words"] = amount_in_words(total, company.currency)
+    return doc
+
+
+def build_purchase_return(purchase_return, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "purchase_return",
+        f"مردود شراء رقم {purchase_return.number or purchase_return.pk}",
+        purchase_return.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(purchase_return.return_date)},
+        {"label": "المورّد", "value": _text(purchase_return.supplier.name)},
+        {
+            "label": "الفاتورة الأصلية",
+            "value": _text(purchase_return.purchase_invoice.number if purchase_return.purchase_invoice_id else ""),
+        },
+        {"label": "الحالة", "value": _text(purchase_return.get_status_display())},
+    ]
+    doc["columns"] = ["المنتج", "الكمية", "سعر الوحدة", "الضريبة %", "الإجمالي"]
+    doc["rows"] = [
+        _row(
+            _text(line.product.name if line.product_id else ""),
+            fmt_qty(line.quantity),
+            fmt_money(line.unit_cost),
+            line.tax_rate,
+            fmt_money(line.line_total),
+        )
+        for line in purchase_return.lines.all()
+    ]
+    doc["totals"] = _totals(
+        [
+            ("الإجمالي الفرعي", purchase_return.subtotal, False),
+            ("الضريبة", purchase_return.tax_total, False),
+            ("الإجمالي", purchase_return.total, True),
+        ]
+    )
+    doc["amount_in_words"] = amount_in_words(purchase_return.total, company.currency)
+    return doc
+
+
+def build_supplier_payment(payment, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "supplier_payment",
+        f"سند صرف رقم {payment.number or payment.pk}",
+        payment.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(payment.payment_date)},
+        {"label": "المورّد", "value": _text(payment.supplier.name)},
+        {
+            "label": "الخزينة/البنك",
+            "value": _text(payment.treasury_account.name if payment.treasury_account_id else ""),
+        },
+        {"label": "الحالة", "value": _text(payment.get_status_display())},
+    ]
+    allocations = list(payment.allocations.all())
+    if allocations:
+        doc["columns"] = ["الفاتورة", "المبلغ المسدد"]
+        doc["rows"] = [
+            _row(_text(allocation.invoice.number if allocation.invoice_id else ""), fmt_money(allocation.amount))
+            for allocation in allocations
+        ]
+    doc["totals"] = _totals([("المبلغ المصروف", payment.amount, True)])
+    doc["amount_in_words"] = amount_in_words(payment.amount, company.currency)
+    return doc
+
+
+# ---------------------------------------------------------------------------
+# الشيكات والمقاولات والنقل
+# ---------------------------------------------------------------------------
+
+
+def build_cheque(cheque, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "cheque",
+        f"شيك رقم {cheque.cheque_number}",
+        cheque.branch,
+        company.currency,
+        template,
+    )
+    party = cheque.customer or cheque.supplier
+    doc["meta"] = [
+        {"label": "النوع", "value": _text(cheque.get_kind_display())},
+        {"label": "البنك المسحوب عليه", "value": _text(cheque.bank_name)},
+        {"label": "الطرف", "value": _text(party.name if party else "")},
+        {"label": "تاريخ الإصدار", "value": _date(cheque.issue_date)},
+        {"label": "تاريخ الاستحقاق", "value": _date(cheque.due_date)},
+        {"label": "الفاتورة المرتبطة", "value": _text(cheque.related_invoice_number)},
+        {"label": "الحالة", "value": _text(cheque.get_status_display())},
+    ]
+    doc["totals"] = _totals([("قيمة الشيك", cheque.amount, True)])
+    doc["amount_in_words"] = amount_in_words(cheque.amount, company.currency)
+    return doc
+
+
+def build_subcontractor_certificate(certificate, company, template: str) -> dict:
+    contract = certificate.contract
+    project = getattr(contract, "project", None)
+    branch = _document_branch(certificate, "contract__project__branch")
+    doc = _base(
+        company,
+        "subcontractor_certificate",
+        f"مستخلص مقاول باطن رقم {certificate.number or certificate.pk}",
+        branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(certificate.certificate_date)},
+        {"label": "المشروع", "value": _text(project.name if project else "")},
+        {"label": "العقد", "value": _text(contract.number if hasattr(contract, "number") else "")},
+        {
+            "label": "مقاول الباطن",
+            "value": _text(contract.subcontractor.name if getattr(contract, "subcontractor", None) else ""),
+        },
+        {"label": "الحالة", "value": _text(certificate.get_status_display())},
+    ]
+    net = _money(certificate.amount) - _money(certificate.retention_amount)
+    doc["columns"] = ["البيان", "المبلغ"]
+    doc["rows"] = [
+        _row("قيمة الأعمال المعتمَدة", fmt_money(certificate.amount)),
+        _row("محجوز الضمان", fmt_money(certificate.retention_amount)),
+    ]
+    doc["totals"] = _totals(
+        [
+            ("قيمة الأعمال", certificate.amount, False),
+            ("محجوز الضمان", certificate.retention_amount, False),
+            ("الصافي المستحق", net, True),
+        ]
+    )
+    doc["amount_in_words"] = amount_in_words(net, company.currency)
+    return doc
+
+
+def build_waybill(waybill, company, template: str) -> dict:
+    doc = _base(
+        company,
+        "waybill",
+        f"بوليصة نقل رقم {waybill.number or waybill.pk}",
+        waybill.branch,
+        company.currency,
+        template,
+    )
+    vehicle = waybill.vehicle
+    driver = waybill.driver
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(waybill.pickup_date)},
+        {"label": "الشركة المشحون لها", "value": _text(waybill.shipper.name if waybill.shipper_id else "")},
+        {"label": "من", "value": _text(waybill.origin)},
+        {"label": "إلى", "value": _text(waybill.destination)},
+        {
+            "label": "العربية",
+            "value": _text(vehicle.plate_number if vehicle is not None and hasattr(vehicle, "plate_number") else ""),
+        },
+        {"label": "السائق", "value": _text(driver.name if driver is not None and hasattr(driver, "name") else "")},
+        {"label": "المندوب", "value": _text(waybill.delegate_name)},
+        {"label": "الحالة", "value": _text(waybill.get_status_display())},
+    ]
+    doc["columns"] = ["البيان", "العدد", "الوزن", "القيمة"]
+    doc["rows"] = [
+        _row(
+            _text(waybill.cargo_description),
+            fmt_qty(waybill.pieces),
+            fmt_qty(waybill.weight),
+            fmt_money(waybill.client_price),
+        ),
+    ]
+    totals = [("قيمة النقل", waybill.client_price, True)]
+    total = _money(waybill.client_price)
+    if waybill.tax_rate:
+        tax = total * _money(waybill.tax_rate) / Decimal("100")
+        total += tax
+        totals.append((f"ضريبة القيمة المضافة ({waybill.tax_rate}%)", tax, False))
+        totals.append(("الإجمالي", total, True))
+    doc["totals"] = _totals(totals)
+    doc["amount_in_words"] = amount_in_words(total, company.currency)
+    return doc
+
+
+# ---------------------------------------------------------------------------
+# سجل الأنواع: النموذج + الصلاحية + مسار الفرع + الباني
+# ---------------------------------------------------------------------------
+
+
+class DocumentSpec:
+    """وصف نوع مستند مطبوع واحد."""
+
+    def __init__(self, label: str, model_path: str, permission: tuple, builder, branch_path: str = "branch"):
+        self.label = label
+        self.model_path = model_path
+        self.permission = permission
+        self.builder = builder
+        self.branch_path = branch_path
+
+    def model(self):
+        app_label, model_name = self.model_path.split(".")
+        from django.apps import apps
+
+        return apps.get_model(app_label, model_name)
+
+    def branch_of(self, obj):
+        return _document_branch(obj, self.branch_path)
+
+
+def _select_related(model, paths):
+    return model.objects.select_related(*paths)
+
+
+DOCUMENTS = {
+    "sales_invoice": DocumentSpec(
+        "فاتورة بيع",
+        "retail.SalesInvoice",
+        ("retail", "view"),
+        build_sales_invoice,
+    ),
+    "sales_quotation": DocumentSpec(
+        "عرض سعر",
+        "retail.SalesQuotation",
+        ("retail", "view"),
+        build_sales_quotation,
+    ),
+    "sales_order": DocumentSpec(
+        "أمر بيع",
+        "retail.SalesOrder",
+        ("retail", "view"),
+        build_sales_order,
+    ),
+    "sales_return": DocumentSpec(
+        "مردود بيع",
+        "retail.SalesReturn",
+        ("retail", "view"),
+        build_sales_return,
+    ),
+    "customer_receipt": DocumentSpec(
+        "سند قبض",
+        "retail.CustomerReceipt",
+        ("retail", "view"),
+        build_customer_receipt,
+    ),
+    "purchase_order": DocumentSpec(
+        "أمر شراء",
+        "purchasing.PurchaseOrder",
+        ("purchasing", "view"),
+        build_purchase_order,
+    ),
+    "goods_receipt": DocumentSpec(
+        "إذن استلام",
+        "purchasing.GoodsReceiptNote",
+        ("purchasing", "view"),
+        build_goods_receipt,
+    ),
+    "purchase_return": DocumentSpec(
+        "مردود شراء",
+        "purchasing.PurchaseReturn",
+        ("purchasing", "view"),
+        build_purchase_return,
+    ),
+    "supplier_payment": DocumentSpec(
+        "سند صرف",
+        "purchasing.SupplierPayment",
+        ("purchasing", "view"),
+        build_supplier_payment,
+    ),
+    "cheque": DocumentSpec(
+        "شيك",
+        "cheques.Cheque",
+        ("cheques", "view"),
+        build_cheque,
+    ),
+    "subcontractor_certificate": DocumentSpec(
+        "مستخلص مقاول",
+        "contracting.SubcontractorCertificate",
+        ("contracting", "view"),
+        build_subcontractor_certificate,
+        branch_path="contract__project__branch",
+    ),
+    "waybill": DocumentSpec(
+        "بوليصة نقل",
+        "logistics.Waybill",
+        ("logistics", "view"),
+        build_waybill,
+    ),
+}
+
+
+def document_payload(doc_type: str, obj, company, template: str) -> dict:
+    """بيانات الورقة لنوع مستند وكائن واحد."""
+    spec = DOCUMENTS[doc_type]
+    return spec.builder(obj, company, template)
+
+
+def fetch_document(doc_type: str, company, pk: int):
+    """المستند داخل شركة المستخدم (select_related كافٍ للترويسة والسطور)."""
+    spec = DOCUMENTS[doc_type]
+    model = spec.model()
+    queryset = _select_related(model, _SELECT_RELATED.get(doc_type, ()))
+    return queryset.filter(pk=pk, company=company).first()
+
+
+# مسارات select_related لكل نوع: ترويسة الورقة تقرأ الطرف والفرع،
+# وسطورها تُقرأ باستعلام منفصل (prefetch غير مطلوب لعدد سطور الورقة).
+_SELECT_RELATED = {
+    "sales_invoice": ("branch", "customer", "currency"),
+    "sales_quotation": ("branch", "customer"),
+    "sales_order": ("branch", "customer", "quotation"),
+    "sales_return": ("branch", "customer", "sales_invoice"),
+    "customer_receipt": ("branch", "customer", "treasury_account"),
+    "purchase_order": ("branch", "supplier"),
+    "goods_receipt": ("branch", "supplier", "purchase_order", "warehouse"),
+    "purchase_return": ("branch", "supplier", "purchase_invoice"),
+    "supplier_payment": ("branch", "supplier", "treasury_account"),
+    "cheque": ("branch", "customer", "supplier"),
+    "subcontractor_certificate": ("contract__project__branch", "contract__subcontractor"),
+    "waybill": ("branch", "shipper", "vehicle", "driver"),
+}

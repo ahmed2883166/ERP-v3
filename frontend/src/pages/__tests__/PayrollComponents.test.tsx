@@ -264,7 +264,7 @@ describe("PayrollComponentFormPage — إضافة وتعديل", () => {
 
     // الاقتراح الافتراضي للاستحقاق: حساب المصروفات 6200.
     expect(
-      await screen.findByText(/المختار: 6200 — مصروفات المرتبات والأجور/),
+      await screen.findByRole("button", { name: "مسح الحساب المحاسبي (مصروف مدين)" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/المسار:/)).toHaveTextContent(
       "المسار: 6200 مصروفات المرتبات والأجور",
@@ -385,7 +385,7 @@ describe("PayrollComponentFormPage — إضافة وتعديل", () => {
 
     // حساب الاستقطاع قابل للتعديل في أي وقت.
     expect(
-      await screen.findByText(/المختار: 2210 — اشتراكات تأمينات مستحقة/),
+      await screen.findByRole("button", { name: "مسح الحساب المحاسبي (التزام دائن)" }),
     ).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: /2110 — ضريبة كسب العمل المستحقة/ }),

@@ -19,6 +19,7 @@
 
 from audit.models import AuditLog
 from audit.services import audit_values, log_model_change
+from core.numbering import display_number
 
 # حقول اللقطة لكل مستند: الرأس كله، بلا بنود (البنود تظهر أثرها في
 # الإجماليات: تعديل بند يغيّر subtotal/tax_total/total فيُسجَّل).
@@ -140,7 +141,8 @@ class PurchaseAuditMixin:
             return number
         if getattr(instance, "rfq_id", None) is not None and getattr(instance, "supplier_id", None) is not None:
             return quote_label(instance)
-        return ""
+        # مستند مسودة بلا رقم (الرقم يُولَّد عند الترحيل/الاعتماد): «مسودة #<المعرّف>».
+        return display_number(instance)
 
     @staticmethod
     def audit_company(instance):

@@ -242,9 +242,7 @@ class PayrollComponentApiTests(HrTestBase):
         self.assertEqual(resp.status_code, 400, resp.content)
         # خطأ القيد الفريد يصل من full_clean تحت __all__ (أو تحت code).
         self.assertTrue("code" in resp.data or "__all__" in resp.data, resp.data)
-        self.assertEqual(
-            PayrollComponent.objects.filter(company=self.company, code="TAX").count(), 1
-        )
+        self.assertEqual(PayrollComponent.objects.filter(company=self.company, code="TAX").count(), 1)
 
     def test_create_requires_hr_create_permission(self):
         viewer = make_user(self.company, self.branch, "viewer-only", "viewer", self.roles)

@@ -350,8 +350,11 @@ class PayrollCycleTests(HrTestBase):
 
     def test_calculate_refused_when_ruleset_does_not_cover_period(self):
         self._employee()
-        # مجموعة القواعد سارية من اليوم (2026-12-04)؛ دورة يناير 2026 قبلها —
-        # تُرفض عند الإنشاء أصلًا (fixes19) لا عند الاحتساب.
+        # مجموعة القواعد الافتراضية بقت تبدأ من أول السنة المالية (لا من اليوم)،
+        # فنجعلها سارية بعد الدورة صراحةً حتى يبقى الشرط المُختبَر قائمًا:
+        # دورة يناير 2026 قبل سريان القواعد — تُرفض عند الإنشاء (fixes19).
+        self.ruleset.effective_from = datetime.date(2026, 12, 1)
+        self.ruleset.save(update_fields=["effective_from"])
         resp = self.client.post(
             "/api/hr/payroll-cycles/",
             {

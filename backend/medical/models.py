@@ -16,6 +16,7 @@
   - صرف الدواء يرفض الذرة كاملة إن نقص مخزون أي صنف — لا صرف جزئي ولا
     صرف وهمي (قرار تصميمي موثّق: الرفض أسلم من صرف كمية غير موجودة).
 """
+
 from core.models import NumberedDocumentMixin
 
 from decimal import Decimal

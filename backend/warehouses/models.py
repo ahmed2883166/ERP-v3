@@ -12,6 +12,7 @@
 (retail.costing) الذي يحلّ المخزن المفقود إلى الافتراضي — فالبيانات
 والاختبارات القديمة تستمر بلا تغيير.
 """
+
 from core.models import NumberedDocumentMixin
 
 from decimal import Decimal

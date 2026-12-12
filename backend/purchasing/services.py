@@ -816,6 +816,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     invoice.status = PurchaseInvoice.Status.POSTED
     invoice.save(
         update_fields=[
+            "number",
             "subtotal",
             "tax_total",
             "total",
@@ -2336,7 +2337,12 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         raise ValueError("دفعة المورّد معكوسة — لا تُرحَّل.")
     # الرقم يُمنح عند الترحيل لا عند الإنشاء.
     assert_not_before_last_numbered(
-        payment.company, SupplierPayment, "payment_date", payment.payment_date, label="دفعة المورّد", exclude_pk=payment.pk
+        payment.company,
+        SupplierPayment,
+        "payment_date",
+        payment.payment_date,
+        label="دفعة المورّد",
+        exclude_pk=payment.pk,
     )
     assign_number(payment, "supplier_payment_counter", "SP")
     assert_approval_gate(payment, FinancialApprovalRequest.DocType.SUPPLIER_PAYMENT)
@@ -2403,9 +2409,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
     payment.settled_base = settled_total if checked_allocations else None
     payment.settled_carrying = settled_carrying
     payment.status = SupplierPayment.Status.POSTED
-    payment.save(
-        update_fields=["number", "treasury_transaction", "settled_base", "settled_carrying", "status"]
-    )
+    payment.save(update_fields=["number", "treasury_transaction", "settled_base", "settled_carrying", "status"])
     log_action(
         user=user,
         company=payment.company,

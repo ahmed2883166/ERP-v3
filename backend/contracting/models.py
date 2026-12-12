@@ -14,6 +14,7 @@
     لا يُستخدم حساب الموردين (2000) لأن الاعتماد لا ينشئ ذمة دائنة سابقة.
   - العكس دائمًا بقيد عكسي أو بحركة خزينة عكسية — لا حذف صامت أبدًا.
 """
+
 from core.models import NumberedDocumentMixin
 
 from decimal import Decimal

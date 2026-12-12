@@ -8,7 +8,6 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import default_branch_for_create, write_branch_from_request
-from core.services import next_number
 
 from .models import (
     BranchPurchasePolicy,
@@ -51,7 +50,6 @@ def _check_purchase_policy(company, branch, supplier):
         check_branch_purchase_policy(company, branch, supplier)
     except ValueError as exc:
         raise serializers.ValidationError(str(exc)) from exc
-
 
 
 class DocumentNumberMixin:

@@ -11,6 +11,7 @@
 10) استلام خدمة من المورّد: PurchaseServiceAcceptance + بنودها —
     فاتورة الخدمة لا تُرحَّل قبل استلام معتمد يغطي كمياتها.
 """
+
 from core.models import NumberedDocumentMixin
 
 from decimal import Decimal, ROUND_HALF_UP

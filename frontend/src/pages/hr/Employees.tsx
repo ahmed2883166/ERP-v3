@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiDownload,
   apiGet,
   apiPost,
   companyIdOf,
@@ -28,8 +29,11 @@ import {
   ErrorBox,
   Loading,
   PageHeader,
+  StatusBadge,
   useLoad,
+  type BadgeTone,
 } from "../../components/ui";
+import { useDebouncedValue } from "../../components/ListFilters";
 import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -42,6 +46,32 @@ const EMP_STATUS_LABELS: Record<string, string> = {
   resigned: "مستقيل",
   retired: "معاش",
 };
+
+/** لون شارة الحالة: أخضر للنشط، كهرماني للإجازات، أحمر للموقوف، رمادي للمنتهي. */
+const EMP_STATUS_TONE: Record<string, BadgeTone> = {
+  active: "green",
+  leave: "amber",
+  unpaid_leave: "amber",
+  suspended: "red",
+  resigned: "grey",
+  retired: "grey",
+};
+
+/** تبويبات الحالة السريعة أعلى القائمة (الحالات الأخرى تبقى في فلتر الحالة). */
+const STATUS_TABS: { value: string; label: string }[] = [
+  { value: "", label: "الكل" },
+  { value: "active", label: "نشط" },
+  { value: "leave", label: "إجازة" },
+  { value: "suspended", label: "موقوف" },
+];
+
+const PAGE_SIZE = 8;
+
+/** حرف الأفاتار: أول حرف من الاسم، ويتحمل الاسم الفارغ. */
+function initialOf(name: string): string {
+  const trimmed = (name ?? "").trim();
+  return trimmed ? Array.from(trimmed)[0] : "؟";
+}
 
 const CONTRACT_LABELS: Record<string, string> = {
   permanent: "دائم",
@@ -117,7 +147,11 @@ export default function EmployeesPage() {
   const companyId = companyIdOf(user);
 
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [statusFilter, setStatusFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
@@ -145,12 +179,15 @@ export default function EmployeesPage() {
   const [contractSalary, setContractSalary] = useState("");
 
 
+  // البحث على الخادم (كود/اسم/رقم قومي)، وتصفية الحالة في الشاشة حتى تعمل
+  // مع الحالات المسجّلة بحروف كبيرة.
   const employees = useLoad<Employee[]>(
-    () =>
-      hrApi.employees.list(companyId ?? 0, {
-        search: search || undefined,
-        status: statusFilter || undefined,
-      }),
+    () => hrApi.employees.list(companyId ?? 0, { search: debouncedSearch || undefined }),
+    [companyId, debouncedSearch],
+  );
+  // كروت الإحصاء تعرض إجمالي الشركة لا نتيجة البحث الحالية.
+  const allEmployees = useLoad<Employee[]>(
+    () => hrApi.employees.list(companyId ?? 0),
     [companyId],
   );
   const branches = useLoad<Branch[]>(
@@ -200,10 +237,29 @@ export default function EmployeesPage() {
 
   const refreshEmployees = async () => {
     const fresh = await hrApi.employees.list(companyId ?? 0, {
-      search: search || undefined,
-      status: statusFilter || undefined,
+      search: debouncedSearch || undefined,
     });
     employees.setData(fresh);
+    allEmployees.setData(await hrApi.employees.list(companyId ?? 0));
+  };
+
+  /** تصدير القائمة الظاهرة (بنفس البحث والفلتر) إلى ملف Excel من الخادم. */
+  const exportExcel = async () => {
+    setExportError(null);
+    setExporting(true);
+    try {
+      const query = new URLSearchParams({ company: String(companyId ?? "") });
+      if (debouncedSearch) query.set("search", debouncedSearch);
+      if (statusFilter) query.set("status", statusFilter);
+      await apiDownload(
+        `/hr/employees/export/?${query.toString()}`,
+        `employees-${todayISO()}.xlsx`,
+      );
+    } catch (e: unknown) {
+      setExportError(e instanceof Error ? e.message : "تعذّر تصدير القائمة");
+    } finally {
+      setExporting(false);
+    }
   };
 
 
@@ -403,9 +459,24 @@ export default function EmployeesPage() {
 
 
 
-  const doSearch = async () => {
-    await refreshEmployees();
+  // صفوف الصفحة الحالية: الترقيم داخل الشاشة على نفس نتيجة البحث.
+  const statusOf = (emp: Employee) => (emp.status ?? "").toLowerCase();
+  const filteredEmployees = (employees.data ?? []).filter(
+    (emp) => !statusFilter || statusOf(emp) === statusFilter,
+  );
+  const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const pageRows = filteredEmployees.slice(pageStart, pageStart + PAGE_SIZE);
+  const statSource = allEmployees.data ?? employees.data ?? [];
+  const stats = {
+    total: statSource.length,
+    active: statSource.filter((emp) => statusOf(emp) === "active").length,
+    leave: statSource.filter((emp) => statusOf(emp) === "leave").length,
   };
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, statusFilter]);
 
   return (
     <div>
@@ -658,123 +729,217 @@ export default function EmployeesPage() {
 
       {!isNew && editId === null && (
         <>
-      <Card title="قائمة الموظفين">
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/hr/employees/new">+ موظف جديد</Link>
+      <div className="list-stats">
+        <div className="list-stat">
+          <span className="list-stat-label">إجمالي الموظفين</span>
+          <span className="list-stat-value">{allEmployees.loading ? "—" : stats.total}</span>
         </div>
-        <form
-          className="form-grid"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void doSearch();
-          }}
-        >
-          <label className="field">
-            <span>بحث (كود / اسم / رقم قومي)</span>
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="ابحث…"
-            />
-          </label>
-          <label className="field">
-            <span>الحالة</span>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+        <div className="list-stat">
+          <span className="list-stat-label">نشط</span>
+          <span className="list-stat-value">{allEmployees.loading ? "—" : stats.active}</span>
+        </div>
+        <div className="list-stat">
+          <span className="list-stat-label">في إجازة</span>
+          <span className="list-stat-value">{allEmployees.loading ? "—" : stats.leave}</span>
+        </div>
+      </div>
+
+      <Card title="قائمة الموظفين">
+        <div className="list-toolbar">
+          <div className="chip-tabs" role="tablist" aria-label="تصفية الموظفين بالحالة">
+            {STATUS_TABS.map((tab) => (
+              <button
+                key={tab.value || "all"}
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === tab.value}
+                className="chip-tab"
+                onClick={() => setStatusFilter(tab.value)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <div className="toolbar-meta">
+            <span className="result-count">عدد النتائج: {filteredEmployees.length}</span>
+            <button
+              type="button"
+              className="action-link"
+              onClick={() => void exportExcel()}
+              disabled={exporting}
             >
-              <option value="">— الكل —</option>
-              {Object.entries(EMP_STATUS_LABELS).map(([v, l]) => (
-                <option key={v} value={v}>
-                  {l}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="form-actions">
-            <button className="btn btn-primary" type="submit">
-              بحث
+              {exporting ? "جارٍ التصدير…" : "تصدير Excel"}
             </button>
           </div>
-        </form>
-        {!employees.loading && !employees.error && (
-          <p className="muted">عدد النتائج: {(employees.data ?? []).length}</p>
-        )}
+        </div>
+        <div className="filter-row">
+          <div className="search-field">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" strokeLinecap="round" />
+            </svg>
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="ابحث بالكود أو الاسم أو الرقم القومي…"
+              aria-label="بحث في الموظفين"
+            />
+            {search !== "" && (
+              <button
+                type="button"
+                className="search-clear"
+                onClick={() => setSearch("")}
+                aria-label="مسح البحث"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="فلتر الحالة"
+          >
+            <option value="">كل الحالات</option>
+            {Object.entries(EMP_STATUS_LABELS).map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
+          <Link className="btn btn-primary" to="/hr/employees/new">+ موظف جديد</Link>
+        </div>
+        <ErrorBox message={exportError} />
         {employees.loading ? (
           <Loading />
         ) : employees.error ? (
           <ErrorBox message={employees.error} />
-        ) : (employees.data ?? []).length === 0 ? (
-          <p className="muted">لا يوجد موظفون بعد.</p>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>الاسم</th>
-                  <th>الإدارة</th>
-                  <th>المسمى</th>
-                  <th>الفرع</th>
-                  <th>الراتب الأساسي</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(employees.data ?? []).map((emp) => (
-                  <tr
-                    key={emp.id}
-                    className={
-                      selected?.id === emp.id ? "row-selected" : undefined
-                    }
-                  >
-                    <td>{emp.code}</td>
-                    <td>{emp.full_name_ar}</td>
-                    <td>{emp.department_name ?? "—"}</td>
-                    <td>{emp.position_name ?? "—"}</td>
-                    <td>{emp.branch_name ?? "—"}</td>
-                    <td>{fmtMoney(emp.basic_salary)}</td>
-                    <td>
-                      {EMP_STATUS_LABELS[(emp.status ?? "").toLowerCase()] ??
-                        emp.status ??
-                        "—"}
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={() => setSelected(emp)}
-                      >
-                        التفاصيل
-                      </button>{" "}
-                      {canEdit && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-secondary"
-                          onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
-                        >
-                          تعديل
-                        </button>
-                      )}{" "}
-                      {canDelete && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger"
-                          onClick={() => void deleteEmployee(emp)}
-                        >
-                          حذف
-                        </button>
-                      )}
-                    </td>
+          <>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الكود</th>
+                    <th>الاسم</th>
+                    <th>الإدارة</th>
+                    <th>المسمى</th>
+                    <th>الفرع</th>
+                    <th className="num">الراتب الأساسي</th>
+                    <th>الحالة</th>
+                    <th>إجراءات</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {pageRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8}>
+                        {statusFilter || debouncedSearch
+                          ? "لا يوجد موظفون مطابقون لهذا الفلتر."
+                          : "لا يوجد موظفون بعد."}
+                      </td>
+                    </tr>
+                  ) : (
+                    pageRows.map((emp) => (
+                      <tr
+                        key={emp.id}
+                        className={selected?.id === emp.id ? "row-selected" : undefined}
+                      >
+                        <td>{emp.code}</td>
+                        <td>
+                          <div className="cell-person">
+                            <span className="avatar" aria-hidden="true">
+                              {initialOf(emp.full_name_ar)}
+                            </span>
+                            <span className="cell-person-name">{emp.full_name_ar}</span>
+                          </div>
+                        </td>
+                        <td>{emp.department_name || "—"}</td>
+                        <td>{emp.position_name || "—"}</td>
+                        <td>{emp.branch_name || "—"}</td>
+                        <td className="num">{fmtMoney(emp.basic_salary)}</td>
+                        <td>
+                          <StatusBadge tone={EMP_STATUS_TONE[statusOf(emp)] ?? "grey"} dot>
+                            {EMP_STATUS_LABELS[statusOf(emp)] ?? emp.status ?? "—"}
+                          </StatusBadge>
+                        </td>
+                        <td>
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="action-link"
+                              onClick={() => setSelected(emp)}
+                            >
+                              التفاصيل
+                            </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                className="action-link"
+                                onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
+                              >
+                                تعديل
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                className="action-link is-danger"
+                                onClick={() => void deleteEmployee(emp)}
+                              >
+                                حذف
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {filteredEmployees.length > 0 && (
+              <div className="pager">
+                <span className="pager-info">
+                  عرض {pageStart + 1} إلى {Math.min(pageStart + PAGE_SIZE, filteredEmployees.length)} من{" "}
+                  {filteredEmployees.length}
+                </span>
+                <div className="pager-buttons">
+                  <button
+                    type="button"
+                    className="pager-btn"
+                    onClick={() => setPage(Math.max(1, currentPage - 1))}
+                    disabled={currentPage === 1}
+                  >
+                    السابق
+                  </button>
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className="pager-btn"
+                      aria-current={n === currentPage ? "page" : undefined}
+                      aria-label={`الصفحة ${n}`}
+                      onClick={() => setPage(n)}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="pager-btn"
+                    onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
+                    disabled={currentPage === totalPages}
+                  >
+                    التالي
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </Card>
-
       {selected && (
         <Card
           title={`ملف الموظف: ${selected.full_name_ar} (${selected.code}) — الراتب الأساسي الحالي ${fmtMoney(selected.basic_salary)}`}

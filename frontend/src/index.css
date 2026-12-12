@@ -1716,3 +1716,267 @@ textarea:focus {
   text-align: center;
   letter-spacing: 1px;
 }
+
+/* ------------------------------------------------------------------ */
+/* قوائم البرنامج بنمط Muse: كروت إحصائية، تبويبات حالة، شريط بحث،     */
+/* خلية شخص بأفاتار، ترقيم صفحات. كل الألوان من tokens الثيم فقط.      */
+/* ------------------------------------------------------------------ */
+.list-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.list-stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 0.9rem 1.15rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+}
+.list-stat-label {
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+  order: 1;
+}
+.list-stat-value {
+  color: var(--text);
+  font-size: 1.65rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  order: 2;
+}
+/* صف التبويبات: تبويبات في اليمين وعدد النتائج والتصدير في الشمال */
+.toolbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+.toolbar-meta .result-count {
+  color: var(--muted);
+  font-size: 0.86rem;
+  white-space: nowrap;
+}
+/* أزرار إجراءات الصف كروابط نصية هادية */
+.action-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.action-link:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+.action-link.is-danger {
+  color: var(--danger);
+}
+.action-link.is-danger:hover {
+  color: var(--danger-hover);
+}
+.action-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.list-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+}
+.chip-tabs {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  background: var(--surface-muted);
+  padding: 0.25rem;
+  border-radius: 999px;
+}
+.chip-tab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.86rem;
+  padding: 0.38rem 0.9rem;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chip-tab:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.chip-tab[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--accent-strong);
+  box-shadow: var(--shadow);
+}
+.chip-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.filter-row {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 0.85rem;
+}
+.search-field {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+.search-field input {
+  width: 100%;
+  padding-inline-start: 2.3rem;
+}
+.search-field svg {
+  position: absolute;
+  inset-inline-start: 0.7rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.search-field .search-clear {
+  position: absolute;
+  inset-inline-end: 0.35rem;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0.15rem 0.35rem;
+  border-radius: 6px;
+}
+.search-field .search-clear:hover {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+/* فلتر الحالة يقف بجوار البحث في نفس السطر لا بعرض كامل */
+.filter-row select {
+  width: auto;
+  flex: 0 0 auto;
+  min-width: 10rem;
+}
+
+/* خلية شخص: أفاتار بحرف الاسم الأول + الاسم والكود تحته */
+.cell-person {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.avatar {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+.cell-person-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  line-height: 1.25;
+}
+.cell-person-name {
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.cell-person-sub {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+/* شارة حالة بنقطة: اللون من نفس لون نص الشارة */
+.badge-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.badge-dot::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+/* ترقيم الصفحات */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 0.85rem;
+}
+.pager-info {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.pager-buttons {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.pager-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 0.28rem 0.6rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+  min-width: 2rem;
+}
+.pager-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+.pager-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pager-btn[aria-current="page"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+.pager-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

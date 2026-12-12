@@ -198,7 +198,7 @@ class ContractingAuditBranchTests(TestCase):
             "/api/contracting/contracts/",
             {
                 "project": self.project_id,
-                "number": "C-1",
+                
                 "title": "عقد",
                 "amount": "100000",
                 "retention_rate": "10",

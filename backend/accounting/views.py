@@ -195,10 +195,9 @@ class TrialBalanceView(APIView):
     required_permission = ("accounting", "view")
 
     def get(self, request):
+        # الشركة من الطلب وحده: لا احتياطي ?company=<id> يتيح قراءة ميزان
+        # شركة أخرى بمجرد تخمين معرّفها — الشركة النشطة هي النطاق دائمًا.
         company = company_from_request(request)
-        if company is None:
-            company_id = request.query_params.get("company")
-            company = Company.objects.filter(pk=company_id).first() if company_id else None
         if company is None:
             return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
         # قراءة ساخنة (لوحة المعلومات): تُخزَّن 60 ثانية وتُبطَل عند كل

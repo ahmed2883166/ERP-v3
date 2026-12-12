@@ -29,7 +29,7 @@ from purchasing.models import (
     SupplierAdvanceConsumption,
     SupplierPayment,
 )
-from retail.costing import stock_value
+from retail.costing import stock_values_for_rows
 from retail.models import (
     CustomerAdvance,
     CustomerAdvanceRecognition,
@@ -551,6 +551,44 @@ def _opening_effective_date(company, source_type, partner):
     return created.date() if created else None
 
 
+def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date):
+    """تاريخ سريان الرصيد الافتتاحي وقيمة ما قبل التقرير لكل شريك — استعلامان.
+
+    `_opening_effective_date` و`_opening_balance_as_of` تنادي استعلامًا
+    لكل شريك؛ تقرير الأعمار يحتاجهما لكل العملاء، فتُجمَّعان هنا.
+    """
+    from collections import defaultdict
+
+    from django.db.models import F, Min, Sum
+
+    code = "1100" if partner_type == "customer" else "2000"
+    ids = [str(pk) for pk in partner_ids]
+    effective = {}
+    for row in (
+        JournalEntry.objects.filter(company=company, source_type=f"{partner_type}_opening", source_id__in=ids)
+        .values("source_id")
+        .annotate(first_date=Min("entry_date"))
+    ):
+        if str(row["source_id"]).isdigit():
+            effective[int(row["source_id"])] = row["first_date"]
+    future_delta = defaultdict(Decimal)
+    for row in (
+        JournalEntry.objects.filter(
+            company=company,
+            source_type=f"{partner_type}_opening_adjustment",
+            source_id__in=ids,
+            status__in=EFFECTIVE_STATUSES,
+            entry_date__gt=as_of_date,
+        )
+        .filter(lines__account__code=code)
+        .values("source_id")
+        .annotate(delta=Sum(F("lines__debit") - F("lines__credit")))
+    ):
+        if str(row["source_id"]).isdigit():
+            future_delta[int(row["source_id"])] = row["delta"] or Decimal("0")
+    return effective, future_delta
+
+
 def _opening_balance_as_of(company, partner_type, partner, as_of_date):
     """الرصيد الافتتاحي كما كان في تاريخ التقرير: القيمة الحالية
     ناقص فروق قيود التعديل المؤرخة بعد التقرير (مرآة كشف الشريك) —
@@ -623,7 +661,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # يطابق 1100 — فاتورة أجنبية أُعيد تقييمها ثم حُصّل جزء منها
     # يبقى متبقيها بقيمته الدفترية لا بأصليها ناقص النقد. فواتير
     # النقد لا تدخل 1100 أصلًا فيستبعدها المساعد (آجل فقط).
-    from retail.services import _customer_invoice_carrying_remaining
+    from retail.services import _carrying_prefetch, _customer_invoice_carrying_remaining
 
     partner_ids = {inv.customer_id for inv in invoices}
     if branch is None:
@@ -633,22 +671,44 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         partner_ids |= _partners_with_future_opening_adjustment(company, "customer", as_of_date)
     balances = {}
     opening_remaining = {}
-    for cust in Customer.objects.filter(company=company, pk__in=partner_ids):
-        historical_opening = _opening_balance_as_of(company, "customer", cust, as_of_date) if branch is None else None
+    customers = list(Customer.objects.filter(company=company, pk__in=partner_ids))
+    # بيانات محمّلة مرة واحدة لكل العملاء بدل استعلامات لكل عميل (N+1).
+    carrying_prefetch = _carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
+    opening_effective, opening_future_delta = (
+        _opening_data_prefetch(company, "customer", partner_ids, as_of_date) if branch is None else ({}, {})
+    )
+    customers_by_id = {}
+    for cust in customers:
+        customers_by_id[cust.pk] = cust
+        historical_opening = (
+            (cust.opening_balance or Decimal("0")) - opening_future_delta.get(cust.pk, Decimal("0"))
+            if branch is None
+            else None
+        )
         carrying = _customer_invoice_carrying_remaining(
-            company, cust, as_of_date=as_of_date, branch=branch, opening_balance=historical_opening
+            company,
+            cust,
+            as_of_date=as_of_date,
+            branch=branch,
+            opening_balance=historical_opening,
+            prefetched=carrying_prefetch,
         )
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
         # الرصيد الافتتاحي بلا فرع: يظهر في «كل الفروع» فقط،
         # ولا يظهر في تقرير سابق لتاريخ سريانه، وبقيمته في تاريخ
         # التقرير لا بقيمته الحالية بعد تعديلات لاحقة.
-        opening_remaining[cust.pk] = (
-            _opening_remaining_as_of(
-                company, "customer_opening", cust, as_of_date, opening_consumed, opening_balance=historical_opening
+        if branch is None:
+            effective_date = opening_effective.get(cust.pk)
+            if effective_date is None:
+                created = getattr(cust, "created_at", None)
+                effective_date = created.date() if created else None
+            opening_remaining[cust.pk] = (
+                Decimal("0")
+                if (effective_date is not None and as_of_date < effective_date)
+                else historical_opening - opening_consumed
             )
-            if branch is None
-            else Decimal("0")
-        )
+        else:
+            opening_remaining[cust.pk] = Decimal("0")
         for inv_id, (_owed, remaining_carrying, _orig) in carrying.items():
             balances[inv_id] = remaining_carrying
     for inv in invoices:
@@ -746,7 +806,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if opening <= 0:
             continue
         buckets["over_90"] += opening
-        cust = Customer.objects.filter(company=company, pk=cust_id).first()
+        cust = customers_by_id.get(cust_id)
         entry = per_customer.setdefault(
             cust_id,
             {
@@ -766,9 +826,22 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     total = sum(buckets.values(), Decimal("0"))
     # فائض سداد بعد مرتجع (مدفوع > مستحق) مقدم للعميل: يُعرض
     # advances ويُخصم من الإجمالي في net_total ليطابق صافي 1100.
-    from retail.services import sales_invoice_payment_map
+    from retail.services import _payment_map_prefetch, sales_invoice_payment_map
 
-    excess_map = sales_invoice_payment_map(company, invoices, as_of_date=as_of_date, branch=branch) if invoices else {}
+    # بيانات خريطة السداد مرة واحدة لكل العملاء بدل ٥ استعلامات لكل عميل.
+    excess_map = (
+        sales_invoice_payment_map(
+            company,
+            invoices,
+            as_of_date=as_of_date,
+            branch=branch,
+            prefetched=_payment_map_prefetch(
+                company, {inv.customer_id for inv in invoices}, as_of_date=as_of_date, branch=branch
+            ),
+        )
+        if invoices
+        else {}
+    )
     per_customer_advances = {}
     for inv in invoices:
         excess = excess_map.get(inv.id, {}).get("excess_amount", Decimal("0"))
@@ -1316,11 +1389,13 @@ def stock_report(company, branch_id=None) -> dict:
     branch_quantities = defaultdict(Decimal)
     for stock in stocks:
         branch_quantities[(stock.branch_id, stock.product_id)] += stock.quantity
+    # قيم كل الصفوف باستعلام واحد مجمّع بدل استعلامين لكل صف (N+1).
+    values = stock_values_for_rows(company=company, stocks=stocks)
     rows = []
     total_value = Decimal("0")
     for stock in stocks:
         branch_quantity = branch_quantities[(stock.branch_id, stock.product_id)]
-        value = stock_value(company, stock.branch, stock.product, warehouse=stock.warehouse)
+        value = values.get(stock.pk, Decimal("0"))
         total_value += value
         unit_cost = (
             (value / stock.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)

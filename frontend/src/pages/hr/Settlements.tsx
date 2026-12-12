@@ -11,7 +11,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 function today(): string {
   return todayISO();
@@ -175,7 +175,7 @@ export default function SettlementsPage() {
               <tbody>
                 {(settlements.data ?? []).map((s) => (
                   <tr key={s.id}>
-                    <td>{s.settlement_date}</td>
+                    <td>{fmtDateDMY(s.settlement_date)}</td>
                     <td>{fmtMoney(s.amount)}</td>
                     <td>{s.cycle ?? "—"}</td>
                     <td>{s.description ?? "—"}</td>

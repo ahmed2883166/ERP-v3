@@ -1,0 +1,100 @@
+// تسميات عربية موحّدة للقيم الرمزية (enums) القادمة من الـAPI.
+//
+// كل قيمة إنجليزية تُعرض للمستخدم يجب أن تمر من هنا. أي جدول أو شارة
+// تطبع القيمة الخام (asset / CASH / POSTED ...) عيب ترجمة، وليس اختيارًا.
+// الاستخدام:
+//   import { ACCOUNT_KIND_AR, PAYMENT_METHOD_AR, labelOf } from "../labels";
+//   <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
+//
+// القيمة غير المعروفة تُعاد كما هي بدل أن تختفي (حتى لا تصمت شاشة عن بيان).
+
+export type LabelMap = Record<string, string>;
+
+/** يعيد التسمية العربية للقيمة، أو القيمة نفسها إن لم تكن في الخريطة. */
+export function labelOf(map: LabelMap, value: string | null | undefined, fallback = "—"): string {
+  if (value === null || value === undefined || value === "") return fallback;
+  return map[value] ?? String(value);
+}
+
+/** نوع الحساب في دليل الحسابات وميزان المراجعة. */
+export const ACCOUNT_KIND_AR: LabelMap = {
+  asset: "أصول",
+  liability: "التزامات",
+  equity: "حقوق ملكية",
+  revenue: "إيرادات",
+  expense: "مصروفات",
+  ASSET: "أصول",
+  LIABILITY: "التزامات",
+  EQUITY: "حقوق ملكية",
+  REVENUE: "إيرادات",
+  EXPENSE: "مصروفات",
+};
+
+/** طريقة دفع الفاتورة. */
+export const PAYMENT_METHOD_AR: LabelMap = {
+  CASH: "نقدي",
+  BANK: "بنك",
+  CREDIT: "آجل",
+  MIXED: "مختلط",
+};
+
+/** حالة المستند (فاتورة، أمر، بوليصة...). الشارات تستخدم نفس التسميات. */
+export const DOCUMENT_STATUS_AR: LabelMap = {
+  DRAFT: "مسودة",
+  PENDING_APPROVAL: "بانتظار الاعتماد",
+  APPROVED: "معتمدة",
+  REJECTED: "مرفوضة",
+  POSTED: "مرحّلة",
+  REVERSED: "معكوسة",
+  CANCELLED: "ملغاة",
+  OPEN: "مفتوحة",
+  CLOSED: "مغلقة",
+  CONFIRMED: "مؤكدة",
+  INVOICED: "مفوترة",
+  EXPIRED: "منتهية",
+  CONVERTED: "محوّلة",
+  PARTIAL: "جزئي",
+  PAID: "مسددة",
+  UNPAID: "غير مسددة",
+  SETTLED: "مسوّاة",
+  DELIVERED: "مسلّمة",
+  IN_TRANSIT: "في الطريق",
+  ACTIVE: "نشط",
+  INACTIVE: "غير نشط",
+  SUSPENDED: "موقوف",
+};
+
+/** نوع الحركة في الخزينة. */
+export const TREASURY_KIND_AR: LabelMap = {
+  RECEIPT: "قبض",
+  PAYMENT: "صرف",
+  CASH: "نقدية",
+  BANK: "بنك",
+};
+
+/** نوع المستند في التصدير والطباعة. */
+export const DOC_TYPE_AR: LabelMap = {
+  SALES_INVOICE: "فاتورة مبيعات",
+  PURCHASE_INVOICE: "فاتورة مشتريات",
+  QUOTATION: "عرض سعر",
+  SALES_ORDER: "أمر بيع",
+  PURCHASE_ORDER: "أمر شراء",
+  DELIVERY_NOTE: "إذن تسليم",
+  GOODS_RECEIPT: "إذن استلام",
+  SALES_RETURN: "مرتجع مبيعات",
+  PURCHASE_RETURN: "مرتجع مشتريات",
+  RECEIPT_VOUCHER: "سند قبض",
+  PAYMENT_VOUCHER: "سند صرف",
+  JOURNAL_ENTRY: "قيد يومية",
+  WAYBILL: "بوليصة شحن",
+  PAYSLIP: "قسيمة راتب",
+  STOCK_TRANSFER: "تحويل مخزون",
+  STOCK_ADJUSTMENT: "تسوية مخزون",
+};
+
+/** طريقة تقييم المخزون. */
+export const COST_METHOD_AR: LabelMap = {
+  FIFO: "الوارد أولًا يُصرف أولًا",
+  AVG: "المتوسط المرجح",
+  STD: "التكلفة المعيارية",
+};

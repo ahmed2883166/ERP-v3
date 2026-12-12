@@ -8,7 +8,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 // أنواع الإجازة في النظام: سنوية / مرضية / عارضة / بدون راتب.
 const KIND_LABELS: Record<string, string> = {
@@ -227,8 +227,8 @@ export default function LeavePage() {
                   <tr key={r.id}>
                     <td>{r.employee_name ?? r.employee}</td>
                     <td>{KIND_LABELS[r.kind] ?? r.kind}</td>
-                    <td>{r.start_date}</td>
-                    <td>{r.end_date}</td>
+                    <td>{fmtDateDMY(r.start_date)}</td>
+                    <td>{fmtDateDMY(r.end_date)}</td>
                     <td>{r.days}</td>
                     <td>{r.reason ?? "—"}</td>
                     <td>{STATUS_LABELS[r.status ?? ""] ?? r.status ?? "—"}</td>

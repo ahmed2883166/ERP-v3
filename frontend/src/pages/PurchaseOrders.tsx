@@ -23,6 +23,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { fmtDateDMY } from "../dates";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -204,7 +205,7 @@ export default function PurchaseOrdersPage() {
                 {(orders.data ?? []).map((o) => (
                   <tr key={o.id}>
                     <td>{o.number ?? o.id}</td>
-                    <td>{o.order_date}</td>
+                    <td>{fmtDateDMY(o.order_date)}</td>
                     <td>{o.supplier_name ?? "—"}</td>
                     <td>{statusAr(o.status)}</td>
                     <td>{linesSummary(o.lines ?? [])}</td>

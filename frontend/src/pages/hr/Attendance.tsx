@@ -8,7 +8,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 // ملاحظة: حالات الحضور في النظام هي حضور / غياب / إجازة / إجازة بدون راتب /
 // عطلة — ولا توجد حالة «متأخر» مستقلة؛ التأخير يُسجَّل في «دقائق التأخير».
@@ -223,7 +223,7 @@ export default function AttendancePage() {
               <tbody>
                 {(records.data ?? []).map((r) => (
                   <tr key={r.id}>
-                    <td>{r.work_date}</td>
+                    <td>{fmtDateDMY(r.work_date)}</td>
                     <td>{r.employee_name ?? r.employee}</td>
                     <td>{STATUS_LABELS[r.status] ?? r.status}</td>
                     <td>{r.worked_hours ?? 0}</td>

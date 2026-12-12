@@ -4,6 +4,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
+import { fmtDateDMY } from "../dates";
 
 // تقييم مخزون بصافي القيمة البيعية (NRV): الترحيل يخفّض طبقات
 // التكلفة/المتوسط إلى NRV ويرحّل قيدًا مدين 5200 / دائن 1200،
@@ -171,7 +172,7 @@ export function InventoryNrvPanel() {
                 {(assessments.data ?? []).map((a) => (
                   <tr key={a.id}>
                     <td>{a.number ?? a.id}</td>
-                    <td>{a.assessment_date}</td>
+                    <td>{fmtDateDMY(a.assessment_date)}</td>
                     <td>{a.product_name ?? "—"}</td>
                     <td>{a.branch_name ?? "—"}</td>
                     <td>{fmtMoney(Number(a.nrv_per_unit))}</td>

@@ -10,7 +10,7 @@ import {
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import {
   Card,
@@ -576,7 +576,7 @@ export default function ReconciliationPage() {
                 <tbody>
                   {(summary?.statement_lines ?? []).map((l) => (
                     <tr key={l.id}>
-                      <td>{l.line_date}</td>
+                      <td>{fmtDateDMY(l.line_date)}</td>
                       <td>{l.description || "—"}</td>
                       <td>{fmtMoney(l.amount)}</td>
                       <td>{l.matched_entry_number ?? "غير مطابَق"}</td>
@@ -676,7 +676,7 @@ export default function ReconciliationPage() {
                   {(summary?.book_items ?? []).map((i) => (
                     <tr key={i.entry_id}>
                       <td>{i.number}</td>
-                      <td>{i.entry_date}</td>
+                      <td>{fmtDateDMY(i.entry_date)}</td>
                       <td>{i.description || "—"}</td>
                       <td>{fmtMoney(i.debit)}</td>
                       <td>{fmtMoney(i.credit)}</td>

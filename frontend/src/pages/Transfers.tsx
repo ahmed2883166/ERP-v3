@@ -17,6 +17,7 @@ import {
   type QtyLineDraft,
 } from "./commercial";
 import { inputValue, readInput } from "./commercial";
+import { fmtDateDMY } from "../dates";
 
 // تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
 // عابر «في الطريق» ثم تأكيد استلام الوجهة كليًا أو جزئيًا؛ النقص
@@ -240,7 +241,7 @@ export default function TransfersPage() {
                   <Fragment key={t.id}>
                     <tr>
                       <td>{t.number ?? t.id}</td>
-                      <td>{t.transfer_date}</td>
+                      <td>{fmtDateDMY(t.transfer_date)}</td>
                       <td>{t.from_branch_name ?? "—"}</td>
                       <td>{t.to_branch_name ?? "—"}</td>
                       <td>

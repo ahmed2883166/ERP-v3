@@ -12,6 +12,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { today, useLookups } from "../commercial";
+import { fmtDateDMY } from "../../dates";
 import {
   MOVEMENT_STATUS_LABELS,
   assetMovementsApi,
@@ -285,7 +286,7 @@ export default function TransfersPage() {
             {(list.data ?? []).map((m) => (
               <tr key={m.id}>
                 <td>{m.document_number}</td>
-                <td>{m.movement_date}</td>
+                <td>{fmtDateDMY(m.movement_date)}</td>
                 <td>
                   {m.asset_code} — {m.asset_name}
                 </td>

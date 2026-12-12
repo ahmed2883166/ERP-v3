@@ -7,6 +7,8 @@ import { BrowserRouter } from 'react-router-dom'
 import 'bootstrap/dist/css/bootstrap.rtl.min.css'
 import './index.css'
 import './look.css'
+// معيار الجداول الموحّد (docs/ui-table-standard-ar.md) — يُحمَّل أخيرًا فيغلب
+import './tables.css'
 import App from './App.tsx'
 import { AuthProvider } from './auth.tsx'
 import { PermissionsProvider } from './permissions.tsx'

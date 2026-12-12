@@ -19,7 +19,7 @@ import {
   estimateChangesApi,
   impairmentReversalsApi,
 } from "./api";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 function today(): string {
   return todayISO();
@@ -757,7 +757,7 @@ export default function RegisterPage() {
                     <tbody>
                       {(estimateChanges.data ?? []).map((r) => (
                         <tr key={r.id}>
-                          <td>{r.effective_date}</td>
+                          <td>{fmtDateDMY(r.effective_date)}</td>
                           <td>{r.component_code ?? "الجزء الأساسي"}</td>
                           <td>{r.reason}</td>
                           <td>{fmtMoney(r.old_salvage_value)} ← {fmtMoney(r.new_salvage_value)}</td>
@@ -869,7 +869,7 @@ export default function RegisterPage() {
                     <tbody>
                       {(impairmentReversals.data ?? []).map((r) => (
                         <tr key={r.id}>
-                          <td>{r.event_date}</td>
+                          <td>{fmtDateDMY(r.event_date)}</td>
                           <td>{r.component_code ?? "الجزء الأساسي"}</td>
                           <td>{fmtMoney(r.recoverable_value)}</td>
                           <td>{fmtMoney(r.carrying_amount_before)}</td>
@@ -1096,7 +1096,7 @@ function AssetCountCard({ companyId, canPost }: { companyId: number; canPost: bo
             <tbody>
               {(counts.data ?? []).map((c) => (
                 <tr key={c.id}>
-                  <td>{c.count_date}</td>
+                  <td>{fmtDateDMY(c.count_date)}</td>
                   <td>{c.status === "COMPLETED" ? "مكتمل" : "مسودة"}</td>
                   <td>{c.lines.length}</td>
                   <td>{c.missing_count ?? c.lines.filter((l) => !l.found).length}</td>

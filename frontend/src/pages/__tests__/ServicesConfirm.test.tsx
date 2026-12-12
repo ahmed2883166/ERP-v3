@@ -21,7 +21,7 @@ vi.mock("../../permissions", () => ({
   usePermissions: () => ({ roles: [], permissions: [], loading: false, hasPerm: () => true }),
 }));
 
-import { apiGet, apiPost } from "../../api";
+import { apiGet, apiPost, fmtMoney } from "../../api";
 import { ServiceContractsPage, ServiceOrdersPage } from "../services/index";
 
 const contract = {
@@ -156,7 +156,8 @@ describe("ServiceOrdersPage — تأكيد إنشاء الفاتورة", () => {
       expect(apiPost).toHaveBeenCalledWith("/services/orders/create-invoice/", expect.any(Object)),
     );
     const message = vi.mocked(window.confirm).mock.calls[0][0] as string;
-    const total = (2500).toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    // المعيار الموحّد: fmtMoney (أرقام لاتينية + فاصلة آلاف + خانتان عشريتان)
+    const total = fmtMoney(2500);
     expect(message).toContain(total);
     expect(message).toContain("1");
   }, 30000);

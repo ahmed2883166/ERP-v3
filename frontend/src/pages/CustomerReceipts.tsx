@@ -13,6 +13,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { fmtDateDMY } from "../dates";
 
 export default function CustomerReceiptsPage() {
   const { user } = useAuth();
@@ -200,7 +201,7 @@ export default function CustomerReceiptsPage() {
                                 />
                               </td>
                               <td>{inv.number ?? inv.id}</td>
-                              <td>{inv.invoice_date}</td>
+                              <td>{fmtDateDMY(inv.invoice_date)}</td>
                               <td>{fmtMoney(inv.total)}</td>
                               <td>{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
                               <td>
@@ -286,7 +287,7 @@ export default function CustomerReceiptsPage() {
                 {(receipts.data ?? []).map((r) => (
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
-                    <td>{r.receipt_date}</td>
+                    <td>{fmtDateDMY(r.receipt_date)}</td>
                     <td>{r.customer_name ?? "—"}</td>
                     <td>{r.treasury_account_name ?? "—"}</td>
                     <td>{fmtMoney(r.amount)}</td>

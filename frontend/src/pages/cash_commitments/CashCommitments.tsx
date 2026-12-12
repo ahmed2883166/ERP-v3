@@ -15,7 +15,7 @@ import {
   type CashCommitment,
   type MonthlyPlanning,
 } from "./api";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 
 const TYPE_LABELS: Record<string, string> = {
   TAX: "ضرائب",
@@ -326,7 +326,7 @@ export default function CashCommitmentsPage() {
                 <td>{fmtMoney(c.amount)} {c.currency_code}</td>
                 <td>{fmtMoney(c.amount_base)}</td>
                 <td>{fmtMoney(c.remaining_amount)} {c.currency_code}</td>
-                <td>{c.due_date}</td>
+                <td>{fmtDateDMY(c.due_date)}</td>
                 <td>{STATUS_LABELS[c.status] ?? c.status}</td>
                 <td>
                   {canPost && c.status !== "PAID" && (
@@ -392,7 +392,7 @@ export default function CashCommitmentsPage() {
             <tbody>
               {selected.payments.map((p) => (
                 <tr key={p.id}>
-                  <td>{p.payment_date}</td>
+                  <td>{fmtDateDMY(p.payment_date)}</td>
                   <td>{fmtMoney(p.amount)}</td>
                   <td>{fmtMoney(p.amount_base)}</td>
                   <td>{p.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>

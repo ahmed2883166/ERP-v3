@@ -23,3 +23,15 @@ export function todayISO(): string {
 export function monthStartISO(now: Date = new Date()): string {
   return isoLocalDate(new Date(now.getFullYear(), now.getMonth(), 1));
 }
+
+/**
+ * صيغة العرض الموحّدة للتاريخ في الجداول والتقارير: DD/MM/YYYY.
+ * التاريخ يصل من الـAPI بصيغة YYYY-MM-DD، والقيمة غير الصالحة تُعاد كما هي،
+ * والفارغ يُعرض شرطة. لا تُستخدم في حقول الإدخال (native date input).
+ */
+export function fmtDateDMY(value: string | null | undefined): string {
+  if (!value) return "—";
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  if (!match) return String(value);
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}

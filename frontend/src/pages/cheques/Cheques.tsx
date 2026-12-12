@@ -22,7 +22,7 @@ import {
   useLoad,
 } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
-import { todayISO } from "../../dates";
+import { todayISO, fmtDateDMY } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 
 /**
@@ -521,7 +521,7 @@ export default function ChequesPage() {
                     <td>{c.partner_name || "—"}</td>
                     <td>{c.bank_name}</td>
                     <td>{fmtMoney(c.amount)}</td>
-                    <td>{c.issue_date}</td>
+                    <td>{fmtDateDMY(c.issue_date)}</td>
                     <td>
                       {c.due_date}
                       {c.is_overdue ? " — متأخر" : ""}

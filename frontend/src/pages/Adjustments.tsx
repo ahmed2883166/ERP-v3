@@ -9,6 +9,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { fmtDateDMY } from "../dates";
 import {
   statusAr,
   today,
@@ -196,7 +197,7 @@ export default function AdjustmentsPage() {
                 {(adjustments.data ?? []).map((a) => (
                   <tr key={a.id}>
                     <td>{a.number ?? a.id}</td>
-                    <td>{a.adjustment_date}</td>
+                    <td>{fmtDateDMY(a.adjustment_date)}</td>
                     <td>{a.branch_name ?? "—"}</td>
                     <td>{statusAr(a.status)}</td>
                     <td>

@@ -14,6 +14,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { fmtDateDMY } from "../dates";
 import {
   inputValue,
   linesSummary,
@@ -327,7 +328,7 @@ export default function RFQsPage() {
                     <tr key={r.id}>
                       <td>{r.number ?? r.id}</td>
                       <td>{r.title || "—"}</td>
-                      <td>{r.rfq_date}</td>
+                      <td>{fmtDateDMY(r.rfq_date)}</td>
                       <td>{r.branch_name ?? "—"}</td>
                       <td>{linesSummary((r.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })))}</td>
                       <td>{r.quotes_count ?? (quotesByRfq[r.id] ?? []).length}</td>

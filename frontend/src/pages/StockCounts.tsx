@@ -14,6 +14,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
+import { fmtDateDMY } from "../dates";
 
 interface CountDraft {
   product: string;
@@ -271,7 +272,7 @@ export default function StockCountsPage() {
                   <Fragment key={s.id}>
                     <tr key={s.id}>
                       <td>{s.number ?? s.id}</td>
-                      <td>{s.count_date}</td>
+                      <td>{fmtDateDMY(s.count_date)}</td>
                       <td>{s.branch_name ?? "—"}</td>
                       <td>{statusAr(s.status)}</td>
                       <td>{(s.lines ?? []).length}</td>

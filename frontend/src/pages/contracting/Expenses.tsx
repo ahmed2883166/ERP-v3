@@ -6,6 +6,7 @@ import {
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { fmtDateDMY } from "../../dates";
 import {
   POSTED_STATUS_AR,
   StatusPill,
@@ -192,7 +193,7 @@ export default function ExpensesPage() {
                     <td>{ex.project_name ?? "—"}</td>
                     <td>{ex.description}</td>
                     <td>{fmtMoney(ex.amount)}</td>
-                    <td>{ex.expense_date}</td>
+                    <td>{fmtDateDMY(ex.expense_date)}</td>
                     <td><StatusPill status={ex.status} labels={POSTED_STATUS_AR} /></td>
                     <td>
                       {canReverse && ex.status === "POSTED" && (

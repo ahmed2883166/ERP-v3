@@ -151,7 +151,7 @@ class PurchaseOrderAuditTests(AuditTrailBase):
         event = events[0]
         self.assertEqual(event.user_id, self.user.pk)
         self.assertIsNotNone(event.created_at)
-        self.assertEqual(event.label, order["number"])
+        self.assertEqual(event.label, f"مسودة #{order['id']}")
         changes = {change["field"]: change for change in event.details["changes"]}
         self.assertIn("notes", changes)
         self.assertEqual(changes["notes"]["old"], "")
@@ -179,7 +179,7 @@ class PurchaseOrderAuditTests(AuditTrailBase):
         self.assertEqual(len(events), 1, events)
         event = events[0]
         self.assertEqual(event.user_id, self.user.pk)
-        self.assertEqual(event.label, order["number"])
+        self.assertEqual(event.label, f"مسودة #{order['id']}")
         self.assertEqual(event.details["snapshot"]["number"], order["number"])
         self.assertEqual(event.details["snapshot"]["total"], "500.00")
         self.assertEqual(event.details["snapshot"]["supplier"], self.supplier.pk)

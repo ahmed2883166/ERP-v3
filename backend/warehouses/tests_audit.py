@@ -66,7 +66,7 @@ class WarehouseTransferAuditTests(TestCase):
         transfer = self._create_transfer("4")
         log = AuditLog.objects.get(resource_type="warehouse_transfer", action="create", object_id=transfer["id"])
         self.assertEqual(log.user, self.user)
-        self.assertEqual(log.label, transfer["number"])
+        self.assertEqual(log.label, f"مسودة #{transfer['id']}")
         self.assertEqual(log.details["snapshot"]["from_warehouse"], self.warehouse_a.pk)
         self.assertEqual(log.details["lines"][0]["product"], self.product.pk)
         self.assertEqual(Decimal(log.details["lines"][0]["quantity"]), Decimal("4"))
@@ -91,7 +91,7 @@ class WarehouseTransferAuditTests(TestCase):
         resp = self.client.delete(f"/api/warehouses/transfers/{transfer['id']}/")
         self.assertEqual(resp.status_code, 204, resp.content)
         log = AuditLog.objects.get(resource_type="warehouse_transfer", action="delete", object_id=transfer["id"])
-        self.assertEqual(log.label, transfer["number"])
+        self.assertEqual(log.label, f"مسودة #{transfer['id']}")
         self.assertFalse(WarehouseTransfer.objects.filter(pk=transfer["id"]).exists())
 
     def test_post_logged_with_quantities_and_value(self):

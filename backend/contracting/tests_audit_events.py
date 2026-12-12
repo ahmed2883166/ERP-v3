@@ -14,6 +14,7 @@ from rest_framework.test import APIClient
 
 from accounting.services import get_account
 from audit.models import AuditLog
+from contracting.models import ProgressBilling
 from partners.services import create_customer_with_opening, create_supplier_with_opening
 from treasury.models import TreasuryAccount
 
@@ -110,7 +111,8 @@ class ContractingAuditTests(TestCase):
         self.assertEqual(submit.details["status_to"], "SUBMITTED")
 
         self.assertEqual(approve.user, self.approver)
-        self.assertEqual(approve.label, billing["number"])
+        # المستخلص يُرقَّم عند الاعتماد: المسودة كانت بلا رقم.
+        self.assertTrue(approve.label.startswith("BILL-"), approve.label)
         self.assertEqual(approve.details["status_from"], "SUBMITTED")
         self.assertEqual(approve.details["status_to"], "APPROVED")
         self.assertEqual(Decimal(approve.details["gross"]), Decimal("40000"))
@@ -143,7 +145,7 @@ class ContractingAuditTests(TestCase):
         self.assertEqual(row.action, "create")
         self.assertEqual(row.user, self.user)
         self.assertEqual(row.details["billing"], billing["id"])
-        self.assertEqual(row.details["billing_number"], billing["number"])
+        self.assertEqual(row.details["billing_number"], ProgressBilling.objects.get(pk=billing["id"]).number)
         self.assertEqual(Decimal(row.details["amount"]), Decimal("36000"))
         self.assertEqual(row.details["billing_status_after"], "PAID")
 

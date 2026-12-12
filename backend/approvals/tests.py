@@ -347,7 +347,7 @@ class ApprovalTests(TestCase):
         self.assertIsNotNone(entry, "تعديل المسودة بلا حدث تدقيق")
         self.assertEqual(entry.user, self.user)
         self.assertEqual(entry.company, self.company)
-        self.assertEqual(entry.label, inv["number"])
+        self.assertEqual(entry.label, f"مسودة #{inv['id']}")
         self.assertEqual(entry.details["doc_type"], "PURCHASE_INVOICE")
         changes = {change["field"]: (change["old"], change["new"]) for change in entry.details["changes"]}
         self.assertEqual(changes["reason"], ("فاتورة كبيرة", "المبلغ أقل من قيمة الفاتورة"))
@@ -377,12 +377,12 @@ class ApprovalTests(TestCase):
         self.assertIsNotNone(entry, "حذف المسودة بلا حدث تدقيق")
         self.assertEqual(entry.user, self.user)
         self.assertEqual(entry.company, self.company)
-        self.assertEqual(entry.label, inv["number"])
+        self.assertEqual(entry.label, f"مسودة #{inv['id']}")
         self.assertEqual(entry.object_id, req_id)
         details = entry.details
         self.assertEqual(details["doc_type"], "PURCHASE_INVOICE")
         self.assertEqual(details["document_id"], inv["id"])
-        self.assertEqual(details["document_number"], inv["number"])
+        self.assertEqual(details["document_number"], f"مسودة #{inv['id']}")
         self.assertEqual(details["requested_amount"], "100.00")
         self.assertEqual(details["reason"], "فاتورة كبيرة")
         self.assertEqual(details["requested_by"], self.user.pk)

@@ -23,7 +23,7 @@ class ChartTreeAPITests(TestCase):
     def create_child(self, code, name, parent_id, kind="asset"):
         return self.client.post(
             f"/api/accounting/accounts/?company={self.company.pk}",
-            {"company": self.company.pk, "code": code, "name_ar": name, "kind": kind, "parent": parent_id},
+            {"code": code, "name_ar": name, "kind": kind, "parent": parent_id},
             format="json",
         )
 

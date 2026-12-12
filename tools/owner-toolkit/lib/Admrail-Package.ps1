@@ -1,0 +1,284 @@
+﻿#requires -Version 5.1
+# ============================================================================
+# Admrail ERP v3 - Owner Toolkit : بناء حزمة العميل
+#
+# يجمّع من مخرجات البناء: خلفية مترجمة (Nuitka) + واجهة مبنية + ملفات Django
+# الثابتة، وينتج مجلدًا واحدًا جاهزًا للنقل إلى جهاز العميل:
+#
+#   ERP-v3\
+#     تشغيل البرنامج.cmd        ← الملف الوحيد الذي يراه العميل
+#     system\                   ← كل شيء آخر (يخفيه عن العميل)
+#        erp-backend.exe + مكتباته، web\، static\، lib\، license\، backups\،
+#        data\، logs\، .env.example، client.json، VERSION.txt
+#
+# ولا يعلن النجاح قبل فحص الناتج: لا سورس، لا أسرار، لا بيانات من جهاز المالك.
+# ============================================================================
+
+$script:PackageForbiddenExt = @(
+    ".py", ".pyi", ".pyw", ".pyx", ".pxd", ".pyc",
+    ".ts", ".tsx", ".jsx", ".map",
+    ".c", ".h", ".cpp", ".hpp",
+    ".ipynb", ".patch", ".diff", ".spec", ".pdb",
+    ".md", ".rst", ".toml", ".cfg", ".lock", ".sh"
+)
+$script:PackageForbiddenDirs = @(
+    ".git", "__pycache__", "node_modules", ".venv", "venv", ".github", "src", "tests", "test", "docs"
+)
+$script:PackageSecretPatterns = @(
+    @{ Name = "رمز GitHub"; Regex = "gh[pousr]_[A-Za-z0-9]{20,}" },
+    @{ Name = "مفتاح AWS"; Regex = "AKIA[0-9A-Z]{16}" },
+    @{ Name = "مفتاح خاص"; Regex = "BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" },
+    @{ Name = "SECRET_KEY حقيقي"; Regex = "SECRET_KEY[ \t]*=[ \t]*(?!change-me|dev-only|)[A-Za-z0-9_\-]{24,}" },
+    @{ Name = "كلمة سر قاعدة بيانات"; Regex = "postgres(?:ql)?://[^:\s/]+:(?!PASSWORD|password|erp-secret|change-me)[^@\s]{6,}@" }
+)
+
+function Find-ClientBuildDir {
+    <# مخرج بناء Nuitka: يبحث عن erp-backend.exe في المواضع المعتادة #>
+    param([string]$RepoRoot)
+    $found = @()
+    foreach ($pattern in @(
+            "erp-backend.exe",
+            "erp-backend.dist\erp-backend.exe",
+            "build\erp-backend.dist\erp-backend.exe",
+            "dist\erp-backend.dist\erp-backend.exe",
+            "build\*\erp-backend.exe",
+            "dist\*\erp-backend.exe"
+        )) {
+        foreach ($root in @($RepoRoot, (Split-Path -Parent $RepoRoot))) {
+            $matches = @(Get-ChildItem -Path (Join-Path $root $pattern) -File -ErrorAction SilentlyContinue)
+            foreach ($m in $matches) { $found += $m.FullName }
+        }
+    }
+    $found = @($found | Select-Object -Unique)
+    if ($found.Count -ge 1) { return (Split-Path -Parent $found[0]) }
+    return $null
+}
+
+function Get-ClientEntryCmdText {
+    return @'
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0system\lib\Admrail-Client.ps1" %*
+'@
+}
+
+function Copy-PackageTree {
+    param([string]$Source, [string]$Destination, [string]$Label, [scriptblock]$OnLine)
+    if (-not (Test-Path -LiteralPath $Source -PathType Container)) { throw ("مجلد غير موجود: " + $Source) }
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    $null = & robocopy $Source $Destination /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 /XD $script:PackageForbiddenDirs
+    $code = $LASTEXITCODE
+    if ($code -ge 8) { throw ("فشل نسخ " + $Label + " (robocopy " + $code + ").") }
+    if ($OnLine) { & $OnLine ($Label + " → " + $Destination) }
+}
+
+function Remove-PackageForbidden {
+    <# تطهير نهائي: أي امتداد أو مجلد ممنوع أو .env يُحذف من الناتج #>
+    param([string]$Path)
+    $removed = 0
+    Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $script:PackageForbiddenExt -contains $_.Extension.ToLower() } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; $removed++ }
+    Get-ChildItem -LiteralPath $Path -Recurse -Directory -Force -ErrorAction SilentlyContinue |
+        Sort-Object { $_.FullName.Length } -Descending |
+        Where-Object { $script:PackageForbiddenDirs -contains $_.Name.ToLower() } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force; $removed++ }
+    Get-ChildItem -LiteralPath $Path -Recurse -File -Force -Filter ".env" -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; $removed++ }
+    return $removed
+}
+
+function Test-ClientPackageTree {
+    <# فحص الحزمة: يرجع قائمة مشاكل (فارغة = سليمة) #>
+    param([string]$Path, [string]$ExeName)
+    $problems = @()
+    $sourceExt = @(".py", ".pyi", ".pyw", ".pyx", ".ts", ".tsx", ".jsx", ".map", ".c", ".h", ".cpp", ".ipynb", ".patch", ".diff", ".spec", ".pdb")
+    foreach ($file in @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        if ($sourceExt -contains $file.Extension.ToLower()) {
+            $problems += ("ملف سورس: " + $file.FullName.Substring($Path.Length).TrimStart("\"))
+        }
+    }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $Path -Recurse -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($script:PackageForbiddenDirs -contains $dir.Name.ToLower()) {
+            $problems += ("مجلد ممنوع: " + $dir.FullName.Substring($Path.Length).TrimStart("\"))
+        }
+    }
+    $systemDir = Join-Path $Path "system"
+    if (Test-Path -LiteralPath (Join-Path $systemDir ".env")) { $problems += "system\.env موجود - فيه أسرار جهازك، لازم يتسلم بدون .env." }
+    if (-not (Test-Path -LiteralPath (Join-Path $Path "تشغيل البرنامج.cmd"))) { $problems += "ملف التشغيل «تشغيل البرنامج.cmd» غير موجود." }
+    if (-not (Test-Path -LiteralPath (Join-Path $systemDir "client.json"))) { $problems += "system\client.json غير موجود." }
+    if (-not (Test-Path -LiteralPath (Join-Path $systemDir "lib\Admrail-Client.ps1"))) { $problems += "system\lib\Admrail-Client.ps1 غير موجود." }
+    if (-not (Test-Path -LiteralPath (Join-Path $systemDir $ExeName))) { $problems += ("الملف التنفيذي غير موجود: system\" + $ExeName) }
+    if (-not (Test-Path -LiteralPath (Join-Path $systemDir "web\index.html"))) { $problems += "system\web\index.html غير موجود - الواجهة غير مبنية." }
+    foreach ($folder in @("backups", "logs", "data\media")) {
+        $target = Join-Path $systemDir $folder
+        if (-not (Test-Path -LiteralPath $target -PathType Container)) { $problems += ("مجلد ناقص: system\" + $folder); continue }
+        $leftovers = @(Get-ChildItem -LiteralPath $target -Recurse -File -Force -ErrorAction SilentlyContinue)
+        if ($leftovers.Count -gt 0) { $problems += ("مجلد " + $folder + " فيه ملفات من تشغيلك - لازم يتسلم فارغًا.") }
+    }
+    $textExt = @(".txt", ".json", ".ps1", ".cmd", ".bat", ".ini", ".cfg", ".yml", ".yaml", ".xml", ".html", ".js", ".css")
+    foreach ($file in @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        if ($file.Length -ge 2097152) { continue }
+        if (-not ($textExt -contains $file.Extension.ToLower() -or $file.Name -like ".env*")) { continue }
+        $content = Get-Content -LiteralPath $file.FullName -Raw -ErrorAction SilentlyContinue
+        if (-not $content) { continue }
+        foreach ($pattern in $script:PackageSecretPatterns) {
+            if ($content -match $pattern.Regex) {
+                $problems += ("ممكن يكون فيه سر (" + $pattern.Name + "): " + $file.FullName.Substring($Path.Length).TrimStart("\"))
+            }
+        }
+    }
+    return $problems
+}
+
+function Write-ClientPackageManifest {
+    param([string]$Path)
+    $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue | Sort-Object FullName)
+    $lines = foreach ($file in $files) {
+        $relative = $file.FullName.Substring($Path.Length).TrimStart("\")
+        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        ("{0}  {1,12}  {2}" -f $hash, $file.Length, $relative)
+    }
+    $lines | Set-Content -LiteralPath (Join-Path $Path "system\manifest.txt") -Encoding UTF8
+    return $files.Count
+}
+
+function New-ErpClientPackage {
+    <# يبني مجلد حزمة العميل ويفحصه. يرجع كائنًا فيه المسار والعدد والحجم والمشاكل #>
+    param(
+        [string]$BuildDir,
+        [string]$FrontendDir,
+        [string]$StaticDir,
+        [string]$OutDir,
+        [string]$ExeName = "erp-backend.exe",
+        [string]$Customer = "",
+        [int]$Port = 8000,
+        [string]$DbHost = "127.0.0.1",
+        [int]$DbPort = 5432,
+        [string]$DbName = "erp_v3",
+        [string]$DbUser = "erp",
+        [string]$DbPassword = "",
+        [string]$PgBin = "",
+        [string]$LicenseFile = "",
+        [switch]$LicenseCheck,
+        [switch]$Zip,
+        [scriptblock]$OnLine
+    )
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $repoRoot = Get-AppRoot
+    $toolkitLib = Join-Path (Split-Path -Parent $PSScriptRoot) "lib"
+    if (-not (Test-Path -LiteralPath $toolkitLib -PathType Container)) { $toolkitLib = $PSScriptRoot }
+
+    if (-not $BuildDir) { $BuildDir = Find-ClientBuildDir -RepoRoot $repoRoot }
+    if (-not $BuildDir) { throw "لم أجد مخرج بناء Nuitka (مجلد فيه erp-backend.exe). حدّد المسار يدويًا." }
+    if (-not (Test-Path -LiteralPath (Join-Path $BuildDir $ExeName) -PathType Leaf)) {
+        throw ("الملف التنفيذي " + $ExeName + " غير موجود في " + $BuildDir)
+    }
+    if (-not $FrontendDir) { $FrontendDir = Join-Path $repoRoot "frontend\dist" }
+    if (-not (Test-Path -LiteralPath (Join-Path $FrontendDir "index.html") -PathType Leaf)) {
+        throw ("الواجهة المبنية غير موجودة: " + $FrontendDir + " - شغّل «بناء الواجهة» أولًا.")
+    }
+    if (-not $StaticDir) { $StaticDir = Join-Path $repoRoot "backend\staticfiles" }
+    $hasStatic = Test-Path -LiteralPath $StaticDir -PathType Container
+    if (-not $OutDir) { $OutDir = Join-Path $repoRoot "dist-package\ERP-v3" }
+    $OutDir = [System.IO.Path]::GetFullPath($OutDir)
+    if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+
+    Say "نسخ الخلفية المترجمة ..."
+    Copy-PackageTree -Source $BuildDir -Destination (Join-Path $OutDir "system") -Label "الخلفية" -OnLine $OnLine
+    Say "نسخ الواجهة المبنية ..."
+    Copy-PackageTree -Source $FrontendDir -Destination (Join-Path $OutDir "system\web") -Label "الواجهة" -OnLine $OnLine
+    if ($hasStatic) {
+        Say "نسخ الملفات الثابتة ..."
+        Copy-PackageTree -Source $StaticDir -Destination (Join-Path $OutDir "system\static") -Label "الثابت" -OnLine $OnLine
+    } else {
+        Say "تنبيه: لا توجد ملفات ثابتة (collectstatic) - صفحات الإدارة ستظهر بلا تنسيق."
+    }
+
+    Say "كتابة ملفات التشغيل ..."
+    $systemDir = Join-Path $OutDir "system"
+    Set-Content -LiteralPath (Join-Path $OutDir "تشغيل البرنامج.cmd") -Value (Get-ClientEntryCmdText) -Encoding ASCII
+    foreach ($name in @("Admrail-Common.ps1", "Admrail-Postgres.ps1", "Admrail-Server.ps1", "Admrail-Client.ps1")) {
+        $source = Join-Path $toolkitLib $name
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw ("ملف الأداة ناقص: " + $source) }
+        $libTarget = Join-Path $systemDir "lib"
+        New-Item -ItemType Directory -Force -Path $libTarget | Out-Null
+        Copy-Item -LiteralPath $source -Destination (Join-Path $libTarget $name) -Force
+    }
+    $envExample = Join-Path $repoRoot ".env.example"
+    if (Test-Path -LiteralPath $envExample -PathType Leaf) { Copy-Item -LiteralPath $envExample -Destination (Join-Path $systemDir ".env.example") -Force }
+    foreach ($folder in @("license", "backups", "data\media", "logs")) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $systemDir $folder) | Out-Null
+    }
+    if ($LicenseFile) {
+        $licenseTarget = Join-Path $systemDir "license"
+        if (Test-Path -LiteralPath $LicenseFile -PathType Leaf) {
+            Copy-Item -LiteralPath $LicenseFile -Destination (Join-Path $licenseTarget (Split-Path -Leaf $LicenseFile)) -Force
+            Say ("نسخ الترخيص: " + (Split-Path -Leaf $LicenseFile))
+        } else {
+            Say ("تنبيه: ملف الترخيص غير موجود: " + $LicenseFile)
+        }
+    }
+    $clientConfig = [ordered]@{
+        exe            = $ExeName
+        port           = $Port
+        serve_args     = @("serve", "--host", "0.0.0.0", "--port", "{port}")
+        migrate_args   = @("migrate", "--noinput")
+        run_migrations = $true
+        license_check  = [bool]$LicenseCheck
+        db_host        = $DbHost
+        db_port        = $DbPort
+        db_name        = $DbName
+        db_user        = $DbUser
+        db_password    = $DbPassword
+        pg_bin         = $PgBin
+        customer       = $Customer
+    }
+    ($clientConfig | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (Join-Path $systemDir "client.json") -Encoding UTF8
+
+    $commit = "unknown"
+    try { $commit = (& git -C $repoRoot rev-parse --short HEAD 2>$null) } catch { }
+    $versionLines = @(
+        "ERP-v3 - حزمة العميل",
+        ("تاريخ البناء: " + (Get-Date -Format "yyyy-MM-dd HH:mm")),
+        ("كوميت الكود: " + $commit),
+        ("الملف التنفيذي: " + $ExeName),
+        ("العميل: " + $Customer),
+        "لا تحتوي هذه الحزمة على أي ملف سورس."
+    )
+    $versionLines | Set-Content -LiteralPath (Join-Path $systemDir "VERSION.txt") -Encoding UTF8
+
+    Say "تطهير الناتج ..."
+    $removed = Remove-PackageForbidden -Path $OutDir
+    Say ("أُزيل " + $removed + " عنصرًا ممنوعًا.")
+
+    Say "فحص الحزمة ..."
+    $problems = @(Test-ClientPackageTree -Path $OutDir -ExeName $ExeName)
+    foreach ($problem in $problems) { Say ("مشكلة: " + $problem) }
+    if ($problems.Count -gt 0) {
+        throw ("فحص الحزمة فشل (" + $problems.Count + " مشكلة) - لم تُعتبر الحزمة جاهزة.")
+    }
+
+    $fileCount = Write-ClientPackageManifest -Path $OutDir
+    $files = @(Get-ChildItem -LiteralPath $OutDir -Recurse -File -Force -ErrorAction SilentlyContinue)
+    $sizeMb = [math]::Round((($files | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
+    $zipPath = $null
+    if ($Zip) {
+        $zipPath = $OutDir.TrimEnd("\") + ".zip"
+        if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+        Say "ضغط الحزمة ..."
+        Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+    }
+    Say ("الحزمة جاهزة: " + $OutDir + " (" + $fileCount + " ملف، " + $sizeMb + " ميجابايت)")
+    return [pscustomobject]@{
+        Path      = $OutDir
+        Zip       = $zipPath
+        Files     = $fileCount
+        SizeMb    = $sizeMb
+        Commit    = $commit
+        Exe       = $ExeName
+        Customer  = $Customer
+        License   = ($LicenseFile -and (Test-Path -LiteralPath $LicenseFile -PathType Leaf))
+    }
+}

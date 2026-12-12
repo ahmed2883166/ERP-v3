@@ -1,5 +1,0 @@
-# ملفات تشغيل ويندوز: تُخزَّن LF في المستودع، وتُخرَج CRLF على أي جهاز
-# (cmd.exe لا يحب نهايات LF في ملفات .cmd، وPowerShell 5.1 يحتاج BOM للعربي).
-tools/dist/*.ps1 text eol=crlf
-tools/dist/templates/*.ps1 text eol=crlf
-tools/dist/templates/*.cmd text eol=crlf

@@ -232,6 +232,97 @@ def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:
     return product.purchase_price
 
 
+def stock_values_for_rows(*, company, stocks) -> dict:
+    """قيمة كل صف مخزون كما يحسبها `stock_value` — باستعلامات مجمّعة.
+
+    `stock_value` تُنادى صفًا صفًا في تقرير المخزون (استعلامان لكل صف:
+    رصيد + طبقات)، فالتقرير على ١٢٠٠ صنف كان ٢٤٠١ استعلامًا و~٢ ثانية.
+    هنا: صفوف المخزون محمّلة أصلًا، وطبقات التكلفة تُجمَّع باستعلام واحد
+    لكل (فرع، مخزن، منتج)، فالحساب كله في الذاكرة بنفس قواعد
+    `stock_value` حرفيًا — بما فيها أن صفًا بلا مخزن يُقيَّم على مستوى
+    الفرع كله، وصف المخزن على مخزنه وحده.
+
+    يعيد dict: stock.pk → Decimal (مقرَّب لقرشين).
+    """
+    from collections import defaultdict
+
+    from django.db.models import DecimalField, F, Sum
+
+    stocks = list(stocks)
+    if not stocks:
+        return {}
+    branch_ids = {stock.branch_id for stock in stocks}
+    product_ids = {stock.product_id for stock in stocks}
+    branch_qty = defaultdict(Decimal)
+    scope_qty = defaultdict(Decimal)
+    for stock in stocks:
+        branch_qty[(stock.branch_id, stock.product_id)] += stock.quantity
+        scope_qty[(stock.branch_id, stock.warehouse_id, stock.product_id)] += stock.quantity
+
+    layer_qty = defaultdict(Decimal)
+    layer_value = defaultdict(Decimal)
+    # إجمالي الفرع لكل منتج مسبقًا: صف بلا مخزن يُقيَّم على الفرع كله،
+    # وجمعه لكل صف داخل الحلقة كان O(صفوف × طبقات).
+    branch_layer_qty = defaultdict(Decimal)
+    branch_layer_value = defaultdict(Decimal)
+    money = DecimalField(max_digits=24, decimal_places=6)
+    for row in (
+        StockCostLayer.objects.filter(
+            company=company,
+            branch_id__in=branch_ids,
+            product_id__in=product_ids,
+            quantity__gt=0,
+        )
+        .values("branch_id", "product_id", "warehouse_id")
+        .annotate(
+            qty=Sum("quantity"),
+            value=Sum(F("quantity") * F("unit_cost"), output_field=money),
+        )
+    ):
+        key = (row["branch_id"], row["warehouse_id"], row["product_id"])
+        layer_qty[key] = row["qty"] or Decimal("0")
+        layer_value[key] = row["value"] or Decimal("0")
+        branch_key = (row["branch_id"], row["product_id"])
+        branch_layer_qty[branch_key] += layer_qty[key]
+        branch_layer_value[branch_key] += layer_value[key]
+
+    default_method = company.default_cost_method or "FIFO"
+    # متوسّط AVG يُحسب لكل صف على حدة؛ وصف بلا مخزن يجمع صفوف فرعه.
+    branch_stocks = defaultdict(list)
+    for stock in stocks:
+        branch_stocks[(stock.branch_id, stock.product_id)].append(stock)
+
+    values = {}
+    for stock in stocks:
+        product = stock.product
+        method = product.cost_method or default_method
+        if stock.warehouse_id is None:
+            branch_key = (stock.branch_id, stock.product_id)
+            scope = branch_qty[branch_key]
+            layered = branch_layer_qty[branch_key]
+            layered_value = branch_layer_value[branch_key]
+        else:
+            key = (stock.branch_id, stock.warehouse_id, stock.product_id)
+            scope = scope_qty[key]
+            layered = layer_qty.get(key, Decimal("0"))
+            layered_value = layer_value.get(key, Decimal("0"))
+        if scope <= 0:
+            values[stock.pk] = Decimal("0")
+            continue
+        if method == "FIFO":
+            total = layered_value
+            uncovered = scope - layered
+            if uncovered > 0:
+                total += uncovered * product.purchase_price
+        elif method == "AVG":
+            peers = branch_stocks[(stock.branch_id, stock.product_id)] if stock.warehouse_id is None else [stock]
+            total = sum((peer.quantity * _avg_unit_cost(peer, product) for peer in peers), Decimal("0"))
+        else:
+            total = scope * standard_unit_cost(product)
+        values[stock.pk] = total.quantize(CENT, rounding=ROUND_HALF_UP)
+    return values
+
+
 def stock_value(company, branch, product, warehouse=None) -> Decimal:
     """قيمة المخزون الحالي للمنتج في الفرع حسب طريقته.
 

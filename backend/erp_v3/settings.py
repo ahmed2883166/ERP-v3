@@ -26,6 +26,43 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+
+def _load_env_file(path):
+    """تحميل متغيرات `.env` في `os.environ` — البيئة تسبق الملف دائمًا.
+
+    قراءة يدوية بلا أي مكتبة إضافية: سطر `KEY=VALUE`، ويُتجاهل الفراغ
+    والتعليقات (`#`) وأي سطر بلا `=`. القيم بين علامتي تنصيص تُفكّ،
+    والتعليق في نهاية سطر غير مُقتبس يُقطع. `setdefault` هي القاعدة:
+    متغير موجود في البيئة (Docker، CI، أو `export` في الشل) لا يُستبدل
+    بقيمة الملف — فالملف افتراضي للجهاز المحلي لا سيّد عليه.
+    """
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, IsADirectoryError, PermissionError):
+        return
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if not key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        os.environ.setdefault(key, value)
+
+
+# ملف البيئة: جذر المشروع `.env` افتراضيًا، ويمكن تغييره بـ`ENV_FILE`
+# (اختبارات، أو نشر يحتفظ بالملف خارج الشجرة).
+ENV_FILE = Path(os.environ.get("ENV_FILE") or (BASE_DIR.parent / ".env"))
+_load_env_file(ENV_FILE)
+
 # قائمة الموديولات — المصدر الوحيد لها modules/registry.py؛
 # إضافة موديول جديد = تطبيق + سطر في MODULE_APPS، بلا أي تعديل هنا.
 from modules.registry import MODULE_APPS  # noqa: E402

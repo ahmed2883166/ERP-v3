@@ -23,3 +23,8 @@ class Command(BaseCommand):
             self.stdout.write(f"تطابق البصمة: {current['matched']} من {current['required']} مطلوبة")
         if current.get("warning"):
             self.stdout.write(self.style.WARNING(current["warning"]))
+        self.stdout.write("")
+        self.stdout.write("شهود الوقت (يكشفون رجوع ساعة الجهاز):")
+        for witness in current.get("witnesses", []):
+            moment = witness.get("moment") or "—"
+            self.stdout.write(f"  {witness['name']:14s} {moment}  {witness.get('detail', '')}")

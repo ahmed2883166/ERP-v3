@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, override_settings
+from django.db import connection
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone as dj_timezone
 
-from licensing import guard, state
+from licensing import checkpoint, guard, state
 from licensing.fingerprint import collect_parts, digest, fingerprint_document, normalize
 from licensing.verify import (
     FORMAT,
@@ -188,6 +190,53 @@ class StateTests(SimpleTestCase):
             self.assertEqual(state.read_last_seen(path), date(2026, 12, 12))
 
 
+class StateCheckpointTests(SimpleTestCase):
+    """ملفات الحالة: لا تُكتب قيمة أقدم من المحفوظة، وتقرأ الصيغة القديمة."""
+
+    def test_write_only_advances(self):
+        with TemporaryDirectory() as tmp:
+            path = state.state_path(tmp) if hasattr(state, "state_path") else Path(tmp) / state.STATE_NAME
+            newer = datetime(2026, 12, 12, 10, tzinfo=timezone.utc)
+            older = datetime(2026, 1, 1, 10, tzinfo=timezone.utc)
+            self.assertTrue(state.write_moment(path, newer))
+            self.assertFalse(state.write_moment(path, older))
+            self.assertEqual(state.read_moment(path), newer)
+
+    def test_legacy_date_format_is_read(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / state.STATE_NAME
+            path.write_text(json.dumps({"last_seen": "2026-12-12"}), encoding="utf-8")
+            self.assertEqual(state.read_moment(path), datetime(2026, 12, 12, tzinfo=timezone.utc))
+
+    def test_paths_cover_several_places(self):
+        paths = state.state_paths(backup_dir="/a", license_dir="/b", home=True)
+        self.assertGreaterEqual(len(paths), 2)
+        self.assertEqual(len(set(paths)), len(paths))
+
+
+class ClockWitnessTests(SimpleTestCase):
+    """الحكم على الشهود: يرفض عند رجوع واضح ويتسامح مع فروق صغيرة."""
+
+    def setUp(self):
+        self.now = datetime(2027, 1, 10, 12, tzinfo=timezone.utc)
+
+    def test_small_skew_is_tolerated(self):
+        witness = checkpoint.Witness("db_checkpoint", self.now + timedelta(hours=2), "test")
+        self.assertIsNone(checkpoint.evaluate([witness], self.now))
+
+    def test_clear_rollback_is_flagged(self):
+        witness = checkpoint.Witness("audit_log", self.now + timedelta(days=5), "test")
+        self.assertIs(checkpoint.evaluate([witness], self.now), witness)
+
+    def test_strongest_witness_wins(self):
+        weak = checkpoint.Witness("state_file", self.now + timedelta(days=3), "a")
+        strong = checkpoint.Witness("audit_log", self.now + timedelta(days=9), "b")
+        self.assertIs(checkpoint.evaluate([weak, strong], self.now), strong)
+
+    def test_missing_witnesses_are_ignored(self):
+        self.assertIsNone(checkpoint.evaluate([checkpoint.Witness("audit_log", None, "غير متاح")], self.now))
+
+
 class CommandTests(SimpleTestCase):
     def setUp(self):
         self.private, self.public = _keypair()
@@ -196,7 +245,12 @@ class CommandTests(SimpleTestCase):
         self.license_path = Path(self.tmp.name) / "license" / "license.lic"
 
     def _settings(self, **extra):
-        values = {"LICENSE_FILE": str(self.license_path), "LICENSE_PUBLIC_KEY": self.public}
+        values = {
+            "LICENSE_FILE": str(self.license_path),
+            "LICENSE_PUBLIC_KEY": self.public,
+            "LICENSING_DB_WITNESS": False,
+            "LICENSING_HOME_WITNESS": False,
+        }
         values.update(extra)
         return override_settings(**values)
 
@@ -238,3 +292,56 @@ class CommandTests(SimpleTestCase):
         parsed = json.loads(out.getvalue())
         self.assertIn("parts", parsed)
         self.assertIn("threshold", parsed)
+
+
+class ClockDatabaseTests(TestCase):
+    """شاهد قاعدة البيانات: نقطة تفتيش أو حدث تدقيق في المستقبل يمنع التشغيل."""
+
+    def setUp(self):
+        self.private, self.public = _keypair()
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        current = collect_parts()
+        if not current:
+            self.skipTest("لا بصمة جهاز في هذه البيئة")
+        self.license_path = Path(self.tmp.name) / "license" / "license.lic"
+        self.license_path.parent.mkdir(parents=True, exist_ok=True)
+        document = _document(self.private, parts=current, threshold=max(1, len(current)))
+        self.license_path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+        self.override = override_settings(
+            LICENSE_FILE=str(self.license_path),
+            LICENSE_PUBLIC_KEY=self.public,
+            LICENSING_DB_WITNESS=True,
+            LICENSING_HOME_WITNESS=False,
+            BACKUP_DIR=str(Path(self.tmp.name) / "backups"),
+        )
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+
+    def test_valid_license_records_checkpoint(self):
+        from licensing.models import LicenseCheckpoint
+
+        result = guard.status(force=True)
+        self.assertTrue(result["ok"], result["message"])
+        self.assertEqual(LicenseCheckpoint.objects.count(), 1)
+
+    def test_future_checkpoint_blocks_with_clock(self):
+        from licensing.models import LicenseCheckpoint
+
+        future = dj_timezone.now() + timedelta(days=30)
+        LicenseCheckpoint.objects.create(pk=1, last_seen=future, first_seen=future, seen_count=1)
+        result = guard.status(force=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "clock")
+        self.assertIn("رجعت", result["message"])
+
+    def test_future_audit_event_blocks_with_clock(self):
+        from audit.models import AuditLog
+
+        entry = AuditLog.objects.create(action="create", resource_type="licensing-test", label="اختبار")
+        future = dj_timezone.now() + timedelta(days=40)
+        with connection.cursor() as cursor:
+            cursor.execute("UPDATE audit_auditlog SET created_at = %s WHERE id = %s", [future, entry.pk])
+        result = guard.status(force=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "clock")

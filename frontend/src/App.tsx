@@ -603,11 +603,15 @@ export default function App() {
                   <Route path="/retail/products" element={<ProductsPage />} />
                   <Route path="/retail/products/new" element={<ProductsPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
+                  <Route path="/retail/invoices/new" element={<InvoicesPage />} />
                   <Route path="/retail/pos" element={<PosPage />} />
                   <Route path="/retail/stock" element={<StockPage />} />
                   <Route path="/retail/quotations" element={<QuotationsPage />} />
+                  <Route path="/retail/quotations/new" element={<QuotationsPage />} />
                   <Route path="/retail/orders" element={<SalesOrdersPage />} />
+                  <Route path="/retail/orders/new" element={<SalesOrdersPage />} />
                   <Route path="/retail/returns" element={<SalesReturnsPage />} />
+                  <Route path="/retail/returns/new" element={<SalesReturnsPage />} />
                   <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
                   <Route path="/retail/receipts/new" element={<CustomerReceiptsPage />} />
                   <Route path="/retail/customer-advances" element={<CustomerAdvancesPage />} />
@@ -629,7 +633,9 @@ export default function App() {
                   <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/orders/new" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
+                  <Route path="/purchasing/invoices/new" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
+                  <Route path="/purchasing/returns/new" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
                   <Route path="/purchasing/payments/new" element={<SupplierPaymentsPage />} />
                   <Route path="/purchasing/supplier-advances" element={<SupplierAdvancesPage />} />
@@ -667,6 +673,7 @@ export default function App() {
                   <Route path="/cost-centers/new" element={<CostCentersPage />} />
                   <Route path="/accounting/accounts" element={<ChartOfAccountsPage />} />
                   <Route path="/accounting/journals" element={<JournalsPage />} />
+                  <Route path="/accounting/journals/new" element={<JournalsPage />} />
                   <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                   <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
                   <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />

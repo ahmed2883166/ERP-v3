@@ -23,7 +23,7 @@ PER_MODULE_ACTIONS = {
     "partners": ["view", "create", "edit", "delete"],
     "retail": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "purchasing": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
-    "reports": ["view"],
+    "reports": ["view", "view_payroll"],
     "services": ["view", "create", "edit", "delete", "post"],
     "logistics": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "medical": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
@@ -75,6 +75,11 @@ DEFAULT_ROLES = [
     ),
     ("hr", "مسؤول موارد بشرية", "الموظفين والحضور والإجازات والمرتبات — إنشاء واحتساب واعتماد وترحيل."),
     ("sales", "مبيعات", "التجزئة والشركاء — إنشاء وترحيل فواتير، بلا عكس ولا حذف."),
+    (
+        "finance_manager",
+        "مدير مالي",
+        "قراءة مالية كاملة (مثل المحاسب) + تقارير الرواتب والتأمينات — بلا ترحيل ولا عكس ولا حذف.",
+    ),
     ("viewer", "مشاهدة فقط", "عرض فقط في كل الموديولات."),
 ]
 
@@ -223,6 +228,13 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("reports", "view"),
     ],
 }
+
+# المدير المالي: كل إجراءات العرض المالية التي يملكها المحاسب (بلا ترحيل
+# ولا عكس ولا حذف) + صلاحية تقارير الرواتب/التأمينات reports:view_payroll.
+DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
+    *[pair for pair in DEFAULT_ROLE_PERMISSIONS["accountant"] if pair[1] == "view"],
+    ("reports", "view_payroll"),
+]
 
 # أكواد الأدوار القديمة التي تقابلها خريطة احتياطي في _legacy_permissions:
 # من يحمل أحدها في User.role بلا إسناد يأخذ صلاحيات منها فعلًا.
@@ -679,6 +691,26 @@ def assert_not_stripping_own_role(actor, company, role, new_codes):
         )
 
 
+# صلاحيات لا يمنحها إلا المدير العام (دور admin): بيانات مرتبات أفراد،
+# فقرار منحها إداري — ولا يكفي أن يملكها الفاعل نفسه.
+ADMIN_ONLY_GRANTS = frozenset({"reports:view_payroll"})
+
+
+def assert_admin_only_grants(actor, company, new_codes):
+    """منح الصلاحيات الحساسة (ADMIN_ONLY_GRANTS) مقصور على المدير العام."""
+    sensitive = sorted({code for code in (new_codes or []) if code in ADMIN_ONLY_GRANTS})
+    if not sensitive:
+        return
+    if actor is None or getattr(actor, "is_superuser", False):
+        return
+    if company is None:
+        raise PermissionEscalation("لا شركة محددة للطلب — لا يمكن التحقق من صلاحيات المنح.")
+    if not _holds_role_code(actor, company, "admin"):
+        raise PermissionEscalation(
+            f"منح {'، '.join(sensitive)} مقصور على المدير العام (دور admin) — حتى لو كنت تملك الصلاحية."
+        )
+
+
 def assert_can_write_role_permissions(actor, company, role, codes):
     """حارس كتابة صلاحيات دور: القديم والجديد كلاهما داخل صلاحيات الفاعل."""
     if actor is None or getattr(actor, "is_superuser", False):
@@ -693,6 +725,12 @@ def assert_can_write_role_permissions(actor, company, role, codes):
     extra = sorted({code for code in (codes or []) if code} - _actor_permissions(actor, company))
     if extra:
         raise PermissionEscalation(f"لا يمكنك منح صلاحيات لا تملكها: {'، '.join(extra)}.", missing=extra)
+    # فوق قاعدة «لا تمنح ما لا تملك»: الصلاحيات الحساسة يمنحها المدير العام وحده.
+    # الحارس على **الفرق** لا على كل الأكواد: دور فيه أصلاً reports:view_payroll
+    # (مثل finance_manager) يبقى قابلاً للتعديل وإعادة التسمية من صاحب
+    # permissions:edit؛ الممنوع هو إضافة الصلاحية لدور لا يملكها.
+    previous = role_permission_codes(role) if role is not None and role.pk is not None else set()
+    assert_admin_only_grants(actor, company, [code for code in (codes or []) if code not in previous])
 
 
 def assert_role_unassigned(role):

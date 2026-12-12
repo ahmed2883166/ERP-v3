@@ -11,7 +11,7 @@
 
 import calendar
 import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Count, Q, Sum
@@ -277,7 +277,14 @@ def complete_order(order_id, *, actual_hours=None, completion_notes=None, actor=
     if unfinished:
         raise ValueError(f"قائمة المهام غير مكتملة: {', '.join(unfinished[:5])}.")
     if actual_hours is not None:
-        actual_hours = Decimal(str(actual_hours))
+        try:
+            actual_hours = Decimal(str(actual_hours))
+        except (InvalidOperation, ValueError):
+            raise ValueError("ساعات التنفيذ غير صحيحة.") from None
+        # Decimal يقبل NaN وInfinity: NaN يفجّر المقارنة بـ500،
+        # وInfinity يُخزَّن ويفسد تقرير الساعات.
+        if not actual_hours.is_finite():
+            raise ValueError("ساعات التنفيذ غير صحيحة.")
         if actual_hours < 0:
             raise ValueError("ساعات التنفيذ لا يمكن أن تكون سالبة.")
         order.actual_hours = actual_hours
@@ -450,7 +457,7 @@ def _material_invoice_lines(order, product):
 
 
 @transaction.atomic
-def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=None) -> SalesInvoice:
+def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=None, branch=None) -> SalesInvoice:
     """فاتورة مسودة من أوامر منفذة (غير شهرية) — بلا فوترة مزدوجة."""
     ids = sorted({int(i) for i in (order_ids or [])})
     if not ids:
@@ -464,6 +471,12 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
     )
     if len(orders) != len(ids):
         raise ValueError("أحد أوامر الشغل غير موجود في هذه الشركة.")
+    # نطاق الفرع: الإجراء يقبل أرقام الأوامر من جسم الطلب، فلا يمر على
+    # get_queryset المفلتر بالفرع — أمر فرع آخر كان يُفوتر من خارجه.
+    if branch is not None:
+        foreign = [order.title for order in orders if order.branch_id != branch.pk]
+        if foreign:
+            raise ValueError("أوامر شغل من فرع آخر خارج نطاقك: " + "، ".join(foreign[:3]))
     first = orders[0]
     if first.customer_id is None or first.branch_id is None:
         raise ValueError("أمر الشغل يحتاج عميلًا وفرعًا قبل الفوترة.")
@@ -709,7 +722,7 @@ def _due_periods(contract, as_of: datetime.date):
             cursor = datetime.date(cursor.year, cursor.month + 1, 1)
 
 
-def generate_due_invoices(*, company=None, as_of=None, actor=None) -> dict:
+def generate_due_invoices(*, company=None, as_of=None, actor=None, branch=None) -> dict:
     """توليد كل دورات الاشتراك المستحقة حتى as_of — مسودات فقط."""
     as_of = as_of or timezone.localdate()
     if isinstance(as_of, str):
@@ -727,6 +740,10 @@ def generate_due_invoices(*, company=None, as_of=None, actor=None) -> dict:
     )
     if company is not None:
         qs = qs.filter(company=company)
+    # نطاق الفرع: التوليد ينشئ دورات وفواتير مسودة، فلا يولّد لفروع أخرى
+    # لمستخدم محدود بفرع.
+    if branch is not None:
+        qs = qs.filter(branch=branch)
     created, existing, needs_release, errors = [], 0, [], []
     for contract in qs:
         for period_day in _due_periods(contract, as_of):

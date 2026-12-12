@@ -138,15 +138,24 @@ def _per_unit_rate(cost, salvage, total_units) -> Decimal:
 
 
 def seed_asset_categories(company):
-    """إنشاء فئات الأصول السبع الافتراضية للشركة (آمن عند التكرار)."""
-    created = []
-    for code, name_ar in DEFAULT_CATEGORIES:
-        category, was_created = AssetCategory.objects.get_or_create(
-            company=company, code=code, defaults={"name_ar": name_ar}
-        )
-        if was_created:
-            created.append(category)
-    return created
+    """إنشاء فئات الأصول السبع الافتراضية للشركة (آمن عند التكرار).
+
+    القفل على صف الشركة داخل معاملة: البذر يُنادى من داخل GET (قائمة
+    الفئات)، وطلبان متزامنان أول مرة كانا يصطدمان بقيد
+    unique_together (company, code) فيرد أحدهما 500.
+    """
+    from core.models import Company
+
+    with transaction.atomic():
+        Company.objects.select_for_update().filter(pk=company.pk).first()
+        created = []
+        for code, name_ar in DEFAULT_CATEGORIES:
+            category, was_created = AssetCategory.objects.get_or_create(
+                company=company, code=code, defaults={"name_ar": name_ar}
+            )
+            if was_created:
+                created.append(category)
+        return created
 
 
 def resolve_asset_accounts(company, category=None, explicit=None):
@@ -2442,7 +2451,13 @@ def record_production(asset: Asset, units, production_date, user=None, component
         raise ValueError("تسجيل الإنتاج مخصص لأصول طريقة وحدات الإنتاج فقط.")
     if asset.status != Asset.Status.ACTIVE or not asset.is_acquired:
         raise ValueError("الأصل غير نشط أو لم يُقتنَ بعد.")
-    units = Decimal(str(units or "0"))
+    try:
+        units = Decimal(str(units or "0"))
+    except (InvalidOperation, ValueError):
+        raise ValueError("الوحدات المنتَجة غير صحيحة.") from None
+    # NaN يفجّر المقارنة بـ500، وInfinity يُخزَّن ويفسد حساب الإهلاك.
+    if not units.is_finite():
+        raise ValueError("الوحدات المنتَجة غير صحيحة.")
     if units <= 0:
         raise ValueError("الوحدات المنتَجة يجب أن تكون أكبر من صفر.")
     production_date = _as_date(production_date, "تاريخ الإنتاج")

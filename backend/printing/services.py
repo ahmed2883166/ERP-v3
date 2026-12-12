@@ -43,6 +43,12 @@ def set_all_templates(company, settings_in):
     أي نوع مستند أو قالب غير معروف يرفع ValueError فيتراجع
     الحفظ كله، فلا تبقى إعدادات نصف محفوظة.
     """
+    if not isinstance(settings_in, dict):
+        raise ValueError("إعدادات القوالب يجب أن تكون كائنًا {نوع المستند: القالب}.")
+    for doc_type, template in settings_in.items():
+        # مفتاح/قيمة غير نصية كانت ترفع TypeError (500) قبل أي تحقق.
+        if not isinstance(doc_type, str) or not isinstance(template, str):
+            raise ValueError("نوع المستند والقالب يجب أن يكونا نصًا.")
     return {doc_type: set_template(company, doc_type, template).template for doc_type, template in settings_in.items()}
 
 

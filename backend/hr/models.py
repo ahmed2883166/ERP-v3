@@ -1002,6 +1002,22 @@ class PayrollResult(models.Model):
             models.UniqueConstraint(fields=("cycle", "employee"), name="uq_hr_result_cycle_employee"),
         ]
 
+    def _assert_cycle_open(self):
+        """نتيجة المرتبات سجل تاريخي: لا تُعدَّل بعد ترحيل الدورة أو صرفها.
+
+        الحماية كانت في الخدمة وحدها، فأي مسار آخر (admin/import/shell)
+        كان يعدّل صافي مرتبات مرحّلة بصمت.
+        """
+        if self.cycle_id is None:
+            return
+        status = PayrollCycle.objects.filter(pk=self.cycle_id).values_list("status", flat=True).first()
+        if status in (PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID):
+            raise ValidationError("لا يمكن تعديل نتيجة مرتبات بعد ترحيل الدورة أو صرفها.")
+
+    def save(self, *args, **kwargs):
+        self._assert_cycle_open()
+        return super().save(*args, **kwargs)
+
 
 class PayrollResultLine(models.Model):
     """سطر نتيجة: عنصر واحد بقيمته ولقطة احتسابه."""
@@ -1021,6 +1037,12 @@ class PayrollResultLine(models.Model):
 
     class Meta:
         ordering = ("id",)
+
+    def save(self, *args, **kwargs):
+        """سطور النتيجة تتبع حارس نتيجتها (لا تعديل بعد الترحيل/الصرف)."""
+        if self.result_id is not None:
+            self.result._assert_cycle_open()
+        return super().save(*args, **kwargs)
 
 
 class PayrollPosting(models.Model):

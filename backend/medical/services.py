@@ -93,7 +93,15 @@ def _accounts(company):
 
 
 def _money(value) -> Decimal:
-    return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+    try:
+        amount = Decimal(str(value if value is not None else "0"))
+    except (InvalidOperation, ValueError):
+        raise ValueError("قيمة رقمية غير صحيحة.") from None
+    # Decimal يقبل NaN وInfinity: NaN يفجّر المقارنة بـ500، وInfinity
+    # يُخزَّن في الفاتورة ويُفسد إجماليها.
+    if not amount.is_finite():
+        raise ValueError("قيمة رقمية غير صحيحة.")
+    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 # ---------------------------------------------------------------------------

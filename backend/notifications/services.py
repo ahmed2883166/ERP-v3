@@ -38,10 +38,20 @@ def send_notification_email(*, company, to, subject, body, event="", related_typ
     try:
         send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [to], fail_silently=False)
     except Exception as exc:  # noqa: BLE001 — أي فشل بريد يُسجَّل ولا يكسر الإجراء
-        log.status = EmailLog.Status.FAILED
-        log.error = str(exc)[:500]
-        log.save(update_fields=["status", "error"])
+        _mark(log, EmailLog.Status.FAILED, str(exc)[:500])
         return False
-    log.status = EmailLog.Status.SENT
-    log.save(update_fields=["status"])
+    # حفظ حالة SENT بعد نجاح الإرسال كان بره try: فشل الحفظ (قفل/انقطاع
+    # قاعدة بيانات) كان يرفع استثناء ويتراجع اعتماد المستند الذي استدعى
+    # الإشعار — والرسالة أُرسلت فعلًا. الفشل هنا يُبتلَع أيضًا.
+    _mark(log, EmailLog.Status.SENT, "")
     return True
+
+
+def _mark(log, status_value, error):
+    """تحديث حالة السجل بلا رفع استثناء (الإشعار ثانوي)."""
+    try:
+        log.status = status_value
+        log.error = error
+        log.save(update_fields=["status", "error"])
+    except Exception:  # noqa: BLE001 — سجل الإشعار لا يكسر الإجراء المستدعي
+        pass

@@ -138,6 +138,11 @@ export default function BonusRunsPage() {
           <div className="table-wrap"><table className="table">
             <thead><tr><th>العنوان</th><th>العنصر</th><th>النطاق</th><th>الإجمالي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
+              {(runs.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
               {(runs.data ?? []).map((r) => (
                 <tr key={r.id}>
                   <td>{r.title}</td><td>{r.component_name}</td><td>{SCOPE[r.scope] ?? r.scope}</td>

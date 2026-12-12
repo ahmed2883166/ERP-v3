@@ -117,6 +117,11 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
         <div className="table-wrap"><table className="table">
           <thead><tr><th>الاسم</th><th>الصلة</th><th>الميلاد</th><th>معال</th><th>الرقم القومي (مشفّر)</th>{canEdit && <th></th>}</tr></thead>
           <tbody>
+              {(family.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
             {(family.data ?? []).map((m) => (
               <tr key={m.id}>
                 <td>{m.full_name}</td><td>{RELATIONSHIPS[m.relationship] ?? m.relationship}</td>
@@ -146,6 +151,11 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
         <div className="table-wrap"><table className="table">
           <thead><tr><th>التاريخ</th><th>الإجراء</th><th>الأجر التأميني وقت الحدث</th></tr></thead>
           <tbody>
+              {(events.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={3} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
             {(events.data ?? []).map((ev) => (
               <tr key={ev.id}><td>{fmtDateDMY(ev.event_date)}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td>{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
             ))}
@@ -169,6 +179,11 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
         <div className="table-wrap"><table className="table">
           <thead><tr><th>النوع</th><th>المقدّم</th><th>التكلفة الشهرية</th><th>حصة الموظف</th><th>نشطة</th>{canEdit && <th></th>}</tr></thead>
           <tbody>
+              {(benefits.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
             {(benefits.data ?? []).map((b) => (
               <tr key={b.id}>
                 <td>{BENEFIT_TYPES[b.benefit_type] ?? b.benefit_type}</td><td>{b.provider || "—"}</td>

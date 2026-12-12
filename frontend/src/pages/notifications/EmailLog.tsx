@@ -114,6 +114,11 @@ export default function EmailLogPage() {
             </tr>
           </thead>
           <tbody>
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
             {rows.map((r) => (
               <tr key={r.id}>
                 <td dir="ltr">{r.to}</td>

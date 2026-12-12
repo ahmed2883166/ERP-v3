@@ -127,6 +127,11 @@ export default function BusinessTripsPage() {
           <div className="table-wrap"><table className="table">
             <thead><tr><th>الموظف</th><th>الوجهة</th><th>الفترة</th><th>البدل المستحق</th><th>السلفة</th><th>الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
+              {(trips.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={9} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
               {(trips.data ?? []).map((t) => (
                 <tr key={t.id}>
                   <td>{t.employee_name}</td><td>{t.destination}</td>

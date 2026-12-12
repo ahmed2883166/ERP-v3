@@ -127,6 +127,11 @@ export function ZakatPage() {
           <div className="table-wrap"><table className="table">
             <thead><tr><th>الفترة</th><th>الوعاء</th><th>النسبة</th><th>المستحق</th><th>الحالة</th>{canManage && <th>إجراءات</th>}</tr></thead>
             <tbody>
+              {(returns.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
               {(returns.data ?? []).map((r) => (
                 <tr key={r.id}>
                   <td>{fmtDateDMY(r.period_start)} ← {fmtDateDMY(r.period_end)}</td>

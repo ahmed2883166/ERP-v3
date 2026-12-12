@@ -9,6 +9,7 @@ from audit.models import AuditLog
 from audit.serializers import AuditLogSerializer
 from audit.services import audit_values, log_action, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
+from core.numbering import assign_number, display_number
 from core.models import Branch
 from core.permissions import (
     BranchScopedMixin,
@@ -869,7 +870,7 @@ class AuditedDocumentMixin:
             user=user or self.request.user,
             company=obj.company,
             object_id=object_id,
-            label=label if label is not None else obj.number,
+            label=label if label is not None else display_number(obj),
             before=before,
             details=details,
         )
@@ -887,6 +888,13 @@ class AuditedDocumentMixin:
         self.audit_document_log(obj, "update", before=before)
 
     def perform_destroy(self, instance):
+        # بعد الترحيل لا حذف: التصحيح بالعكس أو الإلغاء (قرار المالك ١٢/٢٠٢٦).
+        status = getattr(instance, "status", None)
+        draft = getattr(getattr(type(instance), "Status", None), "DRAFT", None)
+        if draft is not None and status != draft:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف مستند بعد ترحيله — اعكسه أو ألغِه بدل الحذف.")
         self.audit_document_log(instance, "delete")
         super().perform_destroy(instance)
 
@@ -939,8 +947,10 @@ class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScop
                 status=status.HTTP_400_BAD_REQUEST,
             )
         previous = quotation.status
+        # رقم العرض يُمنح عند الإرسال (أول خروج من المسودة).
+        assign_number(quotation, "quotation_counter", "QUOT")
         quotation.status = SalesQuotation.Status.SENT
-        quotation.save(update_fields=["status"])
+        quotation.save(update_fields=["number", "status"])
         self.audit_status_change(quotation, "send", previous)
         return Response(self.get_serializer(quotation).data)
 
@@ -1046,8 +1056,10 @@ class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMi
                 status=status.HTTP_400_BAD_REQUEST,
             )
         previous = order.status
+        # رقم الأمر يُمنح عند التأكيد (أول خروج من المسودة).
+        assign_number(order, "sales_order_counter", "SO")
         order.status = SalesOrder.Status.CONFIRMED
-        order.save(update_fields=["status"])
+        order.save(update_fields=["number", "status"])
         self.audit_status_change(order, "confirm", previous)
         return Response(self.get_serializer(order).data)
 
@@ -1807,6 +1819,13 @@ class DeliveryNoteViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         fill_branch(serializer, self)
         serializer.save(company=self.get_company())
 
+    def perform_destroy(self, instance):
+        if instance.status != DeliveryNote.Status.DRAFT:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف إذن تسليم مرحّل أو ملغى — التصحيح بالعكس.")
+        return super().perform_destroy(instance)
+
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
         note = self.get_object()
@@ -1893,6 +1912,10 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             )
 
     def perform_destroy(self, instance):
+        if instance.status != StockCountSession.Status.DRAFT:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف جلسة جرد بعد بدء العدّ — ألغِها بدل حذفها.")
         snapshot = _count_session_snapshot(instance)
         session_id, company, label = instance.pk, instance.company, instance.number
         result = super().perform_destroy(instance)
@@ -2054,7 +2077,9 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
 
     def perform_destroy(self, instance):
         if instance.status != InventoryValuationAssessment.Status.DRAFT:
-            raise ValueError("لا يمكن حذف تقييم NRV بعد ترحيله — اعكسه بدلًا من ذلك.")
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف تقييم NRV بعد ترحيله — اعكسه بدلًا من ذلك.")
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])

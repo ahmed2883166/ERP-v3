@@ -315,15 +315,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         raise ValueError("المورّد من شركة أخرى — اختر مورّدًا من شركة الفاتورة.")
     if invoice.status != PurchaseInvoice.Status.DRAFT:
         raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
-    assert_posting_date_not_before_last(
-        model=PurchaseInvoice,
-        company=invoice.company,
-        date_field="invoice_date",
-        posting_date=invoice.invoice_date,
-        label="فاتورة الشراء",
-        posted_statuses=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
-        exclude_pk=invoice.pk,
-    )
+    # بلا حارس ترتيب تاريخ: فاتورة المورد تصل متأخرة وبحمل تاريخها الحقيقي،
+    # ومنع ترحيلها لأن قيدًا أحدث سبقها يخالف واقع المستند.
     assign_number(invoice, "purchase_invoice_counter", "PI")
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate
@@ -1272,15 +1265,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     pr._state.fields_cache.clear()
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
-    assert_posting_date_not_before_last(
-        model=PurchaseReturn,
-        company=pr.company,
-        date_field="return_date",
-        posting_date=pr.return_date,
-        label="مرتجع الشراء",
-        posted_statuses=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED),
-        exclude_pk=pr.pk,
-    )
+    # بلا حارس ترتيب تاريخ — المرتجع يتبع تاريخ فاتورة المورد التي قد تصل متأخرة.
     assign_number(pr, "purchase_return_counter", "PR")
     lines = list(
         pr.lines.select_related(

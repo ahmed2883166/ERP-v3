@@ -3137,6 +3137,14 @@ def create_customer_receipt(
             counterpart_lines.append(
                 {"account": get_or_create_account(company, "5710"), "debit": losses, "credit": Decimal("0")}
             )
+    assert_posting_date_not_before_last(
+        model=CustomerReceipt,
+        company=company,
+        date_field="receipt_date",
+        posting_date=receipt_date or timezone.localdate(),
+        label="سند القبض",
+        posted_statuses=(CustomerReceipt.Status.POSTED, CustomerReceipt.Status.REVERSED),
+    )
     number = _next_number(company, "receipt_counter", "RCPT")
     txn = post_treasury_transaction(
         company=company,

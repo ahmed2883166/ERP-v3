@@ -120,6 +120,10 @@ const SubcontractorsPage = lazy(() => import("./pages/contracting").then((m) => 
 const SubPaymentsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubPaymentsPage })));
 const AttendancePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AttendancePage })));
 const EmployeesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.EmployeesPage })));
+const DepartmentsPage = lazy(() => import("./pages/hr/OrgStructure").then((m) => ({ default: m.DepartmentsPage })));
+const JobGradesPage = lazy(() => import("./pages/hr/OrgStructure").then((m) => ({ default: m.JobGradesPage })));
+const JobPositionsPage = lazy(() => import("./pages/hr/OrgStructure").then((m) => ({ default: m.JobPositionsPage })));
+const LeavePolicyPage = lazy(() => import("./pages/hr/LeavePolicy").then((m) => ({ default: m.LeavePolicyPage })));
 const LeavePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.LeavePage })));
 const LoansPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.LoansPage })));
 const PayrollPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayrollPage })));
@@ -274,13 +278,23 @@ function Shell({ children }: { children: ReactNode }) {
   }, [openGroups]);
 
   useEffect(() => {
-    const active = groups.find((g) =>
-      g.items.some((it) => it.path === location.pathname),
+    const active = groups.find(
+      (g) =>
+        g.items.some((it) => it.path === location.pathname) ||
+        (g.children ?? []).some((c) =>
+          c.items.some((it) => it.path === location.pathname),
+        ),
     );
     if (active) {
-      setOpenGroups((prev) =>
-        prev[active.key] ? prev : { ...prev, [active.key]: true },
+      const activeChild = (active.children ?? []).find((c) =>
+        c.items.some((it) => it.path === location.pathname),
       );
+      setOpenGroups((prev) => {
+        const next = { ...prev };
+        if (!next[active.key]) next[active.key] = true;
+        if (activeChild && !next[activeChild.key]) next[activeChild.key] = true;
+        return next;
+      });
     }
   }, [location.pathname, groups]);
 
@@ -380,10 +394,23 @@ function Shell({ children }: { children: ReactNode }) {
           ) : filteredGroups.length === 0 ? (
             <p className="nav-empty">لا توجد نتائج مطابقة في القائمة.</p>
           ) : (
-            filteredGroups.map((g) => {
+            filteredGroups.map((g, index) => {
               const groupOpen = searchingNav || !!openGroups[g.key];
+              // الكتلة السفلية (تنبيهات/رقابة/نسخ احتياطي/إعدادات) مفصولة بخط،
+              // والخط يُرسم مرة واحدة عند أول مجموعة سفلية.
+              const startsBottomBlock =
+                !!g.bottom && !filteredGroups[index - 1]?.bottom;
+              const isAdminBlock = startsBottomBlock;
               return (
-                <div key={g.key} className="nav-group">
+                <div
+                  key={g.key}
+                  className={`nav-group${isAdminBlock ? " nav-group-admin" : ""}`}
+                  style={
+                    isAdminBlock && index > 0
+                      ? { borderTop: "1px solid rgba(255,255,255,.14)", marginTop: ".5rem", paddingTop: ".5rem" }
+                      : undefined
+                  }
+                >
                   <button
                     type="button"
                     className="nav-group-toggle"
@@ -404,6 +431,35 @@ function Shell({ children }: { children: ReactNode }) {
                           {m.label_ar}
                         </NavLink>
                       ))}
+                      {(g.children ?? []).map((child) => {
+                        const childOpen = searchingNav || !!openGroups[child.key];
+                        return (
+                          <div key={child.key} className="nav-subgroup">
+                            <button
+                              type="button"
+                              className="nav-subgroup-toggle"
+                              aria-expanded={childOpen}
+                              onClick={() => toggleGroup(child.key)}
+                            >
+                              <span>{child.label}</span>
+                              <span className={`caret${childOpen ? " open" : ""}`}>▾</span>
+                            </button>
+                            {childOpen && (
+                              <div className="nav-subgroup-items">
+                                {child.items.map((m) => (
+                                  <NavLink
+                                    key={m.key}
+                                    to={m.path}
+                                    onClick={() => setSidebarOpen(false)}
+                                  >
+                                    {m.label_ar}
+                                  </NavLink>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -666,6 +722,19 @@ export default function App() {
                   <Route path="/assets/insurance-claims" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/assets/insurance-claims/new" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/hr/employees" element={<EmployeesPage />} />
+                  <Route path="/hr/employees/new" element={<EmployeesPage />} />
+                  <Route path="/hr/employees/:id/edit" element={<EmployeesPage />} />
+                  <Route path="/hr/departments" element={<DepartmentsPage />} />
+                  <Route path="/hr/departments/new" element={<DepartmentsPage />} />
+                  <Route path="/hr/departments/:id/edit" element={<DepartmentsPage />} />
+                  <Route path="/hr/job-grades" element={<JobGradesPage />} />
+                  <Route path="/hr/job-grades/new" element={<JobGradesPage />} />
+                  <Route path="/hr/job-grades/:id/edit" element={<JobGradesPage />} />
+                  <Route path="/hr/job-positions" element={<JobPositionsPage />} />
+                  <Route path="/hr/job-positions/new" element={<JobPositionsPage />} />
+                  <Route path="/hr/job-positions/:id/edit" element={<JobPositionsPage />} />
+                  <Route path="/hr/leave-policy" element={<LeavePolicyPage />} />
+                  <Route path="/hr/leave-policy/edit" element={<LeavePolicyPage />} />
                   <Route path="/hr/attendance" element={<AttendancePage />} />
                   <Route path="/hr/attendance/new" element={<AttendancePage />} />
                   <Route path="/hr/leave" element={<LeavePage />} />
@@ -752,6 +821,7 @@ export default function App() {
                   <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                   <Route path="/permissions/roles" element={<RolesPage />} />
+                  <Route path="/permissions/roles/new" element={<RolesPage />} />
                   <Route path="/core/companies" element={<CompaniesPage />} />
                   <Route path="/users" element={<RequirePerm perm="core:manage"><UsersPage /></RequirePerm>} />
                   <Route path="/email-log" element={<EmailLogPage />} />

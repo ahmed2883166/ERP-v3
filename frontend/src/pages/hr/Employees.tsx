@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
-  apiPut,
   companyIdOf,
   fmtMoney,
   hrApi,
@@ -16,10 +16,8 @@ import {
   type EmployeeContract,
   type EmployeeDisciplinary,
   type EndOfService,
-  type JobGrade,
   type JobPosition,
   type LeaveBalance,
-  type LeavePolicy,
   type PayrollComponent,
   type SalaryHistoryEntry,
 } from "../../api";
@@ -109,6 +107,11 @@ export default function EmployeesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("hr:create");
+  // شاشتان: قائمة الموظفين ومسار إضافة/تعديل موظف.
+  const isNew = Boolean(useMatch("/hr/employees/new"));
+  const editMatch = useMatch("/hr/employees/:id/edit");
+  const editId = editMatch ? Number(editMatch.params.id) : null;
+  const navigate = useNavigate();
   const canEdit = hasPerm("hr:edit");
   const canDelete = hasPerm("hr:delete");
   const companyId = companyIdOf(user);
@@ -141,16 +144,6 @@ export default function EmployeesPage() {
   const [contractEnd, setContractEnd] = useState("");
   const [contractSalary, setContractSalary] = useState("");
 
-  // Org structure mini-forms
-  const [deptCode, setDeptCode] = useState("");
-  const [deptName, setDeptName] = useState("");
-  const [gradeCode, setGradeCode] = useState("");
-  const [gradeName, setGradeName] = useState("");
-  const [posCode, setPosCode] = useState("");
-  const [posName, setPosName] = useState("");
-  const [posDept, setPosDept] = useState("");
-  const [posGrade, setPosGrade] = useState("");
-  const [orgError, setOrgError] = useState<string | null>(null);
 
   const employees = useLoad<Employee[]>(
     () =>
@@ -166,10 +159,6 @@ export default function EmployeesPage() {
   );
   const departments = useLoad<Department[]>(
     () => hrApi.departments.list(companyId ?? 0),
-    [companyId],
-  );
-  const grades = useLoad<JobGrade[]>(
-    () => hrApi.jobGrades.list(companyId ?? 0),
     [companyId],
   );
   const positions = useLoad<JobPosition[]>(
@@ -217,11 +206,6 @@ export default function EmployeesPage() {
     employees.setData(fresh);
   };
 
-  const refreshOrg = async () => {
-    departments.setData(await hrApi.departments.list(companyId ?? 0));
-    grades.setData(await hrApi.jobGrades.list(companyId ?? 0));
-    positions.setData(await hrApi.jobPositions.list(companyId ?? 0));
-  };
 
   const refreshDetail = async (empId: number) => {
     empComponents.setData(await hrApi.employeeComponents.list(empId));
@@ -269,6 +253,14 @@ export default function EmployeesPage() {
     setFormError(null);
   };
 
+  // شاشة التعديل: تحميل الموظف في الفورم عند فتح المسار.
+  useEffect(() => {
+    if (editId === null) return;
+    const emp = (employees.data ?? []).find((e) => e.id === editId);
+    if (emp && editing?.id !== emp.id) startEdit(emp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editId, employees.data]);
+
   const submitEmployee = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
@@ -305,6 +297,8 @@ export default function EmployeesPage() {
       setForm(EMPTY_FORM);
       setEditing(null);
       await refreshEmployees();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/hr/employees");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الموظف");
     } finally {
@@ -406,60 +400,8 @@ export default function EmployeesPage() {
     }
   };
 
-  const submitDepartment = async (e: FormEvent) => {
-    e.preventDefault();
-    setOrgError(null);
-    try {
-      await hrApi.departments.create({
-        code: deptCode,
-        name_ar: deptName,
-        is_active: true,
-      });
-      setDeptCode("");
-      setDeptName("");
-      await refreshOrg();
-    } catch (err) {
-      setOrgError(err instanceof Error ? err.message : "تعذّر حفظ الإدارة");
-    }
-  };
 
-  const submitGrade = async (e: FormEvent) => {
-    e.preventDefault();
-    setOrgError(null);
-    try {
-      await hrApi.jobGrades.create({
-        code: gradeCode,
-        name_ar: gradeName,
-        is_active: true,
-      });
-      setGradeCode("");
-      setGradeName("");
-      await refreshOrg();
-    } catch (err) {
-      setOrgError(err instanceof Error ? err.message : "تعذّر حفظ الدرجة");
-    }
-  };
 
-  const submitPosition = async (e: FormEvent) => {
-    e.preventDefault();
-    setOrgError(null);
-    try {
-      await hrApi.jobPositions.create({
-        code: posCode,
-        name_ar: posName,
-        department: posDept ? Number(posDept) : null,
-        grade: posGrade ? Number(posGrade) : null,
-        is_active: true,
-      });
-      setPosCode("");
-      setPosName("");
-      setPosDept("");
-      setPosGrade("");
-      await refreshOrg();
-    } catch (err) {
-      setOrgError(err instanceof Error ? err.message : "تعذّر حفظ المسمى");
-    }
-  };
 
   const doSearch = async () => {
     await refreshEmployees();
@@ -468,19 +410,30 @@ export default function EmployeesPage() {
   return (
     <div>
       <PageHeader
-        title="الموظفون"
-        subtitle="ملفات الموظفين والإدارات والمسميات الوظيفية وتاريخ الرواتب"
+        title={
+          editId !== null ? "تعديل موظف" : isNew ? "إضافة موظف" : "الموظفون"
+        }
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+            : "ملفات الموظفين والإدارات والمسميات الوظيفية وتاريخ الرواتب"
+        }
       />
+      {(isNew || editId !== null) && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/hr/employees">← رجوع للقائمة</Link>
+        </div>
+      )}
       {companyCountry === "SA" && (
         <p className="muted">
           الشركة سعودية — تُطبق قواعد GOSI ولا توجد ضريبة دخل على الرواتب.
         </p>
       )}
 
-      {(canCreate || canEdit) && (
+      {(isNew || editId !== null) && (canCreate || canEdit) && (
         <Card
           title={
-            editing ? `تعديل الموظف ${editing.full_name_ar}` : "إضافة موظف"
+            editing ? `تعديل الموظف ${editing.full_name_ar}` : "بيانات الموظف"
           }
         >
           <form className="form-grid" onSubmit={submitEmployee}>
@@ -703,7 +656,12 @@ export default function EmployeesPage() {
         </Card>
       )}
 
+      {!isNew && editId === null && (
+        <>
       <Card title="قائمة الموظفين">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/hr/employees/new">+ موظف جديد</Link>
+        </div>
         <form
           className="form-grid"
           onSubmit={(e) => {
@@ -794,7 +752,7 @@ export default function EmployeesPage() {
                         <button
                           type="button"
                           className="btn btn-sm btn-outline-secondary"
-                          onClick={() => startEdit(emp)}
+                          onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
                         >
                           تعديل
                         </button>
@@ -1080,145 +1038,9 @@ export default function EmployeesPage() {
         </Card>
       )}
 
-      <Card title="الهيكل التنظيمي — الإدارات والدرجات والمسميات الوظيفية">
-        <ErrorBox message={orgError} />
-        {canCreate && (
-          <>
-            <form className="form-grid" onSubmit={submitDepartment}>
-              <h3 className="card-subtitle">إدارة جديدة</h3>
-              <label className="field">
-                <span>كود الإدارة *</span>
-                <input
-                  value={deptCode}
-                  onChange={(e) => setDeptCode(e.target.value)}
-                  required
-                />
-              </label>
-              <label className="field">
-                <span>اسم الإدارة *</span>
-                <input
-                  value={deptName}
-                  onChange={(e) => setDeptName(e.target.value)}
-                  required
-                />
-              </label>
-              <div className="form-actions">
-                <button className="btn btn-primary" type="submit">
-                  إضافة إدارة
-                </button>
-              </div>
-            </form>
-            <form className="form-grid" onSubmit={submitGrade}>
-              <h3 className="card-subtitle">درجة وظيفية جديدة</h3>
-              <label className="field">
-                <span>كود الدرجة *</span>
-                <input
-                  value={gradeCode}
-                  onChange={(e) => setGradeCode(e.target.value)}
-                  required
-                />
-              </label>
-              <label className="field">
-                <span>اسم الدرجة *</span>
-                <input
-                  value={gradeName}
-                  onChange={(e) => setGradeName(e.target.value)}
-                  required
-                />
-              </label>
-              <div className="form-actions">
-                <button className="btn btn-primary" type="submit">
-                  إضافة درجة
-                </button>
-              </div>
-            </form>
-            <form className="form-grid" onSubmit={submitPosition}>
-              <h3 className="card-subtitle">مسمى وظيفي جديد</h3>
-              <label className="field">
-                <span>كود المسمى *</span>
-                <input
-                  value={posCode}
-                  onChange={(e) => setPosCode(e.target.value)}
-                  required
-                />
-              </label>
-              <label className="field">
-                <span>اسم المسمى *</span>
-                <input
-                  value={posName}
-                  onChange={(e) => setPosName(e.target.value)}
-                  required
-                />
-              </label>
-              <label className="field">
-                <span>الإدارة</span>
-                <select
-                  value={posDept}
-                  onChange={(e) => setPosDept(e.target.value)}
-                >
-                  <option value="">— بدون إدارة —</option>
-                  {(departments.data ?? []).map((d) => (
-                    <option key={d.id} value={String(d.id)}>
-                      {d.name_ar}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>الدرجة</span>
-                <select
-                  value={posGrade}
-                  onChange={(e) => setPosGrade(e.target.value)}
-                >
-                  <option value="">— بدون درجة —</option>
-                  {(grades.data ?? []).map((g) => (
-                    <option key={g.id} value={String(g.id)}>
-                      {g.name_ar}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div className="form-actions">
-                <button className="btn btn-primary" type="submit">
-                  إضافة مسمى
-                </button>
-              </div>
-            </form>
-          </>
-        )}
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الإدارات</th>
-                <th>الدرجات الوظيفية</th>
-                <th>المسميات الوظيفية</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>
-                  {(departments.data ?? [])
-                    .map((d) => `${d.code} — ${d.name_ar}`)
-                    .join("، ") || "—"}
-                </td>
-                <td>
-                  {(grades.data ?? [])
-                    .map((g) => `${g.code} — ${g.name_ar}`)
-                    .join("، ") || "—"}
-                </td>
-                <td>
-                  {(positions.data ?? [])
-                    .map((p) => `${p.code} — ${p.name_ar}`)
-                    .join("، ") || "—"}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </Card>
 
-      <LeavePolicyCard companyId={companyId ?? 0} canEdit={canEdit} />
+        </>
+      )}
     </div>
   );
 }
@@ -1485,108 +1307,5 @@ export function EmployeeExtras({
         </>
       )}
     </>
-  );
-}
-
-/** سياسة الإجازات للشركة — الاستحقاق السنوي لكل نوع. */
-function LeavePolicyCard({
-  companyId,
-  canEdit,
-}: {
-  companyId: number;
-  canEdit: boolean;
-}) {
-  const policy = useLoad<LeavePolicy>(
-    () => apiGet<LeavePolicy>(`/hr/leave-policy/?company=${companyId}`),
-    [companyId],
-  );
-  const [annual, setAnnual] = useState("");
-  const [sick, setSick] = useState("");
-  const [emergency, setEmergency] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const save = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setMsg(null);
-    setSaving(true);
-    try {
-      const data = await apiPut<LeavePolicy>(
-        `/hr/leave-policy/?company=${companyId}`,
-        {
-          annual_days: Number(annual || policy.data?.annual_days || 21),
-          sick_days: Number(sick || policy.data?.sick_days || 7),
-          emergency_days: Number(emergency || policy.data?.emergency_days || 6),
-        },
-      );
-      policy.setData(data);
-      setMsg("تم حفظ سياسة الإجازات.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّر الحفظ");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Card title="سياسة الإجازات — الاستحقاق السنوي">
-      <p className="muted">
-        الافتراضي: 21 يومًا سنوية، 7 مرضية، 6 طارئة. رصيد كل موظف = الاستحقاق −
-        الإجازات المعتمدة في السنة.
-      </p>
-      {policy.loading ? (
-        <Loading />
-      ) : policy.error ? (
-        <ErrorBox message={policy.error} />
-      ) : policy.data ? (
-        <form className="form-grid" onSubmit={save}>
-          <label className="field">
-            <span>إجازة سنوية (يوم)</span>
-            <input
-              type="number"
-              min="0"
-              value={annual || String(policy.data.annual_days)}
-              onChange={(e) => setAnnual(e.target.value)}
-              disabled={!canEdit}
-            />
-          </label>
-          <label className="field">
-            <span>إجازة مرضية (يوم)</span>
-            <input
-              type="number"
-              min="0"
-              value={sick || String(policy.data.sick_days)}
-              onChange={(e) => setSick(e.target.value)}
-              disabled={!canEdit}
-            />
-          </label>
-          <label className="field">
-            <span>إجازة طارئة (يوم)</span>
-            <input
-              type="number"
-              min="0"
-              value={emergency || String(policy.data.emergency_days)}
-              onChange={(e) => setEmergency(e.target.value)}
-              disabled={!canEdit}
-            />
-          </label>
-          {canEdit && (
-            <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={saving}
-              >
-                {saving ? "جارٍ الحفظ…" : "حفظ السياسة"}
-              </button>
-            </div>
-          )}
-        </form>
-      ) : null}
-      <ErrorBox message={error} />
-      {msg && <p style={{ color: "var(--success)" }}>{msg}</p>}
-    </Card>
   );
 }

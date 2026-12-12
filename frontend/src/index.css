@@ -564,6 +564,46 @@ h3 {
   padding-inline-start: 0.9rem;
 }
 
+/* ---------- مجموعات فرعية داخل مجموعة (مثال: الموارد البشرية) ---------- */
+.nav-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nav-subgroup-toggle {
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  text-align: start;
+  color: #b9c4da;
+  background: transparent;
+  border: 0;
+  padding: 0.35rem 0.85rem;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.nav-subgroup-toggle:hover {
+  background: var(--sidebar-hover);
+  color: #fff;
+}
+.nav-subgroup-toggle .caret {
+  font-size: 0.7rem;
+  transition: transform 0.15s ease;
+}
+.nav-subgroup-toggle .caret.open {
+  transform: rotate(180deg);
+}
+.nav-subgroup-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-inline-start: 0.7rem;
+}
+
 /* ---------- قائمة المستخدم في الشريط العلوي ---------- */
 .user-menu {
   position: relative;

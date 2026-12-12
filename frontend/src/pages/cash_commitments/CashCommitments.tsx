@@ -16,6 +16,7 @@ import {
   type MonthlyPlanning,
 } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const TYPE_LABELS: Record<string, string> = {
   TAX: "ضرائب",
@@ -258,8 +259,7 @@ export default function CashCommitmentsPage() {
             )}
             <label>
               تاريخ الاستحقاق
-              <input type="date" value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)} required />
+              <DateInput value={dueDate} onChange={setDueDate} required />
             </label>
             <label>
               الحساب المستحق
@@ -370,8 +370,7 @@ export default function CashCommitmentsPage() {
             )}
             <label>
               تاريخ الدفع
-              <input type="date" value={payDate}
-                onChange={(e) => setPayDate(e.target.value)} required />
+              <DateInput value={payDate} onChange={setPayDate} required />
             </label>
             <button type="submit" className="btn-primary" disabled={saving}>
               ترحيل الدفعة

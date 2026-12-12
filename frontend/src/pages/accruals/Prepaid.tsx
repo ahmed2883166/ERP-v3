@@ -15,6 +15,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
@@ -255,8 +256,7 @@ export default function PrepaidPage() {
             </label>
             <label>
               شهر البدء
-              <input type="date" value={startMonth}
-                onChange={(e) => setStartMonth(e.target.value)} required />
+              <DateInput value={startMonth} onChange={setStartMonth} required />
             </label>
             <label>
               من حساب الخزينة
@@ -271,8 +271,7 @@ export default function PrepaidPage() {
             </label>
             <label>
               تاريخ التسجيل
-              <input type="date" value={recordDate}
-                onChange={(e) => setRecordDate(e.target.value)} required />
+              <DateInput value={recordDate} onChange={setRecordDate} required />
             </label>
             <div className="form-actions">
               <button type="submit" className="btn-primary" disabled={saving}>

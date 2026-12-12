@@ -19,6 +19,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
+import { DateInput } from "../../components/DateInput";
 
 interface VatReturn {
   id: number;
@@ -249,11 +250,11 @@ export function VatReturnPage() {
         <div className="form-grid">
           <label className="field">
             <span>من</span>
-            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+            <DateInput value={from} onChange={setFrom} />
           </label>
           <label className="field">
             <span>إلى</span>
-            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+            <DateInput value={to} onChange={setTo} />
           </label>
           <div className="form-actions">
             <button className="btn" type="button" onClick={loadPreview} disabled={busy}>
@@ -426,10 +427,9 @@ export function VatReturnPage() {
               </label>
               <label className="field">
                 <span>تاريخ التسوية الفعلي</span>
-                <input
-                  type="date"
+                <DateInput
                   value={settlementDate}
-                  onChange={(e) => setSettlementDate(e.target.value)}
+                  onChange={setSettlementDate}
                   required
                   disabled={!canManage || selected.settlement_entry !== null}
                 />

@@ -17,6 +17,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { today } from "../commercial";
 import { InvoiceFxRevaluationPanel } from "./InvoiceFxRevaluationPanel";
 import { fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 interface CurrencyInfo {
   id: number;
@@ -208,12 +209,7 @@ export function CurrencyPage() {
               </label>
               <label className="field">
                 <span>ساري من تاريخ</span>
-                <input
-                  type="date"
-                  value={rateDate}
-                  onChange={(e) => setRateDate(e.target.value)}
-                  disabled={!canManage}
-                />
+                <DateInput value={rateDate} onChange={setRateDate} disabled={!canManage} />
               </label>
               <label className="field">
                 <span>سعر الصرف (وحدات العملة الأساسية لكل وحدة)</span>
@@ -297,11 +293,7 @@ export function CurrencyPage() {
           </label>
           <label className="field">
             <span>بتاريخ</span>
-            <input
-              type="date"
-              value={revalDate}
-              onChange={(e) => setRevalDate(e.target.value)}
-            />
+            <DateInput value={revalDate} onChange={setRevalDate} />
           </label>
           <div className="form-actions">
             <button

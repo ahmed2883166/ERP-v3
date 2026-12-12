@@ -15,6 +15,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DateInput } from "../../components/DateInput";
 
 interface TaxCode {
   id: number;
@@ -206,21 +207,11 @@ export function TaxCodesPage() {
             </label>
             <label className="field">
               <span>سارٍ من</span>
-              <input
-                type="date"
-                value={validFrom}
-                onChange={(e) => setValidFrom(e.target.value)}
-                disabled={!canManage}
-              />
+              <DateInput value={validFrom} onChange={setValidFrom} disabled={!canManage} />
             </label>
             <label className="field">
               <span>سارٍ حتى</span>
-              <input
-                type="date"
-                value={validTo}
-                onChange={(e) => setValidTo(e.target.value)}
-                disabled={!canManage}
-              />
+              <DateInput value={validTo} onChange={setValidTo} disabled={!canManage} />
             </label>
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={!canManage || saving}>
@@ -242,11 +233,7 @@ export function TaxCodesPage() {
         <div className="form-grid">
           <label className="field">
             <span>سارية في تاريخ</span>
-            <input
-              type="date"
-              value={effectiveOn}
-              onChange={(e) => setEffectiveOn(e.target.value)}
-            />
+            <DateInput value={effectiveOn} onChange={setEffectiveOn} />
           </label>
           <div className="form-actions">
             <button

@@ -16,6 +16,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوحة",
@@ -251,8 +252,7 @@ export default function CustodyPage() {
             </label>
             <label>
               تاريخ الصرف
-              <input type="date" value={issueDate}
-                onChange={(e) => setIssueDate(e.target.value)} required />
+              <DateInput value={issueDate} onChange={setIssueDate} required />
             </label>
             <div className="form-actions">
               <button type="submit" className="btn-primary" disabled={saving}>
@@ -412,8 +412,7 @@ export default function CustodyPage() {
               </label>
               <label>
                 تاريخ التسوية
-                <input type="date" value={settlementDate}
-                  onChange={(e) => setSettlementDate(e.target.value)} required />
+                <DateInput value={settlementDate} onChange={setSettlementDate} required />
               </label>
             </div>
             <div className="form-actions">

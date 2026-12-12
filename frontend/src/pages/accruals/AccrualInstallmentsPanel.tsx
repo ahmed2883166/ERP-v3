@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPost, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
+import { DateInput } from "../../components/DateInput";
 
 interface Installment {
   id: number;
@@ -109,11 +110,10 @@ export function AccrualInstallmentsPanel({
             <div className="form-grid" key={idx}>
               <label className="field">
                 <span>تاريخ استحقاق القسط {idx + 1}</span>
-                <input
-                  type="date"
+                <DateInput
                   value={row.due_date}
-                  onChange={(e) =>
-                    setDraft(draft.map((r, i) => (i === idx ? { ...r, due_date: e.target.value } : r)))
+                  onChange={(v) =>
+                    setDraft(draft.map((r, i) => (i === idx ? { ...r, due_date: v } : r)))
                   }
                 />
               </label>

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { apiGet, apiPost, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 interface Detail {
   invoice_kind: string;
@@ -137,7 +138,7 @@ export function InvoiceFxRevaluationPanel({
         </label>
         <label className="field">
           <span>بتاريخ</span>
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <DateInput value={date} onChange={setDate} />
         </label>
         <div className="form-actions">
           <button className="btn" type="button" disabled={!currency || busy} onClick={loadPreview}>معاينة</button>

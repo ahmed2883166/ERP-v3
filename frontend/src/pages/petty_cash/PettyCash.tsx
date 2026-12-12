@@ -14,6 +14,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { pettyCashApi, type PettyCashFund } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
@@ -429,8 +430,7 @@ export default function PettyCashPage() {
                 </label>
                 <label>
                   التاريخ
-                  <input type="date" value={expenseDate}
-                    onChange={(e) => setExpenseDate(e.target.value)} required />
+                  <DateInput value={expenseDate} onChange={setExpenseDate} required />
                 </label>
                 <button type="submit" className="btn-primary" disabled={saving}>
                   ترحيل المصروف

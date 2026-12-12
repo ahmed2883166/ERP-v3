@@ -20,6 +20,7 @@ import { PrintPreview } from "../components/PrintPreview";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
 import { ReportExport } from "../components/ReportExport";
+import { DateInput } from "../components/DateInput";
 
 function ReportShell({
   title,
@@ -72,11 +73,11 @@ function PeriodFilters({
     <div className="form-grid">
       <label className="field">
         <span>من</span>
-        <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+        <DateInput value={dateFrom} onChange={setDateFrom} />
       </label>
       <label className="field">
         <span>إلى</span>
-        <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+        <DateInput value={dateTo} onChange={setDateTo} />
       </label>
       <div className="form-actions">
         <button className="btn btn-primary" type="button" onClick={onApply}>
@@ -161,7 +162,7 @@ export function BalanceSheetPage() {
         <div className="form-grid">
           <label className="field">
             <span>في تاريخ</span>
-            <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
+            <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
             <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
@@ -338,7 +339,7 @@ export function ArAgingPage() {
         <div className="form-grid">
           <label className="field">
             <span>في تاريخ</span>
-            <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
+            <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
             <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
@@ -480,7 +481,7 @@ export function ApAgingPage() {
         <div className="form-grid">
           <label className="field">
             <span>في تاريخ</span>
-            <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
+            <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
             <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
@@ -722,11 +723,11 @@ export function SalesByPeriodPage() {
         <div className="form-grid">
           <label className="field">
             <span>من</span>
-            <input type="date" value={p.dateFrom} onChange={(e) => p.setDateFrom(e.target.value)} />
+            <DateInput value={p.dateFrom} onChange={p.setDateFrom} />
           </label>
           <label className="field">
             <span>إلى</span>
-            <input type="date" value={p.dateTo} onChange={(e) => p.setDateTo(e.target.value)} />
+            <DateInput value={p.dateTo} onChange={p.setDateTo} />
           </label>
           <label className="field">
             <span>التجميع</span>

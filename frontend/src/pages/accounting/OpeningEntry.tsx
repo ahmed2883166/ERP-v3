@@ -20,6 +20,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { today } from "../commercial";
+import { DateInput } from "../../components/DateInput";
 
 interface OpeningStatus {
   already_posted: boolean;
@@ -231,12 +232,7 @@ export function OpeningEntryPage() {
                 </label>
                 <label className="field">
                   <span>تاريخ القيد</span>
-                  <input
-                    type="date"
-                    value={entryDate}
-                    onChange={(e) => setEntryDate(e.target.value)}
-                    disabled={!canPost}
-                  />
+                  <DateInput value={entryDate} onChange={setEntryDate} disabled={!canPost} />
                 </label>
               </div>
               <div className="table-wrap">

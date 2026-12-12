@@ -25,6 +25,7 @@ import {
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
+import { DateInput } from "../../components/DateInput";
 
 /**
  * الشيكات الآجلة:
@@ -318,19 +319,11 @@ export default function ChequesPage() {
           </label>
           <label>
             تاريخ الإصدار
-            <input
-              type="date"
-              value={issueDate}
-              onChange={(e) => setIssueDate(e.target.value)}
-            />
+            <DateInput value={issueDate} onChange={setIssueDate} />
           </label>
           <label>
             تاريخ الاستحقاق
-            <input
-              type="date"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-            />
+            <DateInput value={dueDate} onChange={setDueDate} />
           </label>
           <label>
             {kind === "RECEIVED" ? "العميل" : "المورّد"}

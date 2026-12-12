@@ -137,6 +137,18 @@ table.table,
   position: static;
 }
 
+/* ---------- لابتوب ١٢٨٠–١٤٠٠: أعمدة أضيق قليلًا حتى لا يُقطع آخر عمود ---------- */
+@media (max-width: 1400px) {
+  .table thead th {
+    min-width: 5.6rem;
+    padding: 0.5rem 0.45rem;
+  }
+  .table tbody td,
+  .table tfoot td {
+    padding-inline: 0.45rem;
+  }
+}
+
 /* ---------- الشاشات الضيقة: نفس القواعد، التمرير يكفي ---------- */
 @media (max-width: 900px) {
   .table thead th {

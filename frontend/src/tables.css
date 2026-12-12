@@ -88,6 +88,12 @@ table.table,
   background: var(--surface-hover);
 }
 
+/* ---------- صف «لا توجد بيانات» بعرض الجدول: في نص الجدول ---------- */
+.table tbody td[colspan] {
+  text-align: center;
+  color: var(--muted);
+}
+
 /* ---------- الأرقام ---------- */
 /* تُطبَّق على أي خلية رقمية: .num */
 .table td.num,

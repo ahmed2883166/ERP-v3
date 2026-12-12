@@ -11,6 +11,10 @@ MODULE_META = {
     "والسلف ودورات المرتبات والضرائب والتأمينات وتسويات الالتزامات.",
     "menus": [
         {"key": "employees", "label_ar": "الموظفون", "path": "/hr/employees", "icon": "users"},
+        {"key": "departments", "label_ar": "الإدارات", "path": "/hr/departments", "icon": "users"},
+        {"key": "job-grades", "label_ar": "الدرجات الوظيفية", "path": "/hr/job-grades", "icon": "users"},
+        {"key": "job-positions", "label_ar": "المسميات الوظيفية", "path": "/hr/job-positions", "icon": "users"},
+        {"key": "leave-policy", "label_ar": "سياسة الإجازات", "path": "/hr/leave-policy", "icon": "calendar"},
         {"key": "attendance", "label_ar": "الحضور", "path": "/hr/attendance", "icon": "clock"},
         {"key": "leave", "label_ar": "الإجازات", "path": "/hr/leave", "icon": "calendar"},
         {"key": "loans", "label_ar": "السلف", "path": "/hr/loans", "icon": "loan"},

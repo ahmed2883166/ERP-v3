@@ -89,6 +89,10 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/assets/reports",
   "/assets/insurance-claims",
   "/hr/employees",
+  "/hr/departments",
+  "/hr/job-grades",
+  "/hr/job-positions",
+  "/hr/leave-policy",
   "/hr/attendance",
   "/hr/leave",
   "/hr/payroll",
@@ -191,15 +195,34 @@ export interface NavGroupDef {
   key: string;
   label: string;
   test: (m: MenuItem) => boolean;
+  /** مجموعات فرعية داخل المجموعة (تُعرض مطوية تحت اسمها). */
+  children?: NavGroupDef[];
+  /** ضمن الكتلة السفلية بعد الخط الفاصل (إدارة/رقابة/نسخ احتياطي). */
+  bottom?: boolean;
 }
 
 /** ترتيب المجموعات في القائمة الجانبية — المبيعات والمخزون منفصلان
  *  رغم أنهما من موديول retail نفسه، كما في البرنامج القديم. */
+/** ترتيب المجموعات في القائمة الجانبية:
+ *  كتلة الشغل اليومي أولًا، ثم القوائم المالية والتقارير،
+ *  ثم خط فاصل وكتلة أخيرة واحدة للتنبيهات والرقابة والنسخ الاحتياطي والإعدادات. */
 export const NAV_GROUP_DEFS: NavGroupDef[] = [
   {
-    key: "sales",
-    label: "المبيعات",
+    key: "accounting",
+    label: "المالية والمحاسبة",
     test: (m) =>
+      m.module === "accounting" ||
+      m.module === "currency" ||
+      m.module === "budgets" ||
+      m.module === "tax" ||
+      m.module === "approvals",
+  },
+  {
+    key: "sales",
+    label: "المبيعات والمشتريات",
+    test: (m) =>
+      m.module === "purchasing" ||
+      m.module === "procurement" ||
       (m.module === "retail" &&
         [
           "/retail/products",
@@ -215,7 +238,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
   },
   {
     key: "inventory",
-    label: "المخزون",
+    label: "المخازن",
     test: (m) =>
       m.module === "warehouses" ||
       [
@@ -230,14 +253,52 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       ].includes(m.path),
   },
   {
-    key: "purchasing",
-    label: "المشتريات",
-    test: (m) => m.module === "purchasing" || m.module === "procurement",
+    key: "hr",
+    label: "الموارد البشرية",
+    test: (m) => m.module === "hr",
+    children: [
+      {
+        key: "hr-people",
+        label: "الموظفون",
+        test: (m) =>
+          ["/hr/employees", "/hr/departments", "/hr/job-grades", "/hr/job-positions", "/hr/annual-ledger"].includes(
+            m.path,
+          ),
+      },
+      {
+        key: "hr-attendance",
+        label: "الحضور والإجازات",
+        test: (m) =>
+          ["/hr/attendance", "/hr/leave", "/hr/leave-policy"].includes(m.path),
+      },
+      {
+        key: "hr-payroll",
+        label: "المرتبات",
+        test: (m) =>
+          [
+            "/hr/payroll",
+            "/hr/payslips",
+            "/hr/rules",
+            "/hr/salary-increases",
+            "/hr/end-of-service",
+          ].includes(m.path),
+      },
+      {
+        key: "hr-other",
+        label: "أخرى",
+        test: () => true,
+      },
+    ],
   },
   {
-    key: "alerts",
-    label: "التنبيهات",
-    test: (m) => m.module === "alerts",
+    key: "contracting",
+    label: "المقاولات والمشاريع",
+    test: (m) => m.module === "contracting",
+  },
+  {
+    key: "assets",
+    label: "الأصول الثابتة",
+    test: (m) => m.module === "assets",
   },
   {
     key: "treasury",
@@ -256,51 +317,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       m.module === "custody" || m.module === "accruals" || m.module === "cost_centers",
   },
   {
-    key: "assets",
-    label: "الأصول الثابتة",
-    test: (m) => m.module === "assets",
-  },
-  {
-    key: "accounting",
-    label: "الحسابات",
-    test: (m) =>
-      m.module === "accounting" ||
-      m.module === "currency" ||
-      m.module === "budgets" ||
-      m.module === "tax" ||
-      m.module === "approvals",
-  },
-  {
-    key: "audit",
-    label: "الرقابة",
-    test: (m) => m.module === "audit",
-  },
-  {
-    key: "backup",
-    label: "النسخ الاحتياطي",
-    test: (m) => m.module === "backup",
-  },
-  {
-    key: "hr",
-    label: "الموارد البشرية",
-    test: (m) => m.module === "hr",
-  },
-  {
-    key: "partners",
-    label: "الشركاء",
-    test: (m) => m.module === "partners",
-  },
-  {
-    key: "data",
-    label: "البيانات",
-    test: (m) => m.module === "import_export",
-  },
-  {
-    key: "reports",
-    label: "التقارير",
-    test: (m) => m.module === "reports",
-  },
-  {
     key: "services",
     label: "الخدمات",
     test: (m) => m.module === "services",
@@ -316,18 +332,47 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     test: (m) => m.module === "medical",
   },
   {
-    key: "contracting",
-    label: "المقاولات",
-    test: (m) => m.module === "contracting",
-  },
-  {
     key: "restaurant",
     label: "مطعم (مثال)",
     test: (m) => m.module === "restaurant",
   },
   {
+    key: "partners",
+    label: "الشركاء",
+    test: (m) => m.module === "partners",
+  },
+  {
+    key: "data",
+    label: "البيانات",
+    test: (m) => m.module === "import_export",
+  },
+  {
+    key: "reports",
+    label: "القوائم المالية والتقارير",
+    test: (m) => m.module === "reports",
+  },
+  {
+    bottom: true,
+    key: "alerts",
+    label: "التنبيهات",
+    test: (m) => m.module === "alerts",
+  },
+  {
+    bottom: true,
+    key: "audit",
+    label: "الرقابة",
+    test: (m) => m.module === "audit",
+  },
+  {
+    bottom: true,
+    key: "backup",
+    label: "النسخ الاحتياطي",
+    test: (m) => m.module === "backup",
+  },
+  {
+    bottom: true,
     key: "settings",
-    label: "الإدارة",
+    label: "الإعدادات",
     test: (m) =>
       m.module === "modules" ||
       m.module === "permissions" ||
@@ -340,6 +385,9 @@ export interface NavGroup {
   key: string;
   label: string;
   items: MenuItem[];
+  children?: NavGroup[];
+  /** true للمجموعات التي تُعرض في الكتلة السفلية بعد الخط الفاصل. */
+  bottom?: boolean;
 }
 
 /** يجمّع القوائم حسب NAV_GROUP_DEFS؛ لوحة التحكم ("/") خارج المجموعات
@@ -348,10 +396,33 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
   const groups: NavGroup[] = [];
   const used = new Set<string>();
   for (const def of NAV_GROUP_DEFS) {
-    const items = menus.filter((m) => m.path !== "/" && def.test(m));
-    if (items.length === 0) continue;
-    groups.push({ key: def.key, label: def.label, items });
-    for (const item of items) used.add(item.key);
+    const candidates = menus.filter((m) => m.path !== "/" && def.test(m));
+    if (candidates.length === 0) continue;
+    if (def.children && def.children.length > 0) {
+      // مجموعات فرعية: كل عنصر يدخل أول مجموعة فرعية تطابقه.
+      const childGroups: NavGroup[] = [];
+      const taken = new Set<string>();
+      for (const child of def.children) {
+        const items = candidates.filter(
+          (m) => !taken.has(m.key) && child.test(m),
+        );
+        if (items.length === 0) continue;
+        childGroups.push({ key: child.key, label: child.label, items });
+        for (const item of items) taken.add(item.key);
+      }
+      if (childGroups.length === 0) continue;
+      groups.push({
+        key: def.key,
+        label: def.label,
+        items: [],
+        children: childGroups,
+        bottom: def.bottom,
+      });
+      for (const item of candidates) used.add(item.key);
+      continue;
+    }
+    groups.push({ key: def.key, label: def.label, items: candidates, bottom: def.bottom });
+    for (const item of candidates) used.add(item.key);
   }
   const rest = menus.filter((m) => m.path !== "/" && !used.has(m.key));
   if (rest.length > 0) groups.push({ key: "other", label: "أخرى", items: rest });

@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Exists, OuterRef, Q
+from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse
 from django.template.loader import render_to_string
 from django.utils import timezone
@@ -539,6 +540,14 @@ class PayrollComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
     }
+
+    def destroy(self, request, *args, **kwargs):
+        """بند مسند لموظفين لا يُحذف (حماية المراجع في قاعدة البيانات) —
+        يُوقف من الحالة بدل الحذف، فلا تضيع حركات مرتب سابقة."""
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError as exc:
+            raise DRFValidationError({"detail": "البند مسند لموظفين ولا يمكن حذفه؛ أوقفه من الحالة بدل حذفه."}) from exc
 
 
 class EmployeeComponentViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):

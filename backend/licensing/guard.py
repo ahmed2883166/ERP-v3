@@ -120,6 +120,9 @@ def _compute(path: Path) -> dict:
         "expires_on": info.expires_on.isoformat(),
         "matched": verdict.matched,
         "required": verdict.required,
+        "features": list(info.features),
+        "max_users": info.max_users,
+        "max_branches": info.max_branches,
     }
 
     if offender is not None:

@@ -84,12 +84,22 @@ def _activate_with_deps(company, module, _seen=None):
     )
 
 
+def _assert_module_licensed(module):
+    """موديول تابع لنشاط خارج الترخيص لا يُفعَّل (النواة والمشتركة مستثناة)."""
+    activity_code = module.activity.code if module.activity_id else None
+    if activity_code:
+        from licensing.limits import assert_activity_allowed
+
+        assert_activity_allowed(activity_code)
+
+
 @transaction.atomic
 def activate_module(company, code: str):
     """تفعيل موديول لشركة (مع اعتماداته). يرفع ValueError للكود غير المعروف."""
     module = Module.objects.filter(code=code).first()
     if module is None:
         raise ValueError(f"موديول غير معروف: {code}")
+    _assert_module_licensed(module)
     _activate_with_deps(company, module)
     return module
 
@@ -134,6 +144,9 @@ def activate_activity(company, activity_code: str):
     """تفعيل كل موديولات نشاط معيّن (مثلاً retail → retail)."""
     if activity_code not in VALID_ACTIVITIES:
         raise ValueError(f"نشاط غير معروف: {activity_code}")
+    from licensing.limits import assert_activity_allowed
+
+    assert_activity_allowed(activity_code)
     _ensure_registry()
     modules = Module.objects.filter(activity__code=activity_code, is_available=True)
     for module in modules:

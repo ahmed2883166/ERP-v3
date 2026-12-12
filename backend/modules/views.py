@@ -38,7 +38,14 @@ class ActivityListView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        return Response(ActivityTypeSerializer(ActivityType.objects.all(), many=True).data)
+        from licensing.limits import allowed_activities
+
+        queryset = ActivityType.objects.all()
+        allowed = allowed_activities()
+        if allowed is not None:
+            # الترخيص هو من يحدد: لا يُعرض إلا ما يسمح به.
+            queryset = queryset.filter(code__in=allowed)
+        return Response(ActivityTypeSerializer(queryset, many=True).data)
 
 
 class AvailableModulesView(APIView):

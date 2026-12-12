@@ -347,6 +347,11 @@ class SetupView(APIView):
         from modules.services import VALID_ACTIVITIES
 
         activities = [a for a in activities if a in VALID_ACTIVITIES]
+        # الترخيص يحدد الأنشطة: نشاط خارجه يُرفض قبل إنشاء أي شيء.
+        from licensing.limits import assert_activity_allowed
+
+        for _activity in activities:
+            assert_activity_allowed(_activity)
 
         # فصل الأدوار مفعّل افتراضيًا: من أنشأ المستند لا يعتمده، فيلزم
         # مستخدم ثانٍ من اليوم الأول. يُختار صراحة في الإعداد حتى لا
@@ -630,6 +635,9 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # الفرع وحدة تنظيم للشركة كلها: إنشاؤه وتعديله وحذفه يمسّ عمل كل
         # الفروع، فلا تكفيه صلاحية core:create/edit/delete وحدها.
         assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة الفروع")
+        from licensing.limits import assert_can_add_branch
+
+        assert_can_add_branch()
         branch = serializer.save(company=self.get_company())
         _log_admin_change(
             self.request,
@@ -707,6 +715,9 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         return UserSerializer
 
     def perform_create(self, serializer):
+        from licensing.limits import assert_can_add_user
+
+        assert_can_add_user()
         user = serializer.save(company=self.get_company())
         _log_admin_change(
             self.request,
@@ -732,6 +743,11 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         new_active = serializer.validated_data.get("is_active", instance.is_active)
         if instance.is_active and not new_active:
             self._assert_admin_account_guard(instance, verb="إيقافه")
+        if new_active and not instance.is_active and not instance.is_superuser:
+            # إعادة تفعيل مستخدم تعدّ إضافة: لا تتحايل على حد الترخيص.
+            from licensing.limits import assert_can_add_user
+
+            assert_can_add_user()
         old = audit_snapshot(instance, _USER_AUDIT_FIELDS)
         user = serializer.save()
         _log_admin_change(

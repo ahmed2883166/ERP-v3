@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -51,6 +52,9 @@ export default function ChequesPage() {
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  // شاشتان: سجل الشيكات ومسار تسجيل شيك.
+  const isNew = Boolean(useMatch("/cheques/new"));
+  const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState<"RECEIVED" | "ISSUED">("RECEIVED");
   const [number, setNumber] = useState("");
@@ -191,6 +195,8 @@ export default function ChequesPage() {
       setNotes("");
       setMsg("سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.");
       reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/cheques");
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر تسجيل الشيك.");
     } finally {
@@ -234,12 +240,23 @@ export default function ChequesPage() {
   return (
     <div>
       <PageHeader
-        title="الشيكات الآجلة"
-        subtitle="تسجيل الشيكات بلا قيد — والتحصيل/الصرف إجراء صريح عند الاستحقاق فقط"
+        title={isNew ? "تسجيل شيك جديد" : "الشيكات الآجلة"}
+        subtitle={
+          isNew
+            ? "سجّل الشيك — لا يُنشأ قيد إلا عند التحصيل أو الصرف"
+            : "تسجيل الشيكات بلا قيد — والتحصيل/الصرف إجراء صريح عند الاستحقاق فقط"
+        }
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/cheques">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
       {msg && <div className="success-box">{msg}</div>}
 
+      {!isNew && (
+        <>
       {(overdue.length > 0 || dueToday.length > 0) && (
         <Card title="شيكات مستحقة">
           {overdue.length > 0 && (
@@ -257,13 +274,16 @@ export default function ChequesPage() {
           {dueSoon.length > 0 && (
             <p className="muted">
               تستحق خلال 7 أيام ({dueSoon.length}):{" "}
-              {dueSoon.map((c) => `${c.cheque_number} (${c.due_date})`).join("، ")}
+              {dueSoon.map((c) => `${c.cheque_number} (${fmtDateDMY(c.due_date)})`).join("، ")}
             </p>
           )}
         </Card>
       )}
+        </>
+      )}
 
-      <Card title="تسجيل شيك جديد">
+      {isNew && (
+      <Card title="بيانات الشيك">
         <div className="form-grid">
           <label>
             النوع
@@ -366,7 +386,10 @@ export default function ChequesPage() {
           </div>
         </div>
       </Card>
+      )}
 
+      {!isNew && (
+        <>
       {clearing && (
         <Card title={`تحصيل/صرف الشيك ${clearing.cheque_number} — ${fmtMoney(clearing.amount)}`}>
           <p className="muted">
@@ -448,6 +471,9 @@ export default function ChequesPage() {
       )}
 
       <Card title="سجل الشيكات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/cheques/new">+ تسجيل شيك</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -523,7 +549,7 @@ export default function ChequesPage() {
                     <td>{fmtMoney(c.amount)}</td>
                     <td>{fmtDateDMY(c.issue_date)}</td>
                     <td>
-                      {c.due_date}
+                      {fmtDateDMY(c.due_date)}
                       {c.is_overdue ? " — متأخر" : ""}
                     </td>
                     <td>
@@ -592,6 +618,8 @@ export default function ChequesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

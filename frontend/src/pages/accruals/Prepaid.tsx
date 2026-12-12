@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   accrualsApi,
   apiGet,
@@ -42,6 +43,9 @@ export default function PrepaidPage() {
   const debouncedSearch = useDebouncedValue(search);
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // شاشتان: قائمة المصروفات المقدمة ومسار تسجيل مصروف مقدم.
+  const isNew = Boolean(useMatch("/prepaid/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
 
   const [description, setDescription] = useState("");
@@ -108,6 +112,8 @@ export default function PrepaidPage() {
       setDescription("");
       setTotalAmount("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/prepaid");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر تسجيل المصروف المقدم");
     } finally {
@@ -203,14 +209,23 @@ export default function PrepaidPage() {
   return (
     <div>
       <PageHeader
-        title="المصروفات المقدمة"
-        subtitle="دفع مقدم (1300) ثم استهلاك شهري بالقسط الثابت (مدين المصروف / دائن 1300) — والشهر لا يُستهلك مرتين"
+        title={isNew ? "تسجيل مصروف مقدم" : "المصروفات المقدمة"}
+        subtitle={
+          isNew
+            ? "دفع مقدم يُستهلك شهريًا بالقسط الثابت"
+            : "دفع مقدم (1300) ثم استهلاك شهري بالقسط الثابت (مدين المصروف / دائن 1300) — والشهر لا يُستهلك مرتين"
+        }
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/prepaid">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={formError} />
       {success && <div className="alert-success">{success}</div>}
 
-      {canCreate && (
-        <Card title="تسجيل مصروف مقدم">
+      {isNew && canCreate && (
+        <Card title="بيانات المصروف المقدم">
           <form onSubmit={submitRecord} className="form-grid">
             <label>
               البيان
@@ -259,13 +274,18 @@ export default function PrepaidPage() {
               <input type="date" value={recordDate}
                 onChange={(e) => setRecordDate(e.target.value)} required />
             </label>
-            <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? "جارٍ التسجيل…" : "تسجيل المصروف المقدم"}
-            </button>
+            <div className="form-actions">
+              <button type="submit" className="btn-primary" disabled={saving}>
+                {saving ? "جارٍ التسجيل…" : "تسجيل المصروف المقدم"}
+              </button>
+              <Link className="btn btn-outline-secondary" to="/prepaid">رجوع للقائمة</Link>
+            </div>
           </form>
         </Card>
       )}
 
+      {!isNew && (
+        <>
       {canPost && (
         <Card title="تشغيل استهلاك شهر (كل المصروفات النشطة)">
           <div className="form-grid">
@@ -287,6 +307,9 @@ export default function PrepaidPage() {
       )}
 
       <Card title="المصروفات المقدمة">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/prepaid/new">+ مصروف مقدم جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -300,6 +323,7 @@ export default function PrepaidPage() {
             setFilterStatus("");
           }}
         />
+        <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
@@ -348,6 +372,7 @@ export default function PrepaidPage() {
             })}
           </tbody>
         </table>
+        </div>
         {(prepayments.data ?? []).length === 0 && <p className="muted">لا توجد مصروفات مقدمة بعد.</p>}
       </Card>
 
@@ -385,6 +410,8 @@ export default function PrepaidPage() {
             </tbody>
           </table>
         </Card>
+      )}
+        </>
       )}
     </div>
   );

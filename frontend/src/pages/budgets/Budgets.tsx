@@ -3,7 +3,13 @@
 // الموازنة رقابة قبل الترحيل: قيد يجعل مصروفًا يتجاوز موازنة شهره يرفضه
 // الخادم (409) حتى تأكيد صريح، ثم يُرحَّل ويُسجَّل ويُبلَّغ. التقرير يفصل
 // المصروفات عن الإيرادات، والصافي = إيرادات − مصروفات.
+//
+// شاشتان (معيار الفصل بين القائمة والفورم — docs/ui-table-standard-ar.md):
+//   /budgets       القائمة: فلاتر السنة + تقرير «مخطط مقابل فعلي».
+//   /budgets/grid  الفورم: شبكة الإدخال (12 شهرًا لكل حساب) والحفظ.
+// السنة المالية المختارة في المسار (`?fy=`) حتى تبقى عند التنقل بين الشاشتين.
 import { useMemo, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -16,6 +22,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportExport } from "../../components/ReportExport";
+import { fmtDateDMY } from "../../dates";
 
 interface BudgetRow {
   account_code: string;
@@ -84,10 +91,17 @@ const MONTH_NAMES = [
   "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
 ];
 
+const FY_MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
+
 function monthLabel(fy: FiscalYear, month: number): string {
   const start = new Date(`${fy.start_date}T00:00:00`);
   const d = new Date(start.getFullYear(), start.getMonth() + month - 1, 1);
   return `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+/** فترة السنة المالية بصيغة العرض الموحّدة DD/MM/YYYY. */
+function fyRangeLabel(fy: FiscalYear): string {
+  return `من ${fmtDateDMY(fy.start_date)} إلى ${fmtDateDMY(fy.end_date)}`;
 }
 
 export function BudgetsPage() {
@@ -96,7 +110,13 @@ export function BudgetsPage() {
   const canManage = hasPerm("budgets:manage");
   const companyId = companyIdOf(user);
 
-  const [fyId, setFyId] = useState("");
+  // الشاشتان منفصلتان: القائمة/التقرير وشبكة الإدخال.
+  const isGrid = Boolean(useMatch("/budgets/grid"));
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  // السنة المالية في المسار: التنقل بين الشاشتين لا يفقد الاختيار.
+  const fyId = params.get("fy") ?? "";
+
   const [upToMonth, setUpToMonth] = useState("");
   const [accountId, setAccountId] = useState("");
   const [amounts, setAmounts] = useState<Record<string, string>>({});
@@ -124,7 +144,10 @@ export function BudgetsPage() {
     setAmounts({});
     setLocalRows([]);
     setFormError(null);
-    setFyId(value);
+    const next = new URLSearchParams(params);
+    if (value) next.set("fy", value);
+    else next.delete("fy");
+    setParams(next, { replace: true });
   };
 
   const meta = useLoad(async () => {
@@ -136,22 +159,24 @@ export function BudgetsPage() {
   }, [companyId]);
 
   const fy = meta.data?.years.find((y) => String(y.id) === fyId) ?? null;
+
+  // سطور الشبكة تُقرأ في شاشة الإدخال فقط، والتقرير في شاشة القائمة فقط.
   const lines = useLoad<BudgetLine[]>(
     async () =>
-      fyId
+      fyId && isGrid
         ? apiGet<BudgetLine[]>(`/budgets/lines/?company=${companyId}&fiscal_year=${fyId}`)
         : [],
-    [companyId, fyId, refreshKey],
+    [companyId, fyId, refreshKey, isGrid],
   );
   const report = useLoad<BudgetReport | null>(
     async () =>
-      fyId
+      fyId && !isGrid
         ? apiGet<BudgetReport>(
             `/budgets/report/?company=${companyId}&fiscal_year=${fyId}` +
               (upToMonth ? `&month=${upToMonth}` : ""),
           )
         : null,
-    [companyId, fyId, upToMonth, refreshKey],
+    [companyId, fyId, upToMonth, refreshKey, isGrid],
   );
 
   const grouped = useMemo(() => {
@@ -177,6 +202,26 @@ export function BudgetsPage() {
     return grouped.find((g) => g.account.account === account)?.months[month] ?? "";
   };
 
+  const allRows = useMemo(() => {
+    const existing = new Set(grouped.map((g) => g.account.account));
+    const merged = [...grouped];
+    for (const r of localRows) {
+      if (!existing.has(r.account)) {
+        const acc = meta.data?.accounts.find((a) => a.id === r.account);
+        if (acc) {
+          merged.push({
+            account: {
+              id: 0, account: r.account, account_code: acc.code,
+              account_name: acc.name_ar, month: 0, amount: "0",
+            },
+            months: r.months,
+          });
+        }
+      }
+    }
+    return merged;
+  }, [grouped, localRows, meta.data]);
+
   const saveGrid = async (e: FormEvent) => {
     e.preventDefault();
     if (!fyId) return;
@@ -185,7 +230,7 @@ export function BudgetsPage() {
     try {
       const payload: { account: number; month: number; amount: string }[] = [];
       for (const g of allRows) {
-        for (let m = 1; m <= 12; m++) {
+        for (const m of FY_MONTHS) {
           const v = getAmount(g.account.account, m);
           if (v !== "") payload.push({ account: g.account.account, month: m, amount: v });
         }
@@ -211,6 +256,8 @@ export function BudgetsPage() {
       setAmounts({});
       setLocalRows([]);
       setRefreshKey((k) => k + 1);
+      // بعد الحفظ نرجع للقائمة (التقرير) على نفس السنة المالية.
+      navigate(`/budgets?fy=${fyId}`);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الموازنة");
     } finally {
@@ -226,60 +273,174 @@ export function BudgetsPage() {
     setLocalRows((rows) => [...rows, { account: id, months: {} }]);
   };
 
-  const allRows = useMemo(() => {
-    const existing = new Set(grouped.map((g) => g.account.account));
-    const merged = [...grouped];
-    for (const r of localRows) {
-      if (!existing.has(r.account)) {
-        const acc = meta.data?.accounts.find((a) => a.id === r.account);
-        if (acc) {
-          merged.push({
-            account: {
-              id: 0, account: r.account, account_code: acc.code,
-              account_name: acc.name_ar, month: 0, amount: "0",
-            },
-            months: r.months,
-          });
-        }
-      }
-    }
-    return merged;
-  }, [grouped, localRows, meta.data]);
-
   const years = meta.data?.years ?? [];
   const accounts = meta.data?.accounts ?? [];
+
+  const yearField = (
+    <label className="field">
+      <span>السنة المالية</span>
+      <select value={fyId} onChange={(e) => changeYear(e.target.value)}>
+        <option value="">اختر سنة مالية…</option>
+        {years.map((y) => (
+          <option key={y.id} value={y.id}>
+            {y.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  // ---------- شاشة الإدخال: شبكة الموازنة ----------
+  if (isGrid) {
+    return (
+      <div>
+        <PageHeader
+          title="تعديل شبكة الموازنة"
+          subtitle="مبلغ مخطط لكل حساب ولكل شهر من السنة المالية — بعد الحفظ ترجع لشاشة المخطط مقابل الفعلي"
+        />
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link
+            className="btn btn-outline-secondary"
+            to={fyId ? `/budgets?fy=${fyId}` : "/budgets"}
+          >
+            ← رجوع للقائمة
+          </Link>
+        </div>
+        <Card title="السنة المالية">
+          <div className="form-grid">{yearField}</div>
+          {fy && <p className="muted">فترة السنة: {fyRangeLabel(fy)}</p>}
+        </Card>
+        {fy && (
+          <Card title="شبكة الموازنة — مبلغ مخطط لكل شهر">
+            {lines.loading ? (
+              <Loading />
+            ) : lines.error ? (
+              <ErrorBox message={lines.error} />
+            ) : (
+              <form onSubmit={saveGrid}>
+                <div className="form-grid">
+                  <label className="field">
+                    <span>إضافة حساب للشبكة</span>
+                    <select
+                      value={accountId}
+                      onChange={(e) => setAccountId(e.target.value)}
+                      disabled={!canManage}
+                    >
+                      <option value="">اختر حسابًا…</option>
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.code} — {a.name_ar}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="form-actions">
+                    <button
+                      className="btn"
+                      type="button"
+                      onClick={addAccount}
+                      disabled={!canManage || !accountId}
+                    >
+                      إضافة
+                    </button>
+                  </div>
+                </div>
+                {allRows.length === 0 ? (
+                  <p className="muted">لا توجد سطور موازنة بعد — أضف حسابًا من القائمة أعلاه.</p>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="table sticky-first grid-months">
+                      <thead>
+                        <tr>
+                          <th>الحساب</th>
+                          {FY_MONTHS.map((m) => (
+                            <th key={m}>{monthLabel(fy, m)}</th>
+                          ))}
+                          <th className="num">الإجمالي</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {allRows.map((g) => (
+                          <tr key={g.account.account}>
+                            <td>
+                              {g.account.account_code} — {g.account.account_name}
+                            </td>
+                            {FY_MONTHS.map((m) => (
+                              <td key={m} className="num">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={getAmount(g.account.account, m)}
+                                  onChange={(e) =>
+                                    setAmount(g.account.account, m, e.target.value)
+                                  }
+                                  disabled={!canManage}
+                                />
+                              </td>
+                            ))}
+                            <td className="num">
+                              {fmtMoney(
+                                FY_MONTHS.reduce(
+                                  (s, m) => s + Number(getAmount(g.account.account, m) || 0),
+                                  0,
+                                ),
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="muted">
+                  الشبكة تمتد أفقيًا لبقية أشهر السنة — عمود الحساب يبقى ثابتًا
+                  أثناء السحب.
+                </p>
+                {formError && <ErrorBox message={formError} />}
+                <div className="form-actions">
+                  <button
+                    className="btn btn-primary"
+                    type="submit"
+                    disabled={!canManage || saving}
+                  >
+                    {saving ? "جارٍ الحفظ…" : "حفظ الموازنة"}
+                  </button>
+                  <Link
+                    className="btn btn-outline-secondary"
+                    to={fyId ? `/budgets?fy=${fyId}` : "/budgets"}
+                  >
+                    رجوع للقائمة
+                  </Link>
+                </div>
+                <p className="muted">
+                  مبلغ صفر في شهر يحذف سطر ذلك الشهر. الأشهر أرقام السنة المالية
+                  (الشهر 1 = {monthLabel(fy, 1)}).
+                </p>
+              </form>
+            )}
+          </Card>
+        )}
+      </div>
+    );
+  }
+
+  // ---------- شاشة القائمة: مخطط مقابل فعلي ----------
   return (
     <div>
       <PageHeader
         title="موازنات الشركة"
         subtitle="مبلغ مخطط لكل حساب ولكل شهر من السنة المالية — ترحيل يتجاوز موازنة شهره يوقف حتى تأكيد صريح"
       />
-      <div className="form-actions">
-        <ReportExport
-          path="/budgets/report/"
-          query={`company=${companyId}&fiscal_year=${fyId}${upToMonth ? `&month=${upToMonth}` : ""}`}
-          disabled={!report.data}
-        />
-      </div>
       <Card title="السنة المالية">
         <div className="form-grid">
-          <label className="field">
-            <span>السنة المالية</span>
-            <select value={fyId} onChange={(e) => changeYear(e.target.value)}>
-              <option value="">اختر سنة مالية…</option>
-              {years.map((y) => (
-                <option key={y.id} value={y.id}>
-                  {y.name} ({y.start_date} — {y.end_date})
-                </option>
-              ))}
-            </select>
-          </label>
+          {yearField}
           <label className="field">
             <span>حتى الشهر (اختياري — للتقرير)</span>
             <select value={upToMonth} onChange={(e) => setUpToMonth(e.target.value)}>
               <option value="">كل السنة</option>
               {fy &&
-                Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                FY_MONTHS.map((m) => (
                   <option key={m} value={m}>
                     {monthLabel(fy, m)}
                   </option>
@@ -287,110 +448,27 @@ export function BudgetsPage() {
             </select>
           </label>
         </div>
+        {fy && <p className="muted">فترة السنة: {fyRangeLabel(fy)}</p>}
+        {canManage && (
+          <div className="form-actions">
+            <Link
+              className="btn btn-primary"
+              to={fyId ? `/budgets/grid?fy=${fyId}` : "/budgets/grid"}
+            >
+              تعديل شبكة الموازنة
+            </Link>
+          </div>
+        )}
       </Card>
       {fy && (
-        <Card title="شبكة الموازنة — مبلغ مخطط لكل شهر">
-          {lines.loading ? (
-            <Loading />
-          ) : (
-            <form onSubmit={saveGrid}>
-              <div className="form-grid">
-                <label className="field">
-                  <span>إضافة حساب للشبكة</span>
-                  <select
-                    value={accountId}
-                    onChange={(e) => setAccountId(e.target.value)}
-                    disabled={!canManage}
-                  >
-                    <option value="">اختر حسابًا…</option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.code} — {a.name_ar}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="form-actions">
-                  <button
-                    className="btn"
-                    type="button"
-                    onClick={addAccount}
-                    disabled={!canManage || !accountId}
-                  >
-                    إضافة
-                  </button>
-                </div>
-              </div>
-              {allRows.length === 0 ? (
-                <p className="muted">لا توجد سطور موازنة بعد — أضف حسابًا من القائمة أعلاه.</p>
-              ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الحساب</th>
-                        {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-                          <th key={m}>{monthLabel(fy, m)}</th>
-                        ))}
-                        <th>الإجمالي</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {allRows.map((g) => (
-                        <tr key={g.account.account}>
-                          <td>
-                            {g.account.account_code} — {g.account.account_name}
-                          </td>
-                          {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-                            <td key={m}>
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                style={{ width: "6.5em" }}
-                                value={getAmount(g.account.account, m)}
-                                onChange={(e) =>
-                                  setAmount(g.account.account, m, e.target.value)
-                                }
-                                disabled={!canManage}
-                              />
-                            </td>
-                          ))}
-                          <td>
-                            {fmtMoney(
-                              Array.from({ length: 12 }, (_, i) => i + 1).reduce(
-                                (s, m) =>
-                                  s + Number(getAmount(g.account.account, m) || 0),
-                                0,
-                              ),
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {formError && <ErrorBox message={formError} />}
-              <div className="form-actions">
-                <button
-                  className="btn btn-primary"
-                  type="submit"
-                  disabled={!canManage || saving}
-                >
-                  {saving ? "جارٍ الحفظ…" : "حفظ الموازنة"}
-                </button>
-              </div>
-              <p className="muted">
-                مبلغ صفر في شهر يحذف سطر ذلك الشهر. الأشهر أرقام السنة المالية
-                (الشهر 1 = {fy ? monthLabel(fy, 1) : ""}).
-              </p>
-            </form>
-          )}
-        </Card>
-      )}
-      {fy && (
         <Card title="مخطط مقابل فعلي">
+          <div className="form-actions">
+            <ReportExport
+              path="/budgets/report/"
+              query={`company=${companyId}&fiscal_year=${fyId}${upToMonth ? `&month=${upToMonth}` : ""}`}
+              disabled={!report.data}
+            />
+          </div>
           {report.loading ? (
             <Loading />
           ) : report.error ? (
@@ -398,56 +476,68 @@ export function BudgetsPage() {
           ) : !report.data || report.data.rows.length === 0 ? (
             <p className="muted">لا توجد سطور موازنة لهذه السنة.</p>
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الحساب</th>
-                    <th>المخطط</th>
-                    <th>الفعلي</th>
-                    <th>الانحراف</th>
-                    <th>الانحراف %</th>
-                    <th>الحالة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.data.rows.map((r) => (
-                    <tr key={r.account_code} className={r.unfavorable ? "row-danger" : undefined}>
-                      <td>
-                        {r.account_code} — {r.account_name}
-                      </td>
-                      <td>{fmtMoney(r.budgeted)}</td>
-                      <td>{fmtMoney(r.actual)}</td>
-                      <td>{fmtMoney(r.variance)}</td>
-                      <td>{r.variance_pct === null ? "—" : `${r.variance_pct}%`}</td>
-                      <td>{statusLabel(r)}</td>
+            <>
+              <p className="muted">
+                الفترة: من {fmtDateDMY(report.data.date_from)} إلى{" "}
+                {fmtDateDMY(report.data.date_to)}
+                {report.data.up_to_month
+                  ? ` — حتى الشهر ${report.data.up_to_month}`
+                  : ""}
+              </p>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>الحساب</th>
+                      <th className="num">المخطط</th>
+                      <th className="num">الفعلي</th>
+                      <th className="num">الانحراف</th>
+                      <th className="num">الانحراف %</th>
+                      <th>الحالة</th>
                     </tr>
-                  ))}
-                  {TOTAL_SECTIONS.filter(
-                    (s) => s.always || !isZeroSection(report.data?.totals[s.key]),
-                  ).map((s) => {
-                    const t = report.data?.totals[s.key];
-                    return (
-                      <tr key={s.key}>
+                  </thead>
+                  <tbody>
+                    {report.data.rows.map((r) => (
+                      <tr key={r.account_code} className={r.unfavorable ? "row-danger" : undefined}>
                         <td>
-                          <strong>{s.label}</strong>
+                          {r.account_code} — {r.account_name}
                         </td>
-                        <td>
-                          <strong>{fmtMoney(t?.budgeted ?? "0")}</strong>
+                        <td className="num">{fmtMoney(r.budgeted)}</td>
+                        <td className="num">{fmtMoney(r.actual)}</td>
+                        <td className="num">{fmtMoney(r.variance)}</td>
+                        <td className="num">
+                          {r.variance_pct === null ? "—" : `${r.variance_pct}%`}
                         </td>
-                        <td>
-                          <strong>{fmtMoney(t?.actual ?? "0")}</strong>
-                        </td>
-                        <td>
-                          <strong>{fmtMoney(t?.variance ?? "0")}</strong>
-                        </td>
-                        <td colSpan={2}>—</td>
+                        <td>{statusLabel(r)}</td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                    {TOTAL_SECTIONS.filter(
+                      (s) => s.always || !isZeroSection(report.data?.totals[s.key]),
+                    ).map((s) => {
+                      const t = report.data?.totals[s.key];
+                      return (
+                        <tr key={s.key}>
+                          <td>
+                            <strong>{s.label}</strong>
+                          </td>
+                          <td className="num">
+                            <strong>{fmtMoney(t?.budgeted ?? "0")}</strong>
+                          </td>
+                          <td className="num">
+                            <strong>{fmtMoney(t?.actual ?? "0")}</strong>
+                          </td>
+                          <td className="num">
+                            <strong>{fmtMoney(t?.variance ?? "0")}</strong>
+                          </td>
+                          <td className="num">—</td>
+                          <td>—</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </Card>
       )}

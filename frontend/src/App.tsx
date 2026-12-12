@@ -589,6 +589,7 @@ export default function App() {
                   <Route path="/reports/ar-aging" element={<ArAgingPage />} />
                   <Route path="/reports/ap-aging" element={<ApAgingPage />} />
                   <Route path="/alerts" element={<AlertsPage />} />
+                  <Route path="/alerts/tax-settings" element={<AlertsPage />} />
                   <Route path="/reports/sales-by-product" element={<SalesByProductPage />} />
                   <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
                   <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />
@@ -614,6 +615,7 @@ export default function App() {
                   <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />
                   <Route path="/currency" element={<CurrencyPage />} />
                   <Route path="/budgets" element={<BudgetsPage />} />
+                  <Route path="/budgets/grid" element={<BudgetsPage />} />
                   <Route path="/tax/vat-return" element={<VatReturnPage />} />
                   <Route path="/tax/vat-return/new" element={<VatReturnPage />} />
                   <Route path="/tax/withholding" element={<WithholdingPage />} />
@@ -647,7 +649,9 @@ export default function App() {
                   <Route path="/audit-log" element={<AuditLogPage />} />
                   <Route path="/backup" element={<BackupPage />} />
                   <Route path="/reconciliation" element={<ReconciliationPage />} />
+                  <Route path="/reconciliation/new" element={<ReconciliationPage />} />
                   <Route path="/cheques" element={<ChequesPage />} />
+                  <Route path="/cheques/new" element={<ChequesPage />} />
                   <Route path="/assets/register" element={<AssetsRegisterPage />} />
                   <Route path="/assets/register/new" element={<AssetsRegisterPage />} />
                   <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
@@ -687,8 +691,11 @@ export default function App() {
                   <Route path="/treasury/accounts" element={<TreasuryPage />} />
                   <Route path="/treasury/accounts/new" element={<TreasuryPage />} />
                   <Route path="/custody" element={<CustodyPage />} />
+                  <Route path="/custody/new" element={<CustodyPage />} />
                   <Route path="/accruals" element={<AccrualsPage />} />
+                  <Route path="/accruals/new" element={<AccrualsPage />} />
                   <Route path="/prepaid" element={<PrepaidPage />} />
+                  <Route path="/prepaid/new" element={<PrepaidPage />} />
                   <Route path="/import-export" element={<ImportExportPage />} />
                   <Route path="/partners" element={<PartnersPage />} />
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />
@@ -700,6 +707,8 @@ export default function App() {
                   <Route path="/logistics/waybills/new" element={<WaybillsPage />} />
                   <Route path="/logistics/route-prices" element={<RoutePricesPage />} />
                   <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
+                  <Route path="/logistics/owner-settlements/new" element={<OwnerSettlementsPage />} />
+                  <Route path="/logistics/owner-settlements/movements" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/claims" element={<LogisticsClaimsPage />} />
                   <Route path="/logistics/vehicles" element={<VehiclesPage />} />
                   <Route path="/logistics/reports" element={<LogisticsReportsPage />} />

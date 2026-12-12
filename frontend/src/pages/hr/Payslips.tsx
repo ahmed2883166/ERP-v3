@@ -17,6 +17,7 @@ import {
   type PayslipsPayload,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, type DataTableColumn } from "../../components/ui";
 
@@ -30,6 +31,12 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 const BANK_READY = new Set(["approved", "posted", "paid"]);
+
+/** عدد صحيح بأرقام لاتينية وبفاصل آلاف — معيار البرنامج §4 (بلا كسور). */
+function fmtCount(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "0";
+  return Number(value).toLocaleString("en-US");
+}
 
 export default function PayslipsPage() {
   const { user } = useAuth();
@@ -99,18 +106,18 @@ export default function PayslipsPage() {
 
   const payslipColumns: DataTableColumn<Payslip>[] = [
     { key: "code", header: "كود الموظف", render: (p) => p.employee.code },
-    { key: "name", header: "اسم الموظف", text: true, render: (p) => p.employee.name },
+    { key: "name", header: "اسم الموظف", text: true, render: (p) => <div style={{ maxWidth: "18rem" }}>{p.employee.name}</div> },
     { key: "job", header: "الوظيفة", text: true, render: (p) => p.employee.job || "—" },
     { key: "branch", header: "الفرع", text: true, render: (p) => p.employee.branch || "—" },
     {
       key: "net",
-      header: `صافي المستحق (${currency})`,
+      header: "صافي المستحق",
       numeric: true,
       render: (p) => fmtMoney(p.net_value),
     },
     {
       key: "loan",
-      header: `رصيد السلف (${currency})`,
+      header: "رصيد السلف",
       numeric: true,
       render: (p) => (p.has_loan ? fmtMoney(p.loan_remaining_value) : "—"),
     },
@@ -121,6 +128,7 @@ export default function PayslipsPage() {
         <button
           type="button"
           className="btn btn-sm btn-outline-secondary"
+          title="عرض قسيمة الموظف"
           onClick={() =>
             window.open(
               apiUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/?employee=${p.employee.id}`),
@@ -129,7 +137,7 @@ export default function PayslipsPage() {
             )
           }
         >
-          قسيمة الموظف
+          عرض
         </button>
       ),
     },
@@ -184,7 +192,8 @@ export default function PayslipsPage() {
               >
                 {(cycles.data ?? []).map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.period_start} — {c.period_end} ({c.status_display ?? STATUS_LABELS[c.status] ?? c.status})
+                    {fmtDateDMY(c.period_start)} — {fmtDateDMY(c.period_end)} (
+                    {c.status_display ?? STATUS_LABELS[c.status] ?? c.status})
                   </option>
                 ))}
               </select>
@@ -192,7 +201,7 @@ export default function PayslipsPage() {
             {selected && (
               <div className="muted">
                 الحالة: {selected.status_display ?? STATUS_LABELS[selected.status] ?? selected.status} · تاريخ الصرف:{" "}
-                {selected.payment_date}
+                {fmtDateDMY(selected.payment_date)}
               </div>
             )}
           </div>
@@ -222,7 +231,8 @@ export default function PayslipsPage() {
                 </button>
               </div>
               <p className="muted small">
-                عدد القسائم: {payslips.data?.payslips.length ?? 0} — كل قسيمة في صفحة مستقلة عند الطباعة.
+                عدد القسائم: {payslips.data?.payslips.length ?? 0} — العملة: {currency || "—"} — كل قسيمة في صفحة مستقلة
+                عند الطباعة.
               </p>
 
               {previewOpen && (
@@ -295,27 +305,41 @@ export default function PayslipsPage() {
                   تُعتمد. المعاينة أدناه متاحة الآن.
                 </p>
               )}
-              <p className="muted small">
-                عدد التحويلات: {bank.data?.count ?? 0} — الإجمالي: {fmtMoney(bankTotal)} {currency}
-              </p>
+              <div className="kpi-row">
+                <div className="kpi">
+                  <span>عدد التحويلات</span>
+                  <strong>{fmtCount(bank.data?.count ?? 0)}</strong>
+                </div>
+                <div className="kpi">
+                  <span>إجمالي التحويلات</span>
+                  <strong>{fmtMoney(bankTotal)}</strong>
+                  <small>{currency}</small>
+                </div>
+                <div className="kpi kpi--accent">
+                  <span>مستبعدون من الملف</span>
+                  <strong>{fmtCount((bank.data?.problems ?? []).length)}</strong>
+                </div>
+              </div>
 
               <DataTable
                 columns={bankColumns}
                 rows={bank.data?.rows ?? []}
                 rowKey={(row) => row.employee_code}
-                footer={[
-                  "الإجمالي",
-                  null,
-                  null,
-                  null,
-                  null,
-                  fmtMoney(bankTotal),
-                ]}
+                emptyMessage="لا توجد تحويلات في هذه الدورة."
+                footer={
+                  <tr>
+                    <td>الإجمالي</td>
+                    <td colSpan={4}>{fmtCount(bank.data?.count ?? 0)} تحويل</td>
+                    <td className="num">{fmtMoney(bankTotal)}</td>
+                  </tr>
+                }
               />
 
               {(bank.data?.problems ?? []).length > 0 && (
                 <>
-                  <h3 className="section-title">مستبعدون من الملف (بالسبب)</h3>
+                  <h3 className="section-title" style={{ margin: "1.1rem 0 0.6rem" }}>
+                    مستبعدون من الملف (بالسبب)
+                  </h3>
                   <DataTable
                     columns={problemColumns}
                     rows={bank.data?.problems ?? []}

@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   fmtMoney,
@@ -20,6 +21,9 @@ export default function ExpensesPage() {
   const canPost = hasPerm("contracting:post");
   const canReverse = hasPerm("contracting:reverse");
   const { companyId, projects, branches, treasury } = useContractingLookups();
+  // شاشتان: قائمة المصروفات ومسار تسجيل مصروف.
+  const isNew = Boolean(useMatch("/contracting/expenses/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -73,6 +77,8 @@ export default function ExpensesPage() {
       setExpenseDate(today());
       setNotes("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/contracting/expenses");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر تسجيل المصروف");
     } finally {
@@ -96,10 +102,18 @@ export default function ExpensesPage() {
 
   return (
     <div>
-      <PageHeader title="مصروفات المشاريع" subtitle="مصروفات مباشرة على المشاريع — صرف خزينة مقابل تكاليف المشاريع" />
+      <PageHeader
+        title={isNew ? "مصروف مشروع جديد" : "مصروفات المشاريع"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مصروفات مباشرة على المشاريع — صرف خزينة مقابل تكاليف المشاريع"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/contracting/expenses">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {canPost && (
-        <Card title="تسجيل مصروف مباشر">
+      {isNew && canPost && (
+        <Card title="بيانات المصروف">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الفرع *</span>
@@ -148,13 +162,19 @@ export default function ExpensesPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "تسجيل المصروف"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/contracting/expenses">رجوع للقائمة</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة المصروفات المباشرة">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/contracting/expenses/new">+ مصروف جديد</Link>
+        </div>
         <ErrorBox message={actionError} />
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
           <label className="field">
@@ -215,6 +235,8 @@ export default function ExpensesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

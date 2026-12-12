@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import re
+
 from django.db import transaction
 
 from .services import next_number
@@ -32,12 +34,32 @@ def display_number(obj) -> str:
     return f"{DRAFT_LABEL} #{obj.pk}"
 
 
+def _seed_counter(company, counter_field: str, prefix: str, model, field: str = "number") -> None:
+    """يبذر العدّاد من أعلى رقم موجود إن لم يكن له صف بعد.
+
+    مستندات كانت تُرقَّم بـ``<البادئة>-<المعرّف>`` بلا عدّاد (أذون الاستلام،
+    تقييم NRV) — بلا بذر يبدأ العدّاد من ١ ويصطدم بالرقم الموجود.
+    """
+    from .models import Sequence
+
+    if Sequence.objects.filter(company_id=company.pk, doc_type=counter_field).exists():
+        return
+    pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$")
+    highest = 0
+    for value in model.objects.filter(company_id=company.pk).exclude(**{field: ""}).values_list(field, flat=True):
+        match = pattern.match((value or "").strip())
+        if match:
+            highest = max(highest, int(match.group(1)))
+    Sequence.objects.get_or_create(company_id=company.pk, doc_type=counter_field, defaults={"value": highest})
+
+
 @transaction.atomic
 def assign_number(instance, counter_field: str, prefix: str, *, field: str = "number") -> str:
     """يمنح المستند رقمه مرة واحدة. مستند له رقم يحتفظ به (لا إعادة ترقيم)."""
     current = (getattr(instance, field, "") or "").strip()
     if current:
         return current
+    _seed_counter(instance.company, counter_field, prefix, type(instance), field)
     number = next_number(instance.company, counter_field, prefix)
     setattr(instance, field, number)
     return number

@@ -1114,7 +1114,7 @@ def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     return invoice
@@ -1138,7 +1138,7 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     # إشعار بريد لمنشئ الفاتورة — بعد تثبيت المعاملة فقط (on_commit)،
@@ -1169,7 +1169,7 @@ def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> Sale
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"reason": invoice.rejection_reason},
     )
     _notify_invoice_creator(invoice, approved=False, reason=invoice.rejection_reason)
@@ -1182,15 +1182,15 @@ def _notify_invoice_creator(invoice: SalesInvoice, *, approved: bool, reason: st
     if creator is None or not (creator.email or "").strip():
         return
     if approved:
-        subject = f"تم اعتماد فاتورة البيع {invoice.number}"
+        subject = f"تم اعتماد فاتورة البيع {display_number(invoice)}"
         body = (
-            f"فاتورة البيع {invoice.number} بقيمة {invoice.total} "
+            f"فاتورة البيع {display_number(invoice)} بقيمة {invoice.total} "
             f"لعميل {invoice.customer.name if invoice.customer else '—'} تم اعتمادها."
         )
         event = "invoice_approved"
     else:
-        subject = f"تم رفض فاتورة البيع {invoice.number}"
-        body = f"فاتورة البيع {invoice.number} بقيمة {invoice.total} تم رفضها. السبب: {reason}"
+        subject = f"تم رفض فاتورة البيع {display_number(invoice)}"
+        body = f"فاتورة البيع {display_number(invoice)} بقيمة {invoice.total} تم رفضها. السبب: {reason}"
         event = "invoice_rejected"
     from notifications.services import send_notification_email
 
@@ -1237,7 +1237,7 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
                 branch=getattr(invoice, "branch", None),
-                label=invoice.number,
+                label=display_number(invoice),
                 details={
                     "credit_limit_override": True,
                     "outstanding_before": str(outstanding),
@@ -1565,7 +1565,7 @@ def post_sales_invoice(
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     # بوالص النقل: الإيراد غير المفوتر يُعكس هنا (أُثبت عند التسليم)،
@@ -1647,7 +1647,7 @@ def delete_sales_invoice_draft(invoice, *, created_by=None):
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={
             "snapshot": {
                 "customer": invoice.customer_id,
@@ -1816,7 +1816,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
     return invoice
@@ -2139,7 +2139,7 @@ def pos_sale(
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={
             "total": str(invoice.total),
             "source": "pos",
@@ -2662,7 +2662,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         action="post",
         resource_type="sales_return",
         object_id=sales_return.pk,
-        label=sales_return.number,
+        label=display_number(sales_return),
         details={"total": str(sales_return.total)},
     )
     return sales_return
@@ -2770,7 +2770,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
         action="reverse",
         resource_type="sales_return",
         object_id=sales_return.pk,
-        label=sales_return.number,
+        label=display_number(sales_return),
         details={"total": str(sales_return.total)},
     )
     return sales_return
@@ -2946,7 +2946,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         resource_type="sales_invoice",
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
-        label=invoice.number,
+        label=display_number(invoice),
         details={"total": str(invoice.total), "source": "sales_order", "order": order.number},
     )
     _refresh_order_status(order)
@@ -3367,7 +3367,7 @@ def post_stock_transfer(
         resource_type="stock_transfer",
         object_id=transfer.pk,
         branch=getattr(transfer, "branch", None),
-        label=transfer.number,
+        label=display_number(transfer),
         details={"to_branch": transfer.to_branch.name, "status": transfer.status},
     )
     return transfer
@@ -3855,7 +3855,7 @@ def post_stock_adjustment(
         action="post",
         resource_type="stock_adjustment",
         user=created_by,
-        label=adjustment.number,
+        label=display_number(adjustment),
         details={
             "kind": adjustment.kind,
             "reason": adjustment.notes,
@@ -4161,7 +4161,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         action="post",
         resource_type="delivery_note",
         object_id=note.pk,
-        label=note.number,
+        label=display_number(note),
         details={"total": str(delivered_value)},
     )
     return note
@@ -4253,7 +4253,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
         action="cancel",
         resource_type="delivery_note",
         object_id=note.pk,
-        label=note.number,
+        label=display_number(note),
         details={},
     )
     return note
@@ -4362,7 +4362,7 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
         action="start",
         resource_type="stock_count_session",
         user=created_by,
-        label=session.number,
+        label=display_number(session),
         details={"reason": session.notes, "lines": _count_lines_audit(session)},
     )
     return session
@@ -4401,7 +4401,7 @@ def save_counted_quantities(session: StockCountSession, *, counts, user=None) ->
         resource_type="stock_count_session",
         object_id=session.pk,
         branch=getattr(session, "branch", None),
-        label=session.number,
+        label=display_number(session),
         details={
             "event": "blind_count_entered",
             "lines": len(counts),
@@ -4430,7 +4430,7 @@ def submit_count_session(session: StockCountSession, *, created_by=None, branch=
         action="submit",
         resource_type="stock_count_session",
         user=created_by,
-        label=session.number,
+        label=display_number(session),
         details={"reason": session.notes, "lines": _count_lines_audit(session)},
     )
     return session
@@ -4503,7 +4503,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
             action="approve",
             resource_type="stock_count_session",
             user=created_by,
-            label=session.number,
+            label=display_number(session),
             details={
                 "adjustment": "",
                 "reason": reason or session.notes,
@@ -4551,7 +4551,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
         action="approve",
         resource_type="stock_count_session",
         user=created_by,
-        label=session.number,
+        label=display_number(session),
         details={
             "adjustment": adjustment.number,
             "reason": reason or session.notes,
@@ -4583,7 +4583,7 @@ def cancel_count_session(session: StockCountSession, *, created_by=None, branch=
         action="cancel",
         resource_type="stock_count_session",
         user=created_by,
-        label=session.number,
+        label=display_number(session),
         details={
             "from_status": from_status,
             "reason": session.notes,
@@ -4846,7 +4846,7 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
         resource_type="stock_transfer",
         object_id=transfer.pk,
         branch=getattr(transfer, "branch", None),
-        label=transfer.number,
+        label=display_number(transfer),
         details={"to_branch": transfer.to_branch.name},
     )
     return transfer
@@ -5049,7 +5049,7 @@ def receive_stock_transfer(
         resource_type="stock_transfer",
         object_id=transfer.pk,
         branch=getattr(transfer, "branch", None),
-        label=transfer.number,
+        label=display_number(transfer),
         details={"receipt": receipt.number, "status": transfer.status},
     )
     return receipt
@@ -5142,7 +5142,7 @@ def post_nrv_assessment(
         action="post",
         resource_type="nrv_assessment",
         object_id=assessment.pk,
-        label=assessment.number,
+        label=display_number(assessment),
         details={"adjustment": str(assessment.adjustment_amount)},
     )
     return assessment
@@ -5179,7 +5179,7 @@ def reverse_nrv_assessment(
         action="reverse",
         resource_type="nrv_assessment",
         object_id=assessment.pk,
-        label=assessment.number,
+        label=display_number(assessment),
         details={"adjustment": str(assessment.adjustment_amount)},
     )
     return assessment

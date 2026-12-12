@@ -597,7 +597,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             resource_type="sales_invoice",
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
-            label=invoice.number,
+            label=display_number(invoice),
             details={"total": str(invoice.total)},
         )
 
@@ -623,7 +623,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
                 branch=getattr(invoice, "branch", None),
-                label=invoice.number,
+                label=display_number(invoice),
                 details={"changes": changes},
             )
 
@@ -1187,7 +1187,7 @@ class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             resource_type="customer_receipt",
             object_id=receipt.pk,
             branch=getattr(receipt, "branch", None),
-            label=receipt.number,
+            label=display_number(receipt),
             details={"amount": str(receipt.amount), "customer": receipt.customer.name if receipt.customer_id else ""},
         )
 
@@ -1408,7 +1408,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             action="create",
             resource_type="stock_transfer",
             user=self.request.user,
-            label=transfer.number,
+            label=display_number(transfer),
             details={"lines": _transfer_snapshot(transfer)["lines"]},
         )
 
@@ -1432,7 +1432,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
                 resource_type="stock_transfer",
                 object_id=transfer.pk,
                 branch=getattr(transfer, "branch", None),
-                label=transfer.number,
+                label=display_number(transfer),
                 details={"changes": changes},
             )
 
@@ -1441,7 +1441,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             raise ValueError("لا يمكن حذف تحويل بعد ترحيله أو شحنه.")
         # اللقطة قبل الحذف: البنود تُحذف معه، والحدث يبقى بعدها.
         snapshot = _transfer_snapshot(instance)
-        transfer_id, company, label = instance.pk, instance.company, instance.number
+        transfer_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,
@@ -1588,7 +1588,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             action="create",
             resource_type="stock_adjustment",
             user=self.request.user,
-            label=adjustment.number,
+            label=display_number(adjustment),
             details={"lines": _adjustment_snapshot(adjustment)["lines"]},
         )
 
@@ -1610,13 +1610,13 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 resource_type="stock_adjustment",
                 object_id=adjustment.pk,
                 branch=getattr(adjustment, "branch", None),
-                label=adjustment.number,
+                label=display_number(adjustment),
                 details={"changes": changes},
             )
 
     def perform_destroy(self, instance):
         snapshot = _adjustment_snapshot(instance)
-        adjustment_id, company, label = instance.pk, instance.company, instance.number
+        adjustment_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,
@@ -1884,7 +1884,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             action="create",
             resource_type="stock_count_session",
             user=self.request.user,
-            label=session.number,
+            label=display_number(session),
             details={"lines": _count_session_snapshot(session)["lines"]},
         )
 
@@ -1906,7 +1906,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
                 resource_type="stock_count_session",
                 object_id=session.pk,
                 branch=getattr(session, "branch", None),
-                label=session.number,
+                label=display_number(session),
                 details={"changes": changes},
             )
 
@@ -1916,7 +1916,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
 
             raise ValidationError("لا يمكن حذف جلسة جرد بعد بدء العدّ — ألغِها بدل حذفها.")
         snapshot = _count_session_snapshot(instance)
-        session_id, company, label = instance.pk, instance.company, instance.number
+        session_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,
@@ -1973,7 +1973,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             resource_type="stock_count_session",
             object_id=session.pk,
             branch=getattr(session, "branch", None),
-            label=session.number,
+            label=display_number(session),
             details={
                 "changes": [
                     {
@@ -2136,7 +2136,7 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             resource_type="customer_advance",
             object_id=advance.pk,
             branch=getattr(advance, "branch", None),
-            label=advance.number,
+            label=display_number(advance),
             details={"amount": str(advance.amount), "customer": advance.customer.name},
         )
 

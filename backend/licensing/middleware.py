@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from django.http import JsonResponse
 
-from .guard import status
+from .guard import skip_enforcement, status
 
 OPEN_PREFIXES = ("/api/licensing/", "/static/", "/favicon.ico")
 
@@ -19,6 +19,10 @@ class LicenseEnforcementMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        # نفس استثناءات البوابة (اختبارات، بناء، إدارة الترخيص): الوسيط كان
+        # يحجب كل نداءات الـAPI في `manage.py test` فتفشل الاختبارات كلها.
+        if skip_enforcement():
+            return self.get_response(request)
         current = status()
         if not current["ok"] and not request.path.startswith(OPEN_PREFIXES):
             return JsonResponse(

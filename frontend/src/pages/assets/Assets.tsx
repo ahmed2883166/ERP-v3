@@ -21,6 +21,7 @@ import {
   impairmentReversalsApi,
 } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 function today(): string {
   return todayISO();
@@ -270,7 +271,7 @@ export default function RegisterPage() {
             </label>
             <label>
               تاريخ الاقتناء
-              <input type="date" value={acqDate} onChange={(e) => setAcqDate(e.target.value)} required />
+              <DateInput value={acqDate} onChange={setAcqDate} required />
             </label>
             <label>
               التكلفة الأصلية
@@ -314,7 +315,7 @@ export default function RegisterPage() {
             </label>
             <label>
               انتهاء التأمين
-              <input type="date" value={insuranceExpiry} onChange={(e) => setInsuranceExpiry(e.target.value)} />
+              <DateInput value={insuranceExpiry} onChange={setInsuranceExpiry} />
             </label>
             <label>
               الموقع
@@ -458,7 +459,7 @@ export default function RegisterPage() {
               </label>
               <label>
                 تاريخ الفاتورة
-                <input type="date" value={acqInvoiceDate} onChange={(e) => setAcqInvoiceDate(e.target.value)} />
+                <DateInput value={acqInvoiceDate} onChange={setAcqInvoiceDate} />
               </label>
               <button
                 className="btn btn-primary"
@@ -489,7 +490,7 @@ export default function RegisterPage() {
               </p>
               <label>
                 تاريخ الاستبعاد
-                <input type="date" value={disposalDate} onChange={(e) => setDisposalDate(e.target.value)} />
+                <DateInput value={disposalDate} onChange={setDisposalDate} />
               </label>
               <label>
                 متحصلات البيع (0 = إتلاف بلا مقابل)
@@ -710,7 +711,7 @@ export default function RegisterPage() {
               </label>
               <label>
                 تاريخ السريان
-                <input type="date" value={estimateDate} onChange={(e) => setEstimateDate(e.target.value)} />
+                <DateInput value={estimateDate} onChange={setEstimateDate} />
               </label>
               <label>
                 سبب التغيير (إلزامي)
@@ -804,7 +805,7 @@ export default function RegisterPage() {
               </label>
               <label>
                 التاريخ
-                <input type="date" value={impairDate} onChange={(e) => setImpairDate(e.target.value)} />
+                <DateInput value={impairDate} onChange={setImpairDate} />
               </label>
               <button
                 className="btn btn-outline-danger"
@@ -850,7 +851,7 @@ export default function RegisterPage() {
               </label>
               <label>
                 تاريخ العكس
-                <input type="date" value={reversalDate} onChange={(e) => setReversalDate(e.target.value)} />
+                <DateInput value={reversalDate} onChange={setReversalDate} />
               </label>
               <button
                 className="btn btn-outline-primary"
@@ -964,7 +965,7 @@ export default function RegisterPage() {
               </label>
               <label>
                 التاريخ
-                <input type="date" value={revalueDate} onChange={(e) => setRevalueDate(e.target.value)} />
+                <DateInput value={revalueDate} onChange={setRevalueDate} />
               </label>
               <button
                 className="btn btn-primary"
@@ -996,7 +997,7 @@ export default function RegisterPage() {
                   </label>
                   <label>
                     التاريخ
-                    <input type="date" value={prodDate} onChange={(e) => setProdDate(e.target.value)} />
+                    <DateInput value={prodDate} onChange={setProdDate} />
                   </label>
                   <button
                     className="btn btn-primary"
@@ -1093,7 +1094,7 @@ function AssetCountCard({ companyId, canPost }: { companyId: number; canPost: bo
         <div className="form-grid">
           <label>
             تاريخ الجرد
-            <input type="date" value={countDate} onChange={(e) => setCountDate(e.target.value)} />
+            <DateInput value={countDate} onChange={setCountDate} />
           </label>
           <div className="form-actions">
             <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void createCount()}>

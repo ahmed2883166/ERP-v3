@@ -14,6 +14,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { today } from "../commercial";
 import { insuranceClaimsApi, type AssetInsuranceClaim } from "./api";
+import { DateInput } from "../../components/DateInput";
 
 export default function InsuranceClaimsPage() {
   const { user } = useAuth();
@@ -109,7 +110,7 @@ export default function InsuranceClaimsPage() {
             </label>
             <label>
               تاريخ الحادث
-              <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required />
+              <DateInput value={incidentDate} onChange={setIncidentDate} required />
             </label>
             <label>
               النوع
@@ -189,7 +190,7 @@ export default function InsuranceClaimsPage() {
               </label>
               <label>
                 تاريخ الاعتماد
-                <input type="date" value={approvalDate} onChange={(e) => setApprovalDate(e.target.value)} />
+                <DateInput value={approvalDate} onChange={setApprovalDate} />
               </label>
               <button
                 className="btn btn-success"
@@ -229,7 +230,7 @@ export default function InsuranceClaimsPage() {
               </label>
               <label>
                 تاريخ التحصيل
-                <input type="date" value={collectDate} onChange={(e) => setCollectDate(e.target.value)} />
+                <DateInput value={collectDate} onChange={setCollectDate} />
               </label>
               <label>
                 حساب الخزينة

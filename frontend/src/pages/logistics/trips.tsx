@@ -20,6 +20,7 @@ import {
   type BadgeTone,
   type DataTableColumn,
 } from "../../components/ui";
+import { DateInput } from "../../components/DateInput";
 
 type Row = Record<string, unknown>;
 const asRows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : (((v as { results?: Row[] } | null)?.results) ?? []));
@@ -103,6 +104,9 @@ function Field({
       <input required={required} type={type} step={step} value={value} onChange={(e) => onChange(e.target.value)} />
     </label>
   );
+}
+function DateField({ label, value, onChange, required }: { label: string; value: string; onChange: (v: string) => void; required?: boolean }) {
+  return <label>{label}<DateInput value={value} onChange={onChange} required={required} /></label>;
 }
 
 /** أدوات مشتركة: الشركة والمركبات والسائقون والخزائن والتنبيهات. */
@@ -456,9 +460,8 @@ export function TripsPage() {
               value={tripForm.destination}
               onChange={(v) => setTripForm({ ...tripForm, destination: v })}
             />
-            <Field
+            <DateField
               label="تاريخ الرحلة"
-              type="date"
               value={tripForm.trip_date}
               onChange={(v) => setTripForm({ ...tripForm, trip_date: v })}
             />
@@ -527,9 +530,8 @@ export function TripsPage() {
                 value={expenseForm.amount}
                 onChange={(v) => setExpenseForm({ ...expenseForm, amount: v })}
               />
-              <Field
+              <DateField
                 label="التاريخ"
-                type="date"
                 value={expenseForm.expense_date}
                 onChange={(v) => setExpenseForm({ ...expenseForm, expense_date: v })}
               />
@@ -624,8 +626,8 @@ export function TripProfitabilityPage() {
       />
       <Card title="الفترة">
         <div className="form-grid">
-          <Field label="من" type="date" value={dateFrom} onChange={setDateFrom} />
-          <Field label="إلى" type="date" value={dateTo} onChange={setDateTo} />
+          <DateField label="من" value={dateFrom} onChange={setDateFrom} />
+          <DateField label="إلى" value={dateTo} onChange={setDateTo} />
         </div>
       </Card>
       {report.loading ? (

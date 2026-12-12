@@ -21,6 +21,7 @@ import { usePermissions } from "../../permissions";
 import { todayISO } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { ReportExport } from "../../components/ReportExport";
+import { DateInput } from "../../components/DateInput";
 
 type Row = Record<string, any>;
 const today = () => todayISO();
@@ -78,6 +79,9 @@ function Select({ label, value, onChange, options, required }: { label: string; 
 }
 function Field({ label, value, onChange, type = "text", required, step, min }: { label: string; value: string; onChange: (v: string) => void; type?: string; required?: boolean; step?: string; min?: string }) {
   return <label>{label}<input required={required} type={type} step={step} min={min} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+}
+function DateField({ label, value, onChange, required }: { label: string; value: string; onChange: (v: string) => void; required?: boolean }) {
+  return <label>{label}<DateInput value={value} onChange={onChange} required={required} /></label>;
 }
 
 // بنود إضافات/خصومات فاتورة النقل لكل شركة مشحون لها
@@ -284,7 +288,7 @@ export function WaybillsPage() {
         <Select label="السائق" value={form.driver} onChange={(v)=>setForm({...form,driver:v})} options={(common.drivers.data ?? []).filter((d)=>!form.owner || String(d.owner)===form.owner).map((d)=>({id:d.id,name:d.name}))} />
         <Field label="من" required value={form.origin} onChange={(v)=>setForm({...form,origin:v})} />
         <Field label="إلى" required value={form.destination} onChange={(v)=>setForm({...form,destination:v})} />
-        <Field label="تاريخ التحميل" type="date" value={form.pickup_date} onChange={(v)=>setForm({...form,pickup_date:v})} />
+        <DateField label="تاريخ التحميل" value={form.pickup_date} onChange={(v)=>setForm({...form,pickup_date:v})} />
         <Field label="وصف الحمولة" value={form.cargo_description} onChange={(v)=>setForm({...form,cargo_description:v})} />
         <Field label="عدد الطرود" type="number" value={form.pieces} onChange={(v)=>setForm({...form,pieces:v})} />
         <Field label="الوزن" type="number" value={form.weight} onChange={(v)=>setForm({...form,weight:v})} />
@@ -364,7 +368,7 @@ export function WaybillsPage() {
         <label>نوع الإضافة<select value={addition.kind} onChange={(e)=>setAddition({...addition,kind:e.target.value,description:e.target.value==="ROAD_SCALE"?"ميزان طريق":e.target.value==="OVERNIGHT"?"مبيت":addition.description})}><option value="ROAD_SCALE">ميزان طريق</option><option value="OVERNIGHT">مبيت</option><option value="WAITING">انتظار</option><option value="LOADING">تحميل/تفريغ</option><option value="TOLLS">رسوم طريق</option><option value="EMPTY_RETURN">عودة فارغة</option><option value="OTHER">أخرى</option></select></label>
         <Field label="البيان" value={addition.description} onChange={(v)=>setAddition({...addition,description:v})} />
         <Field label="المبلغ" required type="number" value={addition.amount} onChange={(v)=>setAddition({...addition,amount:v})} />
-        <Field label="التاريخ" type="date" value={addition.charge_date} onChange={(v)=>setAddition({...addition,charge_date:v})} />
+        <DateField label="التاريخ" value={addition.charge_date} onChange={(v)=>setAddition({...addition,charge_date:v})} />
         <label>يتحمله<select value={addition.bearer} onChange={(e)=>setAddition({...addition,bearer:e.target.value})}><option value="CLIENT">الشركة — يظهر في فاتورتها ويعوّض في التسوية</option><option value="USER">نحن — يعوّض في التسوية وينقص الربح</option><option value="OWNER">صاحب العربية — خصم موثق بلا تعويض</option></select></label>
         <label>دفعها<select value={addition.paid_by} onChange={(e)=>setAddition({...addition,paid_by:e.target.value})}><option value="DRIVER">السائق</option><option value="OWNER">صاحب العربية</option><option value="USER">نحن</option><option value="CLIENT">الشركة</option></select></label>
         <label>إيصال/مرفق<input type="file" onChange={(e)=>setReceipt(e.target.files?.[0] ?? null)} /></label>
@@ -390,7 +394,7 @@ export function RoutePricesPage() {
       <Select label="الشركة" required value={price.shipper} onChange={(v)=>setPrice({...price,shipper:v})} options={common.customers.data??[]}/><Select label="الفرع" value={price.branch} onChange={(v)=>setPrice({...price,branch:v})} options={common.branches.data??[]}/>
       <Field label="من" required value={price.origin} onChange={(v)=>setPrice({...price,origin:v})}/><Field label="إلى" required value={price.destination} onChange={(v)=>setPrice({...price,destination:v})}/>
       <Field label="نوع العربية" value={price.vehicle_type} onChange={(v)=>setPrice({...price,vehicle_type:v})}/><Field label="السعر" required type="number" value={price.price} onChange={(v)=>setPrice({...price,price:v})}/>
-      <Field label="ساري من" type="date" value={price.effective_from} onChange={(v)=>setPrice({...price,effective_from:v})}/><Field label="ساري إلى" type="date" value={price.effective_to} onChange={(v)=>setPrice({...price,effective_to:v})}/>
+      <DateField label="ساري من" value={price.effective_from} onChange={(v)=>setPrice({...price,effective_from:v})}/><DateField label="ساري إلى" value={price.effective_to} onChange={(v)=>setPrice({...price,effective_to:v})}/>
       <button className="btn btn-primary">حفظ السعر</button></form></Card>
     <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th></tr></thead><tbody>{(prices.data??[]).map((p)=><tr key={p.id}><td><strong>{p.shipper_name}</strong></td><td>{p.origin} ← {p.destination}</td><td>{p.vehicle_type||"الكل"}</td><td>{money(p.price)}</td><td>{p.effective_from}</td><td>{p.effective_to||"مفتوح"}</td></tr>)}</tbody></table></div></Card>
     <Card title="مندوب كل شركة"><form className="form-grid" onSubmit={(e)=>void submit(e,"/logistics/shipper-profiles/",{customer:Number(profile.customer),delegate:profile.delegate?Number(profile.delegate):null,notes:profile.notes},"تم حفظ مندوب الشركة",async()=>profiles.setData(await apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`)))}>
@@ -538,7 +542,7 @@ export function ClaimsPage() {
       <Field label="المبلغ" required type="number" value={form.amount} onChange={(v)=>setForm({...form,amount:v})}/><Field label="السبب والمستند" required value={form.reason} onChange={(v)=>setForm({...form,reason:v})}/>
       <label>يخصم من<select value={form.deduction_source} onChange={(e)=>setForm({...form,deduction_source:e.target.value})}><option value="SETTLEMENT">تسوية صاحب العربية</option><option value="INSURANCE">رصيد التأمين/الادخار</option></select></label>
       <label>لصالح<select value={form.destination} onChange={(e)=>setForm({...form,destination:e.target.value})}><option value="SHIPPER">الشركة المشحون لها</option><option value="USER">نحن (استرداد)</option></select></label>
-      <Field label="التاريخ" type="date" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button className="btn btn-primary">إنشاء مطالبة</button></form></Card>
+      <DateField label="التاريخ" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button className="btn btn-primary">إنشاء مطالبة</button></form></Card>
     <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"},{value:"REVERSED",label:"معكوسة"}]} count={list.data?.length??null}/>
     <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td>{money(c.amount)}</td><td>{money(c.amount_applied)}</td><td>{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>
       <button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</button>{" "}
@@ -578,9 +582,9 @@ export function VehiclesDriversPage() {
       <Select label="صاحب العربية" value={vehicle.owner} onChange={(v)=>setVehicle({...vehicle,owner:v})} options={common.suppliers.data??[]}/><Select label="الفرع" value={vehicle.branch} onChange={(v)=>setVehicle({...vehicle,branch:v})} options={common.branches.data??[]}/>
       <Field label="رقم اللوحة" required value={vehicle.plate_number} onChange={(v)=>setVehicle({...vehicle,plate_number:v})}/><Field label="الموديل" value={vehicle.model} onChange={(v)=>setVehicle({...vehicle,model:v})}/>
       <Field label="نوع العربية" value={vehicle.vehicle_type} onChange={(v)=>setVehicle({...vehicle,vehicle_type:v})}/><Field label="الحمولة كجم" type="number" value={vehicle.capacity_kg} onChange={(v)=>setVehicle({...vehicle,capacity_kg:v})}/>
-      <Field label="انتهاء رخصة المركبة" type="date" value={vehicle.license_expiry} onChange={(v)=>setVehicle({...vehicle,license_expiry:v})}/>
+      <DateField label="انتهاء رخصة المركبة" value={vehicle.license_expiry} onChange={(v)=>setVehicle({...vehicle,license_expiry:v})}/>
       <Field label="رقم بوليصة التأمين" value={vehicle.insurance_policy_no} onChange={(v)=>setVehicle({...vehicle,insurance_policy_no:v})}/>
-      <Field label="انتهاء التأمين" type="date" value={vehicle.insurance_expiry} onChange={(v)=>setVehicle({...vehicle,insurance_expiry:v})}/>
+      <DateField label="انتهاء التأمين" value={vehicle.insurance_expiry} onChange={(v)=>setVehicle({...vehicle,insurance_expiry:v})}/>
       <Field label="قراءة العداد (كم)" type="number" step="0.1" value={vehicle.odometer_km} onChange={(v)=>setVehicle({...vehicle,odometer_km:v})}/>
       <Field label="دورية الصيانة (كم)" type="number" step="0.1" value={vehicle.maintenance_interval_km} onChange={(v)=>setVehicle({...vehicle,maintenance_interval_km:v})}/>
       <Field label="عداد آخر صيانة (كم)" type="number" step="0.1" value={vehicle.last_maintenance_km} onChange={(v)=>setVehicle({...vehicle,last_maintenance_km:v})}/>
@@ -608,7 +612,7 @@ export function LogisticsReportsPage() {
     : (typeof v==="number"||String(v??"").match(/^-?\d+\.\d+$/) ? money(v) : String(v??"—"));
   const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table className="table"><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
   return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
-    <Card title="الفترة"><div className="form-grid"><Field label="من" type="date" value={dateFrom} onChange={setDateFrom}/><Field label="إلى" type="date" value={dateTo} onChange={setDateTo}/></div><div className="form-actions"><ReportExport path="/logistics/reports/" query={query} disabled={!report.data}/></div></Card>
+    <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><div className="form-actions"><ReportExport path="/logistics/reports/" query={query} disabled={!report.data}/></div></Card>
     {report.loading?<Loading/>:<>
       {table("حسب الشركة المشحون لها",report.data?.by_shipper,[["name","الشركة"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["adjustments_total","إضافات/خصومات"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["uninvoiced_client_total","مسلم غير مفوتر"],["deferred_cost","تكلفة مؤجلة"],["profit","الربح"]])}
       {table("حسب المندوب",report.data?.by_delegate,[["name","المندوب"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["profit","الربح"]])}
@@ -618,7 +622,7 @@ export function LogisticsReportsPage() {
       {table("ربح الفترة",report.data?.profit_by_period,[["period","الشهر"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["profit","الربح"]])}
       {table("بوالص مسلمة غير مفوترة",report.data?.uninvoiced_delivered,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["additions_subtotal","مجموع الإضافات"],["grand_total","الإجمالي"],["deferred_cost","تكلفة مؤجلة"]])}
       <Card title="الإيراد غير المفوتر والتكلفة المستحقة كما في تاريخ">
-        <div className="form-grid"><Field label="كما في" type="date" value={asOf} onChange={setAsOf}/></div>
+        <div className="form-grid"><DateField label="كما في" value={asOf} onChange={setAsOf}/></div>
         <div className="form-actions"><ReportExport path="/logistics/reports/unbilled/" query={`company=${companyId ?? 0}&as_of=${asOf}`} disabled={!unbilled.data}/></div>
         {unbilled.loading?<Loading/>:unbilled.error?<ErrorBox message={unbilled.error}/>:<>
           {table("البوالص المسلمة غير المفوترة",unbilled.data?.rows,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["delivery_date","تاريخ التسليم"],["unbilled_revenue","إيراد غير مفوتر"],["accrued_cost","تكلفة مستحقة"],["profit","الربح"],["invoice_status","حالة الفاتورة"]])}

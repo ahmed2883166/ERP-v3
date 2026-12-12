@@ -13,6 +13,7 @@ import {
   type AssetPhysicalInventory,
   type AssetPhysicalInventoryLine,
 } from "./api";
+import { DateInput } from "../../components/DateInput";
 
 interface LineDraft {
   counted_branch: string;
@@ -191,12 +192,7 @@ export default function PhysicalCountsPage() {
             >
               <label>
                 تاريخ الجرد
-                <input
-                  type="date"
-                  value={countDate}
-                  onChange={(e) => setCountDate(e.target.value)}
-                  style={{ width: "100%" }}
-                />
+                <DateInput value={countDate} onChange={setCountDate} />
               </label>
               <label>
                 الفرع (فارغ = كل الفروع)

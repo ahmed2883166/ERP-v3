@@ -289,6 +289,10 @@ def get_account(company: Company, code: str) -> ChartOfAccount:
 # أسماء الحسابات التي قد تُنشأ عند الحاجة (لشركات أُنشئت قبل إضافتها للدليل).
 _KNOWN_ACCOUNTS = {
     "1020": ("صندوق النثريات", ChartOfAccount.Kind.ASSET),
+    # حساب جاري بين الفروع: الطرف المقابل لنقل المخزون بين فرعين —
+    # بدونه تنقص أصول الفرع المرسل بلا التزام مقابل فتصير ميزانية
+    # الفرع غير متوازنة (والشركة متوازنة لأن القيد على 1200 وحده).
+    "1900": ("حساب جاري بين الفروع", ChartOfAccount.Kind.ASSET),
     "2020": ("بضاعة مستلمة لم تُفوتر", ChartOfAccount.Kind.LIABILITY),
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),

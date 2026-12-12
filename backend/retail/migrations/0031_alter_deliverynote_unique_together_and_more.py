@@ -5,134 +5,169 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0015_accountingsettings_trip_expense_account'),
-        ('core', '0022_company_logo'),
-        ('partners', '0003_customer_price_list_supplier_price_list'),
-        ('price_lists', '0002_alter_pricelistline_min_quantity_and_more'),
-        ('retail', '0030_product_prices_non_negative'),
-        ('treasury', '0008_alter_treasurytransfer_status'),
-        ('warehouses', '0004_warehousetransferline_ck_wh_transfer_line_quantity_positive'),
+        ("accounting", "0015_accountingsettings_trip_expense_account"),
+        ("core", "0022_company_logo"),
+        ("partners", "0003_customer_price_list_supplier_price_list"),
+        ("price_lists", "0002_alter_pricelistline_min_quantity_and_more"),
+        ("retail", "0030_product_prices_non_negative"),
+        ("treasury", "0008_alter_treasurytransfer_status"),
+        ("warehouses", "0004_warehousetransferline_ck_wh_transfer_line_quantity_positive"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AlterUniqueTogether(
-            name='deliverynote',
+            name="deliverynote",
             unique_together=set(),
         ),
         migrations.AlterUniqueTogether(
-            name='inventoryvaluationassessment',
+            name="inventoryvaluationassessment",
             unique_together=set(),
         ),
         migrations.AlterUniqueTogether(
-            name='salesinvoice',
+            name="salesinvoice",
             unique_together=set(),
         ),
         migrations.AlterUniqueTogether(
-            name='salesorder',
+            name="salesorder",
             unique_together=set(),
         ),
         migrations.AlterUniqueTogether(
-            name='salesquotation',
+            name="salesquotation",
             unique_together=set(),
         ),
         migrations.AlterUniqueTogether(
-            name='salesreturn',
+            name="salesreturn",
             unique_together=set(),
         ),
         migrations.AlterUniqueTogether(
-            name='stockadjustment',
+            name="stockadjustment",
             unique_together=set(),
         ),
         migrations.AlterUniqueTogether(
-            name='stockcountsession',
+            name="stockcountsession",
             unique_together=set(),
         ),
         migrations.AlterUniqueTogether(
-            name='stocktransfer',
+            name="stocktransfer",
             unique_together=set(),
         ),
         migrations.AlterField(
-            model_name='deliverynote',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم الإذن'),
+            model_name="deliverynote",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم الإذن"),
         ),
         migrations.AlterField(
-            model_name='inventoryvaluationassessment',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم التقييم'),
+            model_name="inventoryvaluationassessment",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم التقييم"),
         ),
         migrations.AlterField(
-            model_name='salesinvoice',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم الفاتورة'),
+            model_name="salesinvoice",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم الفاتورة"),
         ),
         migrations.AlterField(
-            model_name='salesorder',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم الأمر'),
+            model_name="salesorder",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم الأمر"),
         ),
         migrations.AlterField(
-            model_name='salesquotation',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم العرض'),
+            model_name="salesquotation",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم العرض"),
         ),
         migrations.AlterField(
-            model_name='salesreturn',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم المرتجع'),
+            model_name="salesreturn",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم المرتجع"),
         ),
         migrations.AlterField(
-            model_name='stockadjustment',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم التسوية'),
+            model_name="stockadjustment",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم التسوية"),
         ),
         migrations.AlterField(
-            model_name='stockcountsession',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم الجلسة'),
+            model_name="stockcountsession",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم الجلسة"),
         ),
         migrations.AlterField(
-            model_name='stocktransfer',
-            name='number',
-            field=models.CharField(blank=True, default='', max_length=32, verbose_name='رقم التحويل'),
+            model_name="stocktransfer",
+            name="number",
+            field=models.CharField(blank=True, default="", max_length=32, verbose_name="رقم التحويل"),
         ),
         migrations.AddConstraint(
-            model_name='deliverynote',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_deliverynote_company_number'),
+            model_name="deliverynote",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_deliverynote_company_number",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='inventoryvaluationassessment',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_nrv_company_number'),
+            model_name="inventoryvaluationassessment",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_nrv_company_number",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='salesinvoice',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_salesinvoice_company_number'),
+            model_name="salesinvoice",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_salesinvoice_company_number",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='salesorder',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_salesorder_company_number'),
+            model_name="salesorder",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_salesorder_company_number",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='salesquotation',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_salesquotation_company_number'),
+            model_name="salesquotation",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_salesquotation_company_number",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='salesreturn',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_salesreturn_company_number'),
+            model_name="salesreturn",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_salesreturn_company_number",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='stockadjustment',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_stockadjustment_company_number'),
+            model_name="stockadjustment",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_stockadjustment_company_number",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='stockcountsession',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_stockcountsession_company_number'),
+            model_name="stockcountsession",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_stockcountsession_company_number",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='stocktransfer',
-            constraint=models.UniqueConstraint(condition=models.Q(('number', ''), _negated=True), fields=('company', 'number'), name='uq_retail_stocktransfer_company_number'),
+            model_name="stocktransfer",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("number", ""), _negated=True),
+                fields=("company", "number"),
+                name="uq_retail_stocktransfer_company_number",
+            ),
         ),
     ]

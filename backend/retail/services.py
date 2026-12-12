@@ -3211,6 +3211,12 @@ def _post_transfer_journal(transfer, total, entry_date, created_by=None):
     if transfer.from_branch_id == transfer.to_branch_id or total <= 0:
         return None
     account = get_account(transfer.company, "1200")
+    # حساب جاري بين الفروع: يقفل دورة الفرعين. الفرع المرسل: دائن 1200
+    # (خرج المخزون) / مدين 1900 (مستحق على الفرع المستلم)؛ والمستلم:
+    # مدين 1200 / دائن 1900. على مستوى الشركة 1900 = صفر، وعلى مستوى
+    # كل فرع ميزانيته متوازنة (بلا هذا الحساب كان الفرع المرسل يفقد
+    # أصلًا بلا مقابل مقابل، فيظهر بميزانية غير متوازنة).
+    clearing = get_or_create_account(transfer.company, "1900")
     return post_journal(
         company=transfer.company,
         entry_date=entry_date,
@@ -3219,6 +3225,8 @@ def _post_transfer_journal(transfer, total, entry_date, created_by=None):
         source_id=transfer.number,
         lines=[
             {"account": account, "branch": transfer.to_branch, "debit": total, "credit": Decimal("0")},
+            {"account": clearing, "branch": transfer.to_branch, "debit": Decimal("0"), "credit": total},
+            {"account": clearing, "branch": transfer.from_branch, "debit": total, "credit": Decimal("0")},
             {"account": account, "branch": transfer.from_branch, "debit": Decimal("0"), "credit": total},
         ],
         created_by=created_by,

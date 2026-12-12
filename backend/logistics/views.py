@@ -106,7 +106,9 @@ def _err(fn):
         try:
             return fn(*args, **kwargs)
         except DjangoValidationError as exc:
-            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
+            raise DRFValidationError(
+                exc.message_dict if hasattr(exc, "message_dict") else "؛ ".join(exc.messages)
+            ) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
 

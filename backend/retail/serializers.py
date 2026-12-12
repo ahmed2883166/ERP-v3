@@ -7,7 +7,6 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import default_branch_for_create
-from core.services import next_number
 from permissions.services import user_has_permission_in_request
 
 from .models import (
@@ -60,7 +59,6 @@ def _price_from_list(company, customer, price_list, product, on_date):
         company=company, kind="SALE", product=product, price_list=price_list, partner=customer, on_date=on_date
     )
     return price if price is not None else product.sale_price
-
 
 
 class DocumentNumberMixin:
@@ -936,7 +934,7 @@ class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
         return default_branch_for_create(self, attrs)
 
     def create(self, validated_data):
-        from .services import compute_quotation_totals, _next_number
+        from .services import compute_quotation_totals
 
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
@@ -1070,7 +1068,7 @@ class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin,
         return attrs
 
     def create(self, validated_data):
-        from .services import compute_order_totals, _next_number
+        from .services import compute_order_totals
 
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
@@ -1231,14 +1229,13 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
         return super().update(instance, validated_data)
 
     def create(self, validated_data):
-        from .services import compute_return_totals, _next_number
+        from .services import compute_return_totals
 
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("المرتجع يحتاج بندًا واحدًا على الأقل.")
         validated_data.setdefault("return_date", timezone.localdate())
         with transaction.atomic():
-            company = validated_data["company"]
             sales_return = SalesReturn.objects.create(**validated_data)
             for line_data in lines_data:
                 product = line_data["product"]
@@ -1496,14 +1493,12 @@ class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
         return instance
 
     def create(self, validated_data):
-        from .services import _next_number
 
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("التحويل يحتاج بندًا واحدًا على الأقل.")
         validated_data.setdefault("transfer_date", timezone.localdate())
         with transaction.atomic():
-            company = validated_data["company"]
             transfer = StockTransfer.objects.create(**validated_data)
             for line_data in lines_data:
                 StockTransferLine.objects.create(transfer=transfer, **line_data)
@@ -1553,7 +1548,6 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
 
     def create(self, validated_data):
-        from .services import _next_number
 
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
@@ -1779,14 +1773,12 @@ class DeliveryNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         return attrs
 
     def create(self, validated_data):
-        from .services import _next_number
 
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("إذن التسليم يحتاج بندًا واحدًا على الأقل.")
         validated_data.setdefault("delivery_date", timezone.localdate())
         with transaction.atomic():
-            company = validated_data["company"]
             note = DeliveryNote.objects.create(**validated_data)
             for line_data in lines_data:
                 order_line = line_data["order_line"]
@@ -1914,13 +1906,11 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
             )
 
     def create(self, validated_data):
-        from .services import _next_number
 
         products_data = validated_data.pop("products", [])
         lines_data = validated_data.pop("lines", [])
         validated_data.setdefault("count_date", timezone.localdate())
         with transaction.atomic():
-            company = validated_data["company"]
             session = StockCountSession.objects.create(**validated_data)
             self._create_lines(session, lines_data, products_data)
         return session
@@ -1943,7 +1933,9 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
 # ---------------------------------------------------------------------------
 
 
-class InventoryValuationAssessmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class InventoryValuationAssessmentSerializer(
+    DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     number = serializers.SerializerMethodField()
     product_name = serializers.CharField(source="product.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)

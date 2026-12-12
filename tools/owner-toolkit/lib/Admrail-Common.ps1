@@ -65,7 +65,9 @@ function Get-ToolkitConfig {
     $defaults = [ordered]@{
         BackendPort   = 8000
         FrontendPort  = 80
-        BindAddress   = "0.0.0.0"
+        # الواجهة تُخدَم على هذا الجهاز فقط. من يحتاج فتحها على الشبكة
+        # يغيّرها صراحةً في إعدادات الأداة.
+        BindAddress   = "127.0.0.1"
         BackupDir     = ""
         FrontendBuilt = $false
     }
@@ -79,6 +81,12 @@ function Get-ToolkitConfig {
         } catch {
             Write-ToolkitLog "تعذّرت قراءة إعدادات الأداة، سيتم استخدام القيم الافتراضية: $($_.Exception.Message)" "WARN"
         }
+    }
+    # إعداد قديم محفوظ على 0.0.0.0 كان يفتح الواجهة على الشبكة كلها؛
+    # يُصحَّح مرة واحدة ويُسجَّل التغيير بدل تركه مفتوحًا بصمت.
+    if ("$($defaults.BindAddress)" -eq "0.0.0.0") {
+        $defaults.BindAddress = "127.0.0.1"
+        Write-ToolkitLog "كان إعداد الواجهة يفتحها على كل الشبكة (0.0.0.0) — صُحّح إلى 127.0.0.1." "WARN"
     }
     $script:ToolkitConfigCache = [pscustomobject]$defaults
     return $script:ToolkitConfigCache

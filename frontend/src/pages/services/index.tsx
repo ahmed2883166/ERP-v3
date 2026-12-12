@@ -17,6 +17,7 @@ import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   Card,
+  DataTable,
   DocumentStatusBadge,
   ErrorBox,
   Loading,
@@ -24,7 +25,9 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  type DataTableColumn,
 } from "../../components/ui";
+import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { ReportExport } from "../../components/ReportExport";
 
@@ -1499,6 +1502,34 @@ export function ServiceOrdersPage() {
   );
 }
 
+/** عدد صحيح بأرقام لاتينية وبفاصل آلاف — معيار البرنامج §4 (بلا كسور). */
+function fmtCount(value: number | string | null | undefined): string {
+  const n = typeof value === "string" ? Number(value) : value;
+  if (n == null || Number.isNaN(n)) return "0";
+  return Number(n).toLocaleString("en-US");
+}
+
+/**
+ * شهر التقرير يصل من الـAPI بصيغة «YYYY-MM» ويُعرض MM/YYYY — نفس ترتيب
+ * dd/mm/yyyy في باقي الشاشات (اليوم يسقط لأن الفترة شهر كامل).
+ */
+function monthLabel(period: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(period ?? "");
+  return match ? `${match[2]}/${match[1]}` : period || "—";
+}
+
+/** مجموع عمود في صفوف التقرير — يُستخدم في صف الإجماليات (tfoot). */
+function sumOf<T>(rows: T[], pick: (row: T) => number | string | null | undefined): number {
+  return rows.reduce((total, row) => total + Number(pick(row) || 0), 0);
+}
+
+/**
+ * أقصى عرض لخلية النص الطويل في جدول «أوامر منفذة غير مفوترة».
+ * بدونه يتسع الجدول (max-content) أكثر من الكارت عند 1280px فيُقص العمود
+ * الأيسر — التقييد هنا محلي للشاشة ولا يغيّر معيار الجداول العام.
+ */
+const TEXT_CELL_STYLE = { maxWidth: "15rem" } as const;
+
 export function ServiceReportsPage() {
   const companyId = useCompanyId();
   const [dateFrom, setDateFrom] = useState("");
@@ -1511,6 +1542,72 @@ export function ServiceReportsPage() {
   const report = useLoad<ServiceReport>(() => apiGet(reportUrl), [companyId, dateFrom, dateTo]);
   const data = report.data;
 
+  const byContract = data?.revenue_by_contract ?? [];
+  const byCustomer = data?.revenue_by_customer ?? [];
+  const byPeriod = data?.revenue_by_period ?? [];
+  const byTechnician = data?.open_by_technician ?? [];
+  const unbilled = data?.unbilled_done ?? [];
+
+  const contractRevenue = sumOf(byContract, (row) => row.revenue);
+  const contractInvoices = sumOf(byContract, (row) => row.invoices);
+  const customerRevenue = sumOf(byCustomer, (row) => row.revenue);
+  const customerInvoices = sumOf(byCustomer, (row) => row.invoices);
+  const periodRevenue = sumOf(byPeriod, (row) => row.revenue);
+  const openOrders = sumOf(byTechnician, (row) => row.open_count);
+  const overdueOrders = sumOf(byTechnician, (row) => row.overdue_count);
+  const unbilledAmount = sumOf(unbilled, (row) => row.estimated_amount);
+
+  // أعمدة الجداول: المبالغ numeric (خانة .num بخط جدولي ومحاذاة واحدة)،
+  // والنصوص الطويلة text (التفاف بلا قص).
+  const contractColumns: DataTableColumn<ServiceReport["revenue_by_contract"][number]>[] = [
+    { key: "name", header: "العقد", text: true, render: (row) => row.name || "—" },
+    { key: "revenue", header: "الإيراد قبل الضريبة", numeric: true, render: (row) => money(row.revenue) },
+    { key: "invoices", header: "فواتير", numeric: true, render: (row) => fmtCount(row.invoices) },
+  ];
+  const customerColumns: DataTableColumn<ServiceReport["revenue_by_customer"][number]>[] = [
+    { key: "name", header: "العميل", text: true, render: (row) => row.name || "—" },
+    { key: "revenue", header: "الإيراد قبل الضريبة", numeric: true, render: (row) => money(row.revenue) },
+    { key: "invoices", header: "فواتير", numeric: true, render: (row) => fmtCount(row.invoices) },
+  ];
+  const periodColumns: DataTableColumn<ServiceReport["revenue_by_period"][number]>[] = [
+    { key: "period", header: "الشهر", numeric: true, render: (row) => monthLabel(row.period) },
+    { key: "revenue", header: "الإيراد قبل الضريبة", numeric: true, render: (row) => money(row.revenue) },
+  ];
+  const technicianColumns: DataTableColumn<ServiceReport["open_by_technician"][number]>[] = [
+    { key: "technician_name", header: "الفني", text: true, render: (row) => row.technician_name || "—" },
+    { key: "open_count", header: "مفتوح", numeric: true, render: (row) => fmtCount(row.open_count) },
+    { key: "overdue_count", header: "متأخر", numeric: true, render: (row) => fmtCount(row.overdue_count) },
+  ];
+  const unbilledColumns: DataTableColumn<ServiceReport["unbilled_done"][number]>[] = [
+    {
+      key: "title",
+      header: "أمر الشغل",
+      text: true,
+      render: (row) => (
+        <div style={TEXT_CELL_STYLE}>
+          {row.title || "—"}
+          {row.subscription_covered && (
+            <div className="muted small">العمالة داخل الاشتراك؛ القيمة للخامات فقط</div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "customer_name",
+      header: "العميل",
+      text: true,
+      render: (row) => (
+        <div style={TEXT_CELL_STYLE}>
+          {row.customer_name || "—"}
+          <div className="muted small">{row.contract_title || "مستقل"}</div>
+        </div>
+      ),
+    },
+    { key: "technician_name", header: "الفني", text: true, render: (row) => row.technician_name || "—" },
+    { key: "completed_at", header: "تاريخ التنفيذ", render: (row) => fmtDateDMY(row.completed_at) },
+    { key: "estimated_amount", header: "القيمة التقديرية", numeric: true, render: (row) => money(row.estimated_amount) },
+  ];
+
   return (
     <div>
       <PageHeader
@@ -1518,7 +1615,7 @@ export function ServiceReportsPage() {
         subtitle="الإيراد قبل الضريبة من فواتير مبيعات مرحّلة فقط — المسودات والمعكوسة لا تدخل الإيراد"
       />
       <Card title="فترة التقرير">
-        <div className="d-flex flex-wrap gap-2 align-items-end">
+        <div className="form-grid">
           <label className="field">
             <span>من</span>
             <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
@@ -1527,18 +1624,25 @@ export function ServiceReportsPage() {
             <span>إلى</span>
             <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
           </label>
+        </div>
+        <div className="form-actions">
+          <ReportExport
+            path={reportUrl.split("?")[0]}
+            query={reportUrl.split("?")[1] ?? ""}
+            disabled={!data}
+          />
           {(dateFrom || dateTo) && (
-            <button type="button" className="btn btn-outline-secondary" onClick={() => { setDateFrom(""); setDateTo(""); }}>
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              onClick={() => {
+                setDateFrom("");
+                setDateTo("");
+              }}
+            >
               كل الفترات
             </button>
           )}
-          <div className="form-actions">
-            <ReportExport
-              path={reportUrl.split("?")[0]}
-              query={reportUrl.split("?")[1] ?? ""}
-              disabled={!data}
-            />
-          </div>
         </div>
       </Card>
 
@@ -1548,68 +1652,102 @@ export function ServiceReportsPage() {
         <ErrorBox message={report.error} />
       ) : data ? (
         <>
-          <div className="row g-3 mb-3">
-            <div className="col-md-4"><Card title="إيراد الخدمات المرحّل قبل الضريبة"><strong className="fs-4">{money(data.total_revenue)}</strong></Card></div>
-            <div className="col-md-4"><Card title="أوامر منفذة غير مفوترة"><strong className="fs-4">{money(data.unbilled_total)}</strong><div className="muted">{data.unbilled_done.length} أمر</div></Card></div>
-            <div className="col-md-4"><Card title="أوامر مفتوحة بلا فني"><strong className="fs-4">{data.unassigned_open}</strong></Card></div>
+          <div className="kpi-row">
+            <div className="kpi">
+              <span>إيراد الخدمات المرحّل قبل الضريبة</span>
+              <strong>{money(data.total_revenue)}</strong>
+            </div>
+            <div className="kpi">
+              <span>أوامر منفذة غير مفوترة</span>
+              <strong>{money(data.unbilled_total)}</strong>
+              <small>{fmtCount(unbilled.length)} أمر</small>
+            </div>
+            <div className="kpi kpi--accent">
+              <span>أوامر مفتوحة بلا فني</span>
+              <strong>{fmtCount(data.unassigned_open)}</strong>
+            </div>
           </div>
 
           <Card title="الإيراد حسب العقد">
-            <ReportRows rows={data.revenue_by_contract.map((row) => [row.name, money(row.revenue), String(row.invoices)])} headers={["العقد", "الإيراد قبل الضريبة", "فواتير"]} />
-          </Card>
-          <Card title="الإيراد حسب العميل">
-            <ReportRows rows={data.revenue_by_customer.map((row) => [row.name, money(row.revenue), String(row.invoices)])} headers={["العميل", "الإيراد قبل الضريبة", "فواتير"]} />
-          </Card>
-          <Card title="الإيراد حسب الفترة">
-            <ReportRows rows={data.revenue_by_period.map((row) => [row.period, money(row.revenue)])} headers={["الشهر", "الإيراد قبل الضريبة"]} />
-          </Card>
-          <Card title="الأوامر المفتوحة حسب الفني">
-            <ReportRows
-              rows={data.open_by_technician.map((row) => [row.technician_name, String(row.open_count), String(row.overdue_count)])}
-              headers={["الفني", "مفتوح", "متأخر"]}
+            <DataTable
+              columns={contractColumns}
+              rows={byContract}
+              rowKey={(row, index) => `${row.id ?? "none"}-${index}`}
+              emptyMessage="لا يوجد إيراد مرحّل على عقود في هذه الفترة."
+              footer={
+                <tr>
+                  <td>الإجمالي</td>
+                  <td className="num">{money(contractRevenue)}</td>
+                  <td className="num">{fmtCount(contractInvoices)}</td>
+                </tr>
+              }
             />
           </Card>
+
+          <Card title="الإيراد حسب العميل">
+            <DataTable
+              columns={customerColumns}
+              rows={byCustomer}
+              rowKey={(row, index) => `${row.id ?? "none"}-${index}`}
+              emptyMessage="لا يوجد إيراد مرحّل على عملاء في هذه الفترة."
+              footer={
+                <tr>
+                  <td>الإجمالي</td>
+                  <td className="num">{money(customerRevenue)}</td>
+                  <td className="num">{fmtCount(customerInvoices)}</td>
+                </tr>
+              }
+            />
+          </Card>
+
+          <Card title="الإيراد حسب الفترة">
+            <DataTable
+              columns={periodColumns}
+              rows={byPeriod}
+              rowKey={(row) => row.period}
+              emptyMessage="لا يوجد إيراد مرحّل في هذه الفترة."
+              footer={
+                <tr>
+                  <td>الإجمالي</td>
+                  <td className="num">{money(periodRevenue)}</td>
+                </tr>
+              }
+            />
+          </Card>
+
+          <Card title="الأوامر المفتوحة حسب الفني">
+            <DataTable
+              columns={technicianColumns}
+              rows={byTechnician}
+              rowKey={(row, index) => `${row.technician_id ?? "none"}-${index}`}
+              emptyMessage="لا توجد أوامر مفتوحة مسندة لفنيين."
+              footer={
+                <tr>
+                  <td>الإجمالي</td>
+                  <td className="num">{fmtCount(openOrders)}</td>
+                  <td className="num">{fmtCount(overdueOrders)}</td>
+                </tr>
+              }
+            />
+          </Card>
+
           <Card title="أوامر منفذة غير مفوترة">
-            {data.unbilled_done.length === 0 ? (
-              <p className="muted">لا توجد أوامر منفذة بانتظار الفوترة.</p>
-            ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead><tr><th>أمر الشغل</th><th>العميل</th><th>العقد</th><th>الفني</th><th>القيمة التقديرية</th><th>ملاحظة</th></tr></thead>
-                  <tbody>
-                    {data.unbilled_done.map((row) => (
-                      <tr key={row.id}>
-                        <td>{row.title}</td>
-                        <td>{row.customer_name || "—"}</td>
-                        <td>{row.contract_title || "مستقل"}</td>
-                        <td>{row.technician_name || "—"}</td>
-                        <td>{money(row.estimated_amount)}</td>
-                        <td>{row.subscription_covered ? "العمالة داخل الاشتراك؛ القيمة للخامات فقط" : ""}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            <DataTable
+              columns={unbilledColumns}
+              rows={unbilled}
+              rowKey={(row) => row.id}
+              emptyMessage="لا توجد أوامر منفذة بانتظار الفوترة."
+              footer={
+                <tr>
+                  <td>الإجمالي</td>
+                  <td colSpan={3}>{fmtCount(unbilled.length)} أمر</td>
+                  <td className="num">{money(unbilledAmount)}</td>
+                </tr>
+              }
+            />
           </Card>
         </>
       ) : null}
-    </div>
-  );
-}
-
-function ReportRows({ rows, headers }: { rows: string[][]; headers: string[] }) {
-  if (rows.length === 0) return <p className="muted">لا توجد بيانات في الفترة المحددة.</p>;
-  return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead><tr>{headers.map((header) => <th key={header}>{header}</th>)}</tr></thead>
-        <tbody>
-          {rows.map((row, index) => (
-            <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }

@@ -14,11 +14,12 @@ import {
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { fmtDateDMY } from "../../dates";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
 import { usePermissions } from "../../permissions";
-import { fmtDateDMY, todayISO } from "../../dates";
+import { todayISO } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";

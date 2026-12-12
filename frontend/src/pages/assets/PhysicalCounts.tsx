@@ -274,7 +274,7 @@ export default function PhysicalCountsPage() {
               )}
             </div>
             {expandedId === inv.id && (
-              <table style={{ width: "100%", marginTop: 12 }}>
+              <table className="table" style={{ marginTop: 12 }}>
                 <thead>
                   <tr>
                     <th>الأصل</th>

@@ -5,6 +5,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
+import { fmtDateDMY } from "../../dates";
 
 // مهمات العمل: بدل يومي بعملة وسعر صرف، سلفة، تسوية ورد/صرف الفرق (فجوة HR 9).
 
@@ -129,7 +130,7 @@ export default function BusinessTripsPage() {
               {(trips.data ?? []).map((t) => (
                 <tr key={t.id}>
                   <td>{t.employee_name}</td><td>{t.destination}</td>
-                  <td>{t.start_date} — {t.end_date} ({t.days} يوم)</td>
+                  <td>{fmtDateDMY(t.start_date)} — {fmtDateDMY(t.end_date)} ({t.days} يوم)</td>
                   <td>{fmtMoney(t.allowance_total)} {t.currency_code} = {fmtMoney(t.allowance_total_base)}</td>
                   <td>{fmtMoney(t.advance_amount)}</td>
                   <td>{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</td>

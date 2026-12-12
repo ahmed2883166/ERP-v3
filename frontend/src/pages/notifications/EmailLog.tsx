@@ -102,6 +102,7 @@ export default function EmailLogPage() {
       )}
 
       <Card title={`الرسائل (${rows.length})`}>
+        <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
@@ -134,6 +135,7 @@ export default function EmailLogPage() {
             )}
           </tbody>
         </table>
+        </div>
       </Card>
     </div>
   );

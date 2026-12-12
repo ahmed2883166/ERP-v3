@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   fmtMoney,
@@ -44,6 +44,9 @@ export default function ProjectsPage() {
   const canEdit = hasPerm("contracting:edit");
   const canDelete = hasPerm("contracting:delete");
   const { companyId, customers, branches } = useContractingLookups();
+  // شاشتان: قائمة المشاريع ومسار الإنشاء (التعديل يفضل في القائمة من صف الجدول).
+  const isNew = Boolean(useMatch("/contracting/projects/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -104,6 +107,8 @@ export default function ProjectsPage() {
       setForm(EMPTY_FORM);
       setEditing(null);
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/contracting/projects");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ المشروع");
     } finally {
@@ -123,10 +128,18 @@ export default function ProjectsPage() {
 
   return (
     <div>
-      <PageHeader title="المشاريع" subtitle="مشاريع المقاولات — الميزانية والحالة وتقرير التكلفة لكل مشروع" />
+      <PageHeader
+        title={isNew ? "مشروع جديد" : "المشاريع"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مشاريع المقاولات — الميزانية والحالة وتقرير التكلفة لكل مشروع"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/contracting/projects">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {(canCreate || canEdit) && (
-        <Card title={editing ? `تعديل المشروع ${editing.name}` : "إضافة مشروع"}>
+      {(isNew || editing) && (canCreate || canEdit) && (
+        <Card title={editing ? `تعديل المشروع ${editing.name}` : "بيانات المشروع"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>اسم المشروع *</span>
@@ -178,6 +191,7 @@ export default function ProjectsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ المشروع"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/contracting/projects">رجوع للقائمة</Link>
               {editing && (
                 <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
                   إلغاء التعديل
@@ -189,7 +203,12 @@ export default function ProjectsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة المشاريع">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/contracting/projects/new">+ مشروع جديد</Link>
+        </div>
         {projects.loading ? (
           <Loading />
         ) : projects.error ? (
@@ -243,6 +262,8 @@ export default function ProjectsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

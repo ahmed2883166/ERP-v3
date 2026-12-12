@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   fmtMoney,
@@ -20,6 +21,9 @@ export default function SubPaymentsPage() {
   const canPost = hasPerm("contracting:post");
   const canReverse = hasPerm("contracting:reverse");
   const { companyId, subContracts, branches, treasury } = useContractingLookups();
+  // شاشتان: قائمة المدفوعات ومسار تسجيل دفعة.
+  const isNew = Boolean(useMatch("/contracting/sub-payments/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -74,6 +78,8 @@ export default function SubPaymentsPage() {
       setRetentionHeld("0");
       setNotes("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/contracting/sub-payments");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر تسجيل الدفعة");
     } finally {
@@ -101,10 +107,18 @@ export default function SubPaymentsPage() {
 
   return (
     <div>
-      <PageHeader title="مدفوعات مقاولي الباطن" subtitle="دفعات مقاولي الباطن عبر الخزينة — تكلفة مشروع تُعترف بها عند الدفع" />
+      <PageHeader
+        title={isNew ? "دفعة مقاول باطن جديدة" : "مدفوعات مقاولي الباطن"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "دفعات مقاولي الباطن عبر الخزينة — تكلفة مشروع تُعترف بها عند الدفع"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/contracting/sub-payments">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {canPost && (
-        <Card title="تسجيل دفعة جديدة">
+      {isNew && canPost && (
+        <Card title="بيانات الدفعة">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>عقد مقاول الباطن *</span>
@@ -155,6 +169,7 @@ export default function SubPaymentsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "تسجيل الدفعة"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/contracting/sub-payments">رجوع للقائمة</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
@@ -166,7 +181,12 @@ export default function SubPaymentsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة المدفوعات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/contracting/sub-payments/new">+ دفعة جديدة</Link>
+        </div>
         <ErrorBox message={actionError} />
         {list.loading ? (
           <Loading />
@@ -220,6 +240,8 @@ export default function SubPaymentsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

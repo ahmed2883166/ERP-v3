@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   fmtMoney,
@@ -22,6 +23,9 @@ export default function MaterialIssuesPage() {
   const canReverse = hasPerm("contracting:reverse");
   const canDelete = hasPerm("contracting:delete");
   const { companyId, projects, branches, products } = useContractingLookups();
+  // شاشتان: قائمة الصرفيات ومسار تسجيل صرفية.
+  const isNew = Boolean(useMatch("/contracting/material-issues/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -73,6 +77,8 @@ export default function MaterialIssuesPage() {
       setIssueDate(today());
       setNotes("");
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/contracting/material-issues");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر تسجيل الصرفية");
     } finally {
@@ -120,10 +126,18 @@ export default function MaterialIssuesPage() {
 
   return (
     <div>
-      <PageHeader title="صرفيات المواد" subtitle="صرف مواد من المخزون لمشروع — بتكلفة محرك الجرد المستمر" />
+      <PageHeader
+        title={isNew ? "صرفية مواد جديدة" : "صرفيات المواد"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "صرف مواد من المخزون لمشروع — بتكلفة محرك الجرد المستمر"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/contracting/material-issues">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {canCreate && (
-        <Card title="صرفية مواد جديدة">
+      {isNew && canCreate && (
+        <Card title="بيانات الصرفية">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الفرع *</span>
@@ -168,6 +182,7 @@ export default function MaterialIssuesPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "تسجيل الصرفية (مسودة)"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/contracting/material-issues">رجوع للقائمة</Link>
             </div>
           </form>
           <ErrorBox message={formError} />
@@ -175,7 +190,12 @@ export default function MaterialIssuesPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة صرفيات المواد">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/contracting/material-issues/new">+ صرفية مواد جديدة</Link>
+        </div>
         <ErrorBox message={actionError} />
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
           <label className="field">
@@ -245,6 +265,8 @@ export default function MaterialIssuesPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

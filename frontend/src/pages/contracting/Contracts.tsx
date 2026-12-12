@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   fmtMoney,
@@ -43,6 +44,9 @@ export default function ContractsPage() {
   const canEdit = hasPerm("contracting:edit");
   const canDelete = hasPerm("contracting:delete");
   const { companyId, projects } = useContractingLookups();
+  // شاشتان: قائمة العقود ومسار الإنشاء (التعديل يفضل في القائمة من صف الجدول).
+  const isNew = Boolean(useMatch("/contracting/contracts/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -111,6 +115,8 @@ export default function ContractsPage() {
       setForm(EMPTY_FORM);
       setEditing(null);
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/contracting/contracts");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ العقد");
     } finally {
@@ -130,10 +136,18 @@ export default function ContractsPage() {
 
   return (
     <div>
-      <PageHeader title="عقود المقاولات" subtitle="عقود المشاريع — القيمة ونسبة محجوز الضمان والمدة" />
+      <PageHeader
+        title={isNew ? "عقد مقاولات جديد" : "عقود المقاولات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "عقود المشاريع — القيمة ونسبة محجوز الضمان والمدة"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/contracting/contracts">← رجوع للقائمة</Link>
+        </div>
+      )}
 
-      {(canCreate || canEdit) && (
-        <Card title={editing ? `تعديل العقد ${editing.number}` : "إضافة عقد"}>
+      {(isNew || editing) && (canCreate || canEdit) && (
+        <Card title={editing ? `تعديل العقد ${editing.number}` : "بيانات العقد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>المشروع *</span>
@@ -180,6 +194,7 @@ export default function ContractsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ العقد"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/contracting/contracts">رجوع للقائمة</Link>
               {editing && (
                 <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
                   إلغاء التعديل
@@ -191,7 +206,12 @@ export default function ContractsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة العقود">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/contracting/contracts/new">+ عقد جديد</Link>
+        </div>
         <form
           className="form-grid"
           onSubmit={(e) => {
@@ -261,6 +281,8 @@ export default function ContractsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

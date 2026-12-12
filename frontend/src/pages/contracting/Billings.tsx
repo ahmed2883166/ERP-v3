@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { inputValue, readInput } from "../commercial";
 import {
   apiDelete,
@@ -41,6 +42,9 @@ export default function BillingsPage() {
   const canApprove = hasPerm("contracting:approve");
   const canReverse = hasPerm("contracting:reverse");
   const { companyId, projects, contracts, branches, treasury, customers } = useContractingLookups();
+  // شاشتان: قائمة المستخلصات ومسار الإنشاء (التفاصيل والتحصيل في القائمة).
+  const isNew = Boolean(useMatch("/contracting/billings/new"));
+  const navigate = useNavigate();
 
   const [error, setError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -197,6 +201,8 @@ export default function BillingsPage() {
       setTaxRate("0");
       setLines([EMPTY_LINE]);
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/contracting/billings");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ المستخلص");
     } finally {
@@ -313,13 +319,19 @@ export default function BillingsPage() {
 
   return (
     <div>
-      <PageHeader title="المستخلصات" subtitle="مستخلصات الأعمال — التقديم والاعتماد والتحصيل والإفراج عن محجوز الضمان" />
+      <PageHeader
+        title={isNew ? "مستخلص جديد" : "المستخلصات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مستخلصات الأعمال — التقديم والاعتماد والتحصيل والإفراج عن محجوز الضمان"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/contracting/billings">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
 
-      <AdjustmentItemsCard companyId={companyId} customers={customers.data ?? []} />
-
-      {canCreate && (
-        <Card title="إنشاء مستخلص جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات المستخلص">
           <form className="form-grid" onSubmit={submitCreate}>
             <label className="field">
               <span>المشروع *</span>
@@ -355,6 +367,7 @@ export default function BillingsPage() {
               <button className="btn btn-primary" type="submit" disabled={saving || !project}>
                 {saving ? "جارٍ الحفظ…" : "حفظ المستخلص"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/contracting/billings">رجوع للقائمة</Link>
             </div>
           </form>
 
@@ -449,7 +462,13 @@ export default function BillingsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
+      <AdjustmentItemsCard companyId={companyId} customers={customers.data ?? []} />
       <Card title="قائمة المستخلصات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/contracting/billings/new">+ مستخلص جديد</Link>
+        </div>
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
           <label className="field">
             <span>المشروع</span>
@@ -695,6 +714,8 @@ export default function BillingsPage() {
             </button>
           </div>
         </Card>
+      )}
+        </>
       )}
     </div>
   );

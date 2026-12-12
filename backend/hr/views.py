@@ -1,6 +1,7 @@
 """واجهات الموارد البشرية — كل ViewSet مقيد بشركة المستخدم وصلاحيات HR."""
 
 import functools
+import io
 from datetime import date
 from decimal import Decimal
 
@@ -325,6 +326,7 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         "leave_balance": HR_READ,
         "end_of_service": HR_READ,
         "annual_ledger": HR_READ,
+        "export": HR_READ,
     }
 
     def get_queryset(self):
@@ -342,8 +344,71 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
             )
         status_param = self.request.query_params.get("status")
         if status_param:
-            qs = qs.filter(status=status_param)
+            # بعض السجلات القديمة محفوظة بحروف كبيرة ("ACTIVE")؛ المقارنة
+            # غير حساسة للحالة حتى يعمل الفلتر مع كل الصفوف.
+            qs = qs.filter(status__iexact=status_param)
         return self.apply_branch_filter(qs)
+
+    @action(detail=False, methods=["get"], url_path="export")
+    def export(self, request):
+        """تصدير قائمة الموظفين (بنفس البحث وفلتر الحالة) إلى ملف Excel.
+
+        الملف يُبنى من نفس استعلام القائمة، فيحترم صلاحية القراءة ونطاق
+        الفرع والبحث تمامًا كما تعرضه الشاشة — لا أرقام محسوبة هنا.
+        """
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font
+        from openpyxl.utils import get_column_letter
+
+        queryset = self.get_queryset().order_by("code")
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "الموظفون"
+        sheet.sheet_view.rightToLeft = True
+        sheet.append(
+            [
+                "الكود",
+                "الاسم",
+                "الإدارة",
+                "المسمى الوظيفي",
+                "الفرع",
+                "تاريخ التعيين",
+                "الراتب الأساسي",
+                "الحالة",
+            ]
+        )
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        status_labels = {value: label for value, label in Employee.Status.choices}
+        for employee in queryset:
+            sheet.append(
+                [
+                    employee.code,
+                    employee.full_name_ar,
+                    employee.department.name_ar if employee.department_id else "—",
+                    employee.position.name_ar if employee.position_id else "—",
+                    employee.branch.name if employee.branch_id else "—",
+                    employee.hire_date.isoformat() if employee.hire_date else "—",
+                    float(employee.basic_salary or 0),
+                    status_labels.get((employee.status or "").lower(), employee.status or "—"),
+                ]
+            )
+        for index, width in enumerate([14, 34, 22, 24, 20, 14, 16, 14], start=1):
+            sheet.column_dimensions[get_column_letter(index)].width = width
+        for row in sheet.iter_rows(min_row=2, min_col=7, max_col=7):
+            for cell in row:
+                cell.number_format = "#,##0.00"
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        response = HttpResponse(
+            buffer.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = (
+            f'attachment; filename="employees-{timezone.localdate().isoformat()}.xlsx"'
+        )
+        return response
 
     def perform_create(self, serializer):
         # فرع الإنشاء: فرع المستخدم، ورفض فرع آخر لمستخدم محدود بفرع.

@@ -157,9 +157,18 @@ const BADGE_TONE_STYLE: Record<BadgeTone, { background: string; color: string }>
   red: { background: "var(--danger-soft)", color: "var(--danger)" },
 };
 
-export function StatusBadge({ tone, children }: { tone: BadgeTone; children: ReactNode }) {
+export function StatusBadge({
+  tone,
+  dot = false,
+  children,
+}: {
+  tone: BadgeTone;
+  /** نقطة ملوّنة قبل النص بنفس لون الشارة (نمط قوائم Muse). */
+  dot?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <span className="badge" style={BADGE_TONE_STYLE[tone]}>
+    <span className={dot ? "badge badge-dot" : "badge"} style={BADGE_TONE_STYLE[tone]}>
       {children}
     </span>
   );

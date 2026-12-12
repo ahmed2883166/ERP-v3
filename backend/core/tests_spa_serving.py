@@ -60,6 +60,10 @@ class SpaPathTests(_DistTreeMixin, SimpleTestCase):
 class SpaServingTests(_DistTreeMixin, SimpleTestCase):
     """الاستجابة عبر الـ URLConf: index.html للمسارات، والملفات كما هي."""
 
+    # الطلب يمرّ على وسائط التطبيق (الترخيص/التدقيق) وبعضها يلمس قاعدة
+    # البيانات، وSimpleTestCase يمنع ذلك افتراضيًا — نسمح به هنا صراحةً.
+    databases = {"default"}
+
     def test_404_when_not_configured(self):
         with override_settings(FRONTEND_DIST=""):
             self.assertEqual(self.client.get("/").status_code, 404)

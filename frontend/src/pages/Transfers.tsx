@@ -7,6 +7,7 @@ import {
   type StockTransfer,
 } from "../api";
 import { useAuth } from "../auth";
+import { docNumber } from "../labels";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import {
@@ -258,7 +259,7 @@ export default function TransfersPage() {
                 {(transfers.data ?? []).map((t) => (
                   <Fragment key={t.id}>
                     <tr>
-                      <td>{t.number ?? t.id}</td>
+                      <td>{docNumber(t)}</td>
                       <td>{fmtDateDMY(t.transfer_date)}</td>
                       <td>{t.from_branch_name ?? "—"}</td>
                       <td>{t.to_branch_name ?? "—"}</td>
@@ -274,7 +275,7 @@ export default function TransfersPage() {
                               <button
                                 className="btn btn-sm btn-outline-secondary"
                                 disabled={actions.busy(t.id)}
-                                onClick={() => void actions.act(t.id, "post", t.number)}
+                                onClick={() => void actions.act(t.id, "post", docNumber(t))}
                               >
                                 ترحيل (خطوة واحدة)
                               </button>
@@ -303,7 +304,7 @@ export default function TransfersPage() {
                         <td colSpan={canPost ? 7 : 6}>
                           <div className="form-col">
                             <h3 className="sub-title">
-                              تأكيد استلام التحويل {t.number ?? t.id} — الكميات الواصلة فعلًا
+                              تأكيد استلام التحويل {docNumber(t)} — الكميات الواصلة فعلًا
                             </h3>
                             {(t.lines ?? []).map((l) => (
                               <label className="field" key={l.id}>

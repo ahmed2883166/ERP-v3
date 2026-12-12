@@ -611,7 +611,7 @@ class Waybill(NumberedDocumentMixin, models.Model):
         ]
 
     def __str__(self):
-        return f"{self.number or self.pk} — {self.shipper} — {self.origin} → {self.destination}"
+        return f"{self.number or f'مسودة #{self.pk}'} — {self.shipper} — {self.origin} → {self.destination}"
 
 
 class WaybillExtraCharge(models.Model):

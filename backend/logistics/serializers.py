@@ -5,6 +5,7 @@ from rest_framework import serializers
 from rest_framework.reverse import reverse
 
 from accounting.models import ChartOfAccount
+from core.numbering import display_number
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from core.permissions import default_branch_for_create
 from .models import (
@@ -725,11 +726,11 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
 
     def create(self, validated_data):
         from django.db import transaction
-        from .services import next_waybill_number
 
         with transaction.atomic():
+            # بلا رقم: الرقم يُمنح عند أول خروج من المسودة (التأكيد)
+            # في logistics.services.transition_waybill.
             wb = Waybill(**validated_data)
-            wb.number = next_waybill_number(wb.company)
             refresh_waybill_snapshots(wb)
             wb.save()
             return wb
@@ -744,11 +745,15 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
 
 class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
-    waybill_number = serializers.CharField(source="waybill.number", read_only=True)
+    waybill_number = serializers.SerializerMethodField()
     shipper_name = serializers.CharField(source="waybill.shipper.name", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+
+    def get_waybill_number(self, obj):
+        # بوليصة مسودة بلا رقم تظهر «مسودة #<المعرّف>» لا فراغًا.
+        return display_number(obj.waybill) if obj.waybill_id else ""
 
     class Meta:
         model = OwnerClaim
@@ -812,9 +817,12 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
 class DriverCustodySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     driver_name = serializers.CharField(source="driver.name", read_only=True)
     owner_name = serializers.CharField(source="owner.name", read_only=True)
-    waybill_number = serializers.CharField(source="waybill.number", read_only=True)
+    waybill_number = serializers.SerializerMethodField()
     remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    def get_waybill_number(self, obj):
+        return display_number(obj.waybill) if obj.waybill_id else ""
 
     class Meta:
         model = DriverCustody

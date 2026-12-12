@@ -54,6 +54,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.permissions import assert_treasury_in_branch
 from core.services import assert_not_self_approval, next_number
 from retail.models import Product, SalesInvoice, SalesReturn
@@ -251,6 +252,18 @@ def transition_waybill(
     }
     if target not in allowed.get(waybill.status, set()):
         raise ValueError(f"لا يمكن نقل البوليصة من {waybill.get_status_display()} إلى {target}.")
+    if target == Waybill.Status.CONFIRMED:
+        # الرقم يُمنح عند أول خروج من المسودة (التأكيد) لا عند الإنشاء:
+        # بوليصة تُلغى أو تُحذف وهي مسودة لا تستهلك رقمًا.
+        assert_not_before_last_numbered(
+            waybill.company,
+            Waybill,
+            "pickup_date",
+            waybill.pickup_date,
+            label="بوليصة",
+            exclude_pk=waybill.pk,
+        )
+        assign_number(waybill, "waybill_counter", "WB")
     if target in (Waybill.Status.CONFIRMED, Waybill.Status.DELIVERED):
         if waybill.client_price <= 0 or waybill.owner_price <= 0:
             raise ValueError("سعر الشركة وسعر صاحب العربية يجب أن يكونا أكبر من صفر قبل التأكيد/التسليم.")
@@ -349,7 +362,7 @@ def transition_waybill(
                 )
     waybill.status = target
     waybill.save()
-    _log(actor, waybill.company, "update", "waybill", waybill, waybill.number, {"status": target})
+    _log(actor, waybill.company, "update", "waybill", waybill, display_number(waybill), {"status": target})
     return waybill
 
 
@@ -1130,6 +1143,15 @@ def create_owner_settlement(
     if net_paid > 0 and treasury_account is None:
         raise ValueError("اختر حساب الخزينة لصرف صافي التسوية.")
     assert_treasury_in_branch(treasury_account, branch)
+    # التسوية تُرحَّل لحظة إنشائها: لا تُقبل بتاريخ أقدم من آخر تسوية
+    # مرحّلة، فلا تُدسّ تسوية قديمة بين تسويات أحدث.
+    assert_not_before_last_numbered(
+        company,
+        OwnerSettlement,
+        "settlement_date",
+        settlement_date,
+        label="تسوية صاحب عربية",
+    )
 
     settlement = OwnerSettlement.objects.create(
         company=company,

@@ -7,6 +7,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from core.numbering import display_number
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -413,7 +414,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
             action="create",
             resource_type="warehouse_transfer",
             user=self.request.user,
-            label=transfer.number,
+            label=display_number(transfer),
             details={"lines": _warehouse_transfer_snapshot(transfer)["lines"]},
         )
 
@@ -436,7 +437,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
                 resource_type="warehouse_transfer",
                 object_id=transfer.pk,
                 branch=getattr(transfer, "branch", None),
-                label=transfer.number,
+                label=display_number(transfer),
                 details={"changes": changes},
             )
 
@@ -464,7 +465,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
                 "والمرحّل يُعالج بتحويل عكسي من مخزن الوجهة إلى مخزن المصدر."
             )
         snapshot = _warehouse_transfer_snapshot(instance)
-        transfer_id, company, label = instance.pk, instance.company, instance.number
+        transfer_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,

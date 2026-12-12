@@ -12,6 +12,7 @@ import {
   useMedicalLookups,
 } from "./shared";
 import { fmtDateDMY } from "../../dates";
+import { docNumber } from "../../labels";
 
 export default function ClaimsPage() {
   const { hasPerm } = usePermissions();
@@ -68,7 +69,7 @@ export default function ClaimsPage() {
     };
     if (
       !window.confirm(
-        `قرار مطالبة ${selected.number || `#${selected.id}`}: ${decisionLabels[decision] ?? decision}` +
+        `قرار مطالبة ${docNumber(selected)}: ${decisionLabels[decision] ?? decision}` +
           (decision === "PARTIALLY_APPROVED" ? ` بمبلغ ${fmtMoney(Number(approvedAmount) || 0)}` : "") +
           (decision === "REJECTED" ? " — المرفوض يرجع على حساب المريض" : " — يُثبت حصة التأمين") +
           "؟ القرار نهائي ولا يُعاد إلا بقرار جديد مسجّل.",
@@ -91,7 +92,7 @@ export default function ClaimsPage() {
       <PageHeader title="مطالبات التأمين" subtitle="مطالبة واحدة لكل فاتورة — تُرسل ثم تُقرّر: قبول كامل / قبول جزئي / رفض، والمرفوض يرجع على حساب المريض" />
 
       {selected && (
-        <Card title={`مطالبة ${selected.number || `#${selected.id}`} — ${selected.patient_name ?? ""}`}>
+        <Card title={`مطالبة ${docNumber(selected)} — ${selected.patient_name ?? ""}`}>
           <p className="muted">
             المبلغ المطالب به {fmtMoney(selected.claimed_amount)} — المبلغ المعتمد {fmtMoney(selected.approved_amount ?? 0)} — الحالة {" "}
             <StatusPill status={selected.status} labels={CLAIM_STATUS_AR} />
@@ -154,7 +155,7 @@ export default function ClaimsPage() {
               <tbody>
                 {(claims.data ?? []).map((c) => (
                   <tr key={c.id}>
-                    <td>{c.number || `#${c.id}`}</td>
+                    <td>{docNumber(c)}</td>
                     <td>{c.invoice_number || `#${c.invoice}`}</td>
                     <td>{c.patient_name ?? "—"}</td>
                     <td>{fmtMoney(c.claimed_amount)}</td>

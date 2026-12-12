@@ -20,6 +20,8 @@ import base64
 import mimetypes
 from decimal import Decimal
 
+from core.numbering import display_number
+
 from .qr import qr_svg_data_uri
 from .tafqeet import amount_in_words
 
@@ -616,7 +618,7 @@ def build_waybill(waybill, company, template: str) -> dict:
     doc = _base(
         company,
         "waybill",
-        f"بوليصة نقل رقم {waybill.number or waybill.pk}",
+        f"بوليصة نقل رقم {display_number(waybill)}",
         waybill.branch,
         company.currency,
         template,

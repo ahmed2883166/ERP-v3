@@ -25,6 +25,7 @@ from .clients import EtaClient, SubmissionRejected, TransportError, ZatcaClient
 
 from .models import (
     AttendanceSettings,
+    DeviceToken,
     EInvoiceRecord,
     EInvoiceSubmission,
     IntegrationSettings,
@@ -797,3 +798,88 @@ def pair_punches(company, user=None, branch=None):
             }
         )
     return {"attendance_days": updated, "details": details, "unmatched_codes": unmatched_punch_codes(scoped)}
+
+
+# ---------------------------------------------------------------------------
+# استقبال البصمات من أي جهاز: توكن لكل شركة
+# ---------------------------------------------------------------------------
+
+
+def hash_device_token(raw_token: str) -> str:
+    """بصمة التوكن — التوكن نفسه لا يُخزَّن ولا يُسجَّل في أي مكان."""
+    return hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
+
+
+def issue_device_token(company, *, label: str, branch=None, serial_number: str = ""):
+    """إنشاء توكن جهاز: يعيد الكائن والنص الصريح مرة واحدة فقط."""
+    import secrets
+
+    raw = secrets.token_urlsafe(32)
+    device = DeviceToken.objects.create(
+        company=company,
+        label=(label or "جهاز بصمة").strip()[:100],
+        branch=branch,
+        serial_number=(serial_number or "").strip()[:64],
+        token_hash=hash_device_token(raw),
+        prefix=raw[:8],
+    )
+    return device, raw
+
+
+def resolve_device_token(raw_token: str):
+    """التوكن ← جهاز مفعّل، أو None. لا يُقبل توكن ملغى أو مجهول."""
+    if not raw_token:
+        return None
+    return (
+        DeviceToken.objects.select_related("company", "branch")
+        .filter(token_hash=hash_device_token(raw_token), active=True)
+        .first()
+    )
+
+
+MAX_DEVICE_ROWS = 1000
+
+
+def ingest_device_punches(device, rows, *, source=None):
+    """حفظ بصمات جهاز: الشركة من التوكن وحده، والفرع نطاق اختياري للتوكن."""
+    from .models import RawPunch as _RawPunch
+
+    rows = list(rows or [])[:MAX_DEVICE_ROWS]
+    result = commit_punches(device.company, rows, source=source or _RawPunch.Source.DEVICE, branch=device.branch)
+    device.last_used_at = timezone.now()
+    device.save(update_fields=["last_used_at"])
+    return result
+
+
+def match_raw_punch(punch, employee, user=None):
+    """ربط بصمة غير مطابقة بموظف، ثم إعادة تجميع حضوره في يوم البصمة."""
+    from hr.models import AttendanceRecord
+
+    if employee.company_id != punch.company_id:
+        raise ValueError("الموظف تابع لشركة أخرى — لا يمكن ربطه ببصمة هذه الشركة.")
+    punch.employee = employee
+    punch.branch = employee.branch
+    punch.save(update_fields=["employee", "branch"])
+    pair_punches(punch.company, user=user, branch=employee.branch)
+    return AttendanceRecord.objects.filter(employee=employee, work_date=punch.punched_at.date()).first()
+
+
+def parse_iclock_attlog(text: str):
+    """أسطر ZKTeco ATTLOG: PIN \t وقت \t حالة \t تحقق \t كود عمل.
+
+    الحالة 0 دخول و1 خروج، وأي قيمة أخرى تُترك «غير محدد» بدل تخمينها.
+    """
+    rows = []
+    for line in (text or "").splitlines():
+        parts = [part.strip() for part in line.split("\t")]
+        if len(parts) < 2 or not parts[0]:
+            continue
+        status = parts[2] if len(parts) > 2 else ""
+        rows.append(
+            {
+                "device_code": parts[0],
+                "punched_at": parts[1],
+                "punch_type": {"0": "in", "1": "out"}.get(status, "unknown"),
+            }
+        )
+    return rows

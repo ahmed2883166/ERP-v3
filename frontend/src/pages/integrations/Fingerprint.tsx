@@ -2,7 +2,7 @@
 import { inputValue, readInput } from "../commercial";
 // تجميع دخول/خروج، وتقرير أكواد غير مطابقة. بلا جهاز يبقى الحضور يدويًا.
 import { useState } from "react";
-import { apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
+import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -15,6 +15,30 @@ interface Preview {
   errors: { row: number; errors: string[] }[];
   created?: number;
   duplicates?: number;
+}
+
+interface DeviceToken {
+  id: number;
+  label: string;
+  serial_number: string;
+  branch_name: string;
+  prefix: string;
+  active: boolean;
+  last_used_at: string | null;
+}
+
+interface UnmatchedRow {
+  id: number;
+  device_code: string;
+  punched_at: string;
+  punch_type: string;
+  branch_name: string;
+}
+
+interface EmployeeOption {
+  id: number;
+  code: string;
+  full_name_ar: string;
 }
 
 interface AttendanceSettings {
@@ -34,6 +58,9 @@ export function FingerprintPage() {
   const [error, setError] = useState<string | null>(null);
   const [settingsForm, setSettingsForm] = useState<Partial<AttendanceSettings>>({});
   const [refreshKey, setRefreshKey] = useState(0);
+  const [tokenForm, setTokenForm] = useState({ label: "", serial_number: "" });
+  const [newToken, setNewToken] = useState("");
+  const [picks, setPicks] = useState<Record<number, string>>({});
 
   const settings = useLoad<AttendanceSettings>(
     async () => apiGet<AttendanceSettings>(`/integrations/attendance-settings/?company=${companyId}`),
@@ -43,7 +70,67 @@ export function FingerprintPage() {
     async () => apiGet<{ unmatched_codes: string[] }>(`/integrations/punches/unmatched/?company=${companyId}`),
     [companyId, refreshKey],
   );
+  const tokens = useLoad<DeviceToken[] | { results: DeviceToken[] }>(
+    async () => apiGet(`/integrations/device-tokens/?company=${companyId}`),
+    [companyId, refreshKey],
+  );
+  const unmatchedRows = useLoad<{ rows: UnmatchedRow[] }>(
+    async () => apiGet(`/integrations/punches/unmatched-rows/?company=${companyId}`),
+    [companyId, refreshKey],
+  );
+  const employees = useLoad<EmployeeOption[] | { results: EmployeeOption[] }>(
+    async () => apiGet(`/hr/employees/?company=${companyId}`),
+    [companyId],
+  );
+  const tokenList: DeviceToken[] = Array.isArray(tokens.data) ? tokens.data : (tokens.data?.results ?? []);
+  const employeeList: EmployeeOption[] = Array.isArray(employees.data) ? employees.data : (employees.data?.results ?? []);
   const current = settings.data ? { ...settings.data, ...settingsForm } : undefined;
+
+  const createToken = async () => {
+    setError(null);
+    if (!tokenForm.label.trim()) {
+      setError("اكتب اسم الجهاز أولًا.");
+      return;
+    }
+    try {
+      const data = await apiPost<DeviceToken & { token: string }>(
+        `/integrations/device-tokens/?company=${companyId}`,
+        tokenForm,
+      );
+      setNewToken(data.token);
+      setTokenForm({ label: "", serial_number: "" });
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إنشاء التوكن");
+    }
+  };
+
+  const revokeToken = async (id: number) => {
+    if (!window.confirm("إلغاء توكن الجهاز؟ البصمات القديمة تبقى، والجهاز لن يستطيع الإرسال بعدها.")) return;
+    setError(null);
+    try {
+      await apiDelete(`/integrations/device-tokens/${id}/?company=${companyId}`);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر الإلغاء");
+    }
+  };
+
+  const matchPunch = async (row: UnmatchedRow) => {
+    const employee = picks[row.id];
+    if (!employee) {
+      setError("اختر الموظف أولًا.");
+      return;
+    }
+    setError(null);
+    try {
+      await apiPost(`/integrations/punches/${row.id}/match/?company=${companyId}`, { employee: Number(employee) });
+      setPicks((prev) => ({ ...prev, [row.id]: "" }));
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر الربط");
+    }
+  };
 
   const run = async (path: string) => {
     setError(null);
@@ -120,6 +207,95 @@ export function FingerprintPage() {
               <div className="alert alert-danger" key={e.row}>صف {e.row}: {e.errors.join("؛ ")}</div>
             ))}
           </div>
+        )}
+      </Card>
+      <Card title="أجهزة البصمة — توكن لكل شركة">
+        <p className="muted">
+          كل جهاز له توكن خاص بشركتك، وهو المصادقة الوحيدة للجهاز. انسخ أحد المسارين إلى إعدادات الجهاز:
+        </p>
+        <pre dir="ltr" className="muted" style={{ whiteSpace: "pre-wrap", marginBottom: 12 }}>
+{`HTTP:   POST /api/integrations/device/punches/   (Authorization: Bearer <token>)
+ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
+        </pre>
+        {canEdit && (
+          <div className="row g-2 align-items-end">
+            <div className="col-md-4">
+              <label className="form-label">اسم الجهاز</label>
+              <input className="form-control" value={tokenForm.label}
+                onChange={(e) => setTokenForm({ ...tokenForm, label: e.target.value })} />
+            </div>
+            <div className="col-md-3">
+              <label className="form-label">الرقم التسلسلي (اختياري)</label>
+              <input className="form-control" dir="ltr" value={tokenForm.serial_number}
+                onChange={(e) => setTokenForm({ ...tokenForm, serial_number: e.target.value })} />
+            </div>
+            <div className="col-md-3">
+              <button className="btn btn-primary" onClick={() => void createToken()}>إنشاء توكن</button>
+            </div>
+          </div>
+        )}
+        {newToken && (
+          <div className="alert alert-success mt-3">
+            <div>التوكن يُعرض مرة واحدة فقط — انسخه الآن إلى الجهاز:</div>
+            <code dir="ltr" style={{ wordBreak: "break-all" }}>{newToken}</code>
+          </div>
+        )}
+        {tokenList.length === 0 ? (
+          <p className="muted mt-2">لا أجهزة مسجلة بعد.</p>
+        ) : (
+          <div className="table-wrap mt-2"><table className="table">
+            <thead><tr><th>الجهاز</th><th>الرقم التسلسلي</th><th>الفرع</th><th>بداية التوكن</th><th>آخر استخدام</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <tbody>
+              {tokenList.map((token) => (
+                <tr key={token.id}>
+                  <td>{token.label}</td>
+                  <td dir="ltr">{token.serial_number || "—"}</td>
+                  <td>{token.branch_name || "كل الفروع"}</td>
+                  <td dir="ltr">{token.prefix}…</td>
+                  <td>{token.last_used_at ? new Date(token.last_used_at).toLocaleString("ar-EG") : "—"}</td>
+                  <td>{token.active ? "مفعّل" : "ملغى"}</td>
+                  <td>
+                    {canEdit && token.active && (
+                      <button className="btn btn-sm btn-outline-danger" onClick={() => void revokeToken(token.id)}>إلغاء</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        )}
+      </Card>
+      <Card title="بصمات غير مطابقة — اربطها بموظف">
+        {(unmatchedRows.data?.rows ?? []).length === 0 ? (
+          <p className="muted">لا بصمات غير مطابقة — كل البصمات مرتبطة بموظفين.</p>
+        ) : (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>كود الجهاز</th><th>الوقت</th><th>النوع</th><th>الفرع</th><th>اربط بموظف</th></tr></thead>
+            <tbody>
+              {(unmatchedRows.data?.rows ?? []).map((row) => (
+                <tr key={row.id}>
+                  <td dir="ltr">{row.device_code}</td>
+                  <td>{new Date(row.punched_at).toLocaleString("ar-EG")}</td>
+                  <td>{row.punch_type === "in" ? "دخول" : row.punch_type === "out" ? "خروج" : "غير محدد"}</td>
+                  <td>{row.branch_name || "—"}</td>
+                  <td>
+                    <div className="d-flex gap-2">
+                      <select className="form-select form-select-sm" value={picks[row.id] ?? ""} disabled={!canEdit}
+                        onChange={(e) => setPicks({ ...picks, [row.id]: e.target.value })}>
+                        <option value="">اختر موظفًا…</option>
+                        {employeeList.map((employee) => (
+                          <option key={employee.id} value={employee.id}>{employee.code} — {employee.full_name_ar}</option>
+                        ))}
+                      </select>
+                      {canEdit && (
+                        <button className="btn btn-sm btn-primary" onClick={() => void matchPunch(row)}>ربط</button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
         )}
       </Card>
       <Card title="أكواد غير مطابقة محفوظة">

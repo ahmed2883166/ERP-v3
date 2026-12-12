@@ -155,13 +155,55 @@ export function AccountPicker({
         {label}
         {required ? " *" : ""}
       </span>
-      <input
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="ابحث في دليل الحسابات بالكود أو الاسم"
-        aria-label={`بحث ${label}`}
-        disabled={disabled}
-      />
+      {selected ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "0.5rem",
+            border: "1px solid var(--border-strong)",
+            borderRadius: "var(--radius-sm)",
+            background: "var(--surface)",
+            padding: "0.35rem 0.5rem",
+          }}
+        >
+          <button
+            type="button"
+            aria-label={`مسح ${label}`}
+            title="مسح الاختيار واختيار حساب آخر"
+            onClick={() => {
+              setQuery("");
+              onChange("");
+            }}
+            disabled={disabled}
+            style={{
+              border: "none",
+              background: "transparent",
+              color: "var(--muted)",
+              cursor: disabled ? "not-allowed" : "pointer",
+              fontSize: "1rem",
+              lineHeight: 1,
+              padding: "0.1rem 0.2rem",
+            }}
+          >
+            ✕
+          </button>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 600 }}>
+              {selected.account.code} — {selected.account.name_ar}
+            </div>
+            <small className="muted">المسار: {accountPathLabel(selected)}</small>
+          </div>
+        </div>
+      ) : (
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="ابحث في دليل الحسابات بالكود أو الاسم"
+          aria-label={`بحث ${label}`}
+          disabled={disabled}
+        />
+      )}
       <div
         role="listbox"
         aria-label={label}
@@ -205,13 +247,7 @@ export function AccountPicker({
           </>
         )}
       </div>
-      {selected ? (
-        <small className="muted">
-          المختار: {selected.account.code} — {selected.account.name_ar}
-          <br />
-          المسار: {accountPathLabel(selected)}
-        </small>
-      ) : (
+      {!selected && (
         <small className="muted">
           {preferredKind
             ? `لم تختر حسابًا بعد — المقترح ${KIND_LABELS[preferredKind] ?? "الحسابات المناسبة"}.`

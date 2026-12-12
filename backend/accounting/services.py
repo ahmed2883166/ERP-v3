@@ -684,6 +684,7 @@ def post_journal(
     check_budget_overrun=True,
     check_filed_vat_period=True,
     check_cost_center=True,
+    check_posting_date_order=True,
     branch=None,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
@@ -941,15 +942,18 @@ def post_journal(
             raise BudgetOverrunConfirmationRequired(budget_warnings)
 
     # تاريخ الترحيل لا يسبق آخر قيد مرحّل: ترتيب الأرقام يطابق ترتيب
-    # التواريخ، فلا يُدسّ قيد قديم برقم أحدث.
-    assert_posting_date_not_before_last(
-        model=JournalEntry,
-        company=company,
-        date_field="entry_date",
-        posting_date=entry_date,
-        label="القيد",
-        posted_statuses=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
-    )
+    # التواريخ، فلا يُدسّ قيد يدوي قديم برقم أحدث. القيود النظامية
+    # (source_type غير فارغ) لها حارسها على مستوى نوع مستندها، وإلا
+    # امتنع ترحيل فاتورة مورّد وصلت متأخرة بعد أي قيد أحدث.
+    if check_posting_date_order and not source_type:
+        assert_posting_date_not_before_last(
+            model=JournalEntry,
+            company=company,
+            date_field="entry_date",
+            posting_date=entry_date,
+            label="القيد",
+            posted_statuses=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+        )
     number = next_number(company, "journal_counter", "JE")
 
     entry = JournalEntry.objects.create(
@@ -1153,6 +1157,8 @@ def reverse_journal(
         confirm_negative_treasury=confirm_negative_treasury,
         branch=entry.branch,
         check_cost_center=False,
+        # العكس يعود بتاريخ القيد الأصلي عمدًا، فلا يخضع لترتيب التواريخ.
+        check_posting_date_order=False,
     )
     new_entry.reversal_of = entry
     new_entry.save(update_fields=["reversal_of"])

@@ -9,7 +9,6 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 
-
 class ChartOfAccount(models.Model):
     """حساب في دليل الحسابات (هرمي)."""
 

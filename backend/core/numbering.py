@@ -93,7 +93,9 @@ def assert_not_before_last_numbered(company, model, date_field: str, value, *, l
 document_label = display_number
 
 
-def assert_posting_date_order(company, model, date_field: str, document_date, *, posted_q=None, label="", exclude_pk=None):
+def assert_posting_date_order(
+    company, model, date_field: str, document_date, *, posted_q=None, label="", exclude_pk=None
+):
     """منع ترحيل مستند بتاريخ أقدم من آخر مستند مرحّل من النوع نفسه.
 
     ``posted_q`` يحصر المقارنة في المستندات المرحّلة فعلًا (حسب حالة كل

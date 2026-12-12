@@ -194,7 +194,13 @@ class ZakatReturn(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(period_end__gte=models.F("period_start")), name="ck_zakat_period_range"
-            )
+            ),
+            # إقرار واحد لكل فترة لكل شركة: إقراران لنفس الفترة يُعتمدان
+            # الاثنان، وكل واحد يرحّل قيد استحقاق 6220/2220 — استحقاق زكاة
+            # مضاعف بلا أي تحذير.
+            models.UniqueConstraint(
+                fields=["company", "period_start", "period_end"], name="uq_zakat_return_period_per_company"
+            ),
         ]
 
 

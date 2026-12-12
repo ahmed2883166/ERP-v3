@@ -12,10 +12,12 @@ from rest_framework.views import APIView
 
 from core.permissions import (
     CompanyScopedMixin,
+    can_view_all_branches,
     assert_company_wide_admin,
     assert_treasury_in_branch,
     branch_from_request,
     company_from_request,
+    report_branch_from_request,
 )
 from treasury.models import TreasuryAccount
 
@@ -143,6 +145,20 @@ class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.M
 
     settings_action = "تعديل إقرار القيمة المضافة"
     queryset = VatReturn.objects.select_related("settlement_entry", "filed_record").all()
+
+    def initial(self, request, *args, **kwargs):
+        """قراءة الإقرار أيضًا على مستوى الشركة كلها، لا دور فرع.
+
+        الإقرار مستند قانوني على الشركة (مفتاح الفترة واحد وأرقامه من
+        فواتير كل الفروع)، فمستخدم مربوط بفرع لا يراه ولا يمعاينه — قرار
+        صاحب النظام. الكتابة تبقى محروسة بـassert_company_wide_admin.
+        """
+        super().initial(request, *args, **kwargs)
+        if not can_view_all_branches(request.user, self.get_company()):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied("إقرار القيمة المضافة مستند على مستوى الشركة كلها — يحتاج صلاحية كل الفروع.")
+
     serializer_class = VatReturnSerializer
     permission_map = {
         "list": READ,
@@ -315,4 +331,4 @@ class WithholdingTaxReportView(APIView):
             date_to = datetime.date.fromisoformat(request.query_params.get("date_to", ""))
         except ValueError:
             return Response({"detail": "تواريخ الفترة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(withholding_tax_report(company, date_from, date_to))
+        return Response(withholding_tax_report(company, date_from, date_to, branch=report_branch_from_request(request)))

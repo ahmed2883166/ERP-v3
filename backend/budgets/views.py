@@ -11,7 +11,12 @@ from rest_framework.views import APIView
 
 from accounting.services import get_account
 from core.models import FiscalYear
-from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin, company_from_request
+from core.permissions import (
+    CompanyScopedMixin,
+    CompanyWideWriteMixin,
+    company_from_request,
+    report_branch_from_request,
+)
 
 from .models import MAX_BUDGET_AMOUNT, BudgetLine
 from .serializers import BudgetLineSerializer
@@ -227,4 +232,4 @@ class BudgetReportView(APIView):
                     raise ValueError
             except ValueError:
                 return Response({"detail": "الشهر يجب أن يكون 1..12."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(budget_vs_actual(company, fiscal_year, up_to_month))
+        return Response(budget_vs_actual(company, fiscal_year, up_to_month, branch=report_branch_from_request(request)))

@@ -19,6 +19,7 @@ from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal
 from audit.services import log_action
+from core.permissions import branch_scope_q
 from retail.costing import consume_stock
 from retail.models import Product, SalesInvoice, StockMovement
 from retail.serializers import SalesInvoiceSerializer
@@ -474,7 +475,9 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
     # نطاق الفرع: الإجراء يقبل أرقام الأوامر من جسم الطلب، فلا يمر على
     # get_queryset المفلتر بالفرع — أمر فرع آخر كان يُفوتر من خارجه.
     if branch is not None:
-        foreign = [order.title for order in orders if order.branch_id != branch.pk]
+        # الأمر بلا فرع (قديم) يبقى في نطاق كل الفروع كقاعدة المشروع،
+        # فلا يُعدّ أمرًا أجنبيًا — انظر branch_scope_q.
+        foreign = [order.title for order in orders if order.branch_id is not None and order.branch_id != branch.pk]
         if foreign:
             raise ValueError("أوامر شغل من فرع آخر خارج نطاقك: " + "، ".join(foreign[:3]))
     first = orders[0]
@@ -743,7 +746,9 @@ def generate_due_invoices(*, company=None, as_of=None, actor=None, branch=None) 
     # نطاق الفرع: التوليد ينشئ دورات وفواتير مسودة، فلا يولّد لفروع أخرى
     # لمستخدم محدود بفرع.
     if branch is not None:
-        qs = qs.filter(branch=branch)
+        # الصفوف القديمة بلا فرع تظهر في كل الفروع (branch_scope_q)، فلا
+        # يخفيها نطاق الفرع عن مستخدم محدود بفرع.
+        qs = qs.filter(branch_scope_q(branch))
     created, existing, needs_release, errors = [], 0, [], []
     for contract in qs:
         for period_day in _due_periods(contract, as_of):

@@ -16,6 +16,7 @@ from core.permissions import (
     CompanyScopedMixin,
     assert_company_wide_admin,
     branch_from_request,
+    can_view_all_branches,
     company_from_request,
     report_branch_from_request,
 )
@@ -51,6 +52,21 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("accounting", "edit"),
         "destroy": ("accounting", "delete"),
     }
+
+    def perform_destroy(self, instance):
+        from django.db.models import ProtectedError
+
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        # حذف حساب عليه قيود يرمي ProtectedError (500) بدل رسالة عربية.
+        if instance.journal_lines.exists():
+            raise DRFValidationError("لا يمكن حذف حساب عليه قيود مرحّلة.")
+        if instance.children.exists():
+            raise DRFValidationError("لا يمكن حذف حساب له حسابات فرعية.")
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise DRFValidationError("الحساب مستخدم في سجلات أخرى — لا يمكن حذفه.") from None
 
 
 class AccountingSettingsView(APIView):
@@ -111,12 +127,20 @@ class JournalEntryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         data = serializer.validated_data
         company = self.get_company()
         if company is None:
+            # بلا شركة نشطة للطلب: الشركة من الحمولة تُقبل فقط لو كانت شركة
+            # المستخدم نفسه (أو مشرف عام) — وإلا صار الحقل بابًا للكتابة في
+            # دفاتر شركة أخرى.
             try:
                 company = Company.objects.get(pk=data["company"])
             except Company.DoesNotExist:
                 return Response(
                     {"detail": "الشركة غير موجودة."},
                     status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not request.user.is_superuser and company.pk != getattr(request.user, "company_id", None):
+                return Response(
+                    {"detail": "الشركة المطلوبة ليست شركتك."},
+                    status=status.HTTP_403_FORBIDDEN,
                 )
         try:
             entry = post_journal(
@@ -213,14 +237,23 @@ class OpeningEntryView(APIView):
         branch = branch_from_request(request)
         raw_branch = request.query_params.get("branch")
         if raw_branch in ("", "all", "company"):
+            # الافتتاحي على مستوى الشركة: يحتاج نطاق كل الفروع.
+            assert_company_wide_admin(request.user, company, action="عرض افتتاحي الشركة كلها")
             branch = None
         elif raw_branch is not None:
             try:
-                branch = company.branches.filter(pk=int(raw_branch)).first()
+                requested = company.branches.filter(pk=int(raw_branch)).first()
             except (TypeError, ValueError):
-                branch = None
-            if branch is None:
+                requested = None
+            if requested is None:
                 return Response({"detail": "الفرع غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+            # ?branch=<id> كان يُقرأ من الشركة بلا فحص نطاق: مستخدم محدود
+            # بفرع يقرأ حالة افتتاحي فرع آخر ومجاميعه.
+            if requested.pk != getattr(request.user, "branch_id", None) and not can_view_all_branches(
+                request.user, company
+            ):
+                return Response({"detail": "الفرع خارج نطاقك."}, status=status.HTTP_403_FORBIDDEN)
+            branch = requested
         return Response(opening_entry_status(company, branch))
 
     def post(self, request):
@@ -273,6 +306,15 @@ class OpeningEntryView(APIView):
                 branch = None
             if branch is None:
                 return Response({"detail": "الفرع غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+            # الفرع من الحمولة بلا فحص نطاق: حامل accounting:post على فرع
+            # كان يرحّل افتتاحيًا لفرع آخر.
+            if branch.pk != getattr(request.user, "branch_id", None) and not can_view_all_branches(
+                request.user, company
+            ):
+                return Response({"detail": "الفرع خارج نطاقك."}, status=status.HTTP_403_FORBIDDEN)
+        else:
+            # بلا فرع = افتتاحي الشركة كلها.
+            assert_company_wide_admin(request.user, company, action="ترحيل افتتاحي الشركة كلها")
         try:
             entry = post_opening_entry(company, lines, entry_date, user=request.user, branch=branch)
         except ValueError as exc:

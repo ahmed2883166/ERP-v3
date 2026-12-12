@@ -44,13 +44,14 @@ def _user_role_snapshot(assignment):
     return snapshot
 
 
-def _log_permission_change(request, *, action, resource_type, instance, label, details):
+def _log_permission_change(request, *, action, resource_type, instance, label, details, object_id=None):
     return log_action(
         user=request.user,
         company=instance.company,
         action=action,
         resource_type=resource_type,
-        object_id=instance.pk,
+        # الحذف يمسح pk قبل كتابة السجل، فيُمرَّر المعرّف صريحًا حينها.
+        object_id=object_id if object_id is not None else instance.pk,
         label=label,
         details={
             **details,
@@ -201,10 +202,17 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         # بنفسه يُسد باب الرجوع إلى حقل الدور القديم (احتياطي
         # get_user_permissions) فيمنح ما مُنع — وكذلك منع حذف آخر إسناد
         # للمستخدم، فهو يُرجع إلى نفس الحقل القديم.
+        snapshot = _user_role_snapshot(instance)
+        label = f"{instance.user.username} — {instance.role.name_ar}"
+        object_id = instance.pk
         try:
             assert_not_own_assignment(self.request.user, instance.user)
             assert_role_within_actor(self.request.user, instance.company, instance.role, verb="سحب")
             assert_not_last_assignment(instance)
+            # حارس النموذج نفسه (UserRole.delete) قد يرفع في سباق على آخر
+            # إسناد — يُترجم هنا 403 لا 500، والسجل يُكتب بعد نجاح الحذف
+            # فقط حتى لا يبقى سطر «حذف» بلا حذف.
+            instance.delete()
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None
         _log_permission_change(
@@ -212,10 +220,10 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
             action="delete",
             resource_type="user_role",
             instance=instance,
-            label=f"{instance.user.username} — {instance.role.name_ar}",
-            details={"snapshot": _user_role_snapshot(instance)},
+            label=label,
+            details={"snapshot": snapshot},
+            object_id=object_id,
         )
-        instance.delete()
 
 
 class MyPermissionsView(APIView):

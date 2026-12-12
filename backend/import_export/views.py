@@ -196,7 +196,17 @@ class ImportRunView(APIView):
         _require_import_permissions(request, company, entity_key)
         mapping = _parse_mapping(request)
         _, rows = read_workbook(uploaded)
-        return Response(run_import(entity_key, company, mapping, rows, branch=branch_from_request(request)))
+        return Response(
+            run_import(
+                entity_key,
+                company,
+                mapping,
+                rows,
+                branch=branch_from_request(request),
+                actor=request.user,
+                file_name=getattr(uploaded, "name", ""),
+            )
+        )
 
 
 def _xlsx_response(buf, filename):

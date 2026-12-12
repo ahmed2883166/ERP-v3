@@ -114,10 +114,16 @@ class BackupStatusView(_BackupBase):
             "backup",
             "manage",
         )
+        # اسم قاعدة البيانات والمضيف بيانات بنية داخلية لا يحتاجها من لا
+        # يدير النسخ — تُعرض لمن يملك backup:manage على مستوى الشركة فقط.
+        infrastructure = (
+            {"database": s["NAME"], "host": s["HOST"]}
+            if can_manage and permission_is_company_wide(request.user, _admin_company(request), "backup", "manage")
+            else {}
+        )
         return Response(
             {
-                "database": s["NAME"],
-                "host": s["HOST"],
+                **infrastructure,
                 "size_bytes": services.database_size_bytes(),
                 "pg_tools": services.pg_tools_available(),
                 # هل يملك الطالب الصلاحية الإدارية على مستوى الشركة؟ (تنزيل

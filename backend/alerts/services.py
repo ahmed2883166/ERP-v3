@@ -182,8 +182,12 @@ def collect_alerts(company, branch=None, today=None):
 
     # 1) مصروفات مستحقة متأخرة أو قريبة الاستحقاق. ذات جدول الأقساط
     # تُنبَّه على مستوى القسط (1ب) لا على مستوى الاستحقاق كله.
+    accrual_scope = Q(branch=branch) | Q(branch__isnull=True) if branch is not None else Q()
     overdue_accruals = Accrual.objects.filter(
-        company=company, status__in=(Accrual.Status.OPEN, Accrual.Status.PARTIALLY_PAID), due_date__lt=today
+        accrual_scope,
+        company=company,
+        status__in=(Accrual.Status.OPEN, Accrual.Status.PARTIALLY_PAID),
+        due_date__lt=today,
     ).filter(installments__isnull=True)
     for acc in overdue_accruals:
         alerts.append(
@@ -197,6 +201,7 @@ def collect_alerts(company, branch=None, today=None):
             )
         )
     due_accruals = Accrual.objects.filter(
+        accrual_scope,
         company=company,
         status__in=(Accrual.Status.OPEN, Accrual.Status.PARTIALLY_PAID),
         due_date__gte=today,
@@ -449,7 +454,8 @@ def collect_alerts(company, branch=None, today=None):
     #     (حزمة النواقص العشرة: petty_cash).
     from petty_cash.models import PettyCashFund
 
-    for fund in PettyCashFund.objects.filter(company=company, status=PettyCashFund.Status.ACTIVE):
+    fund_scope = Q(branch=branch) | Q(branch__isnull=True) if branch is not None else Q()
+    for fund in PettyCashFund.objects.filter(fund_scope, company=company, status=PettyCashFund.Status.ACTIVE):
         balance = fund.current_balance
         threshold = fund.approved_amount * Decimal("0.10")
         if balance < threshold:

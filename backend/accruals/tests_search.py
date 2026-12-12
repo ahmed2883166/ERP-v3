@@ -12,9 +12,9 @@ from accruals.tests import AccrualsTestBase
 class AccrualSearchTests(AccrualsTestBase):
     def setUp(self):
         super().setUp()
-        self.a1 = self._record_accrual(amount="12000", date="2027-01-10")  # «إيجار يناير»
+        self.a1 = self._record_accrual(amount="12000", date="2025-01-10")  # «إيجار يناير»
         # استحقاق مارس: تاريخ استحقاقه بعد تاريخ تسجيله (AC-04).
-        self.a2 = self._record_accrual(amount="5000", date="2027-03-05", due="2027-03-31")
+        self.a2 = self._record_accrual(amount="5000", date="2025-03-05", due="2025-03-31")
         # تغيير بيان الثاني عبر ORM لتمييز البحث (الـ helper يثبّت البيان).
         from accruals.models import Accrual
 
@@ -49,9 +49,9 @@ class AccrualSearchTests(AccrualsTestBase):
         self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
 
     def test_date_range_on_record_date(self):
-        resp = self._list("&date_from=2027-02-01")
+        resp = self._list("&date_from=2025-02-01")
         self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
-        resp = self._list("&date_from=2027-01-01&date_to=2027-01-31")
+        resp = self._list("&date_from=2025-01-01&date_to=2025-01-31")
         self.assertEqual([a["id"] for a in resp.data["results"]], [self.a1["id"]])
 
     def test_combined_search_and_status(self):
@@ -64,8 +64,8 @@ class AccrualSearchTests(AccrualsTestBase):
 class PrepaymentSearchTests(AccrualsTestBase):
     def setUp(self):
         super().setUp()
-        self.p1 = self._record_prepayment(total="12000", months=12, date="2027-01-01")  # «إيجار سنة»
-        self.p2 = self._record_prepayment(total="6000", months=6, start="2027-04-01", date="2027-04-01")
+        self.p1 = self._record_prepayment(total="12000", months=12, date="2025-01-01")  # «إيجار سنة»
+        self.p2 = self._record_prepayment(total="6000", months=6, start="2025-04-01", date="2025-04-01")
         from accruals.models import Prepayment
 
         Prepayment.objects.filter(pk=self.p2["id"]).update(description="تأمين سنة")
@@ -96,13 +96,13 @@ class PrepaymentSearchTests(AccrualsTestBase):
         self.assertEqual([p["id"] for p in resp.data["results"]], [self.p2["id"]])
 
     def test_date_range_on_record_date(self):
-        resp = self._list("&date_from=2027-03-01")
+        resp = self._list("&date_from=2025-03-01")
         self.assertEqual([p["id"] for p in resp.data["results"]], [self.p2["id"]])
-        resp = self._list("&date_from=2027-01-01&date_to=2027-01-31")
+        resp = self._list("&date_from=2025-01-01&date_to=2025-01-31")
         self.assertEqual([p["id"] for p in resp.data["results"]], [self.p1["id"]])
 
     def test_combined_search_and_date(self):
-        resp = self._list("&search=إيجار&date_from=2027-01-01&date_to=2027-01-31")
+        resp = self._list("&search=إيجار&date_from=2025-01-01&date_to=2025-01-31")
         self.assertEqual([p["id"] for p in resp.data["results"]], [self.p1["id"]])
-        resp = self._list("&search=إيجار&date_from=2027-02-01")
+        resp = self._list("&search=إيجار&date_from=2025-02-01")
         self.assertEqual(resp.data["results"], [])

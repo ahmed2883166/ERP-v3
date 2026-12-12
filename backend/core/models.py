@@ -137,6 +137,16 @@ class Branch(models.Model):
         verbose_name = "فرع"
         verbose_name_plural = "الفروع"
         ordering = ["company", "name"]
+        constraints = [
+            # فرع رئيسي واحد لكل شركة: مسارات احتياطية تقرأ «أول فرع رئيسي»
+            # (قيد شيك قديم بلا فرع، فرع الإعداد الأولي)، فوجود فرعين
+            # رئيسيين يجعل القيد يُسجَّل على فرع غير متوقع بصمت.
+            models.UniqueConstraint(
+                fields=["company"],
+                condition=models.Q(is_main=True),
+                name="uq_branch_main_per_company",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.company.name} — {self.name}"

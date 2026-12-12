@@ -85,3 +85,57 @@ class QueryParamValidationTests(ServicesBase):
     def test_non_numeric_contract_filter_is_400(self):
         resp = self.client.get("/api/services/contracts/", {"customer": "abc"})
         self.assertEqual(resp.status_code, 400, resp.content)
+
+
+class BranchlessRowsScopeTests(ServicesBase):
+    """fixes29 (ملحق) — قاعدة المشروع: الصف القديم بلا فرع يظهر في كل الفروع.
+
+    نطاق الفرع في توليد الدورات وفي فوترة الأوامر كان صارمًا (`branch=branch`)
+    فحجب العقود والأوامر القديمة بلا فرع عن مستخدم محدود بفرع، خلافًا
+    لـ`branch_scope_q`.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.limited = _branch_limited_user(self, "limited_nb", self.branch)
+
+    def test_generate_due_invoices_reports_branchless_contract_instead_of_hiding_it(self):
+        contract = ServiceContract.objects.create(
+            company=self.company,
+            branch=None,
+            customer=self.customer,
+            title="اشتراك قديم بلا فرع",
+            service_type="صيانة",
+            start_date=self.today.replace(day=1),
+            billing_mode=ServiceContract.BillingMode.MONTHLY,
+            price=Decimal("1000"),
+            status=ServiceContract.Status.ACTIVE,
+        )
+        self.client.force_authenticate(user=self.limited)
+        resp = self.client.post("/api/services/contracts/generate-due-invoices/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        # العقد داخل النطاق (صف بلا فرع يظهر في كل الفروع)، لكن الفوترة نفسها
+        # تحتاج فرعًا — فيظهر الخطأ صريحًا بدل أن يختفي العقد بصمت.
+        self.assertEqual(resp.data["created"], [])
+        self.assertEqual([row["contract"] for row in resp.data["errors"]], [contract.pk])
+        self.assertIn("فرع", resp.data["errors"][0]["error"])
+
+    def test_create_invoice_does_not_treat_a_branchless_order_as_foreign(self):
+        from services.services import create_invoice_from_orders
+
+        order = ServiceOrder.objects.create(
+            company=self.company,
+            branch=None,
+            customer=self.customer,
+            title="أمر قديم بلا فرع",
+            scheduled_date=self.today,
+            amount=Decimal("500"),
+            status=ServiceOrder.Status.DONE,
+            checklist=[],
+        )
+        # الأمر بلا فرع لا يُرفض كأمر «من فرع آخر»؛ الرفض الوحيد المسموح
+        # هو حاجة الأمر لفرع قبل الفوترة.
+        with self.assertRaises(ValueError) as ctx:
+            create_invoice_from_orders(company=self.company, order_ids=[order.pk], branch=self.branch)
+        self.assertNotIn("فرع آخر", str(ctx.exception))
+        self.assertIn("يحتاج عميلًا وفرعًا", str(ctx.exception))

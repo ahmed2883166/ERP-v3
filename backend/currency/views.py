@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from core.models import Currency
 from core.permissions import (
     CompanyScopedMixin,
+    CompanyWideWriteMixin,
     assert_company_wide_admin,
     branch_from_request,
     can_view_all_branches,
@@ -48,7 +49,7 @@ class CurrencyListView(APIView):
         )
 
 
-class ExchangeRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ExchangeRateViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ExchangeRate.objects.select_related("currency").all()
     serializer_class = ExchangeRateSerializer
     permission_map = {
@@ -62,6 +63,9 @@ class ExchangeRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def perform_create(self, serializer):
+        # سعر الصرف سطر واحد تعمل به كل الفروع: كتابته تحتاج نطاق الشركة
+        # كلها (CompanyWideWriteMixin)، لا صلاحية الموديول وحدها.
+        self.assert_company_wide_write("إدخال سعر صرف يخص الشركة كلها")
         company = self.get_company()
         currency = serializer.validated_data["currency"]
         if currency.pk == company.currency_id:
@@ -251,6 +255,9 @@ class InvoiceRevaluationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSe
         from .services import reverse_invoice_revaluation
 
         row = self.get_object()
+        # تماثل مع الإجراء: العكس يرحّل قيدًا عكسيًا على الدفاتر، فلا يكفيه
+        # currency:manage وحده كما لا يكفي الترحيل.
+        assert_company_wide_admin(request.user, row.company, action="عكس إعادة تقييم عملة")
         try:
             row = reverse_invoice_revaluation(row.pk, user=request.user)
         except ValueError as exc:

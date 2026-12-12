@@ -52,7 +52,7 @@ class _BranchScopeBase(TestCase):
         self.roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        create_fiscal_year(self.company, 2027)
+        create_fiscal_year(self.company, 2025)
         # محاسب محدود بالفرع الأول (ليس مديرًا — لا يرى فرعًا آخر).
         self.accountant = User.objects.create_user(
             username="accountant",
@@ -82,7 +82,7 @@ class _BranchScopeBase(TestCase):
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("50000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2025, 1, 1),
             description=f"تمويل {name}",
             branch=branch,
         )
@@ -96,8 +96,8 @@ class _BranchScopeBase(TestCase):
                 "expense_account": self.expense.pk,
                 "amount": "1000",
                 "description": "إيجار يناير",
-                "due_date": "2027-01-31",
-                "record_date": "2027-01-10",
+                "due_date": "2025-01-31",
+                "record_date": "2025-01-10",
             },
             format="json",
         )
@@ -107,7 +107,7 @@ class _BranchScopeBase(TestCase):
     def _pay(self, accrual_id, treasury_account):
         return self.client.post(
             f"/api/accruals/accruals/{accrual_id}/pay/",
-            {"treasury_account": treasury_account.pk, "amount": "1000", "payment_date": "2027-01-20"},
+            {"treasury_account": treasury_account.pk, "amount": "1000", "payment_date": "2025-01-20"},
             format="json",
         )
 
@@ -118,10 +118,10 @@ class _BranchScopeBase(TestCase):
                 "expense_account": self.expense.pk,
                 "total_amount": "1200",
                 "months": "12",
-                "start_month": "2027-01-01",
+                "start_month": "2025-01-01",
                 "description": "تأمين سنوي",
                 "treasury_account": treasury_account.pk,
-                "record_date": "2027-01-05",
+                "record_date": "2025-01-05",
             },
             format="json",
         )
@@ -133,10 +133,10 @@ class _BranchScopeBase(TestCase):
             expense_account=self.expense,
             total_amount="1200",
             months=12,
-            start_month=datetime.date(2027, 1, 1),
+            start_month=datetime.date(2025, 1, 1),
             description="تأمين فرع آخر",
             treasury_account=self.other_cash,
-            record_date=datetime.date(2027, 1, 5),
+            record_date=datetime.date(2025, 1, 5),
         )
 
     def _payment_in_other_branch(self):
@@ -146,7 +146,7 @@ class _BranchScopeBase(TestCase):
             Accrual.objects.get(pk=accrual_id),
             treasury_account=self.other_cash,
             amount="1000",
-            payment_date=datetime.date(2027, 1, 20),
+            payment_date=datetime.date(2025, 1, 20),
         )
 
     def _other_company_client(self):
@@ -211,7 +211,7 @@ class AccrualPaymentBranchScopeTests(_BranchScopeBase):
             accrual_a,
             treasury_account=self.cash,
             amount="1000",
-            payment_date=datetime.date(2027, 1, 20),
+            payment_date=datetime.date(2025, 1, 20),
             created_by=self.accountant,
         )
         self.payment_b = self._payment_in_other_branch()
@@ -304,7 +304,7 @@ class PrepaymentBranchScopeTests(_BranchScopeBase):
 
     def test_amortize_of_another_branch_prepayment_is_denied(self):
         resp = self.client.post(
-            f"{PREPAYMENTS_URL}{self.prep_b.id}/amortize/", {"year": 2027, "month": 1}, format="json"
+            f"{PREPAYMENTS_URL}{self.prep_b.id}/amortize/", {"year": 2025, "month": 1}, format="json"
         )
         self.assertEqual(resp.status_code, 404, resp.content)
         self.assertFalse(Amortization.objects.filter(prepayment=self.prep_b).exists())
@@ -320,11 +320,11 @@ class AmortizationBranchScopeTests(_BranchScopeBase):
         self.prep_a = Prepayment.objects.get(pk=resp.data["id"])
         self.prep_b = self._prepayment_in_other_branch()
         resp = self.client.post(
-            f"{PREPAYMENTS_URL}{self.prep_a.id}/amortize/", {"year": 2027, "month": 1}, format="json"
+            f"{PREPAYMENTS_URL}{self.prep_a.id}/amortize/", {"year": 2025, "month": 1}, format="json"
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.row_a = Amortization.objects.get(pk=resp.data["id"])
-        self.row_b = amortize_prepayment(self.prep_b, 2027, 1)
+        self.row_b = amortize_prepayment(self.prep_b, 2025, 1)
 
     def test_list_shows_only_own_branch_amortizations(self):
         resp = self.client.get(AMORTIZATIONS_URL)
@@ -366,7 +366,7 @@ class AmortizationRunBranchScopeTests(_BranchScopeBase):
         self.prep_b = self._prepayment_in_other_branch()
 
     def test_run_amortizes_only_own_branch_prepayments(self):
-        resp = self.client.post(RUN_URL, {"year": 2027, "month": 1}, format="json")
+        resp = self.client.post(RUN_URL, {"year": 2025, "month": 1}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["prepayments_posted"], 1)
         self.assertEqual(Amortization.objects.filter(prepayment=self.prep_a).count(), 1)
@@ -380,7 +380,7 @@ class AmortizationRunBranchScopeTests(_BranchScopeBase):
         assign_role(admin, self.roles["admin"], self.company, self.branch)
         client = APIClient()
         client.force_authenticate(user=admin)
-        resp = client.post(f"{RUN_URL}?branch=all", {"year": 2027, "month": 1}, format="json")
+        resp = client.post(f"{RUN_URL}?branch=all", {"year": 2025, "month": 1}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["prepayments_posted"], 2)
         self.assertEqual(Amortization.objects.filter(prepayment=self.prep_b).count(), 1)

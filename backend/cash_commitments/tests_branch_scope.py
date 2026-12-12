@@ -41,7 +41,7 @@ class CashCommitmentPaymentBranchScopeTests(TestCase):
         self.roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        create_fiscal_year(self.company, 2027)
+        create_fiscal_year(self.company, 2025)
         self.accountant = User.objects.create_user(
             username="accountant",
             password="x",
@@ -58,7 +58,7 @@ class CashCommitmentPaymentBranchScopeTests(TestCase):
         self.commitment = self._commitment()
         resp = self.client.post(
             f"{COMMITMENTS_URL}{self.commitment['id']}/pay/",
-            {"amount": "1000", "treasury_account": self.cash.pk, "payment_date": "2027-02-10"},
+            {"amount": "1000", "treasury_account": self.cash.pk, "payment_date": "2025-02-10"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -68,7 +68,7 @@ class CashCommitmentPaymentBranchScopeTests(TestCase):
             self.commitment_obj(),
             amount="1000",
             treasury_account=self.other_cash,
-            payment_date=datetime.date(2027, 2, 11),
+            payment_date=datetime.date(2025, 2, 11),
         )
 
     def _treasury(self, name, account, branch):
@@ -84,7 +84,7 @@ class CashCommitmentPaymentBranchScopeTests(TestCase):
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("50000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2025, 1, 1),
             description=f"تمويل {name}",
             branch=branch,
         )
@@ -92,6 +92,18 @@ class CashCommitmentPaymentBranchScopeTests(TestCase):
         return treasury
 
     def _commitment(self, amount="12000"):
+        # إنشاء الالتزام إجراء على مستوى الشركة (الموديل بلا حقل فرع):
+        # يُنشأ هنا بمستخدم كل الفروع، والاختبارات تفحص نطاق الفرع على
+        # القراءة والدفع والعكس.
+        admin = User.objects.create_user(
+            username="cc_admin_scope",
+            password="x",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=self.branch,
+        )
+        assign_role(admin, self.roles["admin"], self.company, self.branch)
+        self.client.force_authenticate(user=admin)
         resp = self.client.post(
             COMMITMENTS_URL,
             {
@@ -99,12 +111,13 @@ class CashCommitmentPaymentBranchScopeTests(TestCase):
                 "title": "ضريبة مستحقة",
                 "amount": amount,
                 "currency": self.company.currency.pk,
-                "due_date": "2027-02-15",
+                "due_date": "2025-02-15",
                 "payable_account": get_account(self.company, "2100").pk,
             },
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
+        self.client.force_authenticate(user=self.accountant)
         return resp.data
 
     def commitment_obj(self):
@@ -149,7 +162,7 @@ class CashCommitmentPaymentBranchScopeTests(TestCase):
         balance_before = TreasuryAccount.objects.get(pk=self.other_cash.pk).current_balance
         resp = self.client.post(
             f"{COMMITMENTS_URL}{self.commitment['id']}/pay/",
-            {"amount": "500", "treasury_account": self.other_cash.pk, "payment_date": "2027-02-12"},
+            {"amount": "500", "treasury_account": self.other_cash.pk, "payment_date": "2025-02-12"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -162,7 +175,7 @@ class CashCommitmentPaymentBranchScopeTests(TestCase):
                 self.commitment_obj(),
                 amount="500",
                 treasury_account=self.other_cash,
-                payment_date=datetime.date(2027, 2, 12),
+                payment_date=datetime.date(2025, 2, 12),
                 branch=self.branch,
             )
         self.assertIn("فرع آخر", str(ctx.exception))

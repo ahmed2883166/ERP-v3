@@ -6,9 +6,16 @@
 """
 
 from rest_framework import viewsets
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, fill_branch, write_branch_from_request
+from audit.services import audit_changes, audit_values, log_action
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    CompanyWideWriteMixin,
+    fill_branch,
+    write_branch_from_request,
+)
 
 from .models import MenuItem, RestaurantOrder
 from .serializers import MenuItemSerializer, RestaurantOrderSerializer
@@ -23,8 +30,38 @@ EDIT = {
     "destroy": ("restaurant", "delete"),
 }
 
+# حقول الطلب التي تُلتقط في سجل التدقيق: ماذا كان الطلب وما صار.
+ORDER_AUDIT_FIELDS = ("table_number", "status", "total_amount", "branch_id", "notes")
 
-class MenuItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+# مراحل الطلب بالترتيب. الحالة لا ترجع لمرحلة سابقة، والمدفوع والملغي
+# حالتان نهائيتان لا تُعدَّلان — وإلا صار المدفوع قيد الانتظار بلا أثر.
+_STATUS_RANK = {
+    RestaurantOrder.Status.PENDING: 0,
+    RestaurantOrder.Status.PREPARING: 1,
+    RestaurantOrder.Status.SERVED: 2,
+    RestaurantOrder.Status.PAID: 3,
+}
+
+
+def check_status_transition(old_status, new_status):
+    """يرفض رجوع حالة الطلب لورا أو مغادرة حالة نهائية."""
+    if old_status == new_status:
+        return
+    if old_status in (RestaurantOrder.Status.PAID, RestaurantOrder.Status.CANCELLED):
+        raise ValidationError({"status": "حالة الطلب نهائية، لا تُنقل إلى حالة أخرى."})
+    if new_status == RestaurantOrder.Status.CANCELLED:
+        return
+    if _STATUS_RANK.get(new_status, 0) < _STATUS_RANK[old_status]:
+        raise ValidationError({"status": "لا يمكن إرجاع حالة الطلب إلى مرحلة سابقة."})
+
+
+class MenuItemViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """أصناف القائمة بلا حقل فرع: السعر يعمل به كل الفروع.
+
+    تعديل صنف من فرع واحد يغيّر أسعار كل الفروع، فلا تكفيه صلاحية
+    الموديول وحدها — نفس مزيج قوائم الأسعار ومراكز التكلفة.
+    """
+
     queryset = MenuItem.objects.all()
     serializer_class = MenuItemSerializer
     permission_map = EDIT
@@ -49,8 +86,23 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         return self.apply_branch_filter(super().get_queryset())
 
     def perform_create(self, serializer):
+        # طلب يُنشأ بحالة نهائية يتخطى مسار الحالة كله (وبدون أي أثر
+        # انتقال) — الإنشاء يبدأ من حالة غير نهائية.
+        requested_status = serializer.validated_data.get("status", RestaurantOrder.Status.PENDING)
+        if requested_status in (RestaurantOrder.Status.PAID, RestaurantOrder.Status.CANCELLED):
+            raise ValidationError({"status": "لا يُنشأ طلب بحالة نهائية (مدفوع/ملغي) — ابدأ بقيد الانتظار."})
         fill_branch(serializer, self)
-        serializer.save(company=self.get_company())
+        order = serializer.save(company=self.get_company())
+        log_action(
+            user=self.request.user,
+            company=order.company,
+            action="create",
+            resource_type="restaurant_order",
+            object_id=order.pk,
+            label=f"طاولة {order.table_number}",
+            details=audit_values(order, ORDER_AUDIT_FIELDS),
+            document=order,
+        )
 
     def perform_update(self, serializer):
         branch = write_branch_from_request(self.request)
@@ -61,4 +113,36 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             # Preserve existing legacy branchless orders, but do not create more by editing.
             if destination_id != branch.pk and destination_id != old_branch_id:
                 raise PermissionDenied("لا يمكن نقل الطلب خارج فرعك أو إزالة فرعه.")
+        order = serializer.instance
+        before = audit_values(order, ORDER_AUDIT_FIELDS)
+        check_status_transition(order.status, requested.get("status", order.status))
         super().perform_update(serializer)
+        after = audit_values(order, ORDER_AUDIT_FIELDS)
+        if before["status"] != after["status"]:
+            log_action(
+                user=self.request.user,
+                company=order.company,
+                action="update",
+                resource_type="restaurant_order",
+                object_id=order.pk,
+                label=f"طاولة {order.table_number}",
+                details={"changes": audit_changes(before, after)},
+                document=order,
+            )
+
+    def perform_destroy(self, instance):
+        # طلب مدفوع حالته نهائية (كما في منع تغيير الحالة): حذفه يمحو
+        # أثر عملية دُفع فيها، فلا يُسمح به.
+        if instance.status == RestaurantOrder.Status.PAID:
+            raise ValidationError({"detail": "لا يمكن حذف طلب مدفوع — حالته نهائية."})
+        log_action(
+            user=self.request.user,
+            company=instance.company,
+            action="delete",
+            resource_type="restaurant_order",
+            object_id=instance.pk,
+            label=f"طاولة {instance.table_number}",
+            details={"snapshot": audit_values(instance, ORDER_AUDIT_FIELDS)},
+            document=instance,
+        )
+        super().perform_destroy(instance)

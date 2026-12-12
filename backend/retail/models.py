@@ -55,7 +55,7 @@ class Product(models.Model):
     )
     name = models.CharField("الاسم", max_length=200)
     sku = models.CharField("كود الصنف", max_length=64)
-    barcode = models.CharField("الباركود", max_length=64, null=True, blank=True, unique=True)
+    barcode = models.CharField("الباركود", max_length=64, null=True, blank=True)
     unit = models.CharField("الوحدة", max_length=32, default="قطعة")
     purchase_price = models.DecimalField("سعر الشراء", **MONEY, default=Decimal("0"))
     sale_price = models.DecimalField("سعر البيع", **MONEY, default=Decimal("0"))
@@ -101,6 +101,16 @@ class Product(models.Model):
         verbose_name_plural = "المنتجات"
         unique_together = [("company", "sku")]
         ordering = ["name"]
+        constraints = [
+            # الباركود فريد داخل الشركة لا على مستوى النظام: القيد العام
+            # كان يمنع شركتين من استخدام نفس الباركود، ورسالة التعارض
+            # تكشف وجود منتج في شركة أخرى.
+            models.UniqueConstraint(
+                fields=["company", "barcode"],
+                condition=models.Q(barcode__isnull=False),
+                name="uq_product_barcode_company",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.sku})"
@@ -1517,7 +1527,21 @@ class ProductSerial(models.Model):
 
 
 class InvoiceLineSerial(models.Model):
-    """ربط بند فاتورة مبيعات بالسيريالات المباعة فيه."""
+    """ربط بند فاتورة مبيعات بالسيريالات المباعة فيه.
+
+    الحارس الوحيد لهذا الربط هو الخدمة، لا قاعدة البيانات: الفرادة هنا
+    على (البند، السيريال)، فربط نفس السيريال ببندين ممكن نظريًا من
+    استيراد أو سكربت أو إصلاح يدوي. ولا يصحّ قيد فريد على السيريال
+    وحده لأن الجدول تاريخ لا يُحذف منه صف: عكس الفاتورة/مرتجع المبيعات
+    يعيد السيريال AVAILABLE (`reverse_sales_invoice` و`return_serials`)
+    فيبقى صف الربط القديم قائمًا، وإعادة بيع السيريال تُنشئ صفًا ثانيًا
+    — فقيد فريد على السيريال يكسر مسار بيع ← عكس/مرتجع ← إعادة بيع.
+    لذلك البيع المزدوج ممنوع في `validate_serials_for_sale`
+    (`retail/tracking.py`): يقفل صف السيريال ويتحقق AVAILABLE والفرع
+    والمنتج، و`sell_serials` تحوّله SOLD في نفس المعاملة الذرية، فلا
+    بيع مزدوج من أي مسار خدمي. أي مسار جديد يربط سيريال ببند لازم
+    يمرّ من `validate_serials_for_sale`.
+    """
 
     invoice_line = models.ForeignKey(
         SalesInvoiceLine,

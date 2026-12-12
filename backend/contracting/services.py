@@ -14,7 +14,12 @@ from django.utils import timezone
 from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.decorators import audited
 from core.services import assert_not_self_approval, next_number
-from retail.costing import consume_stock_detail, restore_stock, restore_stock_layers
+from retail.costing import (
+    assert_stock_not_restored,
+    consume_stock_detail,
+    restore_stock,
+    restore_stock_layers,
+)
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -1225,6 +1230,16 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
         raise ValueError("لا يوجد صرفية مرحّلة لعكسها.")
     if issue.journal_entry is None:
         raise ValueError("الصرفية بلا قيد مرحّل.")
+    # مفتاح العكس مختلف عن مفتاح الصرف الأصلي (material_issue): الترحيل
+    # في post_material_issue يكتب حركة الصرف بنفس المصدر والنوع، فحارس
+    # بمفتاح الصرف الأصلي كان يجد حركة الصرف نفسها ويرفض العكس دائمًا.
+    # نفس نمط عكس فاتورة المبيعات (sales_invoice_reverse).
+    assert_stock_not_restored(
+        company=issue.company,
+        source_type="material_issue_reverse",
+        source_id=issue.pk,
+        kind="PROJECT_ISSUE",
+    )
     if issue.layer_breakdown:
         restore_stock_layers(
             company=issue.company,
@@ -1232,7 +1247,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             product=issue.product,
             breakdown=issue.layer_breakdown,
             kind="PROJECT_ISSUE",
-            source_type="material_issue",
+            source_type="material_issue_reverse",
             source_id=issue.pk,
             created_by=actor,
         )
@@ -1244,7 +1259,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             quantity=issue.quantity,
             unit_cost=issue.unit_cost,
             kind="PROJECT_ISSUE",
-            source_type="material_issue",
+            source_type="material_issue_reverse",
             source_id=issue.pk,
             created_by=actor,
         )

@@ -47,6 +47,7 @@ from .services import (
     cancel_appointment,
     cancel_lab_order,
     cancel_visit,
+    ensure_visit_accepts_prescription,
     collect_visit_payment,
     confirm_appointment,
     create_visit,
@@ -254,8 +255,15 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         return Response(self.get_serializer(visit).data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_update(self, serializer):
-        if serializer.instance.status != Visit.Status.OPEN:
+        instance = serializer.instance
+        if instance.status != Visit.Status.OPEN:
             raise DRFValidationError("لا يمكن تعديل زيارة ليست مفتوحة.")
+        # تغيير فرع الزيارة بعد وجود فاتورة يترك الفاتورة في فرع آخر، فيُسجَّل
+        # القيد في فرع والزيارة في فرع، وتختفي الفاتورة من قائمة فرع الزيارة.
+        new_branch = serializer.validated_data.get("branch")
+        if new_branch is not None and new_branch.pk != instance.branch_id:
+            if VisitInvoice.objects.filter(visit=instance).exists():
+                raise DRFValidationError("لا يمكن تغيير فرع زيارة لها فاتورة — اعكس الفاتورة أولًا.")
         serializer.save()
 
     def perform_destroy(self, instance):
@@ -347,12 +355,27 @@ class PrescriptionLineViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mo
         if prescription.status != Prescription.Status.DRAFT:
             raise DRFValidationError("لا يمكن تعديل سطور روشتة ليست مسودة.")
 
+    def _assert_visit_accepts(self, prescription):
+        try:
+            ensure_visit_accepts_prescription(prescription.visit)
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from exc
+
     def perform_create(self, serializer):
-        self._check_draft(serializer.validated_data["prescription"])
+        prescription = serializer.validated_data["prescription"]
+        self._check_draft(prescription)
+        # حالة الزيارة أيضًا: سطر جديد على روشتة زيارة ملغاة أو مفوترة كان
+        # يمر (الفحص على الروشتة وحدها)، فيبقى سطر لا يُصرف ولا يُفوتر.
+        self._assert_visit_accepts(prescription)
         serializer.save()
 
     def perform_update(self, serializer):
         self._check_draft(serializer.instance.prescription)
+        # الروشتة الهدف بعد التعديل قد تكون غير مسودة: نقل سطر إلى روشتة
+        # مصروفة كان يمر لأن الفحص على الروشتة القديمة وحدها.
+        target = serializer.validated_data.get("prescription") or serializer.instance.prescription
+        self._check_draft(target)
+        self._assert_visit_accepts(target)
         serializer.save()
 
     def perform_destroy(self, instance):
@@ -445,6 +468,20 @@ class MedicalInvoiceAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, vie
         qs = self.apply_branch_filter(super().get_queryset())
         invoice = self.request.query_params.get("invoice")
         return qs.filter(invoice_id=_int_param(invoice, "invoice")) if invoice else qs
+
+    def create(self, request, *args, **kwargs):
+        """لا مسار POST: كل حقول البند مشتقة من بند الإضافة/الخصم.
+
+        `invoice` و`item` و`name` و`kind` و`account` و`tax_rate` كلها للقراءة
+        فقط (تُملأ من بند الإضافة/الخصم لحظة إنشاء الفاتورة)، فالحفظ كان يقع
+        بلا `invoice` → IntegrityError = 500 على كل طلب. البنود تُحدَّد في
+        `adjustments` عند `POST /visits/{id}/create_invoice/`، وأي مسار إضافة
+        لفاتورة قائمة يحتاج قرارًا في الحقول القابلة للكتابة.
+        """
+        return Response(
+            {"detail": ("بنود الإضافة/الخصم تُحدَّد عند إنشاء فاتورة الزيارة (adjustments)، ولا تُضاف إلى فاتورة قائمة.")},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     def _recompute(self, invoice):
         refresh_visit_invoice_totals(invoice)

@@ -112,6 +112,26 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             protected = {"customer", "branch", "billing_mode", "price", "total_amount", "start_date", "end_date"}
             if protected.intersection(attrs):
                 raise serializers.ValidationError("لا يمكن تعديل بيانات عقد مكتمل أو ملغي.")
+        # طريقة الفوترة تُجمَّد بعد أول أمر شغل منفّذ أو أول دورة فوترة:
+        # تحويل «مرة واحدة» إلى اشتراك بعد تنفيذ أوامر يجعل دورات الاشتراك
+        # تفوتر قيمة الاشتراك فقط، والأوامر تبقى «مغطاة بالاشتراك» فلا
+        # تُفوتر أبدًا؛ والعكس يفتح فوترة مزدوجة لشهر مفوتر.
+        instance = self.instance
+        if instance is not None and instance.pk is not None and "billing_mode" in attrs:
+            new_mode = attrs["billing_mode"]
+            if new_mode != instance.billing_mode:
+                from .models import ServiceBillingCycle, ServiceOrder
+
+                has_orders = (
+                    ServiceOrder.objects.filter(contract=instance)
+                    .exclude(status=ServiceOrder.Status.CANCELLED)
+                    .exists()
+                )
+                has_cycles = ServiceBillingCycle.objects.filter(contract=instance).exists()
+                if has_orders or has_cycles:
+                    raise serializers.ValidationError(
+                        {"billing_mode": "لا يمكن تغيير طريقة الفوترة بعد وجود أوامر شغل أو دورات فوترة على العقد."}
+                    )
         return attrs
 
 

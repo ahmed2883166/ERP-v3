@@ -11,7 +11,7 @@
 
 import calendar
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -43,10 +43,22 @@ ZERO = Decimal("0")
 
 
 def _money(value) -> Decimal:
+    """مبلغ من الطلب → Decimal: غير الرقمي وNaN/Infinity يُرفضان برسالة عربية.
+
+    `Decimal(str(...))` على نص غير رقمي يرفع InvalidOperation (ليس
+    ValueError)، وNaN يفجّر أي مقارنة، وInfinity يمر إلى القاعدة — نسخة
+    cheques/services.py هي الحارس، وهذه نفسها مع حد منزلتين عشريتين بدل
+    تقريب صامت.
+    """
     try:
-        return Decimal(str(value))
-    except Exception as exc:
-        raise ValidationError("المبلغ غير صحيح.") from exc
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValidationError("المبلغ غير صحيح — أدخل رقمًا.") from None
+    if not amount.is_finite():
+        raise ValidationError("المبلغ غير صحيح — أدخل رقمًا.")
+    if amount.as_tuple().exponent < -2:
+        raise ValidationError("المبلغ بمنزلتين عشريتين على الأكثر.")
+    return amount
 
 
 def _as_date(value, label):
@@ -229,6 +241,12 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
     amount = _money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ الدفع يجب أن يكون أكبر من صفر.")
+    # تاريخ دفع في المستقبل يُرحّل حركة خزينة لتاريخ لم يأتِ (نفس قاعدة
+    # cheques): الفترة قد تكون مفتوحة، فلا شيء يمنعه غير هذا الفحص.
+    # الطلب يصل نصًا أو تاريخًا، فيُطبَّع قبل المقارنة.
+    payment_date = _as_date(payment_date, "تاريخ الدفع")
+    if payment_date > timezone.localdate():
+        raise ValidationError("تاريخ الدفع لا يمكن أن يكون في المستقبل.")
     _validate_treasury_account(locked.company, treasury_account)
     _assert_treasury_branch(treasury_account, branch)
     remaining = locked.remaining_balance

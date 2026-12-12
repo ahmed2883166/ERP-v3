@@ -36,6 +36,7 @@ from .costing import (
     current_unit_cost,
     receive_stock,
     restore_nrv_write_down,
+    assert_stock_not_restored,
     restore_stock,
     restore_stock_layers,
     subtract_breakdowns,
@@ -1421,6 +1422,13 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
     _invoice_returns_policy(invoice)
     from .tracking import return_serials
 
+    # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
+    assert_stock_not_restored(
+        company=invoice.company,
+        source_type="sales_invoice_reverse",
+        source_id=invoice.number,
+        kind=StockMovement.Kind.SALES_RETURN,
+    )
     for line in invoice.lines.select_related("product").all():
         if line.product.is_service:
             continue
@@ -2114,6 +2122,13 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         locked_invoice_lines = {
             row.pk: row for row in SalesInvoiceLine.objects.select_for_update().filter(pk__in=invoice_line_ids)
         }
+    # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
+    assert_stock_not_restored(
+        company=sales_return.company,
+        source_type="sales_return",
+        source_id=sales_return.number,
+        kind=StockMovement.Kind.SALES_RETURN,
+    )
     for line in lines:
         if line.invoice_line_id:
             invoice_line = locked_invoice_lines.get(line.invoice_line_id) or line.invoice_line
@@ -3860,6 +3875,12 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
         return note
     from .tracking import return_serials
 
+    assert_stock_not_restored(
+        company=note.company,
+        source_type="delivery_note_cancel",
+        source_id=note.number,
+        kind=StockMovement.Kind.DELIVERY,
+    )
     lines = list(note.lines.select_related("product", "order_line").all())
     for line in lines:
         if (line.order_line.delivered_invoiced_quantity or Decimal("0")) > 0:

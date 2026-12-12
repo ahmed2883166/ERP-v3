@@ -96,12 +96,24 @@ def activate_module(company, code: str):
 
 @transaction.atomic
 def deactivate_module(company, code: str):
-    """إيقاف موديول لشركة. موديولات النواة لا يمكن إيقافها."""
+    """إيقاف موديول لشركة. موديولات النواة لا يمكن إيقافها.
+
+    الموديولات التي تعتمد عليه (`Module.dependencies`) تُفحص كما في
+    التفعيل: إيقاف موديول تحتاجه موديولات نشطة يتركها تعمل بواجهاتها على
+    بيانات ناقصة، وهو نفس ما يمنعه مسار التفعيل.
+    """
     module = Module.objects.filter(code=code).first()
     if module is None:
         raise ValueError(f"موديول غير معروف: {code}")
     if module.is_core:
         raise ValueError("لا يمكن إيقاف موديولات النواة.")
+    dependents = [
+        dependent.code
+        for dependent in Module.objects.filter(dependencies__contains=[module.code])
+        if CompanyModule.objects.filter(company=company, module=dependent, is_active=True).exists()
+    ]
+    if dependents:
+        raise ValueError("لا يمكن إيقاف الموديول: موديولات نشطة تعتمد عليه (" + "، ".join(sorted(dependents)) + ").")
     CompanyModule.objects.update_or_create(company=company, module=module, defaults={"is_active": False})
     return module
 

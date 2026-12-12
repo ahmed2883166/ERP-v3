@@ -397,8 +397,13 @@ class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         charge = self.get_object()
         if not charge.receipt:
             raise NotFound("لا يوجد إيصال مرفق بهذه الإضافة.")
+        try:
+            handle = charge.receipt.open("rb")
+        except (FileNotFoundError, OSError):
+            # الصف موجود والملف مفقود من التخزين: 404 صريح لا 500.
+            raise NotFound("ملف الإيصال غير موجود على التخزين — أبلغ مدير النظام.") from None
         return FileResponse(
-            charge.receipt.open("rb"),
+            handle,
             as_attachment=True,
             filename=os.path.basename(charge.receipt.name),
         )

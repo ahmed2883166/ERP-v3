@@ -2,6 +2,7 @@
 // (موجود/مفقود/منقول)، ثم تُسوَّى الفروقات سطرًا سطرًا بعد الإتمام:
 // تأكيد النقل (ينشئ نقلًا مكتملًا) أو تصحيح العدّ أو تثبيت الفقدان.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -36,6 +37,9 @@ export default function PhysicalCountsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("assets:create");
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/assets/physical-counts/new"));
+  const navigate = useNavigate();
   const canPost = hasPerm("assets:post");
   const companyId = companyIdOf(user);
   const lookups = useLookups(companyId);
@@ -107,6 +111,8 @@ export default function PhysicalCountsPage() {
       await reload();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الجرد");
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/assets/physical-counts");
     } finally {
       setSaving(false);
     }
@@ -177,15 +183,20 @@ export default function PhysicalCountsPage() {
   return (
     <div>
       <PageHeader
-        title="جرد الأصول الفعلي"
-        subtitle="مقارنة المتوقع بالمعدود فعليًا وتسوية الفروقات (منقول/مفقود)"
+        title={isNew ? "جرد أصول جديد" : "جرد الأصول الفعلي"}
+        subtitle={isNew ? "اختر نطاق الجرد وابدأ الجلسة — التسوية بعد العد" : "مقارنة المتوقع بالمعدود فعليًا وتسوية الفروقات (منقول/مفقود)"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/assets/physical-counts">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={list.error} />
       <ErrorBox message={actionError} />
       {success && <Card title="تم">{success}</Card>}
 
-      {canCreate && (
-        <Card title="جرد جديد">
+      {isNew && canCreate && (
+        <Card title="بيانات الجرد">
           <form onSubmit={submit}>
             <ErrorBox message={formError} />
             <div
@@ -227,7 +238,12 @@ export default function PhysicalCountsPage() {
         </Card>
       )}
 
+{!isNew && (
+        <>
       <Card title="جلسات الجرد">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/assets/physical-counts/new">+ جرد جديد</Link>
+        </div>
         <label>
           الحالة
           <select
@@ -258,7 +274,7 @@ export default function PhysicalCountsPage() {
               )}
             </div>
             {expandedId === inv.id && (
-              <table style={{ width: "100%", marginTop: 12 }}>
+              <table className="table" style={{ marginTop: 12 }}>
                 <thead>
                   <tr>
                     <th>الأصل</th>
@@ -417,6 +433,8 @@ export default function PhysicalCountsPage() {
         ))}
         {(list.data ?? []).length === 0 && <p>لا توجد جلسات جرد.</p>}
       </Card>
+        </>
+      )}
     </div>
   );
 }

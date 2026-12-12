@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ProductsPage from "../Products";
 import TrialBalancePage from "../TrialBalance";
@@ -49,13 +49,24 @@ describe("fixes19a — المنتجات وميزان المراجعة", () => {
       return Promise.reject(new Error(`unexpected ${path}`));
     });
     vi.mocked(apiPost).mockResolvedValue(product);
-    render(<ProductsPage />);
+    render(
+      <MemoryRouter initialEntries={["/retail/products"]}>
+        <ProductsPage />
+      </MemoryRouter>,
+    );
     await waitFor(() => expect(screen.getByText("منتج اختبار")).toBeInTheDocument());
     expect(screen.getByRole("columnheader", { name: "سعر الشراء" })).toBeInTheDocument();
     expect(screen.getByText("70.00")).toBeInTheDocument();
     expect(screen.queryByText("سعر التكلفة")).not.toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText(/اسم المنتج/), { target: { value: "جديد" } });
+    // الفورم بقى في شاشة مستقلة عن القائمة.
+    cleanup();
+    render(
+      <MemoryRouter initialEntries={["/retail/products/new"]}>
+        <ProductsPage />
+      </MemoryRouter>,
+    );
+    fireEvent.change(await screen.findByLabelText(/اسم المنتج/), { target: { value: "جديد" } });
     fireEvent.change(screen.getByLabelText(/سعر البيع/), { target: { value: "50" } });
     fireEvent.change(screen.getByLabelText(/سعر الشراء/), { target: { value: "30" } });
     fireEvent.click(screen.getByRole("button", { name: "حفظ المنتج" }));

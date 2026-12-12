@@ -102,6 +102,7 @@ export default function EmailLogPage() {
       )}
 
       <Card title={`الرسائل (${rows.length})`}>
+        <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
@@ -113,6 +114,11 @@ export default function EmailLogPage() {
             </tr>
           </thead>
           <tbody>
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
             {rows.map((r) => (
               <tr key={r.id}>
                 <td dir="ltr">{r.to}</td>
@@ -134,6 +140,7 @@ export default function EmailLogPage() {
             )}
           </tbody>
         </table>
+        </div>
       </Card>
     </div>
   );

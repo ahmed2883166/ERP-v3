@@ -61,7 +61,7 @@ interface GeneralLedgerData {
 
 function LedgerTable({ lines }: { lines: LedgerLine[] }) {
   return (
-    <table>
+    <table className="table ledger-table">
       <thead>
         <tr>
           <th>التاريخ</th>

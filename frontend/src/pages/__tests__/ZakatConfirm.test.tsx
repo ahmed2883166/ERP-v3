@@ -1,6 +1,7 @@
 // S2-05: سداد الزكاة من الخزينة يحتاج تأكيدًا صريحًا قبل الترحيل.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -47,7 +48,11 @@ describe("ZakatPage — تأكيد السداد", () => {
   });
 
   const openRow = async () => {
-    render(<ZakatPage />);
+    render(
+      <MemoryRouter initialEntries={["/integrations/zakat"]}>
+        <ZakatPage />
+      </MemoryRouter>,
+    );
     const select = await screen.findByRole("combobox");
     fireEvent.change(select, { target: { value: "3" } });
     return screen.getByRole("button", { name: "سداد" });

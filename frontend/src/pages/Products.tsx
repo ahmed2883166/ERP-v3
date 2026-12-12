@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Category, type Product } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
@@ -13,6 +14,9 @@ export default function ProductsPage() {
   const canDelete = hasPerm("retail:delete");
   const companyId = companyIdOf(user);
   const [formError, setFormError] = useState<string | null>(null);
+  // شاشتان: قائمة المنتجات ومسار إضافة/تعديل منتج.
+  const isNew = Boolean(useMatch("/retail/products/new"));
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
 
   const [name, setName] = useState("");
@@ -109,6 +113,8 @@ export default function ProductsPage() {
       }
       resetForm();
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/retail/products");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ المنتج");
     } finally {
@@ -118,9 +124,17 @@ export default function ProductsPage() {
 
   return (
     <div>
-      <PageHeader title="المنتجات" subtitle="إدارة منتجات البيع بالتجزئة" />
-      {canCreate && (
-        <Card title={editingId ? `تعديل المنتج #${editingId}` : "إضافة منتج"}>
+      <PageHeader
+        title={isNew ? "إضافة منتج" : "المنتجات"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "إدارة منتجات البيع بالتجزئة"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/retail/products">← رجوع للقائمة</Link>
+        </div>
+      )}
+      {isNew && canCreate && (
+        <Card title={editingId ? `تعديل المنتج #${editingId}` : "بيانات المنتج"}>
         <form className="form-grid" onSubmit={submit}>
           <label className="field">
             <span>اسم المنتج *</span>
@@ -176,7 +190,12 @@ export default function ProductsPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="قائمة المنتجات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/retail/products/new">+ منتج جديد</Link>
+        </div>
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -249,6 +268,8 @@ export default function ProductsPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

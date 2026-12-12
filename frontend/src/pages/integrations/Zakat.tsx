@@ -1,6 +1,7 @@
 // ضريبة الزكاة السعودية: وعاء من مكوّنات الميزانية قابلة للتعديل،
 // اعتماد بقيد استحقاق ثم سداد من الخزينة. للشركات السعودية فقط.
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -34,6 +35,9 @@ export function ZakatPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("tax:manage");
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/integrations/zakat/new"));
+  const navigate = useNavigate();
   const companyId = companyIdOf(user);
   const [values, setValues] = useState<Record<string, string>>({ period_start: "", period_end: "" });
   const [treasury, setTreasury] = useState("");
@@ -58,6 +62,8 @@ export function ZakatPage() {
     void act(async () => {
       await apiPost("/integrations/zakat-returns/", values);
       setValues({ period_start: "", period_end: "" });
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/integrations/zakat");
     });
   };
 
@@ -72,10 +78,18 @@ export function ZakatPage() {
   if (returns.loading) return <Loading />;
   return (
     <>
-      <PageHeader title="ضريبة الزكاة" subtitle="للشركات السعودية — الوعاء 2.5% من مكوّنات الميزانية القابلة للتعديل" />
+      <PageHeader
+        title={isNew ? "إقرار زكاة جديد" : "ضريبة الزكاة"}
+        subtitle={isNew ? "حدّد الفترة والمكوّنات — الإقرار يُعتمد بعد الحفظ" : "للشركات السعودية — الوعاء 2.5% من مكوّنات الميزانية القابلة للتعديل"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/integrations/zakat">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error ?? returns.error} />
-      {canManage && (
-        <Card title="إقرار زكاة جديد">
+      {isNew && canManage && (
+        <Card title="بيانات الإقرار">
           <form onSubmit={submit}>
             <div className="row g-3">
               <div className="col-md-3">
@@ -101,13 +115,23 @@ export function ZakatPage() {
           </form>
         </Card>
       )}
+{!isNew && (
+        <>
       <Card title="الإقرارات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/integrations/zakat/new">+ إقرار زكاة</Link>
+        </div>
         {(returns.data ?? []).length === 0 ? (
           <p className="muted">لا إقرارات زكاة بعد.</p>
         ) : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>الفترة</th><th>الوعاء</th><th>النسبة</th><th>المستحق</th><th>الحالة</th>{canManage && <th>إجراءات</th>}</tr></thead>
             <tbody>
+              {(returns.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
               {(returns.data ?? []).map((r) => (
                 <tr key={r.id}>
                   <td>{fmtDateDMY(r.period_start)} ← {fmtDateDMY(r.period_end)}</td>
@@ -142,6 +166,8 @@ export function ZakatPage() {
           </table></div>
         )}
       </Card>
+        </>
+      )}
     </>
   );
 }

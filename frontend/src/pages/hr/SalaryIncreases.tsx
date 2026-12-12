@@ -143,6 +143,11 @@ export default function SalaryIncreasesPage() {
           <div className="table-wrap"><table className="table">
             <thead><tr><th>العنوان</th><th>الزيادة</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
+              {(decisions.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
               {(decisions.data ?? []).map((d) => (
                 <tr key={d.id}>
                   <td>{d.title}</td>

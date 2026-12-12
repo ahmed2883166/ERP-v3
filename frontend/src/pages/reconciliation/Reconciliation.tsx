@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -37,6 +38,9 @@ export default function ReconciliationPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("reconciliation:post");
+  // شاشتان: القائمة ومسار الإنشاء.
+  const isNew = Boolean(useMatch("/reconciliation/new"));
+  const navigate = useNavigate();
   const canEdit = hasPerm("reconciliation:edit");
   const companyId = companyIdOf(user);
   const today = new Date();
@@ -107,6 +111,8 @@ export default function ReconciliationPage() {
       );
       setSelectedId(created.id);
       setMsg("أُنشئت المطابقة.");
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/reconciliation");
       reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر إنشاء المطابقة.");
@@ -272,13 +278,19 @@ export default function ReconciliationPage() {
   return (
     <div>
       <PageHeader
-        title="مطابقة البنك"
-        subtitle="مطابقة شهرية بين كشف البنك والدفاتر — الإكمال بفرق صفر فقط، وبلا أي قيد محاسبي"
+        title={isNew ? "مطابقة بنك جديدة" : "مطابقة البنك"}
+        subtitle={isNew ? "اختر حساب البنك والشهر — بنود الكشف تُضاف بعد الإنشاء" : "مطابقة شهرية بين كشف البنك والدفاتر — الإكمال بفرق صفر فقط، وبلا أي قيد محاسبي"}
       />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/reconciliation">← رجوع للقائمة</Link>
+        </div>
+      )}
       <ErrorBox message={error} />
       {msg && <div className="success-box">{msg}</div>}
 
-      <Card title="مطابقة جديدة">
+      {isNew && (
+      <Card title="بيانات المطابقة">
         <div className="form-grid">
           <label>
             حساب البنك
@@ -329,8 +341,14 @@ export default function ReconciliationPage() {
           </button>
         </div>
       </Card>
+      )}
 
+{!isNew && (
+        <>
       <Card title="المطابقات">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/reconciliation/new">+ مطابقة</Link>
+        </div>
         {(recons.data ?? []).length === 0 ? (
           <p className="muted">لا توجد مطابقات بعد.</p>
         ) : (
@@ -375,6 +393,8 @@ export default function ReconciliationPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
 
       {selected && (
         <>

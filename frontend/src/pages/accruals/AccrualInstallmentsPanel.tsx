@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { apiGet, apiPost, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
+import { fmtDateDMY } from "../../dates";
 
 interface Installment {
   id: number;
@@ -91,7 +92,7 @@ export function AccrualInstallmentsPanel({
               {schedule.installments.map((i) => (
                 <tr key={i.id}>
                   <td>{i.sequence}</td>
-                  <td>{i.due_date}{i.overdue ? " (متأخر)" : ""}</td>
+                  <td>{fmtDateDMY(i.due_date)}{i.overdue ? " (متأخر)" : ""}</td>
                   <td>{fmtMoney(i.amount)}</td>
                   <td>{fmtMoney(i.paid_amount)}</td>
                   <td>{fmtMoney(i.remaining_balance)}</td>

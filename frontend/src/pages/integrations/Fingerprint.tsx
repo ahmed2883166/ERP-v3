@@ -247,6 +247,11 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
           <div className="table-wrap mt-2"><table className="table">
             <thead><tr><th>الجهاز</th><th>الرقم التسلسلي</th><th>الفرع</th><th>بداية التوكن</th><th>آخر استخدام</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
+              {tokenList.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
               {tokenList.map((token) => (
                 <tr key={token.id}>
                   <td>{token.label}</td>
@@ -273,6 +278,11 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
           <div className="table-wrap"><table className="table">
             <thead><tr><th>كود الجهاز</th><th>الوقت</th><th>النوع</th><th>الفرع</th><th>اربط بموظف</th></tr></thead>
             <tbody>
+              {employeeList.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
               {(unmatchedRows.data?.rows ?? []).map((row) => (
                 <tr key={row.id}>
                   <td dir="ltr">{row.device_code}</td>

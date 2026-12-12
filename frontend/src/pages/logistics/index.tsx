@@ -14,11 +14,12 @@ import {
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { fmtDateDMY } from "../../dates";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
 import { usePermissions } from "../../permissions";
-import { fmtDateDMY, todayISO } from "../../dates";
+import { todayISO } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
@@ -326,6 +327,11 @@ export function WaybillsPage() {
               : <>
                 <p>بنود إضافات وخصومات هذه الشركة: اختر ما يُطبق على الفاتورة، واترك مبلغ البند فارغًا ليُحسب تلقائيًا أو اكتب مبلغًا معدّلًا. إلغاء اختيار الكل يعني فاتورة بلا أي بنود.</p>
                 <div className="table-wrap"><table className="table"><thead><tr><th>يُطبق؟</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>المبلغ المعدّل (فارغ = تلقائي)</th></tr></thead><tbody>
+              {adjItems.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
                   {adjItems.map((item) => {
                     const sel = invoiceAdj[item.id] ?? { checked: false, amount: "" };
                     return <tr key={item.id}>
@@ -341,6 +347,11 @@ export function WaybillsPage() {
         <button className="btn btn-primary" disabled={invoiceShipperIds.length > 1 || (allSelectedVisible && (adj.loading || Boolean(adj.error)))} onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>
       </div>}
       {list.loading ? <Loading /> : <div className="table-wrap"><table className="table"><thead><tr><th>فوترة</th><th>البوليصة</th><th>الشركة المشحون لها</th><th>الخط</th><th className="num">الإجمالي</th><th>الحالة</th><th></th></tr></thead><tbody>
+              {(list.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={7} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}
         {(list.data ?? []).map((w)=><tr key={w.id}>
           <td>{!w.sales_invoice && ["DELIVERED","SETTLED"].includes(w.status) && <input type="checkbox" checked={invoiceIds.includes(w.id)} onChange={(e)=>setInvoiceIds(e.target.checked?[...invoiceIds,w.id]:invoiceIds.filter((id)=>id!==w.id))} />}</td>
           <td>{w.number}</td><td>{w.shipper_name}</td><td>{w.origin} ← {w.destination}</td>
@@ -612,7 +623,12 @@ export function LogisticsReportsPage() {
   const cell=(key:string,v:unknown)=> key==="waybills"
     ? Number(v ?? 0).toLocaleString("en-US",{maximumFractionDigits:0})
     : (/^\d{4}-\d{2}$/.test(String(v??"")) ? `${String(v).slice(5, 7)}/${String(v).slice(0, 4)}` : /^\d{4}-\d{2}-\d{2}$/.test(String(v??"")) ? fmtDateDMY(String(v)) : (typeof v==="number"||String(v??"").match(/^-?\d+\.\d+$/) ? money(v) : String(v??"—")));
-  const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table className="table"><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
+  const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table className="table"><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>
+              {cols.length === 0 && (
+                <tr>
+                  <td colSpan={1} className="muted">لا توجد بيانات بعد.</td>
+                </tr>
+              )}{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
   return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
     <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><div className="form-actions"><ReportExport path="/logistics/reports/" query={query} disabled={!report.data}/></div></Card>
     {report.loading?<Loading/>:<>

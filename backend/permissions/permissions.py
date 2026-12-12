@@ -17,7 +17,7 @@
 module_permission_exempt = True على الـ View نفسه.
 """
 
-from rest_framework.permissions import BasePermission
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 from .services import user_has_permission_in_request
 
@@ -42,6 +42,8 @@ class ModulePermission(BasePermission):
     def has_permission(self, request, view):
         user = request.user
         if not user or not user.is_authenticated:
+            return False
+        if not self._license_allows_write(request, view):
             return False
         if user.is_superuser:
             return True
@@ -85,6 +87,51 @@ class ModulePermission(BasePermission):
         if not self._module_active(company, module_code):
             return False
         return user_has_permission_in_request(request, company, module_code, action)
+
+    def _license_allows_write(self, request, view):
+        """الترخيص يقفل الكتابة على موديولات نشاط ليس فيه (القراءة والتصدير تبقى).
+
+        لا يمسّ إلا الطرق الكاتبة (POST/PUT/PATCH/DELETE). نشاط خارج الترخيص
+        بعد تجديد من غير هذا النشاط تبقى بياناته مقروءة ومصدّرة ومطبوعة، لكن
+        لا يُضاف ولا يُعدَّل فيه شيء، ولا يستثنى المشرف العام.
+        """
+        if request.method in SAFE_METHODS:
+            return True
+        from licensing.limits import allowed_activities, activity_name
+
+        allowed = allowed_activities()
+        if allowed is None:
+            return True  # بلا ترخيص مقيِّد للأنشطة: لا استعلام ولا حجب
+        module_code = self._module_code(request, view)
+        if not module_code:
+            return True
+        from modules.models import Module
+
+        module = Module.objects.filter(code=module_code).select_related("activity").first()
+        if module is None or module.activity_id is None or module.activity.code in allowed:
+            return True
+        self.message = (
+            f"الترخيص الحالي لا يتضمن نشاط «{activity_name(module.activity.code)}»: "
+            "الإضافة والتعديل موقوفان، والعرض والتصدير والطباعة متاحة."
+        )
+        return False
+
+    @staticmethod
+    def _module_code(request, view):
+        """كود الموديول الذي يحكم هذا الطلب، أو None إن لم يتحدد."""
+        required = getattr(view, "required_permission", None)
+        if required is None:
+            perm_map = getattr(view, "permission_map", None)
+            if not perm_map:
+                return None
+            action_key = getattr(view, "action", None)
+            if action_key is not None:
+                required = perm_map.get(action_key)
+            else:
+                required = perm_map.get(request.method.lower())
+                if required is None:
+                    required = perm_map.get(_METHOD_FALLBACK.get(request.method, "view"))
+        return required[0] if required else None
 
     @staticmethod
     def _module_active(company, module_code):

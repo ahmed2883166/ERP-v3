@@ -67,7 +67,7 @@ def activity_allowed(code: str) -> bool:
     return allowed is None or code in allowed
 
 
-def _activity_name(code: str) -> str:
+def activity_name(code: str) -> str:
     for activity in ACTIVITIES:
         if activity["code"] == code:
             return activity.get("name_ar") or code
@@ -76,7 +76,7 @@ def _activity_name(code: str) -> str:
 
 def assert_activity_allowed(code: str) -> None:
     if not activity_allowed(code):
-        raise LicenseLimitError(f"الترخيص الحالي لا يتضمن نشاط «{_activity_name(code)}».")
+        raise LicenseLimitError(f"الترخيص الحالي لا يتضمن نشاط «{activity_name(code)}».")
 
 
 def assert_can_add_user() -> None:

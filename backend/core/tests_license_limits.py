@@ -14,6 +14,7 @@ from core.models import Branch, User
 from core.tests_branch_scoping import make_company
 from licensing.limits import Limits, assert_activity_allowed
 from modules.models import CompanyModule
+from modules.services import activate_activity
 
 LIMITS = "licensing.limits.current_limits"
 STRONG_PASSWORD = "Zx-93kq!Lm2pQ"
@@ -150,3 +151,67 @@ class UserLimitTests(TestCase):
     def test_zero_means_unlimited(self):
         with _licensed(max_users=0):
             self.assertEqual(self._create("u2").status_code, 201)
+
+
+class WriteLockTests(TestCase):
+    """نشاط كان مفعّلًا ثم خرج من الترخيص: القراءة والتصدير تبقى والكتابة تُقفل."""
+
+    def setUp(self):
+        self.company, self.branch, self.admin = make_company()
+        activate_activity(self.company, "contracting")  # قبل أي قيد ترخيص
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+        self.url = f"/api/contracting/projects/?company={self.company.pk}"
+
+    def test_write_to_unlicensed_activity_is_refused_with_arabic_403(self):
+        with _licensed(activities=frozenset({"retail"})):
+            resp = self.client.post(
+                "/api/contracting/projects/",
+                {"company": self.company.pk, "name": "مشروع", "branch": self.branch.pk},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("الترخيص", str(resp.data["detail"]))
+        self.assertIn("موقوفان", str(resp.data["detail"]))
+
+    def test_read_and_export_of_unlicensed_activity_stay_open(self):
+        with _licensed(activities=frozenset({"retail"})):
+            self.assertEqual(self.client.get(self.url).status_code, 200)
+            self.assertEqual(self.client.options(self.url).status_code, 200)
+
+    def test_superuser_is_locked_too(self):
+        owner = User.objects.create_superuser(username="owner", password=STRONG_PASSWORD)
+        client = APIClient()
+        client.force_authenticate(user=owner)
+        with _licensed(activities=frozenset({"retail"})):
+            resp = client.post(
+                "/api/contracting/projects/",
+                {"company": self.company.pk, "name": "مشروع"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 403, resp.content)
+
+    def test_licensed_activity_and_core_writes_still_work(self):
+        with _licensed(activities=frozenset({"retail"})):
+            resp = self.client.post(
+                "/api/core/branches/", {"company": self.company.pk, "name": "فرع جديد"}, format="json"
+            )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_license_with_the_activity_allows_the_write_path_past_the_guard(self):
+        with _licensed(activities=frozenset({"retail", "contracting"})):
+            resp = self.client.post(
+                "/api/contracting/projects/",
+                {"company": self.company.pk, "name": "مشروع", "branch": self.branch.pk},
+                format="json",
+            )
+        self.assertNotEqual(resp.status_code, 403, resp.content)
+
+    def test_no_restriction_means_no_lock(self):
+        with mock.patch(LIMITS, return_value=Limits()):
+            resp = self.client.post(
+                "/api/contracting/projects/",
+                {"company": self.company.pk, "name": "مشروع", "branch": self.branch.pk},
+                format="json",
+            )
+        self.assertNotEqual(resp.status_code, 403, resp.content)

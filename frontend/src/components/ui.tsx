@@ -38,29 +38,42 @@ export function Card({ title, children }: { title?: string; children: ReactNode 
  * - الفارغ: يُعرض «—» بدل خلية خالية.
  * - بلا صفوف: رسالة «لا توجد بيانات بعد.» بدل جدول فارغ.
  */
+export function ErrorBox({ message }: { message: string | null }) {
+  if (!message) return null;
+  return <div className="error-box">{message}</div>;
+}
+
+/** عمود في DataTable: العنوان + كيف يُرسم، وهل الخلية رقمية (مبلغ) أو نصية. */
 export interface DataTableColumn<T> {
   key: string;
   header: string;
+  /** خلية مبلغ: تُرسم بـ fmtMoney في الصفحة وتأخذ class="num". */
   numeric?: boolean;
+  /** خلية نص طويل: حد أقصى 24rem مع كسر الكلمات (بلا قص). */
+  text?: boolean;
   render?: (row: T) => ReactNode;
 }
 
+export interface DataTableProps<T> {
+  columns: DataTableColumn<T>[];
+  rows: T[];
+  rowKey?: (row: T, index: number) => string | number;
+  /** صف الإجماليات في tfoot — بنفس عدد الأعمدة (null لخلية فارغة). */
+  footer?: ReactNode | ReactNode[];
+  emptyMessage?: string;
+}
+
+/** الجدول الموحد للبرنامج (frontend/src/look.css — «معيار الجداول»):
+ *  table-wrap + table.table، رأس ثابت، تمرير أفقي، خلايا .num/.text-cell،
+ *  ورسالة واحدة للجدول الفارغ. أي جدول جديد يستخدمه ولا يعمل نمطًا خاصًا. */
 export function DataTable<T>({
   columns,
   rows,
   rowKey,
   footer,
   emptyMessage = "لا توجد بيانات بعد.",
-}: {
-  columns: DataTableColumn<T>[];
-  rows: T[];
-  rowKey?: (row: T, index: number) => string | number;
-  footer?: ReactNode;
-  emptyMessage?: string;
-}) {
-  if (!rows || rows.length === 0) {
-    return <p className="table-empty">{emptyMessage}</p>;
-  }
+}: DataTableProps<T>) {
+  if (!rows || rows.length === 0) return <p className="table-empty">{emptyMessage}</p>;
   return (
     <div className="table-wrap">
       <table className="table">
@@ -77,7 +90,10 @@ export function DataTable<T>({
           {rows.map((row, index) => (
             <tr key={rowKey ? rowKey(row, index) : index}>
               {columns.map((column) => (
-                <td key={column.key} className={column.numeric ? "num" : undefined}>
+                <td
+                  key={column.key}
+                  className={column.numeric ? "num" : column.text ? "text-cell" : undefined}
+                >
                   {column.render
                     ? column.render(row)
                     : (((row as Record<string, unknown>)[column.key] as ReactNode) ?? "—")}
@@ -86,83 +102,19 @@ export function DataTable<T>({
             </tr>
           ))}
         </tbody>
-        {footer ? <tfoot>{footer}</tfoot> : null}
-      </table>
-    </div>
-  );
-}
-
-export function ErrorBox({ message }: { message: string | null }) {
-  if (!message) return null;
-  return <div className="error-box">{message}</div>;
-}
-
-/** عمود في DataTable: العنوان + كيف يُرسم، وهل الخلية رقمية (مبلغ) أو نصية. */
-export interface DataTableColumn<T> {
-  key: string;
-  header: string;
-  /** خلية مبلغ: تُرسم بـ fmtMoney في الصفحة وتأخذ class="num". */
-  numeric?: boolean;
-  /** خلية نص طويل: حد أقصى 24rem مع كسر الكلمات (بلا قص). */
-  text?: boolean;
-  render: (row: T) => ReactNode;
-}
-
-export interface DataTableProps<T> {
-  columns: DataTableColumn<T>[];
-  rows: T[];
-  rowKey: (row: T) => string | number;
-  /** صف الإجماليات في tfoot — بنفس عدد الأعمدة (null لخلية فارغة). */
-  footer?: ReactNode[];
-  emptyMessage?: string;
-}
-
-/** الجدول الموحد للبرنامج (frontend/src/look.css — «معيار الجداول»):
- *  table-wrap + table.table، رأس ثابت، تمرير أفقي، خلايا .num/.text-cell،
- *  ورسالة واحدة للجدول الفارغ. أي جدول جديد يستخدمه ولا يعمل نمطًا خاصًا. */
-export function DataTable<T>({
-  columns,
-  rows,
-  rowKey,
-  footer,
-  emptyMessage = "لا توجد بيانات بعد.",
-}: DataTableProps<T>) {
-  if (rows.length === 0) return <p className="muted">{emptyMessage}</p>;
-  return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead>
-          <tr>
-            {columns.map((column) => (
-              <th key={column.key} className={column.numeric ? "num" : undefined}>
-                {column.header}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={rowKey(row)}>
-              {columns.map((column) => (
-                <td
-                  key={column.key}
-                  className={column.numeric ? "num" : column.text ? "text-cell" : undefined}
-                >
-                  {column.render(row)}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-        {footer && (
+        {footer ? (
           <tfoot>
-            <tr>
-              {footer.map((cell, index) => (
-                <td key={index}>{cell}</td>
-              ))}
-            </tr>
+            {Array.isArray(footer) ? (
+              <tr>
+                {footer.map((cell, index) => (
+                  <td key={index}>{cell}</td>
+                ))}
+              </tr>
+            ) : (
+              footer
+            )}
           </tfoot>
-        )}
+        ) : null}
       </table>
     </div>
   );

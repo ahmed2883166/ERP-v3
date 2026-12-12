@@ -43,12 +43,36 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             new_parent = attrs.get("parent", self.instance.parent)
             if getattr(new_parent, "pk", None) != self.instance.parent_id:
                 raise serializers.ValidationError({"parent": "لا يمكن تغيير الحساب الأب لحساب عليه قيود مرحّلة."})
+        # كود الحساب فريد داخل الشركة — رسالة عربية بدل خطأ قاعدة البيانات.
+        company = self._company()
+        code = attrs.get("code", getattr(self.instance, "code", None))
+        if company is not None and code:
+            clash = ChartOfAccount.objects.filter(company=company, code=code)
+            if self.instance is not None:
+                clash = clash.exclude(pk=self.instance.pk)
+            if clash.exists():
+                raise serializers.ValidationError({"code": "الكود مستخدم بالفعل في دليل حسابات هذه الشركة."})
+        # الحساب الفرعي يأخذ نوع أبيه: حساب أصول لا يُدرج تحت خصوم.
+        # الفحص عند تغيير الأب أو النوع فقط، فلا يعطّل تعديل اسم حساب قديم.
+        if "parent" in attrs or "kind" in attrs or self.instance is None:
+            parent = attrs.get("parent", getattr(self.instance, "parent", None))
+            kind = attrs.get("kind", getattr(self.instance, "kind", None))
+            if parent is not None and kind and parent.kind != kind:
+                raise serializers.ValidationError({"kind": "نوع الحساب الفرعي لازم يطابق نوع الحساب الأب."})
         return attrs
 
     def validate_parent(self, value):
         company = self._company()
         if value is not None and company is not None and value.company_id != company.pk:
             raise serializers.ValidationError("الحساب الأب من شركة أخرى.")
+        if value is not None and self.instance is not None:
+            # لا دوران: الحساب لا يصبح ابنًا لنفسه ولا لأحد أبنائه.
+            if value.pk == self.instance.pk:
+                raise serializers.ValidationError("لا يمكن أن يكون الحساب أبًا لنفسه.")
+            if value.pk in self.instance.descendant_ids():
+                raise serializers.ValidationError(
+                    "لا يمكن أن يصبح الحساب الفرعي أبًا لحسابه الأعلى — هذا يُنشئ دورانًا في الشجرة."
+                )
         return value
 
     class Meta:

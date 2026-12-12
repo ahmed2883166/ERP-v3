@@ -206,3 +206,44 @@ table.table,
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- جدول بارتفاع الصفحة: بلا صندوق تمرير داخلي ---------- */
+/* شاشة دليل الحسابات الشجري: المستخدم يمرّر الصفحة نفسها، فالجدول يأخذ
+   ارتفاعه كاملًا ولا يُحبس في صندوق بارتفاع ثابت. الرأس يبقى مثبتًا. */
+.table-wrap.page-height {
+  max-height: none;
+  overflow: visible;
+}
+
+/* ---------- الشجرة: زر فتح/طي الفرع ---------- */
+.tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.45rem;
+  height: 1.45rem;
+  padding: 0;
+  margin-inline-end: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-muted);
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.tree-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+.tree-toggle.is-leaf {
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+  color: var(--border-strong, var(--border));
+}
+.tree-path {
+  color: var(--muted);
+  font-size: 0.78rem;
+}

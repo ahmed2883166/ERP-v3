@@ -82,3 +82,56 @@ class InterBranchTransferClearingTests(TestCase):
         posted = self.client.post(f"/api/retail/transfers/{resp.data['id']}/post/")
         self.assertEqual(posted.status_code, 200, posted.content)
         self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), before)
+
+
+class TransferClearingBackfillTests(TestCase):
+    """سكربت ترحيل التحويلات القديمة: يعمل مرة واحدة ولا يكرر."""
+
+    def setUp(self):
+        from decimal import Decimal
+
+        from retail.models import Product, Stock
+        from retail.tests import make_company
+
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.branch2 = self.company.branches.create(name="فرع 2")
+        self.product = Product.objects.create(
+            company=self.company, name="صنف أ", sku="A1",
+            purchase_price=Decimal("50"), sale_price=Decimal("100"), cost_method="FIFO",
+        )
+        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
+        resp = self.client.post(
+            "/api/retail/transfers/",
+            {"from_branch": self.branch.pk, "to_branch": self.branch2.pk, "transfer_date": str(datetime.date.today()),
+             "lines": [{"product": self.product.pk, "quantity": "4"}]},
+            format="json",
+        )
+        self.client.post(f"/api/retail/transfers/{resp.data['id']}/post/")
+        # محاكاة قيد قديم (قبل الإصلاح): نحذف طرفي 1900 من قيد التحويل
+        entry = JournalEntry.objects.filter(company=self.company, source_type="stock_transfer").latest("id")
+        entry.lines.filter(account__code="1900").delete()
+        self.legacy = entry
+
+    def _run(self):
+        from django.core.management import call_command
+        from io import StringIO
+
+        call_command("backfill_transfer_clearing", company=self.company.pk, stdout=StringIO())
+
+    def test_backfill_adds_clearing_once(self):
+        from accounting.models import JournalLine
+
+        self.assertFalse(JournalLine.objects.filter(entry=self.legacy, account__code="1900").exists())
+        self._run()
+        self._run()  # إعادة التشغيل لا تُنشئ تكرارًا
+        fixes = JournalEntry.objects.filter(company=self.company, source_type="stock_transfer_clearing")
+        self.assertEqual(fixes.count(), 1)
+        lines = list(fixes.first().lines.select_related("account").all())
+        self.assertEqual({l.account.code for l in lines}, {"1900"})
+        self.assertEqual(sum(l.debit for l in lines), sum(l.credit for l in lines))
+        # كل فرع توازن بعد التصحيح
+        for branch in (self.branch, self.branch2):
+            branch_lines = [l for l in lines if l.branch_id == branch.pk]
+            self.assertEqual(sum(l.debit for l in branch_lines), sum(l.credit for l in branch_lines))

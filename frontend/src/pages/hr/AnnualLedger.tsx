@@ -137,7 +137,7 @@ export default function AnnualLedgerPage() {
             </table></div>
             <h3 className="card-subtitle">استحقاق مكافأة نهاية الخدمة</h3>
             <p className="muted">
-              حتى {data.eos_accrual.as_of}: خدمة {data.eos_accrual.years_of_service} سنة —
+              حتى {fmtDateDMY(data.eos_accrual.as_of)}: خدمة {data.eos_accrual.years_of_service} سنة —
               {data.eos_accrual.months_due} شهر مستحق — إجمالي الاستحقاق {fmtMoney(data.eos_accrual.accrued_total)} —
               المستحق خلال السنة {fmtMoney(data.eos_accrual.accrued_during_year)}.
             </p>

@@ -278,11 +278,11 @@ export function PartnerStatementPage() {
       {showPrint && report && (
         <PrintPreview
           docType="partner_statement"
-          title={`كشف حساب ${report.partner_name} (${report.date_from} ← ${report.date_to})`}
+          title={`كشف حساب ${report.partner_name} (${fmtDateDMY(report.date_from)} ← ${fmtDateDMY(report.date_to)})`}
           companyName={typeof user?.company === "object" ? user.company?.name : ""}
           meta={[
             { label: "الشريك", value: report.partner_name },
-            { label: "الفترة", value: `${report.date_from} ← ${report.date_to}` },
+            { label: "الفترة", value: `${fmtDateDMY(report.date_from)} ← ${fmtDateDMY(report.date_to)}` },
           ]}
           totals={[
             { label: "رصيد افتتاحي", value: fmtMoney(report.opening_balance) },

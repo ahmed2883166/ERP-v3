@@ -55,6 +55,16 @@ const STATUS_BADGE: Record<string, { label: string; tone: "grey" | "blue" | "gre
   REJECTED: { label: "مرفوض", tone: "red" },
 };
 
+// نص تأكيد الاعتماد: نوع الطلب ورقمه والمبلغ — فيعرف المعتمِد ما يعتمده
+// قبل الضغط على «موافق».
+function approveConfirmText(r: ApprovalRequest): string {
+  const type = DOC_TYPE_LABELS[r.doc_type] ?? r.doc_type;
+  const amount = r.requested_amount
+    ? ` بمبلغ ${fmtMoney(r.requested_amount)}`
+    : "";
+  return `اعتماد ${type} ${r.document_number}${amount}؟`;
+}
+
 export function RequestsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -114,8 +124,11 @@ export function RequestsPage() {
   const act = async (
     id: number,
     kind: "submit" | "approve" | "reject",
-    body?: unknown,
+    options?: { body?: unknown; confirmText?: string },
   ) => {
+    // S9-03: الاعتماد لا يقع بضغطة واحدة — يُعرض نوع الطلب والمبلغ
+    // قبل التنفيذ، والإلغاء يوقف الطلب كأنه لم يُضغط.
+    if (options?.confirmText && !window.confirm(options.confirmText)) return;
     setActionError(null);
     try {
       const data =
@@ -125,7 +138,7 @@ export function RequestsPage() {
             )
           : await apiPost<ApprovalRequest>(
               `/approvals/requests/${id}/${kind}/`,
-              body ?? {},
+              options?.body ?? {},
             );
       void data;
       setRejectingId(null);
@@ -288,12 +301,9 @@ export function RequestsPage() {
                               className="btn btn-primary"
                               type="button"
                               onClick={() =>
-                                act(
-                                  r.id,
-                                  "approve",
-                                  `${r.document_number} — ${DOC_TYPE_LABELS[r.doc_type] ?? r.doc_type}` +
-                                    (r.requested_amount ? ` بمبلغ ${fmtMoney(r.requested_amount)}` : ""),
-                                )
+                                void act(r.id, "approve", {
+                                  confirmText: approveConfirmText(r),
+                                })
                               }
                             >
                               اعتماد
@@ -323,7 +333,9 @@ export function RequestsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void act(rejectingId, "reject", { reason: rejectReason });
+              void act(rejectingId, "reject", {
+                body: { reason: rejectReason },
+              });
             }}
           >
             <div className="form-grid">

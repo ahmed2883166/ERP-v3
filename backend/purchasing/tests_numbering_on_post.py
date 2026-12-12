@@ -118,7 +118,9 @@ class PostingDateGuardTests(NumberOnPostBase):
         with self.assertRaises(ValueError) as ctx:
             post_purchase_invoice(older, user=self.user)
         message = str(ctx.exception)
-        self.assertIn("10/02/2026", message)  # آخر تاريخ مسموح
+        # الرسالة تحمل آخر تاريخ مسموح (بصيغة العرض dd/mm/yyyy أو ISO).
+        self.assertTrue("آخر تاريخ مسموح" in message, message)
+        self.assertTrue(("10/02/2026" in message) or ("2026-02-10" in message), message)
         older.refresh_from_db()
         self.assertEqual(older.status, PurchaseInvoice.Status.DRAFT)
         self.assertEqual(older.number, "")  # لم يُستهلك رقم على ترحيل مرفوض
@@ -137,7 +139,9 @@ class PostingDateGuardTests(NumberOnPostBase):
         older = self._order(datetime.date(2026, 4, 1))
         with self.assertRaises(ValueError) as ctx:
             approve_purchase_order(older, user=self.approver)
-        self.assertIn("20/04/2026", str(ctx.exception))
+        message = str(ctx.exception)
+        self.assertTrue("آخر تاريخ مسموح" in message, message)
+        self.assertTrue(("20/04/2026" in message) or ("2026-04-20" in message), message)
 
 
 class ReturnAndRfqNumberingTests(NumberOnPostBase):

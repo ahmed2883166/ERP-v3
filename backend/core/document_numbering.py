@@ -34,14 +34,14 @@ def format_date(value) -> str:
     return value.strftime("%d/%m/%Y") if value else ""
 
 
-def assert_posting_date_not_before_last(
-    model,
+def assert_not_before_last_numbered(
     company,
-    doc_date,
-    *,
+    model,
     date_field: str,
+    value,
+    *,
+    label: str,
     exclude_pk=None,
-    label: str = "المستند",
 ) -> None:
     """يمنع ترحيل مستند بتاريخ أقدم من آخر مستند مرحّل من النوع نفسه.
 
@@ -49,7 +49,7 @@ def assert_posting_date_not_before_last(
     (عدّاد مستقل لكل نوع)، والمسودات لا تُحتسب لأنها بلا رقم. الرسالة
     تحمل آخر تاريخ مسموح حتى يعرف المستخدم ماذا يعدّل.
     """
-    if doc_date is None:
+    if value is None:
         return
     # المستند الخارج من المسودة فقط هو ما دخل الترقيم: المسودة بلا رقم
     # (ولو حملت رقمًا قديمًا فهي مسودة)، فلا تُحتسب في الحارس.
@@ -57,26 +57,25 @@ def assert_posting_date_not_before_last(
     if exclude_pk is not None:
         posted = posted.exclude(pk=exclude_pk)
     last_date = posted.aggregate(last=Max(date_field))["last"]
-    if last_date is None or doc_date >= last_date:
+    if last_date is None or value >= last_date:
         return
     raise ValueError(
-        f"لا يمكن ترحيل {label} بتاريخ {format_date(doc_date)} — "
+        f"لا يمكن ترحيل {label} بتاريخ {format_date(value)} — "
         f"آخر {label} مرحّل بتاريخ {format_date(last_date)}. "
         f"آخر تاريخ مسموح للترحيل هو {format_date(last_date)}."
     )
 
 
-def assign_number(obj, counter_field: str, prefix: str, *, save: bool = True) -> str:
-    """يولّد رقم المستند من عدّاد الشركة إن كان بلا رقم.
+def assign_number(instance, counter_field: str, prefix: str, *, field: str = "number") -> str:
+    """يولّد رقم المستند من عدّاد الشركة إن كان بلا رقم (لا يحفظ).
 
     المستند الذي له رقم (مسودة قديمة أو رقم مُدخل يدويًا) لا يُعاد ترقيمه.
+    على المستدعي حفظ الحقل: ``save(update_fields=[field])``.
     """
-    existing = (getattr(obj, "number", "") or "").strip()
-    if existing:
-        return existing
+    current = (getattr(instance, field, "") or "").strip()
+    if current:
+        return current
     from .services import next_number
 
-    obj.number = next_number(obj.company, counter_field, prefix)
-    if save:
-        obj.save(update_fields=["number"])
-    return obj.number
+    setattr(instance, field, next_number(instance.company, counter_field, prefix))
+    return getattr(instance, field)

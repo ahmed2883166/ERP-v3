@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from accounting.services import get_account, post_journal, reverse_journal
 from audit.services import log_action
-from core.document_numbering import assign_number, assert_posting_date_not_before_last
+from core.document_numbering import assign_number, assert_not_before_last_numbered
 from core.services import assert_not_self_approval, next_number
 from purchasing.services import compute_totals
 from retail.costing import resolve_cost_method
@@ -65,15 +65,16 @@ def submit_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
         raise ValueError("طلب الشراء بلا بنود.")
     # الترقيم عند أول خروج من المسودة (التقديم)، والطلب المقدَّم بتاريخ
     # أقدم من آخر طلب خرج من المسودة مرفوض.
-    assert_posting_date_not_before_last(
-        PurchaseRequisition,
+    assert_not_before_last_numbered(
         req.company,
+        PurchaseRequisition,
+        "requisition_date",
         req.requisition_date,
-        date_field="requisition_date",
         exclude_pk=req.pk,
         label="طلب شراء داخلي",
     )
     assign_number(req, "requisition_counter", _COUNTER_PREFIX[DocumentCounter.Kind.REQUISITION])
+    req.save(update_fields=["number"])
     req.status = PurchaseRequisition.Status.SUBMITTED
     req.save(update_fields=["status"])
     log_action(
@@ -469,15 +470,16 @@ def post_landed_cost(doc, user=None):
     if doc.status != doc.Status.DRAFT:
         raise ValueError("مستند التكاليف الإضافية ليس في حالة مسودة.")
     # رقم المستند عند الترحيل، وترحيل بتاريخ أقدم من آخر مستند مرحّل مرفوض.
-    assert_posting_date_not_before_last(
-        LandedCostDocument,
+    assert_not_before_last_numbered(
         doc.company,
+        LandedCostDocument,
+        "document_date",
         doc.document_date,
-        date_field="document_date",
         exclude_pk=doc.pk,
         label="مستند تكاليف إضافية",
     )
     assign_number(doc, "landed_cost_counter", _COUNTER_PREFIX[DocumentCounter.Kind.LANDED_COST])
+    doc.save(update_fields=["number"])
     if doc.purchase_invoice.status != doc.purchase_invoice.Status.POSTED:
         raise ValueError("فاتورة الشراء المصدر ليست مرحّلة.")
     if not doc.cost_lines.exists():
@@ -752,15 +754,16 @@ def post_customer_refund(ref, user=None):
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
     # رقم الاسترداد عند الترحيل، وترحيل بتاريخ أقدم من آخر استرداد مرحّل مرفوض.
-    assert_posting_date_not_before_last(
-        CustomerRefund,
+    assert_not_before_last_numbered(
         ref.company,
+        CustomerRefund,
+        "refund_date",
         ref.refund_date,
-        date_field="refund_date",
         exclude_pk=ref.pk,
         label="استرداد نقدي لعميل",
     )
     assign_number(ref, "customer_refund_counter", _COUNTER_PREFIX[DocumentCounter.Kind.CUSTOMER_REFUND])
+    ref.save(update_fields=["number"])
     # قفل صف إيصال التحصيل قبل حساب المتبقي وإعادة الحساب تحت القفل:
     # استردادان متزامنان على نفس الإيصال (1000 وكلٌّ منهما 700)
     # يتسلسلان، والثاني يرى الأول مرحّلًا فيُرفض بدل صرف 1400.
@@ -842,15 +845,16 @@ def post_supplier_refund(ref, user=None):
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
     # رقم الاسترداد عند الترحيل، وترحيل بتاريخ أقدم من آخر استرداد مرحّل مرفوض.
-    assert_posting_date_not_before_last(
-        SupplierRefund,
+    assert_not_before_last_numbered(
         ref.company,
+        SupplierRefund,
+        "refund_date",
         ref.refund_date,
-        date_field="refund_date",
         exclude_pk=ref.pk,
         label="استرداد نقدي من مورّد",
     )
     assign_number(ref, "supplier_refund_counter", _COUNTER_PREFIX[DocumentCounter.Kind.SUPPLIER_REFUND])
+    ref.save(update_fields=["number"])
     # قفل مرتجع الشراء قبل حساب المتبقي: استردادان متزامنان على نفس
     # المرتجع كانا يقرآن نفس الإجمالي فيتجاوزا قيمته (نفس نمط
     # post_customer_refund مع إيصال التحصيل).
@@ -953,15 +957,16 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
         raise ValueError("لا يمكن اعتماد استلام ليس في حالة مسودة.")
     # الترقيم عند أول خروج من المسودة (الاعتماد)، والاعتماد بتاريخ أقدم
     # من آخر استلام خارج من المسودة مرفوض.
-    assert_posting_date_not_before_last(
-        PurchaseServiceAcceptance,
+    assert_not_before_last_numbered(
         acc.company,
+        PurchaseServiceAcceptance,
+        "acceptance_date",
         acc.acceptance_date,
-        date_field="acceptance_date",
         exclude_pk=acc.pk,
         label="استلام خدمة",
     )
     assign_number(acc, "service_acceptance_counter", _COUNTER_PREFIX[DocumentCounter.Kind.SERVICE_ACCEPTANCE])
+    acc.save(update_fields=["number"])
     assert_not_self_approval(acc.company_id, acc.created_by_id, user)
     from purchasing.models import PurchaseOrder, PurchaseOrderLine
 

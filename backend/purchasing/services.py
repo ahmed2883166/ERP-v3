@@ -15,7 +15,7 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action, log_model_change
-from core.document_numbering import assign_number, assert_posting_date_not_before_last
+from core.document_numbering import assign_number, assert_not_before_last_numbered
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
 from retail.costing import (
@@ -222,15 +222,15 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
     # الترقيم عند أول خروج من المسودة: الأمر المسودة بلا رقم، ورقمه
     # يُستهلك عند الاعتماد فقط. والاعتماد بتاريخ أقدم من آخر أمر معتمد
     # مرفوض حتى يسير الترقيم مع التواريخ تصاعديًا.
-    assert_posting_date_not_before_last(
-        PurchaseOrder,
+    assert_not_before_last_numbered(
         order.company,
+        PurchaseOrder,
+        "order_date",
         order.order_date,
-        date_field="order_date",
         exclude_pk=order.pk,
         label="أمر شراء",
     )
-    assign_number(order, "purchase_order_counter", "PO", save=False)
+    assign_number(order, "purchase_order_counter", "PO")
     order.status = PurchaseOrder.Status.APPROVED
     order.save(update_fields=["status", "number"])
     log_action(
@@ -327,15 +327,16 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
     # الترقيم عند الترحيل: المسودة بلا رقم، ورقم الفاتورة يُستهلك عند
     # نجاح الترحيل وحده. وترحيل بتاريخ أقدم من آخر فاتورة مرحّلة مرفوض.
-    assert_posting_date_not_before_last(
-        PurchaseInvoice,
+    assert_not_before_last_numbered(
         invoice.company,
+        PurchaseInvoice,
+        "invoice_date",
         invoice.invoice_date,
-        date_field="invoice_date",
         exclude_pk=invoice.pk,
         label="فاتورة شراء",
     )
     assign_number(invoice, "purchase_invoice_counter", "PI")
+    invoice.save(update_fields=["number"])
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate
 
@@ -1284,15 +1285,16 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
     # رقم المرتجع عند الترحيل، وترحيل بتاريخ أقدم من آخر مرتجع مرحّل مرفوض.
-    assert_posting_date_not_before_last(
-        PurchaseReturn,
+    assert_not_before_last_numbered(
         pr.company,
+        PurchaseReturn,
+        "return_date",
         pr.return_date,
-        date_field="return_date",
         exclude_pk=pr.pk,
         label="مرتجع مورّد",
     )
     assign_number(pr, "purchase_return_counter", "PR")
+    pr.save(update_fields=["number"])
     lines = list(
         pr.lines.select_related(
             "product",
@@ -2347,15 +2349,16 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
     if payment.status == SupplierPayment.Status.REVERSED:
         raise ValueError("دفعة المورّد معكوسة — لا تُرحَّل.")
     # رقم الدفعة عند الترحيل، وترحيل بتاريخ أقدم من آخر دفعة مرحّلة مرفوض.
-    assert_posting_date_not_before_last(
-        SupplierPayment,
+    assert_not_before_last_numbered(
         payment.company,
+        SupplierPayment,
+        "payment_date",
         payment.payment_date,
-        date_field="payment_date",
         exclude_pk=payment.pk,
         label="دفعة مورّد",
     )
     assign_number(payment, "supplier_payment_counter", "SP")
+    payment.save(update_fields=["number"])
     assert_approval_gate(payment, FinancialApprovalRequest.DocType.SUPPLIER_PAYMENT)
     stored_allocations = [
         {"invoice": alloc.invoice_id, "amount": alloc.amount, "amount_fc": alloc.amount_fc}
@@ -2597,17 +2600,17 @@ def send_rfq(rfq: SupplierRFQ, user=None) -> SupplierRFQ:
         raise ValueError("الطلب أُرسل بالفعل.")
     if not rfq.lines.exists():
         raise ValueError("الطلب بلا بنود.")
-    assert_posting_date_not_before_last(
-        SupplierRFQ,
+    assert_not_before_last_numbered(
         rfq.company,
+        SupplierRFQ,
+        "rfq_date",
         rfq.rfq_date,
-        date_field="rfq_date",
         exclude_pk=rfq.pk,
         label="طلب عرض أسعار",
     )
     assign_number(rfq, "rfq_counter", "RFQ")
     rfq.status = SupplierRFQ.Status.SENT
-    rfq.save(update_fields=["status"])
+    rfq.save(update_fields=["status", "number"])
     return rfq
 
 
@@ -2783,17 +2786,16 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         raise ValueError("إذن الاستلام هذا ليس في حالة مسودة.")
     # رقم الإذن عند الترحيل (بنفس صيغة GRN-<id> القائمة، فلا يتعارض مع
     # أذون قديمة)، وترحيل بتاريخ أقدم من آخر إذن مرحّل مرفوض.
-    assert_posting_date_not_before_last(
-        GoodsReceiptNote,
+    assert_not_before_last_numbered(
         grn.company,
+        GoodsReceiptNote,
+        "receipt_date",
         grn.receipt_date,
-        date_field="receipt_date",
         exclude_pk=grn.pk,
         label="إذن استلام بضاعة",
     )
-    if not (grn.number or "").strip():
-        grn.number = f"GRN-{grn.pk:05d}"
-        grn.save(update_fields=["number"])
+    assign_number(grn, "goods_receipt_counter", "GRN")
+    grn.save(update_fields=["number"])
     order, locked_pols = _lock_purchase_order(grn.purchase_order_id)
     grn.purchase_order = order
     if order.company_id != grn.company_id or order.branch_id != grn.branch_id or order.supplier_id != grn.supplier_id:
@@ -3045,11 +3047,11 @@ def create_supplier_advance(
     advance_date = advance_date or timezone.localdate()
     # الدفعة المقدمة تُرحَّل لحظة إنشائها (حركة خزينة + قيد)، فحارس
     # التاريخ هنا هو حارس الترحيل نفسه.
-    assert_posting_date_not_before_last(
-        SupplierAdvance,
+    assert_not_before_last_numbered(
         company,
+        SupplierAdvance,
+        "advance_date",
         advance_date,
-        date_field="advance_date",
         label="دفعة مقدمة لمورّد",
     )
     number = next_number(company, "supplier_advance_counter", "SADV")

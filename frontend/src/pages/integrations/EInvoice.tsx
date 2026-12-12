@@ -46,6 +46,8 @@ export function EInvoicePage() {
   const companyId = companyIdOf(user);
   const [form, setForm] = useState<Partial<Settings> & { client_secret?: string; certificate?: string }>({});
   const [invoiceId, setInvoiceId] = useState("");
+  const [otp, setOtp] = useState("");
+  const [csidBusy, setCsidBusy] = useState(false);
   const [payload, setPayload] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -65,6 +67,39 @@ export function EInvoicePage() {
       setRefreshKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر الحفظ");
+    }
+  };
+
+  // تسجيل CSID عند ZATCA: الامتثال أولًا، وبعد نجاحه يُطلب الإنتاج.
+  const registerCsid = async (compliance: boolean) => {
+    if (!otp.trim()) {
+      setError("أدخل رمز التحقق (OTP) من بوابة فاتورة أولًا.");
+      return;
+    }
+    if (
+      !window.confirm(
+        compliance
+          ? "طلب شهادة امتثال (CSID) من ZATCA؟ يُستخدم الـOTP مرة واحدة، وتُحفظ الشهادة مشفّرة."
+          : "طلب شهادة الإنتاج (CSID) من ZATCA؟ تُستخدم شهادة الامتثال المحفوظة للمصادقة.",
+      )
+    )
+      return;
+    setError(null);
+    setCsidBusy(true);
+    try {
+      const data = await apiPost<{ request_id: string; ready_to_submit: boolean }>(
+        `/integrations/settings/register-csid/?company=${companyId}`,
+        { otp: otp.trim(), compliance },
+      );
+      setOtp("");
+      setNotice(
+        `تم تسجيل الشهادة (${compliance ? "امتثال" : "إنتاج"})${data.request_id ? ` — رقم الطلب ${data.request_id}` : ""}.`,
+      );
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تسجيل الشهادة");
+    } finally {
+      setCsidBusy(false);
     }
   };
 
@@ -166,6 +201,27 @@ export function EInvoicePage() {
           </form>
         )}
       </Card>
+      {current?.authority === "zatca" && (
+        <Card title="تسجيل شهادة الربط (CSID) — ZATCA">
+          <p className="muted">
+            رمز التحقق (OTP) يُصدر من بوابة فاتورة ويُستخدم مرة واحدة. المفتاح الخاص لازم يكون محفوظًا
+            أولًا لأن طلب الشهادة (CSR) يُولَّد منه. الشهادة والسرّ يُحفظان مشفّرين ولا يُعادان في أي رد.
+          </p>
+          <div className="row g-2 align-items-end">
+            <div className="col-md-4">
+              <label className="form-label">رمز التحقق (OTP)</label>
+              <input className="form-control" value={otp} disabled={!canEditSettings || csidBusy}
+                onChange={(e) => setOtp(e.target.value)} />
+            </div>
+            <div className="col-md-8">
+              <button className="btn btn-outline-primary me-2" disabled={!canEditSettings || csidBusy}
+                onClick={() => void registerCsid(true)}>تسجيل شهادة الامتثال</button>
+              <button className="btn btn-outline-secondary" disabled={!canEditSettings || csidBusy}
+                onClick={() => void registerCsid(false)}>تسجيل شهادة الإنتاج</button>
+            </div>
+          </div>
+        </Card>
+      )}
       <Card title="معاينة الحمولة الرسمية / صندوق الصادر">
         <div className="row g-2 align-items-end">
           <div className="col-md-4">

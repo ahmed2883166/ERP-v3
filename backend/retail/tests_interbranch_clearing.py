@@ -131,7 +131,13 @@ class TransferClearingBackfillTests(TestCase):
         lines = list(fixes.first().lines.select_related("account").all())
         self.assertEqual({l.account.code for l in lines}, {"1900"})
         self.assertEqual(sum(l.debit for l in lines), sum(l.credit for l in lines))
-        # كل فرع توازن بعد التصحيح
+        # كل فرع توازن بعد التصحيح: صافي 1200 الأصلي + صافي 1900 = صفر.
+        # (طرفا 1900 نفسيهما متعاكسان بالتصميم — كل فرع يحمل طرفًا واحدًا.)
         for branch in (self.branch, self.branch2):
-            branch_lines = [l for l in lines if l.branch_id == branch.pk]
-            self.assertEqual(sum(l.debit for l in branch_lines), sum(l.credit for l in branch_lines))
+            original = [
+                l
+                for l in self.legacy.lines.filter(account__code="1200", branch=branch).all()
+            ]
+            fix_lines = [l for l in lines if l.branch_id == branch.pk]
+            net = sum(l.debit - l.credit for l in original) + sum(l.debit - l.credit for l in fix_lines)
+            self.assertEqual(net, Decimal("0"), f"الفرع {branch.pk} غير متوازن")

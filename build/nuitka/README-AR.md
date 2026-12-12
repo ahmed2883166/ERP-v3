@@ -1,19 +1,22 @@
 بناء نسخة ويندوز تجريبية من Admrail ERP v3
 
-١. جهّز جهازك، مش جهاز العميل
-- ثبّت Python 3.12 ‏64-bit من https://www.python.org/downloads/windows/ وسيب Python Launcher مفعّل.
-- من https://visualstudio.microsoft.com/downloads/ نزّل Build Tools for Visual Studio 2022. في المثبّت، اختَر Desktop development with C++ وسيب MSVC وWindows SDK محددين.
+١. على جهازك إنت، ثبّت Python 3.12 لويندوز (Windows installer 64-bit لأجهزة Intel أو AMD) من https://www.python.org/downloads/windows/، وسيب خيار Python Launcher مفعّل. لو عندك النسخة دي، مش محتاج تثبّتها تاني. مش محتاج Visual Studio أو PostgreSQL عشان تبني. سيب الإنترنت شغّال: أول مرة السكربت هينزّل Nuitka وأداة الترجمة تلقائيًا.
 
-٢. افتح مجلد ERP-v3 عندك. اكتب powershell في شريط عنوان المجلد واضغط Enter. نفّذ كل أمر في سطر لوحده:
+٢. افتح مجلد ERP-v3 على جهازك. اكتب powershell في شريط عنوان المجلد واضغط Enter. نفّذ كل سطر لوحده، ومتكمّلش لو الأمر الأول فشل:
 
- git pull --ff-only
- powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\nuitka\build-windows.ps1
+git pull --ff-only
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\nuitka\build-windows.ps1
 
-الأمر التاني بيجهز بيئة البناء وينزّل Nuitka والحزم ويبدأ البناء. سماح تشغيل السكربت هنا للنافذة اللي بتشغّله بس، مش تغيير دائم في الجهاز. لو أنت منزل المشروع ZIP بدل Git، نزّل نسخة جديدة بعد إضافة السكربت وتخطى أمر git pull.
+لو المشروع عندك من ملف ZIP بدل Git، نزّل نسخة جديدة بعد دمج التعديل، وفكها وشغّل الأمر التاني بس من المجلد الجديد. سماح تشغيل السكربت خاص بالأمر ده، مش تغيير دائم في الجهاز.
 
-لو نجح: هتشوف Build complete، وهتلاقي `erp-backend.exe` جوه `build\nuitka\out\erp_entry.dist`. احتفظ بالمجلد كامل لأن الملف التنفيذي محتاج المكتبات اللي جنبه.
-لو ظهر خطأ أو الملف التنفيذي مش موجود: ابعت آخر رسالة خطأ. لو الخطأ بيقول إن py مش موجود، راجع تثبيت Python Launcher. لو بيقول MSVC أو Windows SDK، راجع اختيار C++ في المثبّت.
+٣. لو نجح، هتشوف Build complete وهتلاقي erp-backend.exe جوه build\nuitka\out\erp_entry.dist. خليك محتفظ بالمجلد كله، مش الـEXE لوحده. لو ظهر خطأ، ابعت آخر رسالة بالضبط. لو py مش معروف، راجع Python Launcher. لو التنزيل فشل، راجع اتصال الإنترنت. متثبّتش Visual Studio تلقائيًا، هنشوف الأول هل المشكلة من أداة الترجمة ولا من حاجة تانية.
 
-ما تبعتش المخرج للعميل لسه. نموذج لينكس اشتغل، لكن ويندوز لسه محتاج تجربة بقاعدة PostgreSQL فاضية، وفحص الواجهة والترخيص. البناء مش تشفير، والكود الخلفي بتاع ERP نفسه بيتترجم، بينما ملفات .pyc تخص مكتبات الطرف الثالث ويمكن تفكيكها.
+ما تسلّمش المخرج للعميل لسه. بناء ويندوز محتاج أول تجربة فعلية، وبعدها فحص الترحيل مع قاعدة PostgreSQL تجريبية فاضية، والواجهة والترخيص.
 
-للفحص الفني: شغّل `verify_dist.ps1` ومرّر `-DatabaseUrl` لقاعدة اختبار فارغة ومخصصة للتجربة، وليس قاعدة عميل. نجاح الفحص يثبت تشغيل الخلفية والترحيل فقط. `runserver` وأمر `serve` للفحص المحلي، وليسوا توصية للإنتاج. راجع `REPORT-AR.md` لحالة الاختبار والملاحظات.
+للدعم الفني: لو التشخيص أكد إن العطل من MinGW64 وVisual Studio Build Tools مع C++ وWindows SDK مثبتين بالفعل، ينفع تعيد المحاولة بالأمر التالي. السكربت لا يثبّت MSVC ولا يعيد البناء تلقائيًا بعد أي خطأ، حتى لا يخفي السبب.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\nuitka\build-windows.ps1 -Compiler msvc
+```
+
+للفحص الفني: شغّل `verify_dist.ps1` ومرّر `-DatabaseUrl` لقاعدة اختبار فارغة، مش قاعدة عميل. `runserver` و`serve` للفحص المحلي، مش للإنتاج. بناء الخلفية يترجم كود ERP، بينما ملفات `.pyc` لمكتبات الطرف الثالث قابلة للتفكيك. راجع `REPORT-AR.md` لحالة الاختبار.

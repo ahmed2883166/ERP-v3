@@ -16,9 +16,8 @@
     python build/nuitka/build_backend.py --clean            # يحذف مخرج البناء أولًا
     python build/nuitka/build_backend.py --dry-run          # يطبع أمر Nuitka فقط
 
-تم اختبار الفكرة على لينكس فقط. بناء ويندوز يحتاج مترجم C:
-  * Visual Studio Build Tools 2022 (يُفضَّل — أسرع)، أو
-  * MinGW64 (يُنزّله Nuitka تلقائيًا عند غياب MSVC، بشرط وجود إنترنت أول مرة).
+تم اختبار الفكرة على لينكس فقط. سكربت ويندوز يستخدم MinGW64 الذي ينزّله
+Nuitka عند أول بناء. يمكن اختيار MSVC صراحةً إذا كان مثبتًا.
 """
 
 from __future__ import annotations
@@ -170,8 +169,17 @@ def stdlib_names_used_by_vendor() -> list[str]:
     return sorted(n for n in names if n in stdlib and n not in skip)
 
 
+WINDOWS_COMPILER_FLAGS = {"mingw64": "--mingw64", "msvc": "--msvc=latest"}
+
+
 def build_args(
-    out_dir: Path, jobs: int, clean: bool, quiet: bool, vendor_pyc: bool = False, nuitka_debug: bool = False
+    out_dir: Path,
+    jobs: int,
+    clean: bool,
+    quiet: bool,
+    vendor_pyc: bool = False,
+    nuitka_debug: bool = False,
+    windows_compiler: str | None = None,
 ) -> list[str]:
     args: list[str] = [
         "--standalone",
@@ -186,6 +194,8 @@ def build_args(
         "--product-version=3.0.0.0",
         "--copyright=Admrail",
     ]
+    if windows_compiler:
+        args.append(WINDOWS_COMPILER_FLAGS[windows_compiler])
     if clean:
         args.append("--remove-output")
     if quiet:
@@ -356,6 +366,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 1)))
+    ap.add_argument("--windows-compiler", choices=WINDOWS_COMPILER_FLAGS, help="Choose the Windows C toolchain")
     ap.add_argument("--clean", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--quiet", action="store_true")
@@ -367,13 +378,21 @@ def main() -> int:
         help="لا تترجم حزم الطرف الثالث: أرسلها .pyc (أسرع كثير، لكن كودها قابل للتفكيك)",
     )
     opts = ap.parse_args()
+    if opts.windows_compiler and sys.platform != "win32":
+        ap.error("--windows-compiler requires running the build on Windows")
 
     out_dir = Path(opts.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     dist = out_dir / "erp_entry.dist"
 
     args = build_args(
-        out_dir, opts.jobs, opts.clean, opts.quiet, vendor_pyc=opts.vendor_pyc, nuitka_debug=opts.nuitka_debug
+        out_dir,
+        opts.jobs,
+        opts.clean,
+        opts.quiet,
+        vendor_pyc=opts.vendor_pyc,
+        nuitka_debug=opts.nuitka_debug,
+        windows_compiler=opts.windows_compiler,
     )
     cmd = [sys.executable, "-m", "nuitka", *args]
     print(f"[build] modules in project: {len([a for a in args if a.startswith('--include-module=')])}")

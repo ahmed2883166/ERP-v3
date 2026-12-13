@@ -25,6 +25,9 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Doctor.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
 
 $script:Busy = $false
 $script:PgAdminPassword = $null
@@ -391,6 +394,104 @@ function Set-ActiveDatabase {
 # بناء النافذة
 # ----------------------------------------------------------------------------
 
+function Invoke-SeedDemoUi {
+    Invoke-Ui {
+        $name = Show-InputDialog -Title "بيانات تجريبية" -Prompt "اسم الشركة:" -Default "شركة النور للتجارة والتوزيع" -Note "تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء."
+        if ([string]::IsNullOrWhiteSpace($name)) { return }
+        $password = Show-InputDialog -Title "بيانات تجريبية" -Prompt "كلمة سر مستخدمي العرض:" -Default "Nour@2026"
+        if ([string]::IsNullOrWhiteSpace($password)) { return }
+        $result = Invoke-ErpManage -Arguments @("seed_demo", "--name", $name.Trim(), "--password", $password) -OnLine { param($line) Write-Ui $line }
+        if ($result.ExitCode -ne 0) {
+            $detail = ($result.Error + " " + $result.Output).Trim()
+            Write-Ui "الزرع لم يكتمل. لا شيء نصف مكتوب: كل شيء يُلغى معًا." "ERROR"
+            Write-Ui $detail
+            throw $detail
+        }
+        Show-UiInfo (($result.Output).Trim() + "`n`nالدخول: owner أو sales. كلمة السر: " + $password) "بيانات تجريبية"
+        Update-DbGrid
+    }
+}
+
+function Invoke-BuildPackageUi {
+    Invoke-Ui {
+        $buildDir = Find-ClientBuildDir -RepoRoot (Get-AppRoot)
+        if (-not $buildDir) {
+            $buildDir = Show-InputDialog -Title "بناء حزمة عميل" -Prompt "مسار مخرج بناء Nuitka (المجلد الذي فيه erp-backend.exe):"
+            if ([string]::IsNullOrWhiteSpace($buildDir)) { return }
+        }
+        $customer = Show-InputDialog -Title "بناء حزمة عميل" -Prompt "اسم العميل (يظهر في VERSION.txt فقط):" -Default "بدون"
+        $defaultOut = Join-Path ([Environment]::GetFolderPath("MyDocuments")) ("ERP-Client-" + (Get-Date -Format "yyyyMMdd-HHmm"))
+        $outDir = Show-InputDialog -Title "مكان حفظ الحزمة" -Prompt "مجلد حفظ الحزمة:" -Default $defaultOut -Note "سيُنشأ داخل هذا المجلد مجلد باسم العميل. لا يوضع داخل مجلد البرنامج."
+        if ([string]::IsNullOrWhiteSpace($outDir)) { return }
+        $dbPassword = New-StrongPassword -Length 24
+        Write-Ui ("كلمة سر مستخدم قاعدة البيانات لهذا العميل: " + $dbPassword)
+        $result = New-ErpClientPackage -BuildDir $buildDir -OutDir $outDir.Trim() -Customer $customer -DbPassword $dbPassword -Zip -OnLine { param($line) Write-Ui $line }
+        $lines = @(
+            ("الحزمة: " + $result.Path),
+            ("عدد الملفات: " + $result.Files + " - الحجم: " + $result.SizeMb + " ميجابايت"),
+            ("كلمة سر قاعدة البيانات لهذا العميل: " + $dbPassword),
+            "احفظ كلمة السر دي الآن، مش هتظهر تاني."
+        )
+        if ($result.Zip) { $lines += ("الملف المضغوط: " + $result.Zip) }
+        if ($result.Problems -and $result.Problems.Count -gt 0) { $lines += ("مشاكل: " + ($result.Problems -join " | ")) }
+        Show-UiInfo ($lines -join [Environment]::NewLine) "حزمة العميل"
+    }
+}
+
+function Invoke-LicenseActionUi {
+    param([string]$Action, [string]$Title)
+    Invoke-Ui {
+        if (-not (Test-LicenseToolAvailable)) { throw "محرك الترخيص غير موجود (license-tool.ps1) بجوار الأداة. أعد تركيب حزمة الأدوات." }
+        $code = Invoke-LicenseTool -Action $Action
+        if ($code -eq 0) {
+            Show-UiInfo ("انتهى محرك الترخيص (" + $Action + ") بنجاح.") $Title
+        } else {
+            Show-UiError ("انتهى محرك الترخيص (" + $Action + ") بكود " + $code + ". راجع الرسالة التي ظهرت في نافذته.") $Title
+        }
+        Update-LicenseStatusText
+    }
+}
+
+function Update-LicenseStatusText {
+    if (-not $script:LicenseStatusText) { return }
+    $status = Get-LicenseStatusSummary
+    $lines = @()
+    if ($status.PrivateKey) { $lines += "مفتاح المرخّص: موجود على هذا الجهاز" } else { $lines += "مفتاح المرخّص: غير موجود (اصنعه مرة واحدة بالزر الأول)" }
+    if ($status.License) { $lines += ("ترخيص البرنامج: " + $status.License) } else { $lines += "ترخيص البرنامج: غير مسطّب على هذا الجهاز" }
+    $lines += ""
+    $lines += "المفتاح الخاص ميتطبعش ولا يتشارك. خليه على جهازك بس."
+    $script:LicenseStatusText.Text = ($lines -join [Environment]::NewLine)
+}
+
+function Save-BackupDirFromUi {
+    param($Box)
+    $previous = Get-BackupDirectory
+    try {
+        $full = Set-BackupDirectory -Path $Box.Text -Confirm { param($question) Confirm-Ui $question "مجلد النسخ" }
+    } catch {
+        $Box.Text = $previous
+        Show-UiError $_.Exception.Message "مجلد النسخ"
+        return
+    }
+    $Box.Text = $full
+    Write-Ui ("مجلد النسخ: " + $full)
+    Update-BackupGrid
+}
+
+function Save-KeyDirFromUi {
+    param($Box)
+    $previous = Get-KeyDirectory
+    try {
+        $full = Set-KeyDirectory -Path $Box.Text -BackupDir (Get-BackupDirectory)
+    } catch {
+        $Box.Text = $previous
+        Show-UiError $_.Exception.Message "مجلد المفاتيح"
+        return
+    }
+    $Box.Text = $full
+    Write-Ui ("مجلد المفاتيح: " + $full)
+}
+
 function Build-ToolkitWindow {
     [System.Windows.Forms.Application]::EnableVisualStyles()
     $form = New-Object System.Windows.Forms.Form
@@ -503,7 +604,25 @@ function Build-ToolkitWindow {
     $tabSetup.Controls.Add($chkBuild)
 
     $tabSetup.Controls.Add((New-UiButton -Text "ابدأ الإعداد الأول" -X 640 -Y 322 -W 440 -H 48 -BackColor "#d8f0d8" -OnClick {
-        if (-not (Confirm-Ui "سيُنشأ مستخدم قاعدة بيانات وقاعدة جديدة ومفاتيح، ثم تُجهَّز الجداول. متابعة؟" "الإعداد الأول")) { return }
+        $backupDir = ""
+        $keyDir = ""
+        try {
+            $backupDir = Initialize-BackupDirectory -Path (Get-BackupDirectory) -Confirm { param($question) Confirm-Ui $question "مجلد النسخ" }
+            $keyDir = Initialize-KeyDirectory -Path (Get-KeyDirectory) -BackupDir $backupDir
+        } catch {
+            Show-UiError $_.Exception.Message "مجلدات النسخ والمفاتيح"
+            return
+        }
+        $config = Get-ToolkitConfig
+        $config.BackupDir = $backupDir
+        $config.KeyDir = $keyDir
+        if ([string]::IsNullOrWhiteSpace($config.CompanyName)) {
+            $company = Show-InputDialog -Title "اسم الشركة" -Prompt "اسم الشركة (لملف مفتاح النسخ):" -Default $setupDb.Text.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($company)) { $config.CompanyName = $company.Trim() }
+        }
+        Save-ToolkitConfig -Config $config
+        $summary = "سيُنشأ مستخدم قاعدة بيانات وقاعدة جديدة ومفاتيح، ثم تُجهَّز الجداول. متابعة؟`n`nمجلد النسخ: " + $backupDir + "`nمجلد المفاتيح: " + $keyDir + "`nاسم الشركة: " + $config.CompanyName
+        if (-not (Confirm-Ui $summary "الإعداد الأول")) { return }
         Invoke-Ui {
             $result = Initialize-ErpInstallation -AdminPassword $setupAdmin.Text -DatabaseName $setupDb.Text.Trim() -RoleName $setupRole.Text.Trim() -CreateSuperuser:$chkSuper.Checked -SuperuserName $setupUserName.Text.Trim() -SuperuserEmail $setupUserMail.Text.Trim() -SuperuserPassword $setupUserPass.Text -BuildFrontend:$chkBuild.Checked -OnLine { param($line) Write-Ui $line }
             $script:PgAdminPassword = $setupAdmin.Text
@@ -580,6 +699,7 @@ function Build-ToolkitWindow {
             Update-InstallTabText
         }
     }))
+    $tabInstall.Controls.Add((New-UiButton -Text "بناء حزمة عميل (بدون سورس)" -X 160 -Y 98 -W 220 -H 34 -BackColor "#cfe4ff" -OnClick { Invoke-BuildPackageUi }))
     $tabInstall.Controls.Add((New-UiButton -Text "فحص المتطلبات" -X 880 -Y 98 -W 220 -H 34 -OnClick { Invoke-Ui { Update-InstallTabText; Write-Ui "حُدّث فحص المتطلبات." } }))
     $tabInstall.Controls.Add((New-UiButton -Text "فحص/إصلاح Python" -X 640 -Y 98 -W 220 -H 34 -OnClick {
         Invoke-Ui {
@@ -759,6 +879,9 @@ function Build-ToolkitWindow {
         }
     }))
 
+    $tabDb.Controls.Add((New-UiButton -Text "املا البرنامج ببيانات تجريبية" -X 20 -Y 292 -W 320 -H 36 -OnClick { Invoke-SeedDemoUi }))
+    $tabDb.Controls.Add((New-UiLabel -Text "بيانات العرض تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء." -X 20 -Y 336 -W 420 -H 44 -Size 9 -Color "#555555"))
+
     # ---------------- تبويب 4: الأدوار ----------------
     $tabRoles = New-Object System.Windows.Forms.TabPage
     $tabRoles.Text = "الأدوار والصلاحيات"
@@ -823,19 +946,22 @@ function Build-ToolkitWindow {
     $tabBackup.Controls.Add($backupDirBox)
     $tabBackup.Controls.Add((New-UiButton -Text "استعراض" -X 440 -Y 10 -W 110 -H 30 -OnClick {
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dialog.Description = "اختر مجلد حفظ النسخ الاحتياطية"
+        $dialog.Description = "اختر مجلد حفظ النسخ الاحتياطية (درايف مختلف عن درايف البرنامج)"
         if ($dialog.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) { $backupDirBox.Text = $dialog.SelectedPath }
     }))
-    $tabBackup.Controls.Add((New-UiButton -Text "حفظ المجلد" -X 310 -Y 10 -W 120 -H 30 -OnClick {
-        Invoke-Ui {
-            $config = Get-ToolkitConfig
-            $config.BackupDir = $backupDirBox.Text.Trim()
-            Save-ToolkitConfig -Config $config
-            Write-Ui ("مجلد النسخ: " + $config.BackupDir)
-            Update-BackupGrid
-        }
+    $tabBackup.Controls.Add((New-UiButton -Text "حفظ مجلد النسخ" -X 310 -Y 10 -W 120 -H 30 -OnClick { Save-BackupDirFromUi -Box $backupDirBox }))
+
+    $tabBackup.Controls.Add((New-UiLabel -Text "مجلد المفاتيح:" -X 920 -Y 52 -W 100 -H 24))
+    $keyDirBox = New-UiTextBox -X 560 -Y 50 -W 350 -Text (Get-KeyDirectory)
+    $tabBackup.Controls.Add($keyDirBox)
+    $tabBackup.Controls.Add((New-UiButton -Text "استعراض" -X 440 -Y 48 -W 110 -H 30 -OnClick {
+        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dialog.Description = "اختر مجلد مفاتيح النسخ (منفصل عن مجلد النسخ)"
+        if ($dialog.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) { $keyDirBox.Text = $dialog.SelectedPath }
     }))
-    $script:BackupGrid = New-UiGrid -X 20 -Y 56 -W 1060 -H 220 -Columns @("الملف", "التاريخ", "الحجم", "المسار")
+    $tabBackup.Controls.Add((New-UiButton -Text "حفظ مجلد المفاتيح" -X 310 -Y 48 -W 120 -H 30 -OnClick { Save-KeyDirFromUi -Box $keyDirBox }))
+
+    $script:BackupGrid = New-UiGrid -X 20 -Y 90 -W 1060 -H 190 -Columns @("الملف", "التاريخ", "الحجم", "المسار")
     $tabBackup.Controls.Add($script:BackupGrid)
     $tabBackup.Controls.Add((New-UiButton -Text "نسخة الآن" -X 880 -Y 292 -W 200 -H 40 -BackColor "#d8f0d8" -OnClick { Invoke-BackupNow }))
     $tabBackup.Controls.Add((New-UiButton -Text "استعادة نسخة" -X 660 -Y 292 -W 200 -H 40 -OnClick { Invoke-RestoreBackup }))
@@ -848,7 +974,10 @@ function Build-ToolkitWindow {
     $tabBackup.Controls.Add((New-UiButton -Text "فتح مجلد النسخ" -X 660 -Y 340 -W 200 -H 36 -OnClick {
         Invoke-Ui { Start-Process (Get-BackupDirectory) | Out-Null }
     }))
-    $tabBackup.Controls.Add((New-UiButton -Text "تحديث القائمة" -X 440 -Y 340 -W 200 -H 36 -OnClick { Invoke-Ui { Update-BackupGrid; Write-Ui "حُدّثت قائمة النسخ." } }))
+    $tabBackup.Controls.Add((New-UiButton -Text "فتح مجلد المفاتيح" -X 440 -Y 340 -W 200 -H 36 -OnClick {
+        Invoke-Ui { Start-Process (Get-KeyDirectory) | Out-Null }
+    }))
+    $tabBackup.Controls.Add((New-UiButton -Text "تحديث القائمة" -X 220 -Y 340 -W 200 -H 36 -OnClick { Invoke-Ui { Update-BackupGrid; Write-Ui "حُدّثت قائمة النسخ." } }))
 
     # ---------------- تبويب 6: التشخيص ----------------
     $tabDoctor = New-Object System.Windows.Forms.TabPage
@@ -858,6 +987,26 @@ function Build-ToolkitWindow {
     $tabDoctor.Controls.Add($script:DoctorGrid)
     $tabDoctor.Controls.Add((New-UiButton -Text "فحص شامل" -X 880 -Y 12 -W 200 -H 36 -OnClick { Invoke-Doctor }))
     $tabDoctor.Controls.Add((New-UiButton -Text "فتح مجلد السجلات" -X 660 -Y 12 -W 200 -H 36 -OnClick { Invoke-Ui { Start-Process (Join-Path (Get-ToolkitStateRoot) "logs") | Out-Null } }))
+
+    # ---------------- تبويب 7: الترخيص ----------------
+    $tabLicense = New-Object System.Windows.Forms.TabPage
+    $tabLicense.Text = "الترخيص"
+    $tabs.Controls.Add($tabLicense)
+    $tabLicense.Controls.Add((New-UiLabel -Text "نفس محرك الترخيص المستخدم في نسخة الأرقام (RSA-2048). الترخيص ملف، والمفتاح الخاص يفضل على جهازك." -X 20 -Y 12 -W 1060 -H 26 -Size 9 -Color "#555555"))
+    $script:LicenseStatusText = New-Object System.Windows.Forms.TextBox
+    $script:LicenseStatusText.Location = New-Object System.Drawing.Point(20, 48)
+    $script:LicenseStatusText.Size = New-Object System.Drawing.Size(1060, 90)
+    $script:LicenseStatusText.Multiline = $true
+    $script:LicenseStatusText.ReadOnly = $true
+    $script:LicenseStatusText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $script:LicenseStatusText.WordWrap = $true
+    $script:LicenseStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $tabLicense.Controls.Add($script:LicenseStatusText)
+    $tabLicense.Controls.Add((New-UiButton -Text "اصنع مفتاح المرخّص" -X 860 -Y 160 -W 220 -H 44 -BackColor "#d8f0d8" -OnClick { Invoke-LicenseActionUi -Action Keygen -Title "مفتاح المرخّص" }))
+    $tabLicense.Controls.Add((New-UiButton -Text "أصدر ترخيص لعميل" -X 860 -Y 216 -W 220 -H 44 -OnClick { Invoke-LicenseActionUi -Action Issue -Title "إصدار ترخيص" }))
+    $tabLicense.Controls.Add((New-UiButton -Text "اقرا بصمة هذا الجهاز" -X 860 -Y 272 -W 220 -H 44 -OnClick { Invoke-LicenseActionUi -Action Fingerprint -Title "بصمة الجهاز" }))
+    $tabLicense.Controls.Add((New-UiButton -Text "تحديث الحالة" -X 860 -Y 328 -W 220 -H 34 -OnClick { Invoke-Ui { Update-LicenseStatusText; Write-Ui "حُدّثت حالة الترخيص." } }))
+    $tabLicense.Controls.Add((New-UiLabel -Text "المفتاح الخاص ميتطبعش ولا يتشارك. لو ضاع، مفيش ترخيص جديد يتعمل منه." -X 20 -Y 160 -W 800 -H 50 -Size 10 -Bold -Color "#a33"))
 
     # ---------------- السجل السفلي ----------------
     $logGroup = New-Object System.Windows.Forms.GroupBox
@@ -882,6 +1031,7 @@ function Build-ToolkitWindow {
         try { Update-PrereqText } catch { }
         try { Update-InstallTabText } catch { }
         try { Update-BackupGrid } catch { }
+        try { Update-LicenseStatusText } catch { }
     })
     return $form
 }

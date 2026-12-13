@@ -135,14 +135,16 @@ function Invoke-SetupWizard {
         $entered = Read-Host ("مجلد النسخ [" + (Get-DefaultBackupDirectory) + "]")
         if ([string]::IsNullOrWhiteSpace($entered)) { $entered = Get-DefaultBackupDirectory }
         try {
-            $backupDir = Initialize-BackupDirectory -Path $entered
+            $backupDir = Initialize-BackupDirectory -Path $entered -Confirm {
+                param($question)
+                $answer = Read-Host ($question + " (ن/ي) [ن]")
+                return ($answer -match '^(ي|نعم|y|yes)$')
+            }
         } catch {
             Write-Line $_.Exception.Message "Red"
         }
     }
     Write-Line ("مجلد النسخ: " + $backupDir)
-    $diskWarning = Get-BackupSameDiskWarning -Path $backupDir
-    if ($diskWarning) { Write-Line $diskWarning "Yellow" }
 
     Write-Line ""
     Write-Line "مجلد مفاتيح النسخ" "White"

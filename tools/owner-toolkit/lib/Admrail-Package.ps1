@@ -179,11 +179,30 @@ function New-ErpClientPackage {
     if (-not (Test-Path -LiteralPath (Join-Path $BuildDir $ExeName) -PathType Leaf)) {
         throw ("الملف التنفيذي " + $ExeName + " غير موجود في " + $BuildDir)
     }
+    $frontendExplicit = [bool]$FrontendDir
     if (-not $FrontendDir) { $FrontendDir = Join-Path $repoRoot "frontend\dist" }
     if (-not (Test-Path -LiteralPath (Join-Path $FrontendDir "index.html") -PathType Leaf)) {
-        throw ("الواجهة المبنية غير موجودة: " + $FrontendDir + " - شغّل «بناء الواجهة» أولًا.")
+        if ($frontendExplicit) {
+            throw ("مجلد الواجهة الذي حددته لا يحتوي index.html: " + $FrontendDir)
+        }
+        # لا نطلب من المالك أي أمر: نبني الواجهة بأنفسنا لو Node.js موجود
+        Say "الواجهة غير مبنية - سأبنيها الآن (من دقيقتين لثلاثة) ..."
+        try { Build-ErpFrontend -OnLine { param($line) Say $line } }
+        catch { throw ("الواجهة غير مبنية وبناءها فشل: " + $_.Exception.Message) }
+        if (-not (Test-Path -LiteralPath (Join-Path $FrontendDir "index.html") -PathType Leaf)) {
+            throw "الواجهة لم تُبن بعد المحاولة. تأكد من وجود مجلد frontend ثم أعد المحاولة."
+        }
     }
     if (-not $StaticDir) { $StaticDir = Join-Path $repoRoot "backend\staticfiles" }
+    if (-not (Test-Path -LiteralPath (Join-Path $StaticDir "admin") -PathType Container)) {
+        Say "ملفات الإدارة الثابتة غير موجودة - سأشغّل collectstatic ..."
+        try {
+            $collect = Invoke-ErpManage -Arguments @("collectstatic", "--noinput") -TimeoutSec 900
+            if ($collect.ExitCode -ne 0) { throw ((($collect.Error + " " + $collect.Output).Trim())) }
+        } catch {
+            Say ("تنبيه: collectstatic لم ينجح، وصفحات الإدارة ستظهر بلا تنسيق. السبب: " + $_.Exception.Message)
+        }
+    }
     $hasStatic = Test-Path -LiteralPath $StaticDir -PathType Container
     if (-not $OutDir) { $OutDir = Join-Path $repoRoot "dist-package\ERP-v3" }
     $OutDir = [System.IO.Path]::GetFullPath($OutDir)

@@ -1,8 +1,8 @@
 """اختبارات موديول المطعم — موديول مثال (SM-07).
 
-المطعم مسجَّل في modules/registry.py كموديول مثال، وطلباته لا تُنشئ قيودًا
-محاسبية. الاختبارات تُثبّت ذلك في الكود وفي الـ API، حتى لا تبدو واجهة
-الطلبات وكأنها تُرحّل إلى دفتر الأستاذ.
+المطعم مسجَّل في modules/registry.py كموديول مثال. الإنشاء لا يُنشئ قيدًا،
+أما الانتقال إلى «مدفوع» فيُرحّل قبض خزينة للفرع بقيده مرة واحدة
+(مدين الخزينة / دائن إيرادات المبيعات 4000). الاختبارات تُثبّت الحالتين.
 """
 
 from decimal import Decimal
@@ -11,13 +11,14 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
-from accounting.services import seed_default_chart
+from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from modules.registry import ACTIVITIES, REGISTRY_BY_CODE
 from modules.services import activate_activity, activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from restaurant.models import RestaurantOrder
+from treasury.models import TreasuryAccount
 
 
 def make_company():
@@ -35,6 +36,14 @@ def make_company():
         branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
+    # خزينة نقدية للفرع: لازمة لترحيل «مدفوع».
+    TreasuryAccount.objects.create(
+        company=company,
+        name="خزينة المطعم",
+        kind=TreasuryAccount.Kind.CASH,
+        account=get_account(company, "1000"),
+        branch=branch,
+    )
     return company, branch, user
 
 
@@ -65,10 +74,10 @@ class RestaurantDemoModuleTests(TestCase):
         self.assertTrue(rows["restaurant"]["is_demo"])
         self.assertFalse(rows["retail"]["is_demo"])
 
-    def test_paid_order_creates_no_journal_entry(self):
+    def test_paid_order_posts_receipt_and_journal_once(self):
         # الإنشاء لا يبدأ بحالة نهائية (PAID ممنوعة في perform_create)،
-        # فالطلب يُنشأ قيد الانتظار ثم يُنتقل إلى مدفوع — والغرض الأصلي
-        # للاختبار باقٍ: PAID لا يُرحّل أي قيد.
+        # فالطلب يُنشأ قيد الانتظار ثم يُنتقل إلى مدفوع — والانتقال
+        # يُنشئ قبض خزينة بقيده مرة واحدة.
         before = JournalEntry.objects.count()
         resp = self.client.post(
             "/api/restaurant/orders/",
@@ -86,11 +95,13 @@ class RestaurantDemoModuleTests(TestCase):
             format="json",
         )
         self.assertEqual(paid.status_code, 200, paid.content)
-        self.assertEqual(JournalEntry.objects.count(), before, "لا قيد محاسبي من طلب مطعم")
+        self.assertEqual(JournalEntry.objects.count(), before + 1, "مدفوع يُرحّل قيدًا واحدًا")
+        order = RestaurantOrder.objects.get(pk=resp.data["id"])
+        self.assertIsNotNone(order.treasury_transaction_id)
         self.assertTrue(resp.data["is_demo"])
-        self.assertIn("لا يُنشئ قيدًا محاسبيًا", resp.data["accounting_note"])
+        self.assertIn("قبض خزينة", resp.data["accounting_note"])
 
-    def test_status_change_to_paid_posts_nothing(self):
+    def test_status_change_to_paid_posts_receipt(self):
         order = RestaurantOrder.objects.create(
             company=self.company,
             table_number="3",
@@ -104,9 +115,7 @@ class RestaurantDemoModuleTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(JournalEntry.objects.count(), before)
+        self.assertEqual(JournalEntry.objects.count(), before + 1)
         order.refresh_from_db()
         self.assertEqual(order.status, RestaurantOrder.Status.PAID)
-        # لا علاقة محاسبية على النموذج أصلًا.
-        field_names = {f.name for f in RestaurantOrder._meta.get_fields()}
-        self.assertFalse({"journal_entry", "journal", "invoice"} & field_names)
+        self.assertIsNotNone(order.treasury_transaction_id)

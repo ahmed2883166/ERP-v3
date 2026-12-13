@@ -67,6 +67,17 @@ class RestaurantOrder(models.Model):
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.PENDING)
     total_amount = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
+    # عند الانتقال إلى «مدفوع» تُنشأ حركة خزينة (قبض) بقيدها:
+    # مدين الخزينة / دائن إيرادات المبيعات. الحقل يحفظ الحركة نفسها
+    # فلا تُرحَّل مرتين.
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="restaurant_order",
+        verbose_name="حركة الخزينة",
+    )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

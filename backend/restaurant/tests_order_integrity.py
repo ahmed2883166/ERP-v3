@@ -15,6 +15,8 @@ from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from restaurant.models import RestaurantOrder
+from treasury.models import TreasuryAccount
+from accounting.services import get_account, seed_default_chart
 
 ORDERS_URL = "/api/restaurant/orders/"
 
@@ -22,6 +24,7 @@ ORDERS_URL = "/api/restaurant/orders/"
 class RestaurantOrderIntegrityTests(TestCase):
     def setUp(self):
         company = create_company_with_setup(name="شركة المطعم ٤")
+        seed_default_chart(company)
         activate_core_modules(company)
         activate_activity(company, "restaurant")
         roles = seed_default_roles(company)
@@ -35,6 +38,13 @@ class RestaurantOrderIntegrityTests(TestCase):
             branch=self.branch,
         )
         assign_role(self.user, roles["admin"], company, self.branch)
+        TreasuryAccount.objects.create(
+            company=company,
+            name="خزينة المطعم",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(company, "1000"),
+            branch=self.branch,
+        )
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.audit = AuditLog.objects.filter(resource_type="restaurant_order")

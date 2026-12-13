@@ -10,12 +10,15 @@ from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from restaurant.models import RestaurantOrder
+from treasury.models import TreasuryAccount
+from accounting.services import get_account, seed_default_chart
 
 ORDERS_URL = "/api/restaurant/orders/"
 
 
 def _setup():
     company = create_company_with_setup(name="شركة المطعم ٣")
+    seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "restaurant")
     roles = seed_default_roles(company)
@@ -28,6 +31,13 @@ def _setup():
         branch=branch,
     )
     assign_role(admin, roles["admin"], company, branch)
+    TreasuryAccount.objects.create(
+        company=company,
+        name="خزينة المطعم",
+        kind=TreasuryAccount.Kind.CASH,
+        account=get_account(company, "1000"),
+        branch=branch,
+    )
     return company, branch, admin
 
 

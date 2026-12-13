@@ -33,6 +33,7 @@ export type PrintDocType =
   | "waybill"
   | "payslip"
   | "trial_balance"
+  | "vat_return"
   | "income_statement"
   | "balance_sheet"
   | "general_ledger"
@@ -56,6 +57,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   waybill: "بوليصة نقل",
   payslip: "قسيمة راتب",
   trial_balance: "ميزان المراجعة",
+  vat_return: "إقرار ضريبة القيمة المضافة",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
   general_ledger: "دفتر الأستاذ العام",
@@ -91,10 +93,12 @@ export interface PrintDocument {
 }
 
 /** مقاس الورق المطبوع: A4 للتقرير والمستندات، A5 للمستندات الصغيرة، 80mm للكاشير. */
-export type PrintPaper = "a4" | "a5" | "roll80";
+export type PrintPaper = "a4" | "a4-landscape" | "a5" | "roll80";
 
 const PAPER_RULES: Record<PrintPaper, string> = {
   a4: "@page { size: A4 portrait; margin: 12mm; }",
+  // تقارير عريضة (ميزان المراجعة): ٩ أعمدة تحتاج عرض الصفحة كاملًا.
+  "a4-landscape": "@page { size: A4 landscape; margin: 10mm; }",
   a5: "@page { size: A5 portrait; margin: 8mm; }",
   // ارتفاع ثابت لأن Chrome لا يقبل size بعرض فقط؛ وعلى طابعة حرارية حقيقية
   // يقصّ السائق الورق على الطول الفعلي.
@@ -116,6 +120,8 @@ interface PrintPreviewProps {
   totals?: { label: string; value: string; strong?: boolean }[];
   /** جدول المستند (نفس بيانات الصفحة). */
   children?: ReactNode;
+  /** تاريخ الإعداد الظاهر في الترويسة (افتراضيًا اليوم بصيغة dd/mm/yyyy). */
+  printDate?: string;
   onClose: () => void;
 }
 
@@ -158,6 +164,7 @@ export function PrintPreview({
   meta,
   totals,
   children,
+  printDate,
   onClose,
   paper = "a4",
 }: PrintPreviewProps) {
@@ -226,7 +233,7 @@ export function PrintPreview({
   };
 
   // صيغة موحّدة للتاريخ في المطبوعات: DD/MM/YYYY بأرقام لاتينية.
-  const today = fmtDateDMY(new Date().toISOString().slice(0, 10));
+  const today = printDate ?? fmtDateDMY(new Date().toISOString().slice(0, 10));
 
   return (
     <div className="erp-modal-backdrop" onClick={onClose}>

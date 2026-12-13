@@ -20,6 +20,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
+import { PrintPreview } from "../../components/PrintPreview";
+import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
 
 import { fmtDateDMY } from "../../dates";
 
@@ -64,6 +66,7 @@ interface TreasuryAccount {
 
 export function VatReturnPage() {
   const { user } = useAuth();
+  const [showPrint, setShowPrint] = useState(false);
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("tax:manage");
   const companyId = companyIdOf(user);
@@ -353,6 +356,15 @@ export function VatReturnPage() {
       </Card>
       {selected && (
         <Card title={`إقرار ${selected.period_key} — ${selected.status === "SUBMITTED" ? "مقدَّم" : "مسودة"}`}>
+          <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
+            <button
+              type="button"
+              className="btn btn-outline-secondary no-print"
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة الإقرار
+            </button>
+          </div>
           <div className="table-wrap">
             <table className="table">
               <tbody>
@@ -459,6 +471,63 @@ export function VatReturnPage() {
         </Card>
       )}
         </>
+      )}
+
+      {showPrint && selected && (
+        <PrintPreview
+          docType="vat_return"
+          title={`إقرار ضريبة القيمة المضافة — ${selected.period_key}`}
+          printDate={fmtDateArLong(today())}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          meta={[
+            { label: "الفترة", value: fmtPeriodArLong(selected.period_start, selected.period_end) },
+            { label: "حالة الإقرار", value: selected.status === "SUBMITTED" ? "مقدَّم للمصلحة" : "مسودة غير مقدَّمة" },
+            ...(selected.submitted_at
+              ? [{ label: "تاريخ التقديم", value: fmtDateArLong(selected.submitted_at) }]
+              : []),
+          ]}
+          onClose={() => setShowPrint(false)}
+        >
+          <table className="table dense">
+            <thead>
+              <tr>
+                <th>البيان</th>
+                <th>المبلغ</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>ضريبة المخرجات (من فواتير البيع المرحّلة)</td>
+                <td className="num">{fmtMoney(selected.output_tax)}</td>
+              </tr>
+              <tr>
+                <td>ضريبة المدخلات (من فواتير الشراء المرحّلة)</td>
+                <td className="num">{fmtMoney(selected.input_tax)}</td>
+              </tr>
+              {Number(selected.adjustment) !== 0 && (
+                <tr>
+                  <td>
+                    تسوية يدوية
+                    {selected.adjustment_reason ? ` — ${selected.adjustment_reason}` : ""}
+                  </td>
+                  <td className="num">{fmtMoney(selected.adjustment)}</td>
+                </tr>
+              )}
+              <tr>
+                <td>
+                  <strong>
+                    {Number(selected.net_payable) < 0
+                      ? "رصيد دائن يُسترد"
+                      : "الصافي المستحق للمصلحة"}
+                  </strong>
+                </td>
+                <td className="num">
+                  <strong>{fmtMoney(selected.net_payable)}</strong>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </PrintPreview>
       )}
     </div>
   );

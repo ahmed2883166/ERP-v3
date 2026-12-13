@@ -2045,3 +2045,56 @@ textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ---- طباعة التقارير: صفوف مضغوطة ورأس جدول يتكرر بدل قطع المجاميع ---- */
+@media print {
+  /* الجدول بعرض الورقة لا بعرض محتواه، وإلا خرج عن الصفحة. */
+  .print-area table {
+    width: 100%;
+    min-width: 0;
+    font-size: 0.68rem;
+  }
+  /* الرأس المثبّت (sticky) يمنع تكرار الرأس في كل صفحة؛ نُعيده عاديًا. */
+  .print-area thead th {
+    position: static;
+    padding: 0.15rem 0.3rem;
+    line-height: 1.25;
+  }
+  .print-area thead {
+    display: table-header-group;
+  }
+  .print-area tfoot {
+    display: table-row-group;
+    /* كتلة المجاميع لا تُقطع ولا تُفصل عن الجدول إن أمكن. */
+    page-break-before: avoid;
+    break-before: avoid;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .print-area table {
+    page-break-inside: auto;
+    break-inside: auto;
+  }
+  .print-area tbody td,
+  .print-area tfoot td {
+    padding: 0.05rem 0.3rem;
+    height: auto;
+    min-height: 0;
+    line-height: 1.15;
+  }
+  /* صف لا يُشقّ بين صفحتين. */
+  .print-area tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  /* هوامش الورقة أقل حتى يبقى التوقيع مع الجدول والمجاميع في صفحة واحدة. */
+  .print-area {
+    padding: 6mm !important;
+  }
+  .print-area .print-foot {
+    margin-top: 6mm;
+  }
+  .print-area .print-page-foot {
+    margin-top: 3mm;
+  }
+}

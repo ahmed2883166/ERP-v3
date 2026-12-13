@@ -5,6 +5,9 @@ import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
+import { PrintPreview } from "../components/PrintPreview";
+import { fmtDateArLong, fmtPeriodArLong } from "../datesAr";
+import { todayISO } from "../dates";
 
 /** تاريخ محلي بصيغة YYYY-MM-DD (بلا إزاحة منطقة زمنية من toISOString). */
 function isoDate(d: Date): string {
@@ -42,6 +45,7 @@ export default function TrialBalancePage() {
   const [data, setData] = useState<TrialBalance | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showPrint, setShowPrint] = useState(false);
   const autoRan = useRef(false);
 
   const load = async (e?: FormEvent) => {
@@ -166,6 +170,15 @@ export default function TrialBalancePage() {
         <Loading />
       ) : data ? (
         <Card title="النتيجة">
+          <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
+            <button
+              type="button"
+              className="btn btn-outline-secondary no-print"
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة الميزان
+            </button>
+          </div>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -245,6 +258,65 @@ export default function TrialBalancePage() {
         </Card>
       ) : (
         <p className="muted">اختر الفترة ثم اضغط «عرض الميزان».</p>
+      )}
+
+      {showPrint && data && (
+        <PrintPreview
+          docType="trial_balance"
+          paper="a4-landscape"
+          title={`ميزان المراجعة — ${fmtPeriodArLong(dateFrom, dateTo)}`}
+          printDate={fmtDateArLong(todayISO())}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          meta={[
+            { label: "الفترة", value: fmtPeriodArLong(dateFrom, dateTo) },
+            { label: "عدد الحسابات", value: String(rows.length) },
+          ]}
+          onClose={() => setShowPrint(false)}
+        >
+          <table className="table dense">
+            <thead>
+              <tr>
+                <th>الكود</th>
+                <th>الحساب</th>
+                <th>النوع</th>
+                <th>رصيد أول المدة مدين</th>
+                <th>رصيد أول المدة دائن</th>
+                <th>حركة الفترة مدين</th>
+                <th>حركة الفترة دائن</th>
+                <th>رصيد آخر المدة مدين</th>
+                <th>رصيد آخر المدة دائن</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={`print-${r.code ?? r.account}-${i}`}>
+                  <td className="nowrap">{r.code ?? "—"}</td>
+                  <td>{r.account}</td>
+                  <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
+                  <td className="num">{fmtMoney(r.openingDebit)}</td>
+                  <td className="num">{fmtMoney(r.openingCredit)}</td>
+                  <td className="num">{fmtMoney(r.movementDebit)}</td>
+                  <td className="num">{fmtMoney(r.movementCredit)}</td>
+                  <td className="num">{fmtMoney(r.closingDebit)}</td>
+                  <td className="num">{fmtMoney(r.closingCredit)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colSpan={3}>
+                  <strong>الإجمالي</strong>
+                </td>
+                <td className="num"><strong>{fmtMoney(totals.openingDebit)}</strong></td>
+                <td className="num"><strong>{fmtMoney(totals.openingCredit)}</strong></td>
+                <td className="num"><strong>{fmtMoney(totals.movementDebit)}</strong></td>
+                <td className="num"><strong>{fmtMoney(totals.movementCredit)}</strong></td>
+                <td className="num"><strong>{fmtMoney(totals.closingDebit)}</strong></td>
+                <td className="num"><strong>{fmtMoney(totals.closingCredit)}</strong></td>
+              </tr>
+            </tfoot>
+          </table>
+        </PrintPreview>
       )}
     </div>
   );

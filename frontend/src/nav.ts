@@ -464,9 +464,9 @@ export function filterNavGroups(groups: NavGroup[], query: string): NavGroup[] {
         return childItems.length > 0 ? { ...child, items: childItems } : null;
       })
       .filter((child): child is NavGroup => child !== null);
-    return items.length > 0 || children.length > 0
-      ? [{ ...group, items, children }]
-      : [];
+    if (items.length === 0 && children.length === 0) return [];
+    // children تُضاف فقط عند وجودها حتى لا يتغير شكل النتيجة بلا داعٍ.
+    return [children.length > 0 ? { ...group, items, children } : { ...group, items }];
   });
 }
 

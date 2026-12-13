@@ -31,6 +31,7 @@ export default function AttendancePage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("hr:create");
   const canDelete = hasPerm("hr:delete");
+  const canEdit = hasPerm("hr:edit");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/hr/attendance/new"));
@@ -41,6 +42,8 @@ export default function AttendancePage() {
   const [dateTo, setDateTo] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // تعديل سجل حضور قائم: كانت الشاشة تعرض وتنشئ وتحذف فقط.
+  const [editingId, setEditingId] = useState<number | null>(null);
 
   const [employee, setEmployee] = useState("");
   const [workDate, setWorkDate] = useState(today());
@@ -80,7 +83,18 @@ export default function AttendancePage() {
     setFormError(null);
     setSaving(true);
     try {
-      await hrApi.attendance.create({
+      const body = {
+        employee: Number(employee),
+        work_date: workDate,
+        status,
+        worked_hours: Number(workedHours || 0),
+        overtime_hours: Number(overtimeHours || 0),
+        friday_worked: fridayWorked,
+        late_minutes: Number(lateMinutes || 0),
+        notes: notes || "",
+      };
+      if (editingId) await hrApi.attendance.update(editingId, body);
+      else await hrApi.attendance.create({
         employee: Number(employee),
         work_date: workDate,
         status,
@@ -91,6 +105,7 @@ export default function AttendancePage() {
         notes: notes || "",
       });
       setNotes("");
+      setEditingId(null);
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/attendance");
@@ -122,8 +137,8 @@ export default function AttendancePage() {
         خدمة التصحيح الموثق في تلك الحالة.
       </p>
 
-      {isNew && canCreate && (
-        <Card title="بيانات الحضور">
+      {(isNew ? canCreate : editingId !== null && canEdit) && (
+        <Card title={editingId ? "تعديل سجل الحضور" : "بيانات الحضور"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>الموظف *</span>
@@ -170,8 +185,17 @@ export default function AttendancePage() {
             </label>
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الحفظ…" : "حفظ الحضور"}
+                {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "حفظ الحضور"}
               </button>
+              {editingId !== null && (
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  onClick={() => setEditingId(null)}
+                >
+                  إلغاء التعديل
+                </button>
+              )}
               <Link className="btn btn-outline-secondary" to="/hr/attendance">رجوع للقائمة</Link>
             </div>
           </form>
@@ -247,6 +271,26 @@ export default function AttendancePage() {
                     <td>{r.late_minutes ?? 0}</td>
                     <td>{r.friday_worked ? "نعم" : "لا"}</td>
                     <td>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary"
+                          onClick={() => {
+                            setEditingId(r.id);
+                            setEmployee(String(r.employee));
+                            setWorkDate(r.work_date);
+                            setStatus(r.status);
+                            setWorkedHours(String(r.worked_hours ?? 0));
+                            setOvertimeHours(String(r.overtime_hours ?? 0));
+                            setFridayWorked(Boolean(r.friday_worked));
+                            setLateMinutes(String(r.late_minutes ?? 0));
+                            setNotes(r.notes ?? "");
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }}
+                        >
+                          تعديل
+                        </button>
+                      )}{" "}
                       {canDelete && (
                         <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(r)}>
                           حذف

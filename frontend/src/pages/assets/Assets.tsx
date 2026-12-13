@@ -43,6 +43,7 @@ export default function RegisterPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("assets:create");
   const canPost = hasPerm("assets:post");
+  const canEdit = hasPerm("assets:edit");
   const canReverse = hasPerm("assets:reverse");
   const companyId = companyIdOf(user);
   // شاشتان: سجل الأصول، وإنشاء أصل في مسار مستقل.
@@ -164,6 +165,47 @@ export default function RegisterPage() {
         : Promise.resolve([]),
     [selectedId, estimatesReloadKey],
   );
+
+  // تعديل بيانات الأصل التعريفية (اسم/موقع/عهدة/وصف) — كان الخادم يدعمه
+  // بلا أي واجهة، فلا سبيل لتصحيح اسم أو موقع بعد الإنشاء.
+  const [editAsset, setEditAsset] = useState<Asset | null>(null);
+  const [editForm, setEditForm] = useState({ name_ar: "", location: "", custodian: "", description: "" });
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const startEdit = (a: Asset) => {
+    setEditAsset(a);
+    setEditForm({
+      name_ar: a.name_ar ?? "",
+      location: a.location ?? "",
+      custodian: a.custodian ?? "",
+      description: a.description ?? "",
+    });
+    setEditError(null);
+  };
+  const saveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editAsset) return;
+    if (!editForm.name_ar.trim()) {
+      setEditError("اسم الأصل مطلوب.");
+      return;
+    }
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      await assetsApi.assets.update(editAsset.id, {
+        name_ar: editForm.name_ar.trim(),
+        location: editForm.location.trim(),
+        custodian: editForm.custodian.trim(),
+        description: editForm.description.trim(),
+      });
+      setEditAsset(null);
+      await refresh();
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "تعذّر حفظ تعديل الأصل.");
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   const refresh = async () => {
     assets.setData(await apiGet<Asset[]>(assetsQuery()));
@@ -399,7 +441,16 @@ export default function RegisterPage() {
                         onClick={() => setSelectedId(a.id)}
                       >
                         التفاصيل
-                      </button>
+                      </button>{" "}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary"
+                          onClick={() => startEdit(a)}
+                        >
+                          تعديل
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -408,6 +459,38 @@ export default function RegisterPage() {
           </div>
         )}
       </Card>
+
+      {editAsset && canEdit && (
+        <Card title={`تعديل الأصل ${editAsset.code}`}>
+          <form className="form-grid" onSubmit={saveEdit}>
+            <label className="field">
+              <span>اسم الأصل *</span>
+              <input value={editForm.name_ar} onChange={(e) => setEditForm({ ...editForm, name_ar: e.target.value })} required />
+            </label>
+            <label className="field">
+              <span>الموقع</span>
+              <input value={editForm.location} onChange={(e) => setEditForm({ ...editForm, location: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>العهدة (المسؤول)</span>
+              <input value={editForm.custodian} onChange={(e) => setEditForm({ ...editForm, custodian: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>الوصف</span>
+              <input value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={editSaving}>
+                {editSaving ? "جارٍ الحفظ…" : "حفظ التعديل"}
+              </button>
+              <button type="button" className="btn btn-outline-secondary" onClick={() => setEditAsset(null)}>
+                إلغاء
+              </button>
+            </div>
+            <ErrorBox message={editError} />
+          </form>
+        </Card>
+      )}
 
       {selected && (
         <Card title={`بطاقة الأصل ${selected.code} — ${selected.name_ar}`}>

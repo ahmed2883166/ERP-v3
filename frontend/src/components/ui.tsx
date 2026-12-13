@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { apiGet, apiPost } from "../api";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../api";
 import { usePermissions } from "../permissions";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 
@@ -321,6 +321,8 @@ export function CrudPage({
   fields,
   companyId,
   createPerm,
+  editPerm,
+  deletePerm,
 }: {
   title: string;
   endpoint: string; // e.g. "/services/contracts/"
@@ -328,9 +330,15 @@ export function CrudPage({
   companyId: number;
   /** Hide the create form unless the user has this "module:action" permission. */
   createPerm?: string;
+  /** صلاحيات التعديل/الحذف؛ الافتراضي صلاحية الإنشاء نفسها. */
+  editPerm?: string;
+  deletePerm?: string;
 }) {
   const { hasPerm } = usePermissions();
   const canCreate = !createPerm || hasPerm(createPerm);
+  const canEdit = !(editPerm ?? createPerm) || hasPerm((editPerm ?? createPerm) as string);
+  const canDelete = !(deletePerm ?? createPerm) || hasPerm((deletePerm ?? createPerm) as string);
+  const [editing, setEditing] = useState<Row | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -403,8 +411,10 @@ export function CrudPage({
         else if (raw === "true" || raw === "false") body[f.key] = raw === "true";
         else body[f.key] = raw;
       }
-      await apiPost<Row>(endpoint, body);
+      if (editing) await apiPatch<Row>(`${endpoint}${editing.id}/`, body);
+      else await apiPost<Row>(endpoint, body);
       setForm({});
+      setEditing(null);
       await load();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر الحفظ");
@@ -417,8 +427,8 @@ export function CrudPage({
     <div>
       <PageHeader title={title} />
       <ErrorBox message={error} />
-      {canCreate && (
-        <Card title="إضافة جديد">
+      {(canCreate || editing) && (
+        <Card title={editing ? "تعديل السجل" : "إضافة جديد"}>
           <form className="form-grid" onSubmit={submit}>
           {fields.map((f) => (
             <label key={f.key} className="field">
@@ -456,8 +466,20 @@ export function CrudPage({
           ))}
           <div className="form-actions">
             <button className="btn btn-primary" type="submit" disabled={saving}>
-              {saving ? "جارٍ الحفظ…" : "حفظ"}
+              {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ"}
             </button>
+            {editing && (
+              <button
+                type="button"
+                className="btn btn-outline-secondary"
+                onClick={() => {
+                  setEditing(null);
+                  setForm({});
+                }}
+              >
+                إلغاء التعديل
+              </button>
+            )}
           </div>
         </form>
         <ErrorBox message={formError} />
@@ -477,6 +499,7 @@ export function CrudPage({
                   {fields.map((f) => (
                     <th key={f.key}>{f.label}</th>
                   ))}
+                  {(canEdit || canDelete) && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -485,6 +508,44 @@ export function CrudPage({
                     {fields.map((f) => (
                       <td key={f.key}>{displayValue(r, f, optionsMap)}</td>
                     ))}
+                    {(canEdit || canDelete) && (
+                      <td>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-secondary"
+                            onClick={() => {
+                              const next: Record<string, string> = {};
+                              for (const f of fields) {
+                                const value = r[f.key];
+                                next[f.key] = value == null ? "" : String(value);
+                              }
+                              setForm(next);
+                              setEditing(r);
+                            }}
+                          >
+                            تعديل
+                          </button>
+                        )}{" "}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger"
+                            onClick={async () => {
+                              if (!window.confirm("حذف هذا السجل؟ لا يمكن التراجع.")) return;
+                              try {
+                                await apiDelete(`${endpoint}${r.id}/`);
+                                await load();
+                              } catch (e) {
+                                setError(e instanceof Error ? e.message : "تعذّر الحذف");
+                              }
+                            }}
+                          >
+                            حذف
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

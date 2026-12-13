@@ -40,6 +40,7 @@ vi.mock("../../auth", () => ({
 
 import { apiGet, apiPatch, apiPost } from "../../api";
 import CompaniesPage from "../Companies";
+import { PermissionsProvider } from "../../permissions";
 
 const company = {
   id: 1,
@@ -72,7 +73,9 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
     permState.canManage = false;
     render(
       <MemoryRouter>
-        <CompaniesPage />
+        <PermissionsProvider>
+          <CompaniesPage />
+        </PermissionsProvider>
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByText(/منع اعتماد المنشئ لمستنده:/)).toBeTruthy());
@@ -94,7 +97,9 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
     authState.user = { ...authState.user, is_superuser: true };
     render(
       <MemoryRouter>
-        <CompaniesPage />
+        <PermissionsProvider>
+          <CompaniesPage />
+        </PermissionsProvider>
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByRole("checkbox")).toBeTruthy());
@@ -114,7 +119,9 @@ describe("جدول الشركات والفروع", () => {
     });
     render(
       <MemoryRouter>
-        <CompaniesPage />
+        <PermissionsProvider>
+          <CompaniesPage />
+        </PermissionsProvider>
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByText("مصر")).toBeTruthy());
@@ -130,7 +137,9 @@ describe("شاشة إضافة شركة جديدة", () => {
     authState.user = { ...authState.user, is_superuser: false };
     render(
       <MemoryRouter>
-        <CompaniesPage />
+        <PermissionsProvider>
+          <CompaniesPage />
+        </PermissionsProvider>
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByText("الشركات والفروع")).toBeTruthy());
@@ -150,7 +159,9 @@ describe("شاشة إضافة شركة جديدة", () => {
     });
     render(
       <MemoryRouter>
-        <CompaniesPage />
+        <PermissionsProvider>
+          <CompaniesPage />
+        </PermissionsProvider>
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByText("+ شركة جديدة"));
@@ -189,7 +200,9 @@ describe("شاشة إضافة شركة جديدة", () => {
     });
     render(
       <MemoryRouter>
-        <CompaniesPage />
+        <PermissionsProvider>
+          <CompaniesPage />
+        </PermissionsProvider>
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByText("+ شركة جديدة"));
@@ -202,7 +215,9 @@ describe("شاشة إضافة شركة جديدة", () => {
     vi.mocked(apiPost).mockRejectedValue(new Error("توجد شركة بهذا الاسم بالفعل"));
     render(
       <MemoryRouter>
-        <CompaniesPage />
+        <PermissionsProvider>
+          <CompaniesPage />
+        </PermissionsProvider>
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByText("+ شركة جديدة"));

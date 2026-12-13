@@ -2771,6 +2771,7 @@ export const assetsApi = {
       apiGet<Asset[]>(`/assets/assets/${qs({ company })}`),
     get: (id: number) => apiGet<Asset>(`/assets/assets/${id}/`),
     create: (body: unknown) => apiPost<Asset>("/assets/assets/", body),
+    update: (id: number, body: unknown) => apiPatch<Asset>(`/assets/assets/${id}/`, body),
     remove: (id: number) => apiDelete(`/assets/assets/${id}/`),
     acquireCash: (id: number, body: { treasury_account: number }) =>
       apiPost<Asset>(`/assets/assets/${id}/acquire_cash/`, body),

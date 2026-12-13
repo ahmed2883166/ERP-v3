@@ -104,6 +104,15 @@ class CompanyCurrencyGuardMixin:
 
 
 class ProjectSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # الميزانية لا تكون سالبة، والمشروع لا ينتهي قبل أن يبدأ — الرفض
+    # 400 برسالة عربية وقت الحفظ، لا قبولًا صامتًا لقيمة مستحيلة.
+    budget = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "ميزانية المشروع لا تكون سالبة."},
+    )
     client_name = serializers.CharField(source="client.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
 
@@ -134,6 +143,10 @@ class ProjectSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMix
                 company = getattr(getattr(request, "user", None), "company", None)
             if company is not None and branch.company_id != company.pk:
                 raise serializers.ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
+        start = attrs.get("start_date", getattr(self.instance, "start_date", None))
+        end = attrs.get("end_date", getattr(self.instance, "end_date", None))
+        if start and end and end < start:
+            raise serializers.ValidationError({"end_date": "تاريخ النهاية لا يسبق تاريخ البداية."})
         return attrs
 
 
@@ -141,6 +154,25 @@ class ContractSerializer(
     DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
     project_name = serializers.CharField(source="project.name", read_only=True)
+    # قيمة العقد ومحجوز الضمان: لا سالب ولا نسبة فوق 100%.
+    amount = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "قيمة العقد لا تكون سالبة."},
+    )
+    retention_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        error_messages={
+            "min_value": "نسبة محجوز الضمان لا تكون سالبة.",
+            "max_value": "نسبة محجوز الضمان لا تتجاوز مئة بالمئة.",
+        },
+    )
 
     class Meta:
         model = Contract

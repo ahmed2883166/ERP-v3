@@ -116,9 +116,17 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         order = serializer.instance
         before = audit_values(order, ORDER_AUDIT_FIELDS)
         check_status_transition(order.status, requested.get("status", order.status))
+        # الطلب المدفوع: مبلغه هو ما دُفع فعلًا — لا يُعدَّل بعد الدفع
+        # (تعديله يغيّر رقمًا دُفع من غير أي مسار عكس أو أثر).
+        if order.status == RestaurantOrder.Status.PAID and "total_amount" in requested:
+            if requested["total_amount"] != order.total_amount:
+                raise ValidationError({"total_amount": "طلب مدفوع — لا يتغير إجماليه بعد الدفع."})
         super().perform_update(serializer)
         after = audit_values(order, ORDER_AUDIT_FIELDS)
-        if before["status"] != after["status"]:
+        # كل تغيير يُسجَّل لا تغيير الحالة وحده: تغيير الطاولة أو المبلغ أو
+        # الفرع بلا سطر تدقيق يفتح بابًا لتعديل صامت.
+        changes = audit_changes(before, after)
+        if changes:
             log_action(
                 user=self.request.user,
                 company=order.company,
@@ -126,7 +134,7 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 resource_type="restaurant_order",
                 object_id=order.pk,
                 label=f"طاولة {order.table_number}",
-                details={"changes": audit_changes(before, after)},
+                details={"changes": changes},
                 document=order,
             )
 

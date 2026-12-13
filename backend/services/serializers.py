@@ -39,6 +39,50 @@ def _normalize_checklist(value):
 
 
 class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # الأرقام المالية تُرفض هنا (400 برسالة عربية) قبل أن تصل إلى قيد
+    # قاعدة البيانات — IntegrityError من CheckConstraint يخرج 500 بلا
+    # رسالة مفهومة للمستخدم.
+    price = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "سعر العقد لا يكون سالبًا."},
+    )
+    total_amount = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "إجمالي العقد لا يكون سالبًا."},
+    )
+    hourly_rate = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "سعر الساعة لا يكون سالبًا."},
+    )
+    tax_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        error_messages={
+            "min_value": "نسبة الضريبة لا تكون سالبة.",
+            "max_value": "نسبة الضريبة لا تتجاوز مئة بالمئة.",
+        },
+    )
+    billing_day = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=28,
+        error_messages={
+            "min_value": "يوم الفوترة من 1 إلى 28.",
+            "max_value": "يوم الفوترة من 1 إلى 28.",
+        },
+    )
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
@@ -136,6 +180,31 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
 
 class ServiceWorkOrderMaterialSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # الخامة: كمية موجبة وسعر ونسبة في مداهما — الرفض 400 لا IntegrityError.
+    quantity = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=3,
+        min_value=Decimal("0.001"),
+        error_messages={"min_value": "كمية الخامة يجب أن تكون أكبر من صفر."},
+    )
+    unit_price = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "سعر بيع الخامة لا يكون سالبًا."},
+    )
+    tax_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        error_messages={
+            "min_value": "نسبة الضريبة لا تكون سالبة.",
+            "max_value": "نسبة الضريبة لا تتجاوز مئة بالمئة.",
+        },
+    )
     product_name = serializers.CharField(source="product.name", read_only=True)
     product_sku = serializers.CharField(source="product.sku", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
@@ -216,6 +285,39 @@ class ServiceWorkOrderMaterialSerializer(CompanyScopedRelatedFieldsMixin, serial
 
 
 class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # نفس قاعدة العقد: السالب يُرفض في الـ API برد 400، لا بقيد قاعدة البيانات.
+    amount = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "أجرة الخدمة لا تكون سالبة."},
+    )
+    hourly_rate = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "سعر الساعة لا يكون سالبًا."},
+    )
+    tax_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        error_messages={
+            "min_value": "نسبة الضريبة لا تكون سالبة.",
+            "max_value": "نسبة الضريبة لا تتجاوز مئة بالمئة.",
+        },
+    )
+    actual_hours = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=3,
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "ساعات التنفيذ لا تكون سالبة."},
+    )
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     contract_title = serializers.CharField(source="contract.title", read_only=True)

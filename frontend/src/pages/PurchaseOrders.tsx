@@ -54,6 +54,7 @@ export default function PurchaseOrdersPage() {
   const [branch, setBranch] = useState("");
   const [orderDate, setOrderDate] = useState(today());
   const [priceList, setPriceList] = useState("");
+  const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const [search, setSearch] = useState("");
@@ -97,6 +98,7 @@ export default function PurchaseOrdersPage() {
         supplier: supplier ? Number(supplier) : null,
         order_date: orderDate,
         price_list: priceList ? Number(priceList) : null,
+        notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           quantity: l.quantity,
@@ -106,6 +108,7 @@ export default function PurchaseOrdersPage() {
       });
       setLines([emptyPricedLine()]);
       setPriceList("");
+      setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/purchasing/orders");
@@ -158,6 +161,10 @@ export default function PurchaseOrdersPage() {
                 <PriceListSelect companyId={companyId} kind="PURCHASE" value={priceList} onChange={setPriceList} />
               </label>
             </div>
+            <label className="field">
+              <span>ملاحظات</span>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+            </label>
             <h3 className="sub-title">البنود</h3>
             <PricedLinesEditor
               lines={lines}

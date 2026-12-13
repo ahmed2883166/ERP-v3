@@ -50,6 +50,8 @@ export function InventoryNrvPanel() {
   const [nrv, setNrv] = useState("");
   const [assessmentDate, setAssessmentDate] = useState(today());
   const [notes, setNotes] = useState("");
+  // تقييم مخزن بعينه؛ فارغ = كل مخازن الفرع.
+  const [warehouse, setWarehouse] = useState("");
 
   const assessments = useLoad<NrvAssessment[]>(
     () => apiGet<NrvAssessment[]>(`/retail/nrv-assessments/?company=${companyId}`),
@@ -60,6 +62,13 @@ export function InventoryNrvPanel() {
       await apiGet<NrvAssessment[]>(`/retail/nrv-assessments/?company=${companyId}`),
     );
   };
+  const warehouses = useLoad<{ id: number; name: string }[]>(
+    () =>
+      branch
+        ? apiGet<{ id: number; name: string }[]>(`/warehouses/warehouses/?company=${companyId}&branch=${branch}`)
+        : Promise.resolve([] as { id: number; name: string }[]),
+    [companyId, branch],
+  );
   const actions = useDocAction("/retail/nrv-assessments", reload);
 
   const submit = async (e: FormEvent) => {
@@ -77,6 +86,7 @@ export function InventoryNrvPanel() {
         product: product ? Number(product) : null,
         assessment_date: assessmentDate,
         nrv_per_unit: nrv,
+        warehouse: warehouse ? Number(warehouse) : null,
         notes,
       });
       setNrv("");
@@ -130,6 +140,15 @@ export function InventoryNrvPanel() {
                   onChange={(e) => setNrv(e.target.value)}
                   required
                 />
+              </label>
+              <label className="field">
+                <span>المخزن</span>
+                <select value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
+                  <option value="">— كل مخازن الفرع —</option>
+                  {(warehouses.data ?? []).map((w) => (
+                    <option key={w.id} value={String(w.id)}>{w.name}</option>
+                  ))}
+                </select>
               </label>
               <label className="field">
                 <span>التاريخ *</span>

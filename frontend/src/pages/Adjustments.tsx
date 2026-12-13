@@ -40,6 +40,10 @@ export default function AdjustmentsPage() {
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useState("");
   const [adjustmentDate, setAdjustmentDate] = useState(today());
+  // نوع التسوية: «جرد» يعني مطابقة بالفعلي، و«تسوية يدوية» تصحيح بلا جرد.
+  // بدون الحقل كانت كل تسوية تُسجَّل «جرد» مهما كان سببها.
+  const [kind, setKind] = useState("COUNT");
+  const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<AdjLineDraft[]>([{ product: "", counted_quantity: "" }]);
 
   const adjustments = useLoad<StockAdjustment[]>(
@@ -93,12 +97,15 @@ export default function AdjustmentsPage() {
         company: companyId,
         branch: branch ? Number(branch) : null,
         adjustment_date: adjustmentDate,
+        kind,
+        notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           counted_quantity: Number(l.counted_quantity),
         })),
       });
       setLines([{ product: "", counted_quantity: "" }]);
+      setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/adjustments");
@@ -134,10 +141,21 @@ export default function AdjustmentsPage() {
                 </select>
               </label>
               <label className="field">
+                <span>نوع التسوية *</span>
+                <select value={kind} onChange={(e) => setKind(e.target.value)} required>
+                  <option value="COUNT">جرد (مطابقة بالفعلي)</option>
+                  <option value="ADJUSTMENT">تسوية يدوية</option>
+                </select>
+              </label>
+              <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={adjustmentDate} onChange={(v) => setAdjustmentDate(v)} required />
               </label>
             </div>
+            <label className="field">
+              <span>سبب التسوية / ملاحظات</span>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+            </label>
             <h3 className="sub-title">البنود</h3>
             {lines.map((l, i) => {
               const sys = systemQty(l.product);

@@ -140,6 +140,8 @@ export default function InvoicesPage() {
   // تاريخ الفاتورة: ظاهر بقيمة اليوم وقابل للتعديل (كان غير موجود
   // والشاشة تُرفض لأن الخادم يطلب invoice_date).
   const [invoiceDate, setInvoiceDate] = useState(today());
+  // تاريخ الاستحقاق: فارغ = يحدده الخادم من شروط دفع العميل.
+  const [dueDate, setDueDate] = useState("");
   const [customer, setCustomer] = useState("");
   // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
   const [notes, setNotes] = useState("");
@@ -356,6 +358,7 @@ export default function InvoicesPage() {
       await apiPost<Invoice>("/retail/invoices/", {
         company: companyId,
         invoice_date: invoiceDate,
+        due_date: dueDate || null,
         branch: branch ? Number(branch) : null,
         customer: customer ? Number(customer) : null,
         payment_method: paymentMethod,
@@ -527,6 +530,11 @@ export default function InvoicesPage() {
               <label className="field">
                 <span>تاريخ الفاتورة</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
+              </label>
+              <label className="field">
+                <span>تاريخ الاستحقاق</span>
+                <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
+                <small className="muted">فارغ = يُحسب من شروط الدفع المسجلة.</small>
               </label>
               <label className="field">
                 <span>العميل</span>

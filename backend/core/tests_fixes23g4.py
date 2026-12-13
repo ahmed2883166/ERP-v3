@@ -57,7 +57,7 @@ class CompanyBoundaryFixes23g4Tests(TestCase):
     def test_contract_project_other_company_refused(self):
         project = Project.objects.create(company=self.other, name="مشروع آخر")
         serializer = ContractSerializer(
-            data={"project": project.pk, "number": "C1", "title": "عقد", "amount": "1000"},
+            data={"project": project.pk, "title": "عقد", "amount": "1000"},
             context=self.context,
         )
         self.assertFalse(serializer.is_valid())

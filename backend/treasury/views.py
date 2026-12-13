@@ -14,6 +14,8 @@ from django.db.models import Q
 
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
 
+from core.confirmations import negative_treasury_confirmed
+
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
 from .services import (
@@ -227,8 +229,26 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
+        "reverse": ("treasury", "reverse"),
         "negative_weekly": ("treasury", "view"),
     }
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس حركة خزينة مرحّلة — قيد عكسي يعيد الرصيد كما كان."""
+        txn = self.get_object()
+        from treasury.services import reverse_treasury_transaction
+
+        try:
+            reverse_treasury_transaction(
+                txn,
+                created_by=request.user,
+                confirm_negative_treasury=negative_treasury_confirmed(),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        txn.refresh_from_db()
+        return Response(self.get_serializer(txn).data)
 
     @action(detail=False, methods=["get"], url_path="negative-weekly")
     def negative_weekly(self, request):
@@ -313,8 +333,8 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
-        "post": ("treasury", "post"),
         "reverse": ("treasury", "reverse"),
+        "post": ("treasury", "post"),
     }
 
     def get_queryset(self):

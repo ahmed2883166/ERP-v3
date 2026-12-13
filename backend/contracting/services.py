@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.decorators import audited
+from audit.services import log_action
 from core.services import assert_not_self_approval, next_number
 from core.numbering import assert_posting_date_order, document_label
 from core.numbering import assign_number as _assign_number_shared
@@ -65,6 +66,7 @@ from .models import (
     SubcontractorCertificate,
     SubcontractorContract,
     SubcontractorPayment,
+    SubcontractorRetentionRelease,
 )
 
 CENT = Decimal("0.01")
@@ -485,6 +487,113 @@ def create_subcontractor_payment(
     return payment
 
 
+def subcontractor_retention_held(contract) -> Decimal:
+    """المحجوز القائم لمقاول الباطن: المحتجز عند الاعتماد وعند الدفع − المصروف."""
+    from django.db.models import Sum
+
+    from .models import SubcontractorCertificate, SubcontractorPayment, SubcontractorRetentionRelease
+
+    certified = SubcontractorCertificate.objects.filter(
+        contract=contract, status=SubcontractorCertificate.Status.APPROVED
+    ).aggregate(total=Sum("retention_amount"))["total"] or Decimal("0")
+    held_on_payment = SubcontractorPayment.objects.filter(
+        contract=contract, status=SubcontractorPayment.Status.POSTED
+    ).aggregate(total=Sum("retention_held"))["total"] or Decimal("0")
+    released = SubcontractorRetentionRelease.objects.filter(contract=contract).aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    return _money(certified + held_on_payment - released)
+
+
+@transaction.atomic
+def release_subcontractor_retention(
+    *,
+    company,
+    contract,
+    treasury_account,
+    release_date,
+    amount,
+    notes="",
+    user=None,
+    branch_scope=None,
+) -> "SubcontractorRetentionRelease":
+    """صرف محجوز ضمان مقاول باطن: مدين 2300 / دائن الخزينة.
+
+    المحجوز يُحتجز على 2300 ولا يصرفه شيء، فيبقى التزامًا دائمًا في الدفاتر
+    بعد انتهاء فترة الضمان. السقف هو المحتجز القائم للعقد (شهادات معتمدة
+    + محجوز الدفعات − ما صُرف سابقًا)، والدفع يمرّ على الخزينة بضوابطها.
+    """
+    from .models import SubcontractorContract, SubcontractorRetentionRelease
+
+    amount = _money(amount)
+    if contract.company_id != company.pk:
+        raise ValueError("العقد لا ينتمي إلى هذه الشركة.")
+    _require_company(company, treasury_account, "حساب خزينة صرف المحجوز")
+    _require_project_branch(contract.project.branch, contract.project, "فرع صرف المحجوز")
+    _require_treasury_branch(treasury_account, contract.project.branch, "حساب خزينة صرف المحجوز")
+    _require_branch_scope(contract.project.branch, branch_scope, "صرف محجوز مقاول الباطن")
+    if amount <= 0:
+        raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    locked_contract = (
+        SubcontractorContract.objects.select_for_update().select_related("subcontractor").get(pk=contract.pk)
+    )
+    if locked_contract.status not in (
+        SubcontractorContract.Status.ACTIVE,
+        SubcontractorContract.Status.COMPLETED,
+    ):
+        raise ValueError("لا يمكن صرف المحجوز على عقد ملغى أو مسودة.")
+    held = subcontractor_retention_held(locked_contract)
+    if amount > held:
+        raise ValueError(f"المبلغ ({amount}) يتجاوز المحجوز القائم للعقد ({held}).")
+    assert_posting_date_order(
+        company,
+        SubcontractorRetentionRelease,
+        "release_date",
+        release_date,
+        posted_q=Q(),
+        label="صرف محجوز مقاول باطن",
+    )
+    accounts = _accounts(company)
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=release_date,
+        counterpart_account=accounts["retention_payable"],
+        description=f"صرف محجوز ضمان مقاول الباطن {locked_contract.subcontractor.name} — عقد {document_label(locked_contract)}",
+        created_by=user,
+        branch=locked_contract.project.branch,
+    )
+    release = SubcontractorRetentionRelease.objects.create(
+        company=company,
+        branch=locked_contract.project.branch,
+        contract=locked_contract,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        number=_next_number(company, "subcontractor_retention_release_counter", "SCR"),
+        release_date=release_date,
+        amount=amount,
+        notes=notes,
+        created_by=user,
+    )
+    log_action(
+        user=user,
+        company=company,
+        action="post",
+        resource_type="subcontractor_retention_release",
+        object_id=release.pk,
+        label=release.display_number,
+        details={
+            "contract": document_label(locked_contract),
+            "amount": str(amount),
+            "treasury_transaction": txn.pk,
+        },
+    )
+    return release
+
+
+@transaction.atomic
 @transaction.atomic
 @audited(
     action="reverse",

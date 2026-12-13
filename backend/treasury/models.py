@@ -92,15 +92,35 @@ class TreasuryAccount(models.Model):
 
     def save(self, *args, **kwargs):
         update_fields = kwargs.get("update_fields")
-        if self.pk and (update_fields is None or "account" in update_fields):
+        watched = ("account", "kind", "currency")
+        if self.pk and (update_fields is None or any(field in update_fields for field in watched)):
             old = TreasuryAccount.objects.filter(pk=self.pk).select_related("account").first()
-            if old is not None and old.account_id != self.account_id and old.has_account_movements():
-                raise ValidationError(
-                    {
-                        "account": "لا يمكن تغيير حساب الدليل المرتبط بالخزينة بعد وجود حركات أو رصيد عليه؛ "
-                        "أنشئ حساب خزينة جديدًا وحوّل الرصيد إليه."
-                    }
-                )
+            if old is not None and old.has_account_movements():
+                if old.account_id != self.account_id:
+                    raise ValidationError(
+                        {
+                            "account": "لا يمكن تغيير حساب الدليل المرتبط بالخزينة بعد وجود حركات أو رصيد عليه؛ "
+                            "أنشئ حساب خزينة جديدًا وحوّل الرصيد إليه."
+                        }
+                    )
+                # نوع الخزينة يحدد تصنيف التدفقات النقدية (نقدية/بنك) ويُفحص
+                # عند الاسترداد وطرق السداد؛ وعملتها أساس إعادة التقييم.
+                # تغييرهما بعد الحركات يعيد كتابة التاريخ: حركات صندوق
+                # تصبح «بنكية» بأثر رجعي، ورصيد بعملة يُقيَّم بعملة أخرى.
+                if old.kind != self.kind:
+                    raise ValidationError(
+                        {
+                            "kind": "لا يمكن تغيير نوع حساب الخزينة (نقدية/بنك) بعد وجود حركات أو رصيد عليه؛ "
+                            "أنشئ حساب خزينة جديدًا بالنوع الصحيح وحوّل الرصيد إليه."
+                        }
+                    )
+                if old.currency_id != self.currency_id:
+                    raise ValidationError(
+                        {
+                            "currency": "لا يمكن تغيير عملة حساب الخزينة بعد وجود حركات أو رصيد عليه؛ "
+                            "أنشئ حسابًا بالعملة الصحيحة وحوّل الرصيد إليه."
+                        }
+                    )
         super().save(*args, **kwargs)
 
 

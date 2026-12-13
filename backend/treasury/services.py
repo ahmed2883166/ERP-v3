@@ -5,6 +5,7 @@ import datetime
 
 from django.db import transaction
 
+from accounting.models import JournalEntry
 from accounting.services import (
     NegativeTreasuryConfirmationRequired,
     get_account,
@@ -698,6 +699,44 @@ def reverse_treasury_transfer(transfer, *, created_by=None, confirm_negative_tre
         locked.reversal_entry = reversal
         locked.save(update_fields=["reversal_entry"])
     _log_treasury_transfer(locked, created_by, "reverse")
+    return locked
+
+
+def reverse_treasury_transaction(txn, *, created_by=None, confirm_negative_treasury=None) -> TreasuryTransaction:
+    """عكس حركة خزينة مرحّلة: قيد عكسي يعيد رصيد الحساب كما كان.
+
+    الحركة اليدوية كانت بلا أي مسار عكس (التحويل فقط له عكس)، فخطأ في
+    قبض/صرف لا يُصحَّح إلا بقيد يدوي خارج الخزينة. القيد العكسي يمرّ على
+    reverse_journal فيعكس الرصيد ويحفظ الأثر. الحركة لا تُعكس مرتين.
+    """
+    locked = TreasuryTransaction.objects.select_for_update(of=("self",)).select_related("journal_entry").get(pk=txn.pk)
+    if locked.journal_entry_id is None:
+        raise ValueError("الحركة بلا قيد مرحّل — لا شيء يُعكس.")
+    if locked.journal_entry.status != "POSTED":
+        raise ValueError("الحركة معكوسة بالفعل.")
+    if JournalEntry.objects.filter(
+        company=locked.company, source_type="treasury_reversal", source_id=str(locked.pk)
+    ).exists():
+        raise ValueError("الحركة معكوسة بالفعل.")
+    reversal = reverse_journal(
+        locked.journal_entry,
+        created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+    )
+    if reversal is not None:
+        reversal.source_type = "treasury_reversal"
+        reversal.source_id = str(locked.pk)
+        reversal.save(update_fields=["source_type", "source_id"])
+    locked.refresh_from_db()
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="reverse",
+        resource_type="treasury_transaction",
+        object_id=locked.pk,
+        label=locked.treasury_account.name,
+        details={"amount": str(locked.amount), "kind": locked.kind},
+    )
     return locked
 
 

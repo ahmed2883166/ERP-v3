@@ -470,6 +470,75 @@ class SubcontractorPayment(NumberedDocumentMixin, models.Model):
         return f"{self.display_number} — {self.amount}"
 
 
+class SubcontractorRetentionRelease(NumberedDocumentMixin, models.Model):
+    """صرف محجوز ضمان مقاول باطن — مدين 2300 / دائن الخزينة.
+
+    المحجوز يُحتجز عند اعتماد الشهادة (دائن 2300) أو عند الدفعة بلا شهادة،
+    وكان لا سبيل لصرفه بعد انتهاء فترة الضمان فيبقى التزامًا دائمًا في
+    2300. هذا المستند هو الصرف الفعلي، وسقفه ما زال محتجزًا للعقد.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="subcontractor_retention_releases",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
+        related_name="subcontractor_retention_releases",
+    )
+    contract = models.ForeignKey(
+        SubcontractorContract,
+        on_delete=models.CASCADE,
+        verbose_name="العقد",
+        related_name="retention_releases",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="subcontractor_retention_releases",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="subcontractor_retention_releases",
+    )
+    number = models.CharField("رقم المستند", max_length=20, blank=True)
+    release_date = models.DateField("تاريخ الصرف")
+    amount = models.DecimalField("المبلغ المصروف", **MONEY, default=Decimal("0"))
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "صرف محجوز مقاول باطن"
+        verbose_name_plural = "صرف محتجَزات مقاولي الباطن"
+        ordering = ["-release_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_subcontractor_retention_release_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.amount}"
+
+
 class ProgressBilling(NumberedDocumentMixin, models.Model):
     """مستخلص أعمال (فاتورة مرحلية) لمشروع.
 

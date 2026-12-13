@@ -140,6 +140,35 @@ def create_commitment(
 
 
 @transaction.atomic
+def cancel_commitment(commitment, *, reason="", user=None) -> CashCommitment:
+    """إلغاء التزام نقدي مجدول لم يعد قائمًا — بلا قيد (لا حركة نقدية بعد).
+
+    شروط: لا دفعات مرحّلة (عكسها أولًا)، وغير مسدد. السبب يُسجَّل في
+    سجل التدقيق لأن إلغاء التزام يُخرج مبلغًا من خطة النقد.
+    """
+    locked = CashCommitment.objects.select_for_update().get(pk=commitment.pk)
+    commitment.__dict__.update(locked.__dict__)
+    if locked.status == CashCommitment.Status.CANCELLED:
+        raise ValidationError("الالتزام ملغي بالفعل.")
+    if locked.status == CashCommitment.Status.PAID:
+        raise ValidationError("لا يمكن إلغاء التزام مسدد بالكامل.")
+    if locked.paid_amount > 0:
+        raise ValidationError("على الالتزام دفعات مرحّلة — اعكسها أولًا ثم ألغِ الالتزام.")
+    locked.status = CashCommitment.Status.CANCELLED
+    locked.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=locked.company,
+        action="cancel",
+        resource_type="cash_commitment",
+        object_id=locked.pk,
+        label=locked.title,
+        details={"amount": str(locked.amount), "currency": locked.currency.code, "reason": (reason or "").strip()},
+    )
+    return locked
+
+
+@transaction.atomic
 def pay_commitment(
     commitment, *, amount, treasury_account, payment_date=None, exchange_rate=None, created_by=None, branch=None
 ) -> CashCommitmentPayment:
@@ -312,7 +341,10 @@ def monthly_planning(company, year=None, branch=None):
     for month in range(1, 13):
         start = datetime.date(year, month, 1)
         end = datetime.date(year, month, calendar.monthrange(year, month)[1])
-        due_qs = CashCommitment.objects.filter(company=company, due_date__gte=start, due_date__lte=end)
+        # الملغي خارج الخطة: التزام أُلغي لا يُخطَّط لدفعه.
+        due_qs = CashCommitment.objects.filter(company=company, due_date__gte=start, due_date__lte=end).exclude(
+            status=CashCommitment.Status.CANCELLED
+        )
         due_base = ZERO
         paid_base = ZERO
         remaining_base = ZERO

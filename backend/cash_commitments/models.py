@@ -40,6 +40,9 @@ class CashCommitment(models.Model):
         OPEN = "OPEN", "مفتوح"
         PARTIALLY_PAID = "PARTIALLY_PAID", "مسدد جزئيًا"
         PAID = "PAID", "مسدد"
+        # إلغاء الالتزام: التزام لم يعد قائمًا (أُلغي العقد/التوريد) — بدونه
+        # يبقى في خطة النقد ومتأخراته للأبد. لا يُلغى ما عليه دفعات مرحّلة.
+        CANCELLED = "CANCELLED", "ملغي"
 
     company = models.ForeignKey(
         "core.Company",
@@ -119,7 +122,13 @@ class CashCommitment(models.Model):
         return _base(self.remaining_amount, self.exchange_rate)
 
     def refresh_status(self):
-        """إعادة حساب الحالة من الدفعات المرحّلة (لا تحفظ)."""
+        """إعادة حساب الحالة من الدفعات المرحّلة (لا تحفظ).
+
+        الملغي يبقى ملغيًا: الحالة مشتقة من الدفعات، وإعادة حسابها كانت
+        تُرجع الالتزام الملغي إلى «مفتوح» في أي تحديث لاحق.
+        """
+        if self.status == self.Status.CANCELLED:
+            return
         paid = self.paid_amount
         if paid <= 0:
             self.status = self.Status.OPEN

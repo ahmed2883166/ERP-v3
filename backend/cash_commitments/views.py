@@ -27,6 +27,7 @@ from .serializers import (
     CashCommitmentSerializer,
 )
 from .services import (
+    cancel_commitment,
     create_commitment,
     monthly_planning,
     pay_commitment,
@@ -66,6 +67,7 @@ class CashCommitmentViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.
         "retrieve": READ,
         "create": ("cash_commitments", "create"),
         "pay": ("cash_commitments", "post"),
+        "cancel": ("cash_commitments", "post"),
         "planning": READ,
     }
 
@@ -110,6 +112,14 @@ class CashCommitmentViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.
             created_by=request.user,
         )
         return Response(self.get_serializer(commitment).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء التزام لم يعد قائمًا — body: {reason}."""
+        commitment = self.get_object()
+        commitment = cancel_commitment(commitment, reason=request.data.get("reason") or "", user=request.user)
+        return Response(self.get_serializer(commitment).data)
 
     @_service_error
     @action(detail=True, methods=["post"])

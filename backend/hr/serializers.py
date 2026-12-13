@@ -217,8 +217,20 @@ class EmployeeSerializer(ValidatedModelSerializer):
         wage = attrs.get("insurance_wage", getattr(instance, "insurance_wage", None))
         basic = attrs.get("basic_salary", getattr(instance, "basic_salary", None))
         if insured and wage is not None and basic is not None:
-            wage, basic = Decimal(str(wage)), Decimal(str(basic))
-            if basic > 0 and wage < basic and not self._insurance_confirmed():
+            from .services import insurance_wage_needs_confirmation
+
+            # الشركة غير موجودة في attrs عند الإنشاء (حقل للقراءة فقط)،
+            # فنأخذها من المستخدم حتى يعمل التأكيد في الإنشاء والتعديل.
+            company = attrs.get("company") or getattr(instance, "company", None)
+            if company is None:
+                request = self.context.get("request")
+                company = getattr(getattr(request, "user", None), "company", None)
+            if (
+                company is not None
+                and insurance_wage_needs_confirmation(company, basic, wage)
+                and not self._insurance_confirmed()
+            ):
+                wage, basic = Decimal(str(wage)), Decimal(str(basic))
                 from .exceptions import InsuranceBelowBasicConfirmationRequired
                 from .services import money
 

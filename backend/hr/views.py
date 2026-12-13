@@ -172,6 +172,16 @@ def _leave_label(leave) -> str:
     return f"{leave.employee.code} — إجازة {leave.start_date} إلى {leave.end_date}"
 
 
+def _optional_date(value, label):
+    """تاريخ اختياري من الحمولة — None يعني «اترك الافتراضي»."""
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise DRFValidationError(f"{label} غير صحيح (YYYY-MM-DD).") from exc
+
+
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
 
@@ -675,6 +685,36 @@ class AttendanceViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets
         )
 
 
+def _assert_leave_balance(leave):
+    """يمنع اعتماد طلب أكبر من رصيد الموظف المتاح.
+
+    الرصيد يُحسب للسنة كاملة (المعتمد محجوز ولو كان في المستقبل). لا
+    يُطبَّق على الإجازة بدون أجر (بلا رصيد) ولا على المرضية حتى تُعتمد
+    سياسة المرض في قانون العمل المصري.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    from hr.services import leave_balance
+
+    if leave.kind in (LeaveRequest.Kind.UNPAID, LeaveRequest.Kind.SICK):
+        return
+    try:
+        requested = Decimal(str(leave.days))
+    except (InvalidOperation, TypeError, ValueError):
+        return
+    years = {leave.start_date.year, leave.end_date.year}
+    for year in sorted(years):
+        balances = leave_balance(leave.employee, year=year)["balances"]
+        entry = balances.get(leave.kind)
+        if not entry:
+            continue
+        available = Decimal(entry["remaining"])
+        if requested > available:
+            raise DRFValidationError(
+                f"رصيد الإجازة المتاح {available} يوم، والطلب {requested} يوم. عدّل عدد الأيام أو ارفض الطلب."
+            )
+
+
 class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = LeaveRequest.objects.select_related("employee").all()
     serializer_class = LeaveRequestSerializer
@@ -759,6 +799,7 @@ class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewse
             .exists()
         ):
             raise DRFValidationError("توجد إجازة معتمدة متداخلة مع هذه الفترة لنفس الموظف.")
+        _assert_leave_balance(leave)
         from_status = leave.status
         leave.status = LeaveRequest.Status.APPROVED
         leave.approved_by = request.user
@@ -1763,6 +1804,7 @@ class EndOfServiceSettlementViewSet(
                     treasury_account=treasury_account,
                     actor=request.user,
                     branch=branch_from_request(request),
+                    payment_date=_optional_date(request.data.get("payment_date"), "تاريخ الصرف"),
                 )
             ).data
         )

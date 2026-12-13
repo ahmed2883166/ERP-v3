@@ -128,6 +128,39 @@ class InsuranceWageReviewTests(TestCase):
         self.employee.refresh_from_db()
         self.assertEqual(self.employee.insurance_wage, Decimal("10000.00"))
 
+    def test_new_company_defaults_to_january_review(self):
+        from core.models import Company
+
+        company = Company.objects.create(name="شركة افتراضي يناير", currency=self.company.currency)
+        self.assertEqual(company.insurance_review_month, 1, "الافتراضي بقى يناير")
+
+    def test_data_migration_moves_old_default_to_january_and_keeps_manual_choice(self):
+        from importlib import import_module
+
+        from django.apps import apps as global_apps
+
+        from audit.models import AuditLog
+        from core.models import Company
+
+        untouched = Company.objects.create(name="شركة لم تغيّر الإعداد", currency=self.company.currency)
+        Company.objects.filter(pk=untouched.pk).update(insurance_review_month=7)
+        manual = Company.objects.create(name="شركة غيّرت الإعداد يدويًا", currency=self.company.currency)
+        Company.objects.filter(pk=manual.pk).update(insurance_review_month=7)
+        AuditLog.objects.create(
+            company=manual,
+            action="update",
+            resource_type="company",
+            object_id=manual.pk,
+            label=manual.name,
+            details={"event": "insurance_wage_settings_changed"},
+        )
+        migration = import_module("core.migrations.0024_insurance_review_month_default_january")
+        migration.move_default_to_january(global_apps, None)
+        untouched.refresh_from_db()
+        manual.refresh_from_db()
+        self.assertEqual(untouched.insurance_review_month, 1)
+        self.assertEqual(manual.insurance_review_month, 7, "اللي اختار يوليو بنفسه يفضل يوليو")
+
     def test_settings_change_is_audited(self):
         from audit.models import AuditLog
 

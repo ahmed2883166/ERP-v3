@@ -18,7 +18,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { PrintPreview } from "../../components/PrintPreview";
 import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
@@ -244,14 +244,12 @@ export function VatReturnPage() {
       )}
       {isNew && (
         <>
-      <div className="form-actions">
-        <ReportExport
+      <Card title="إقرار جديد — معاينة الفترة">
+        <ReportToolbar
           path="/tax/vat-returns/preview/"
           query={`company=${companyId}&period_start=${from}&period_end=${to}`}
           disabled={!preview}
         />
-      </div>
-      <Card title="إقرار جديد — معاينة الفترة">
         <div className="form-grid">
           <label className="field">
             <span>من</span>

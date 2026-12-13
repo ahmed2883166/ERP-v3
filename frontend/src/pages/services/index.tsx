@@ -29,7 +29,7 @@ import {
 } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 
 type Money = string | number | null | undefined;
@@ -1665,12 +1665,12 @@ export function ServiceReportsPage() {
             <DateInput value={dateTo} onChange={(v) => setDateTo(v)} />
           </label>
         </div>
+        <ReportToolbar
+          path={reportUrl.split("?")[0]}
+          query={reportUrl.split("?")[1] ?? ""}
+          disabled={!data}
+        />
         <div className="form-actions">
-          <ReportExport
-            path={reportUrl.split("?")[0]}
-            query={reportUrl.split("?")[1] ?? ""}
-            disabled={!data}
-          />
           {(dateFrom || dateTo) && (
             <button
               type="button"

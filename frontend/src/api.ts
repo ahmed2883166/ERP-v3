@@ -1468,6 +1468,7 @@ export interface IncomeStatement {
   revenue: number;
   cogs: number;
   gross_profit: number;
+  project_costs: number;
   standard_cost_variance: number;
   stock_difference: number;
   other_expenses: number;

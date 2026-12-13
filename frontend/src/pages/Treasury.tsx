@@ -199,8 +199,6 @@ export default function TreasuryPage() {
       navigate("/treasury/transfers");
       await refreshAccounts();
       await refreshRecon();
-      // الشاشات منفصلة: بعد إضافة الحساب نرجع لقائمة الحسابات.
-      navigate("/treasury");
     } catch (err) {
       setTrError(err instanceof Error ? err.message : "تعذّر تنفيذ التحويل");
     } finally {

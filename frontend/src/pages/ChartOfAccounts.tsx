@@ -122,9 +122,11 @@ function AccountForm({
   const [parentId, setParentId] = useState<string>(
     mode.kind === "edit" ? String(mode.account.parent ?? "") : mode.parentId ? String(mode.parentId) : "",
   );
-  const [code, setCode] = useState("");
-  const [nameAr, setNameAr] = useState("");
-  const [nameEn, setNameEn] = useState("");
+  // التعديل يفتح على بيانات الحساب: كانت الحقول تبدأ فارغة فتُمسح الأسماء
+  // إن حفظ المستخدم دون إعادة كتابتها.
+  const [code, setCode] = useState(editing?.code ?? "");
+  const [nameAr, setNameAr] = useState(editing?.name_ar ?? "");
+  const [nameEn, setNameEn] = useState(editing?.name_en ?? "");
   const [kind, setKind] = useState(editing?.kind ?? "");
   const [isActive, setIsActive] = useState(editing?.is_active !== false);
   const [saving, setSaving] = useState(false);

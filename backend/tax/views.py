@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import audit_changes, audit_values, log_action
 from core.permissions import (
     CompanyScopedMixin,
     can_view_all_branches,
@@ -54,6 +55,11 @@ class _CompanyWideSettingsMixin:
     """
 
     settings_action = "تعديل إعدادات الضرائب"
+    # نوع المورد في سجل التدقيق وحقوله: تضبطه الواجهات التي تعدّل إعدادًا
+    # ضريبيًا حسّاسًا (كود ضريبي/نسبته، نسبة خصم منبع). القيمة None تعني
+    # أن المسار له تدقيقه الخاص (إقرارات القيمة المضافة).
+    audit_resource_type = None
+    audit_fields = ()
 
     def _assert_company_wide_settings(self, action=None):
         assert_company_wide_admin(
@@ -62,16 +68,46 @@ class _CompanyWideSettingsMixin:
             action=action or self.settings_action,
         )
 
+    def _audit_settings_change(self, action, instance, *, before=None):
+        """سطر تدقيق لإعداد ضريبي: من عدّل، ومتى، وما تغيّر (قبل ← بعد)."""
+        if not self.audit_resource_type:
+            return None
+        details = {"event": f"{self.audit_resource_type}_{action}"}
+        if action == "update":
+            changes = audit_changes(before or {}, audit_values(instance, self.audit_fields))
+            if not changes:
+                return None
+            details["changes"] = changes
+        else:
+            details["snapshot"] = audit_values(instance, self.audit_fields)
+        return log_action(
+            user=self.request.user,
+            company=getattr(instance, "company", None) or self.get_company(),
+            action=action,
+            resource_type=self.audit_resource_type,
+            object_id=instance.pk,
+            label=str(instance),
+            details={
+                **details,
+                "actor_id": self.request.user.pk,
+                "actor_username": self.request.user.username,
+            },
+        )
+
     def perform_create(self, serializer):
         self._assert_company_wide_settings()
-        serializer.save(company=self.get_company())
+        instance = serializer.save(company=self.get_company())
+        self._audit_settings_change("create", instance)
 
     def perform_update(self, serializer):
         self._assert_company_wide_settings()
-        serializer.save()
+        before = audit_values(serializer.instance, self.audit_fields)
+        instance = serializer.save()
+        self._audit_settings_change("update", instance, before=before)
 
     def perform_destroy(self, instance):
         self._assert_company_wide_settings("حذف إعدادات الضرائب")
+        self._audit_settings_change("delete", instance)
         instance.delete()
 
 
@@ -79,6 +115,19 @@ class TaxCodeViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.Mod
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = TaxCode.objects.all()
     serializer_class = TaxCodeSerializer
+    # النسبة والسرطان يحددان ضريبة كل فاتورة: تعديلهما حدث تدقيقي.
+    audit_resource_type = "tax_code"
+    audit_fields = (
+        "company_id",
+        "code",
+        "name",
+        "rate",
+        "category",
+        "is_recoverable",
+        "valid_from",
+        "valid_to",
+        "is_active",
+    )
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -116,6 +165,8 @@ class WithholdingTaxRateViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, v
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = WithholdingTaxRate.objects.all()
     serializer_class = WithholdingTaxRateSerializer
+    audit_resource_type = "withholding_tax_rate"
+    audit_fields = ("company_id", "name", "rate", "is_active")
     permission_map = {
         "list": READ,
         "retrieve": READ,

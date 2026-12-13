@@ -9,6 +9,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import log_action
 from core.permissions import assert_company_wide_admin, company_from_request
 
 from .models import ActivityType, Module
@@ -18,7 +19,28 @@ from .services import (
     activate_module,
     deactivate_module,
     get_company_menus,
+    is_module_active,
 )
+
+
+def _log_module_change(request, company, code, *, old_value, new_value, event):
+    """سطر تدقيق لتفعيل/تعطيل موديول: يغيّر شاشات الشركة وقواعدها."""
+    return log_action(
+        user=request.user,
+        company=company,
+        action="update",
+        resource_type="company_module",
+        object_id=company.pk,
+        label=code,
+        details={
+            "event": event,
+            "module": code,
+            "old_value": old_value,
+            "new_value": new_value,
+            "actor_id": request.user.pk,
+            "actor_username": request.user.username,
+        },
+    )
 
 
 def _resolve_company(request):
@@ -67,10 +89,12 @@ class ActivateModuleView(APIView):
         # تفعيل/تعطيل موديول يغيّر شاشات الشركة كلها وقواعدها المحاسبية،
         # فلا يكفيه core:manage من فرع واحد.
         assert_company_wide_admin(request.user, company, action="تفعيل الموديولات")
+        was_active = is_module_active(company, code)
         try:
             activate_module(company, code)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        _log_module_change(request, company, code, old_value=was_active, new_value=True, event="module_activated")
         return Response({"ok": True, "code": code, "is_active": True})
 
 
@@ -88,10 +112,12 @@ class DeactivateModuleView(APIView):
         # تفعيل/تعطيل موديول يغيّر شاشات الشركة كلها وقواعدها المحاسبية،
         # فلا يكفيه core:manage من فرع واحد.
         assert_company_wide_admin(request.user, company, action="تفعيل الموديولات")
+        was_active = is_module_active(company, code)
         try:
             deactivate_module(company, code)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        _log_module_change(request, company, code, old_value=was_active, new_value=False, event="module_deactivated")
         return Response({"ok": True, "code": code, "is_active": False})
 
 
@@ -109,6 +135,7 @@ class ActivateActivityView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         assert_company_wide_admin(request.user, company, action="تفعيل الأنشطة")
+        old_activities = list(company.activities or [])
         try:
             activate_activity(company, activity)
         except ValueError as exc:
@@ -116,6 +143,22 @@ class ActivateActivityView(APIView):
         if activity not in (company.activities or []):
             company.activities = sorted(set(list(company.activities or []) + [activity]))
             company.save(update_fields=["activities"])
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="company_activity",
+            object_id=company.pk,
+            label=activity,
+            details={
+                "event": "activity_activated",
+                "activity": activity,
+                "old_value": old_activities,
+                "new_value": list(company.activities or []),
+                "actor_id": request.user.pk,
+                "actor_username": request.user.username,
+            },
+        )
         return Response({"ok": True, "activity": activity})
 
 

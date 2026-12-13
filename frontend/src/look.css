@@ -636,7 +636,7 @@ textarea:focus,
 }
 .row-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 0.3rem;
   align-items: center;
 }

@@ -208,7 +208,7 @@ export default function ContractsPage() {
 
       {!isNew && (
         <>
-      <Card title="قائمة العقود">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/contracts/new">+ عقد جديد</Link>
         </div>
@@ -243,8 +243,8 @@ export default function ContractsPage() {
                   <th>الرقم</th>
                   <th>العنوان</th>
                   <th>المشروع</th>
-                  <th>القيمة</th>
-                  <th>محجوز %</th>
+                  <th className="num">القيمة</th>
+                  <th className="num">محجوز %</th>
                   <th>البداية</th>
                   <th>النهاية</th>
                   <th>الحالة</th>
@@ -257,7 +257,7 @@ export default function ContractsPage() {
                     <td>{c.display_number ?? c.number}</td>
                     <td>{c.title}</td>
                     <td>{c.project_name ?? "—"}</td>
-                    <td>{fmtMoney(c.amount)}</td>
+                    <td className="num">{fmtMoney(c.amount)}</td>
                     <td>{Number(c.retention_rate ?? 0)}%</td>
                     <td>{fmtDateDMY(c.start_date)}</td>
                     <td>{fmtDateDMY(c.end_date)}</td>

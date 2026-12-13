@@ -192,7 +192,7 @@ export default function MaterialIssuesPage() {
 
       {!isNew && (
         <>
-      <Card title="قائمة صرفيات المواد">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/material-issues/new">+ صرفية مواد جديدة</Link>
         </div>
@@ -222,9 +222,9 @@ export default function MaterialIssuesPage() {
                   <th>الرقم</th>
                   <th>المشروع</th>
                   <th>الصنف</th>
-                  <th>الكمية</th>
-                  <th>تكلفة الوحدة</th>
-                  <th>إجمالي التكلفة</th>
+                  <th className="num">الكمية</th>
+                  <th className="num">تكلفة الوحدة</th>
+                  <th className="num">إجمالي التكلفة</th>
                   <th>التاريخ</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
@@ -237,8 +237,8 @@ export default function MaterialIssuesPage() {
                     <td>{it.project_name ?? "—"}</td>
                     <td>{it.product_name ?? it.product}</td>
                     <td>{Number(it.quantity ?? 0)}</td>
-                    <td>{fmtMoney(it.unit_cost)}</td>
-                    <td>{fmtMoney(it.total_cost)}</td>
+                    <td className="num">{fmtMoney(it.unit_cost)}</td>
+                    <td className="num">{fmtMoney(it.total_cost)}</td>
                     <td>{fmtDateDMY(it.issue_date)}</td>
                     <td><StatusPill status={it.status} labels={POSTED_STATUS_AR} /></td>
                     <td>

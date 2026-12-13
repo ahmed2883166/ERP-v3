@@ -183,7 +183,7 @@ export default function SubPaymentsPage() {
 
       {!isNew && (
         <>
-      <Card title="قائمة المدفوعات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/sub-payments/new">+ دفعة جديدة</Link>
         </div>
@@ -204,8 +204,8 @@ export default function SubPaymentsPage() {
                   <th>مقاول الباطن</th>
                   <th>التاريخ</th>
                   <th>المبلغ النقدي</th>
-                  <th>المحجوز</th>
-                  <th>المعتمَد</th>
+                  <th className="num">المحجوز</th>
+                  <th className="num">المعتمَد</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
                 </tr>
@@ -217,12 +217,12 @@ export default function SubPaymentsPage() {
                     <td>{p.contract_number ?? p.contract}</td>
                     <td>{p.subcontractor_name ?? "—"}</td>
                     <td>{fmtDateDMY(p.payment_date)}</td>
-                    <td>{fmtMoney(p.amount)}</td>
-                    <td>{fmtMoney(p.retention_held)}</td>
-                    <td>{fmtMoney(p.certified_amount ?? Number(p.amount ?? 0) + Number(p.retention_held ?? 0))}</td>
+                    <td className="num">{fmtMoney(p.amount)}</td>
+                    <td className="num">{fmtMoney(p.retention_held)}</td>
+                    <td className="num">{fmtMoney(p.certified_amount ?? Number(p.amount ?? 0) + Number(p.retention_held ?? 0))}</td>
                     <td><StatusPill status={p.status} labels={POSTED_STATUS_AR} /></td>
                     <td>
-                      {canReverse && p.status === "POSTED" && (
+                      {canReverse && p.status === "POSTED" ? (
                         <button
                           type="button"
                           className="btn btn-sm btn-outline-danger"
@@ -231,6 +231,8 @@ export default function SubPaymentsPage() {
                         >
                           {busyId === p.id ? "جارٍ العكس…" : "عكس"}
                         </button>
+                      ) : (
+                        <span className="muted">—</span>
                       )}
                     </td>
                   </tr>

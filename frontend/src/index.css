@@ -822,7 +822,7 @@ textarea:focus {
 .row-actions {
   display: flex;
   gap: 0.4rem;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .stat-grid {

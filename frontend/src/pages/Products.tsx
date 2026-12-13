@@ -122,6 +122,12 @@ export default function ProductsPage() {
     }
   };
 
+  // عمود «التتبع» يُعرض فقط إذا كان لمنتج واحد على الأقل وضع تتبع فعلي،
+  // وإلا كان عمودًا كله شرطات.
+  const hasTracking = (products.data ?? []).some(
+    (p) => p.tracking_mode === "BATCH" || p.tracking_mode === "SERIAL",
+  );
+
   return (
     <div>
       <PageHeader
@@ -192,7 +198,7 @@ export default function ProductsPage() {
 
       {!isNew && (
         <>
-      <Card title="قائمة المنتجات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/retail/products/new">+ منتج جديد</Link>
         </div>
@@ -219,7 +225,7 @@ export default function ProductsPage() {
                   <th>سعر البيع</th>
                   <th>سعر الشراء</th>
                   <th>الضريبة %</th>
-                  <th>التتبع</th>
+                  {hasTracking && <th>التتبع</th>}
                   {(canEdit || canDelete) && <th>إجراءات</th>}
                 </tr>
               </thead>
@@ -228,16 +234,18 @@ export default function ProductsPage() {
                   <tr key={p.id}>
                     <td>{p.name}</td>
                     <td>{p.barcode || "—"}</td>
-                    <td>{fmtMoney(p.sale_price)}</td>
-                    <td>{fmtMoney(p.purchase_price ?? 0)}</td>
-                    <td>{p.tax_rate ?? 0}</td>
-                    <td>
-                      {p.tracking_mode === "BATCH"
-                        ? "تشغيلة"
-                        : p.tracking_mode === "SERIAL"
-                          ? "سيريال"
-                          : "—"}
-                    </td>
+                    <td className="num">{fmtMoney(p.sale_price)}</td>
+                    <td className="num">{fmtMoney(p.purchase_price ?? 0)}</td>
+                    <td className="num">{p.tax_rate ?? 0}</td>
+                    {hasTracking && (
+                      <td>
+                        {p.tracking_mode === "BATCH"
+                          ? "تشغيلة"
+                          : p.tracking_mode === "SERIAL"
+                            ? "سيريال"
+                            : "—"}
+                      </td>
+                    )}
                     {(canEdit || canDelete) && (
                       <td className="row-actions">
                         {canEdit && (

@@ -195,7 +195,7 @@ export default function BoqPage() {
 
       {!isNew && (
         <>
-      <Card title="بنود المقايسة">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/boq/new">+ بند مقايسة جديد</Link>
         </div>
@@ -215,9 +215,9 @@ export default function BoqPage() {
                   <th>الكود</th>
                   <th>البيان</th>
                   <th>الوحدة</th>
-                  <th>الكمية</th>
-                  <th>سعر الوحدة</th>
-                  <th>الإجمالي</th>
+                  <th className="num">الكمية</th>
+                  <th className="num">سعر الوحدة</th>
+                  <th className="num">الإجمالي</th>
                   <th>إجراءات</th>
                 </tr>
               </thead>
@@ -228,8 +228,8 @@ export default function BoqPage() {
                     <td>{it.description}</td>
                     <td>{it.unit}</td>
                     <td>{Number(it.quantity ?? 0)}</td>
-                    <td>{fmtMoney(it.unit_price)}</td>
-                    <td>{fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0))}</td>
+                    <td className="num">{fmtMoney(it.unit_price)}</td>
+                    <td className="num">{fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0))}</td>
                     <td>
                       {canEdit && (
                         <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(it)}>

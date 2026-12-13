@@ -491,7 +491,7 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
       <table className="table table--sticky-first">
         <thead>
           <tr>
-            <th>{label}</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+            <th>{label}</th><th>غير مستحقة</th><th>1 – 30 يومًا</th><th>31 – 60 يومًا</th><th>61 – 90 يومًا</th><th>أكثر من 90 يومًا</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
           </tr>
         </thead>
         <tbody>

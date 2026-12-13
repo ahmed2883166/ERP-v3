@@ -28,6 +28,7 @@ from .serializers import (
     PettyCashCountSerializer,
     PettyCashCustodianHandoverSerializer,
     PettyCashExpenseSerializer,
+    PettyCashFundCreateSerializer,
     PettyCashFundSerializer,
     PettyCashSettlementSerializer,
 )
@@ -35,7 +36,6 @@ from .services import (
     add_expense,
     close_fund,
     count_fund,
-    create_fund,
     handover_fund,
     reverse_expense,
     reverse_settlement,
@@ -147,29 +147,16 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        """إنشاء صندوق نثريات وتمويله الأولي من الخزينة."""
-        company = self.get_company()
-        branch = branch_from_request(request)
-        custodian = _get_employee(company, request.data.get("custodian"))
-        if custodian is None:
-            return Response({"detail": "أمين الصندوق غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        treasury_account = _get_treasury(company, request.data.get("funding_treasury_account"))
-        if treasury_account is None:
-            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        assert_treasury_in_branch(treasury_account, branch)
-        fund = create_fund(
-            company=company,
-            name=request.data.get("name") or "",
-            code=request.data.get("code") or "",
-            custodian=custodian,
-            approved_amount=request.data.get("approved_amount"),
-            initial_funding_amount=request.data.get("initial_funding_amount"),
-            funding_treasury_account=treasury_account,
-            funding_date=request.data.get("funding_date"),
-            created_by=request.user,
-            branch=branch,
-        )
-        return Response(self.get_serializer(fund).data, status=status.HTTP_201_CREATED)
+        """إنشاء صندوق نثريات وتمويله الأولي من الخزينة — عبر مسلسل الإنشاء.
+
+        القراءة المباشرة من request.data كانت تتجاوز تحقق الحقول: حقل مجهول
+        يمرّ صامتًا، ونص في خانة مبلغ يصل إلى الخدمة. المسلسل يفحص الأنواع
+        والحقول المطلوبة ويرفض ما لا يعرفه، ثم تستلم الخدمة قيمًا نظيفة.
+        """
+        serializer = PettyCashFundCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        fund = serializer.save()
+        return Response(PettyCashFundSerializer(fund).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])

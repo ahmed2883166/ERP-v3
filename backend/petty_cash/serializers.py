@@ -1,5 +1,6 @@
 """مسلسلات صندوق النثريات."""
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -98,6 +99,57 @@ class PettyCashCustodianHandoverSerializer(CompanyScopedRelatedFieldsMixin, seri
             "created_at",
         ]
         read_only_fields = ["company", "from_employee", "expected_amount", "difference", "created_at"]
+
+
+class PettyCashFundCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """إنشاء صندوق نثريات: الحقول تُفحص كمسلسل قبل الخدمة.
+
+    كان الـView يقرأ `request.data` مباشرة ويمرّر القيم كما هي إلى
+    `create_fund` — فلا تحقق على مستوى الحقل، ولا رفض لحقل مجهول، وأي
+    عميل يرسل نصًا في مبلغ يصل إلى الخدمة. الآن الشاشة والـAPI يمران بنفس
+    المسلسل: الحقول المطلوبة صريحة، `funding_date` حقل كتابة (تاريخ
+    التمويل في الخدمة، لا عمود في الموديل)، وكل ما لا يعرفه المسلسل يُرفض.
+    """
+
+    # تاريخ التمويل يُمرَّر للخدمة (حركة الخزينة) وليس عمودًا في الصندوق.
+    funding_date = serializers.DateField(required=False, allow_null=True)
+
+    class Meta:
+        model = PettyCashFund
+        fields = [
+            "name",
+            "code",
+            "custodian",
+            "approved_amount",
+            "initial_funding_amount",
+            "funding_treasury_account",
+            "funding_date",
+        ]
+
+    def create(self, validated_data):
+        from core.permissions import branch_from_request, company_from_request
+
+        from .services import create_fund
+
+        request = self.context.get("request")
+        company = company_from_request(request)
+        branch = branch_from_request(request)
+        funding_date = validated_data.pop("funding_date", None)
+        try:
+            return create_fund(
+                company=company,
+                name=validated_data["name"],
+                code=validated_data["code"],
+                custodian=validated_data["custodian"],
+                approved_amount=validated_data["approved_amount"],
+                initial_funding_amount=validated_data["initial_funding_amount"],
+                funding_treasury_account=validated_data["funding_treasury_account"],
+                funding_date=funding_date,
+                created_by=getattr(request, "user", None),
+                branch=branch,
+            )
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from None
 
 
 class PettyCashFundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

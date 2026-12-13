@@ -13,7 +13,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 
 interface AnalyticalAccount {
@@ -98,13 +98,6 @@ export function AnalyticalExpensesPage() {
             </select>
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/analytical-expenses/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}${
-                applied.center ? `&cost_center=${applied.center}` : ""
-              }`}
-              disabled={!report}
-            />
             <button
               className="btn btn-primary"
               type="button"
@@ -118,6 +111,14 @@ export function AnalyticalExpensesPage() {
         </div>
       </Card>
       <Card title="المصروفات حسب المركز">
+        <ReportToolbar
+          path="/reports/analytical-expenses/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}${
+            applied.center ? `&cost_center=${applied.center}` : ""
+          }`}
+          disabled={!report}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
@@ -142,11 +143,6 @@ export function AnalyticalExpensesPage() {
                     {" — "}
                     {fmtMoney(center.total)}
                   </h3>
-                  <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-                    <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
-                      طباعة التقرير
-                    </button>
-                  </div>
                   <div className="table-wrap">
                     <table className="table">
                       <thead>

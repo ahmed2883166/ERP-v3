@@ -13,7 +13,7 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
@@ -177,7 +177,6 @@ export function GeneralLedgerPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <ReportExport path="/reports/general-ledger/" query={periodQuery} disabled={!report} />
             <button
               className="btn btn-primary"
               type="button"
@@ -187,14 +186,6 @@ export function GeneralLedgerPage() {
               }}
             >
               عرض
-            </button>
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!report || printBusy}
-              onClick={() => void openPrint()}
-            >
-              {printBusy ? "جاري التجهيز…" : "طباعة / PDF"}
             </button>
             {/* رجوع لميزان المراجعة بنفس الفترة المختارة هنا */}
             <Link
@@ -206,6 +197,12 @@ export function GeneralLedgerPage() {
           </div>
       </div>
       <Card title="الحركات">
+        <ReportToolbar
+          path="/reports/general-ledger/"
+          query={periodQuery}
+          disabled={!report || printBusy}
+          onPrint={() => void openPrint()}
+        />
         {rep.loading && !report ? (
           <Loading />
         ) : rep.error ? (

@@ -29,11 +29,12 @@ describe("DocumentStatusBadge", () => {
     expect(screen.getByText(label)).toBeInTheDocument();
   });
 
-  it("بلا حالة يعرض شرطة، وحالة غير معروفة تعرض نفسها", () => {
+  it("بلا حالة أو بحالة غير معروفة يعرض شرطة بلا قيمة إنجليزية خام", () => {
     const { rerender } = render(<DocumentStatusBadge status={null} />);
     expect(screen.getByText("—")).toBeInTheDocument();
     rerender(<DocumentStatusBadge status="WEIRD" />);
-    expect(screen.getByText("WEIRD")).toBeInTheDocument();
+    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(screen.queryByText("WEIRD")).toBeNull();
   });
 });
 
@@ -48,8 +49,8 @@ describe("PaymentStatusBadge", () => {
     expect(screen.getByText(label)).toBeInTheDocument();
   });
 
-  it("بلا حالة يعرض شرطة", () => {
-    render(<PaymentStatusBadge status={undefined} />);
-    expect(screen.getByText("—")).toBeInTheDocument();
+  it("بلا حالة لا يعرض شيئًا", () => {
+    const { container } = render(<PaymentStatusBadge status={undefined} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

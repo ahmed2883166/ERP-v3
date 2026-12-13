@@ -385,7 +385,9 @@ export default function RegisterPage() {
                     <td>{fmtMoney(a.accumulated_depreciation)}</td>
                     <td>{fmtMoney(a.net_book_value)}</td>
                     <td>{fmtMoney(a.monthly_amount)}</td>
-                    <td>{a.is_acquired ? SOURCE_LABELS[a.acquisition_source] ?? "مُقتنى" : "—"}</td>
+                    <td title={SOURCE_LABELS[a.acquisition_source] ?? ""}>
+                      {fmtDateDMY(a.acquisition_date)}
+                    </td>
                     <td>{STATUS_LABELS[a.status] ?? a.status}</td>
                     <td>
                       <button

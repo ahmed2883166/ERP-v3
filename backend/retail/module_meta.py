@@ -16,6 +16,12 @@ MODULE_META = {
         {"key": "returns", "label_ar": "مرتجعات المبيعات", "path": "/retail/returns", "icon": "return"},
         {"key": "pos", "label_ar": "نقطة البيع", "path": "/retail/pos", "icon": "pos"},
         {"key": "stock", "label_ar": "المخزون", "path": "/retail/stock", "icon": "warehouse"},
+        {
+            "key": "opening-stock",
+            "label_ar": "رصيد المخزون الافتتاحي",
+            "path": "/retail/opening-stock",
+            "icon": "clipboard",
+        },
         {"key": "transfers", "label_ar": "تحويلات المخزون", "path": "/retail/transfers", "icon": "transfer"},
         {"key": "adjustments", "label_ar": "تسويات المخزون", "path": "/retail/adjustments", "icon": "adjust"},
         {"key": "receipts", "label_ar": "إيصالات العملاء", "path": "/retail/receipts", "icon": "receipt-cash"},

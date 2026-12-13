@@ -1141,6 +1141,12 @@ textarea:focus {
 .dash-kpis > .card {
   margin-bottom: 0;
 }
+/* أربع بطاقات مؤشر أساسية في صف واحد على سطح المكتب (١٢٨٠ فأكثر) */
+@media (min-width: 1200px) {
+  .dash-kpis-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
 /* بطاقة مؤشر — شريط علوي رفيع بلون النبرة + أيقونة ملوّنة + قيمة كبيرة. */
 .dash-kpi {
   position: relative;
@@ -1621,6 +1627,58 @@ textarea:focus {
   margin-bottom: 0.5rem;
   animation: nav-skeleton-pulse 1.2s ease-in-out infinite;
 }
+/* شريط فلاتر في سطر واحد: البحث والحالة والزرار جنب بعض بدل ما الزرار ينزل تحته */
+.form-grid-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.form-grid-inline .field {
+  flex: 1 1 14rem;
+  min-width: 10rem;
+  margin: 0;
+}
+.form-grid-inline .form-actions {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+/* قسم «المزيد» المطوي في لوحة التحكم: الأرقام الثانوية بلا ازدحام */
+.dash-more {
+  margin: 1.25rem 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 0.5rem 0.9rem;
+}
+.dash-more > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 0.35rem 0;
+}
+.dash-more[open] > summary {
+  margin-bottom: 0.25rem;
+}
+
+/* اسم الشركة في الشريط العلوي قبل وصول البيانات: بلوك رمادي بدل نص مؤقت */
+.company-name-skeleton {
+  display: inline-block;
+  width: 9.5rem;
+  height: 1rem;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  animation: nav-skeleton-pulse 1.2s ease-in-out infinite;
+  vertical-align: middle;
+}
+.company-name-skeleton-sm {
+  width: 7rem;
+  height: 0.8rem;
+}
+
 @keyframes nav-skeleton-pulse {
   0%, 100% { opacity: 0.5; }
   50% { opacity: 1; }

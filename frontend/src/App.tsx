@@ -75,6 +75,7 @@ const TrialBalanceComparisonPage = lazy(() => import("./pages/reports").then((m)
 const PurchaseAnalyticsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PurchaseAnalyticsPage })));
 import SetupPage from "./pages/Setup";
 const StockPage = lazy(() => import("./pages/Stock"));
+const OpeningStockPage = lazy(() => import("./pages/OpeningStock"));
 const PriceListsPage = lazy(() => import("./pages/PriceLists"));
 const DeliveryNotesPage = lazy(() => import("./pages/DeliveryNotes"));
 const StockCountsPage = lazy(() => import("./pages/StockCounts"));
@@ -295,10 +296,11 @@ function Shell({ children }: { children: ReactNode }) {
       const activeChild = (active.children ?? []).find((c) =>
         c.items.some((it) => it.path === location.pathname),
       );
-      setOpenGroups((prev) => {
-        const next = { ...prev };
-        if (!next[active.key]) next[active.key] = true;
-        if (activeChild && !next[activeChild.key]) next[activeChild.key] = true;
+      // قسم الصفحة الحالية وحده يبقى مفتوحًا؛ أي قسم آخر يُغلق تلقائيًا
+      // فلا تتكدس القائمة الطويلة مفتوحة أمام المستخدم.
+      setOpenGroups(() => {
+        const next: Record<string, boolean> = { [active.key]: true };
+        if (activeChild) next[activeChild.key] = true;
         return next;
       });
     }
@@ -486,9 +488,17 @@ function Shell({ children }: { children: ReactNode }) {
           >
             <span aria-hidden="true">☰</span>
           </button>
-          <span className="company-name" title={companyName || "شركتي"}>
-            {companyName || "شركتي"}
-          </span>
+          {companyName ? (
+            <span className="company-name" title={companyName}>
+              {companyName}
+            </span>
+          ) : (
+            <span
+              className="company-name-skeleton"
+              role="status"
+              aria-label="جارٍ تحميل اسم الشركة"
+            />
+          )}
           {branches.length > 0 && (
             <label className="branch-switcher">
               <span className="muted small branch-label">الفرع:</span>
@@ -546,7 +556,15 @@ function Shell({ children }: { children: ReactNode }) {
                         ))}
                       </div>
                     )}
-                    <div className="muted small">{companyName || "شركتي"}</div>
+                    {companyName ? (
+                      <div className="muted small">{companyName}</div>
+                    ) : (
+                      <span
+                        className="company-name-skeleton company-name-skeleton-sm"
+                        role="status"
+                        aria-label="جارٍ تحميل اسم الشركة"
+                      />
+                    )}
                     {branches.length > 0 && (
                       <div className="muted small">
                         الفروع: {branches.map((b) => b.name).join("، ")}
@@ -612,6 +630,7 @@ export default function App() {
                   <Route path="/retail/invoices/new" element={<InvoicesPage />} />
                   <Route path="/retail/pos" element={<PosPage />} />
                   <Route path="/retail/stock" element={<StockPage />} />
+                  <Route path="/retail/opening-stock" element={<OpeningStockPage />} />
                   <Route path="/retail/quotations" element={<QuotationsPage />} />
                   <Route path="/retail/quotations/new" element={<QuotationsPage />} />
                   <Route path="/retail/orders" element={<SalesOrdersPage />} />

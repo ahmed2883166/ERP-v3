@@ -208,7 +208,8 @@ export const PAYMENT_STATUS_BADGE: Record<string, { label: string; tone: BadgeTo
 };
 
 export function PaymentStatusBadge({ status }: { status?: string | null }) {
-  if (!status) return <>—</>;
+  // بلا حالة سداد: لا نطبع شيئًا — «—» بجانب شارة الحالة كانت تُقرأ كنص مقطوع.
+  if (!status) return null;
   const m = PAYMENT_STATUS_BADGE[status];
   if (!m) return <>{status}</>;
   return <StatusBadge tone={m.tone}>{m.label}</StatusBadge>;

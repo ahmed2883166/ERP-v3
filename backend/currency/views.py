@@ -8,6 +8,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import audit_changes, audit_values, log_action
 from core.models import Currency
 from core.permissions import (
     CompanyScopedMixin,
@@ -62,6 +63,32 @@ class ExchangeRateViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mo
         "rate_for_date": READ,
     }
 
+    # حقول سعر الصرف في سطر التدقيق: السعر يحوّل كل فاتورة أجنبية.
+    audit_fields = ("company_id", "currency_id", "rate_date", "rate")
+
+    def _log_rate_change(self, action, instance, *, before=None):
+        details = {"event": f"exchange_rate_{action}"}
+        if action == "update":
+            changes = audit_changes(before or {}, audit_values(instance, self.audit_fields))
+            if not changes:
+                return None
+            details["changes"] = changes
+        else:
+            details["snapshot"] = audit_values(instance, self.audit_fields)
+        return log_action(
+            user=self.request.user,
+            company=instance.company,
+            action=action,
+            resource_type="exchange_rate",
+            object_id=instance.pk,
+            label=str(instance),
+            details={
+                **details,
+                "actor_id": self.request.user.pk,
+                "actor_username": self.request.user.username,
+            },
+        )
+
     def perform_create(self, serializer):
         # سعر الصرف سطر واحد تعمل به كل الفروع: كتابته تحتاج نطاق الشركة
         # كلها (CompanyWideWriteMixin)، لا صلاحية الموديول وحدها.
@@ -72,7 +99,17 @@ class ExchangeRateViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mo
             from rest_framework import serializers as drf_serializers
 
             raise drf_serializers.ValidationError("عملة الشركة الأساسية لا تحتاج سعر صرف.")
-        serializer.save(company=company, created_by=self.request.user)
+        instance = serializer.save(company=company, created_by=self.request.user)
+        self._log_rate_change("create", instance)
+
+    def perform_update(self, serializer):
+        before = audit_values(serializer.instance, self.audit_fields)
+        instance = serializer.save()
+        self._log_rate_change("update", instance, before=before)
+
+    def perform_destroy(self, instance):
+        self._log_rate_change("delete", instance)
+        instance.delete()
 
     @action(detail=False, methods=["get"], url_path="rate-for-date")
     def rate_for_date(self, request):

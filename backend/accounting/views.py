@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.history import DocumentHistoryMixin
+from audit.services import audit_changes, audit_values, log_action
 from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
@@ -70,6 +71,19 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             raise DRFValidationError("الحساب مستخدم في سجلات أخرى — لا يمكن حذفه.") from None
 
 
+# حقول ربط الحسابات في سطر التدقيق: كل ربط يوجّه ترحيل الشركة كلها،
+# وتغييره بصمت يغيّر أرقام كل تقرير بعد تاريخه.
+_ACCOUNTING_SETTINGS_AUDIT_FIELDS = (
+    "company_id",
+    "unbilled_revenue_account_id",
+    "unbilled_receivable_account_id",
+    "transport_cost_account_id",
+    "owner_payable_account_id",
+    "accrued_expense_account_id",
+    "trip_expense_account_id",
+)
+
+
 class AccountingSettingsView(APIView):
     """ربط الحسابات المحاسبية للشركة — قراءة وتعديل جزئي."""
 
@@ -91,14 +105,32 @@ class AccountingSettingsView(APIView):
         # ربط الحسابات المحاسبية إعداد واحد للشركة كلها: تعديله من فرع
         # واحد يغيّر ترحيل كل الفروع، فلا تكفيه صلاحية accounting:edit.
         assert_company_wide_admin(request.user, company, action="تعديل الإعدادات المحاسبية")
+        instance = accounting_settings(company)
+        before = audit_values(instance, _ACCOUNTING_SETTINGS_AUDIT_FIELDS)
         serializer = AccountingSettingsSerializer(
-            accounting_settings(company),
+            instance,
             data=request.data,
             partial=True,
             context={"request": request, "company": company},
         )
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        instance = serializer.save()
+        changes = audit_changes(before, audit_values(instance, _ACCOUNTING_SETTINGS_AUDIT_FIELDS))
+        if changes:
+            log_action(
+                user=request.user,
+                company=company,
+                action="update",
+                resource_type="accounting_settings",
+                object_id=instance.pk,
+                label=f"ربط حسابات {company.name}",
+                details={
+                    "event": "accounting_settings_updated",
+                    "changes": changes,
+                    "actor_id": request.user.pk,
+                    "actor_username": request.user.username,
+                },
+            )
         return Response(serializer.data)
 
 

@@ -50,3 +50,31 @@ def issue_token(user):
     if token is None:
         token, _ = Token.objects.get_or_create(user=user)
     return token
+
+
+def revoke_user_credentials(user) -> int:
+    """إلغاء نهائي لكل اعتماد قائم للمستخدم — عند إيقاف حسابه.
+
+    لماذا الحذف لا الفحص: DRF يفحص is_active في كل طلب، فرمز المستخدم
+    الموقوف يُرفض أثناء الإيقاف فقط؛ ولحظة إعادة التفعيل يعود الرمز نفسه
+    صالحًا — أي أن الإيقاف المؤقت لم يكن يُلغي شيئًا. هنا يُحذف الرمز
+    نفسه، فلا يوجد ما يُحيا بعد إعادة التفعيل، ويُصدر الدخول التالي
+    رمزًا جديدًا.
+
+    ويُحذف معه ما يفتح الحساب أيضًا: روابط إعادة تعيين كلمة المرور
+    المعلّقة، وطلب تغيير البريد المعلّق، وجلسات المتصفح المخزّنة.
+    """
+    from rest_framework.authtoken.models import Token
+
+    from .models import PasswordResetToken
+    from .session_auth import revoke_user_sessions
+
+    tokens = Token.objects.filter(user=user).delete()[0]
+    PasswordResetToken.objects.filter(user=user, used_at__isnull=True).delete()
+    if getattr(user, "pending_email_token_hash", ""):
+        user.pending_email = ""
+        user.pending_email_token_hash = ""
+        user.pending_email_requested_at = None
+        user.save(update_fields=["pending_email", "pending_email_token_hash", "pending_email_requested_at"])
+    revoke_user_sessions(user)
+    return tokens

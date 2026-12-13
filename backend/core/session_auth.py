@@ -80,6 +80,27 @@ def keep_current_session(request, user):
         update_session_auth_hash(request, user)
 
 
+def revoke_user_sessions(user) -> int:
+    """يحذف كل جلسات المستخدم المخزّنة في قاعدة البيانات.
+
+    جلسة الويب لا تحمل رمزًا، فيرفضها Django أثناء الإيقاف (is_active=False)
+    ثم تعود صالحة لحظة إعادة التفعيل. حذف الجلسة نفسها يقطعها نهائيًا.
+    مع محرك جلسات غير قاعدة البيانات (كاش/ملفات) لا يمكن تعداد الجلسات،
+    فلا شيء يُحذف هنا — والرمز يُلغى في كل الأحوال.
+    """
+    from django.contrib.sessions.models import Session
+    from django.utils import timezone
+
+    if "sessions.backends.db" not in str(settings.SESSION_ENGINE):
+        return 0
+    deleted = 0
+    for session in Session.objects.filter(expire_date__gte=timezone.now()).iterator():
+        if str(session.get_decoded().get("_auth_user_id") or "") == str(user.pk):
+            session.delete()
+            deleted += 1
+    return deleted
+
+
 def auth_payload(request, user):
     """جسم رد موحّد لمسارات الدخول/تغيير كلمة المرور/الإعداد.
 

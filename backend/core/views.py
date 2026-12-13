@@ -49,7 +49,7 @@ from .serializers import (
     UserLookupSerializer,
     UserSerializer,
 )
-from audit.services import audit_changes, audit_snapshot, log_action
+from audit.services import audit_changes, audit_snapshot, audit_values, log_action
 
 from .services import (
     build_periods,
@@ -70,6 +70,22 @@ from .session_auth import (
 logger = logging.getLogger(__name__)
 
 _BRANCH_AUDIT_FIELDS = ("company_id", "name", "address", "phone", "is_main")
+# حقول «بيانات الشركة» التي تُقرأ في سطر تعديل واحد: ترويسة كل مستند
+# وإقرار ضريبي تعتمد عليها. حقول فصل الأدوار وأجر التأمين لها سطورها
+# المستقلة، فلا تُكرَّر هنا.
+_COMPANY_AUDIT_FIELDS = (
+    "name",
+    "name_en",
+    "tax_number",
+    "phone",
+    "email",
+    "address",
+    "currency_id",
+    "country",
+    "default_cost_method",
+    "activities",
+)
+_FISCAL_YEAR_AUDIT_FIELDS = ("company_id", "name", "start_date", "end_date", "is_closed")
 _USER_AUDIT_FIELDS = (
     "username",
     "first_name",
@@ -890,6 +906,7 @@ class CompanyViewSet(viewsets.ModelViewSet):
         company = serializer.instance
         old_value = company.prevent_self_approval
         old_insurance = (company.insurance_wage_policy, company.insurance_review_month)
+        old_company = audit_values(company, _COMPANY_AUDIT_FIELDS)
         company = serializer.save()
         if (company.insurance_wage_policy, company.insurance_review_month) != old_insurance:
             _log_admin_change(
@@ -920,6 +937,19 @@ class CompanyViewSet(viewsets.ModelViewSet):
                     "old_value": old_value,
                     "new_value": company.prevent_self_approval,
                 },
+            )
+        # بيانات الشركة نفسها (الاسم، الرقم الضريبي، العنوان، العملة، البلد،
+        # طريقة التقييم، الأنشطة): تغييرها يغيّر ترويسة كل مستند وأساس كل
+        # إقرار، فلكل تغيير سطر تدقيق بمن ومتى وقبل/بعد.
+        changes = audit_changes(old_company, audit_values(company, _COMPANY_AUDIT_FIELDS))
+        if changes:
+            _log_admin_change(
+                self.request,
+                action="update",
+                resource_type="company",
+                instance=company,
+                label=company.name,
+                details={"event": "company_updated", "changes": changes},
             )
 
 
@@ -1040,17 +1070,36 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             )
         # الإيقاف مسار إغلاق حساب: يُحرس مثل الحذف تمامًا.
         new_active = serializer.validated_data.get("is_active", instance.is_active)
+        was_active = instance.is_active
         if instance.is_active and not new_active:
             self._assert_admin_account_guard(instance, verb="إيقافه")
         old = audit_snapshot(instance, _USER_AUDIT_FIELDS)
         user = serializer.save()
+        revoked = None
+        if was_active and not user.is_active:
+            # إيقاف الحساب يُلغي اعتماداته القائمة نهائيًا (رمز، جلسات،
+            # روابط استعادة معلّقة). بلا هذا الحذف كان الرمز يعود صالحًا
+            # لحظة إعادة التفعيل. يُدوَّن في سطر التعديل نفسه لا في سطر
+            # ثانٍ، فيبقى حدث المستخدم الواحد صفًا واحدًا بقيمه وتغيّراته.
+            from .tokens import revoke_user_credentials
+
+            revoked = revoke_user_credentials(user)
+        details = {"changes": audit_changes(old, audit_snapshot(user, _USER_AUDIT_FIELDS))}
+        if revoked is not None:
+            details.update(
+                {
+                    "event": "credentials_revoked",
+                    "reason": "user_deactivated",
+                    "tokens_revoked": revoked,
+                }
+            )
         _log_admin_change(
             self.request,
             action="update",
             resource_type="user",
             instance=user,
             label=user.username,
-            details={"changes": audit_changes(old, audit_snapshot(user, _USER_AUDIT_FIELDS))},
+            details=details,
         )
 
     def perform_destroy(self, instance):
@@ -1240,10 +1289,36 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         with transaction.atomic():
             fy = serializer.save(company=self.get_company())
             build_periods(fy)
+            _log_admin_change(
+                self.request,
+                action="create",
+                resource_type="fiscal_year",
+                instance=fy,
+                label=fy.name,
+                details={
+                    "event": "fiscal_year_created",
+                    "snapshot": audit_values(fy, _FISCAL_YEAR_AUDIT_FIELDS),
+                },
+            )
 
     def perform_update(self, serializer):
         assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة السنوات المالية")
-        serializer.save()
+        # حدود السنة المالية تحكم الفترات والإقفال والتقارير: تغييرها حدث
+        # يُقرأ وحده في سجل التدقيق بقيمه القديمة والجديدة. اللقطة القديمة
+        # تُقرأ من قاعدة البيانات: مسلسل السنة ينسخ القيم الجديدة على
+        # `instance` أثناء التحقق، فلا تصلح قراءته لقطةً لما قبل الحفظ.
+        old = audit_values(FiscalYear.objects.get(pk=serializer.instance.pk), _FISCAL_YEAR_AUDIT_FIELDS)
+        fy = serializer.save()
+        changes = audit_changes(old, audit_values(fy, _FISCAL_YEAR_AUDIT_FIELDS))
+        if changes:
+            _log_admin_change(
+                self.request,
+                action="update",
+                resource_type="fiscal_year",
+                instance=fy,
+                label=fy.name,
+                details={"event": "fiscal_year_updated", "changes": changes},
+            )
 
     def perform_destroy(self, instance):
         assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة السنوات المالية")
@@ -1254,6 +1329,17 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         blockers = fiscal_year_delete_blockers(instance)
         if blockers:
             raise ValidationError({"detail": " ".join(blockers)})
+        _log_admin_change(
+            self.request,
+            action="delete",
+            resource_type="fiscal_year",
+            instance=instance,
+            label=instance.name,
+            details={
+                "event": "fiscal_year_deleted",
+                "snapshot": audit_values(instance, _FISCAL_YEAR_AUDIT_FIELDS),
+            },
+        )
         instance.delete()
 
     @action(detail=True, methods=["get"])

@@ -4,15 +4,27 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('retail', '0031_alter_deliverynote_unique_together_and_more'),
+        ("retail", "0031_alter_deliverynote_unique_together_and_more"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='salesinvoice',
-            name='status',
-            field=models.CharField(choices=[('DRAFT', 'مسودة'), ('PENDING_APPROVAL', 'بانتظار الاعتماد'), ('APPROVED', 'معتمدة'), ('REJECTED', 'مرفوضة'), ('POSTED', 'مرحّلة'), ('REVERSED', 'معكوسة'), ('CANCELLED', 'ملغاة')], default='DRAFT', max_length=16, verbose_name='الحالة'),
+            model_name="salesinvoice",
+            name="status",
+            field=models.CharField(
+                choices=[
+                    ("DRAFT", "مسودة"),
+                    ("PENDING_APPROVAL", "بانتظار الاعتماد"),
+                    ("APPROVED", "معتمدة"),
+                    ("REJECTED", "مرفوضة"),
+                    ("POSTED", "مرحّلة"),
+                    ("REVERSED", "معكوسة"),
+                    ("CANCELLED", "ملغاة"),
+                ],
+                default="DRAFT",
+                max_length=16,
+                verbose_name="الحالة",
+            ),
         ),
     ]

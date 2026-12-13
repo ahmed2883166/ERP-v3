@@ -95,7 +95,5 @@ class ReturnApprovedInvoiceToDraftTests(TestCase):
         submit_sales_invoice(pending, user=self.user)
         pending.refresh_from_db()
         self.assertEqual(pending.status, SalesInvoice.Status.PENDING_APPROVAL)
-        resp = self.client.post(
-            f"/api/retail/invoices/{pending.pk}/return-to-draft/", {"reason": "خطأ"}, format="json"
-        )
+        resp = self.client.post(f"/api/retail/invoices/{pending.pk}/return-to-draft/", {"reason": "خطأ"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)

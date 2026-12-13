@@ -14,6 +14,7 @@ from retail.tests import make_company
 
 from .models import TreasuryAccount, TreasuryTransaction
 from .services import post_treasury_transaction
+from core.dates_ar import fmt_date_ar
 
 
 class CollectionReversalDateTests(TestCase):
@@ -48,7 +49,7 @@ class CollectionReversalDateTests(TestCase):
         reversal = reverse_journal(receipt.journal_entry, created_by=user)
 
         self.assertEqual(reversal.entry_date, today)
-        self.assertIn(str(original_date), reversal.description)
+        self.assertIn(fmt_date_ar(original_date), reversal.description)
         cash.refresh_from_db()
         self.assertEqual(cash.current_balance, Decimal("0"))
 

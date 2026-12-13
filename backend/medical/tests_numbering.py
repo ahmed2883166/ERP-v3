@@ -3,6 +3,7 @@
 import datetime
 
 from .tests import MedicalBase
+from core.dates_ar import fmt_date_ar
 
 
 class VisitInvoiceNumberingTests(MedicalBase):
@@ -50,7 +51,7 @@ class VisitInvoiceNumberingTests(MedicalBase):
         older = self._draft_invoice(str(today - datetime.timedelta(days=3)))
         resp = self._post(older["id"])
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn(str(today), str(resp.data))
+        self.assertIn(fmt_date_ar(today), str(resp.data))
         # تبقى مسودة بلا رقم ولم تُرحّل
         from .models import VisitInvoice
 

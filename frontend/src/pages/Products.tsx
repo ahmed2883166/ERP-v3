@@ -124,6 +124,8 @@ export default function ProductsPage() {
 
   // عمود «التتبع» يُعرض فقط إذا كان لمنتج واحد على الأقل وضع تتبع فعلي،
   // وإلا كان عمودًا كله شرطات.
+  // عمود «الباركود» يظهر فقط إذا كان لصنف واحد على الأقل باركود فعلي.
+  const hasBarcode = (products.data ?? []).some((p) => Boolean(p.barcode && String(p.barcode).trim()));
   const hasTracking = (products.data ?? []).some(
     (p) => p.tracking_mode === "BATCH" || p.tracking_mode === "SERIAL",
   );
@@ -221,7 +223,7 @@ export default function ProductsPage() {
               <thead>
                 <tr>
                   <th>الاسم</th>
-                  <th>الباركود</th>
+                  {hasBarcode && <th>الباركود</th>}
                   <th>سعر البيع</th>
                   <th>سعر الشراء</th>
                   <th>الضريبة %</th>
@@ -233,7 +235,7 @@ export default function ProductsPage() {
                 {(products.data ?? []).map((p) => (
                   <tr key={p.id}>
                     <td>{p.name}</td>
-                    <td>{p.barcode || "—"}</td>
+                    {hasBarcode && <td>{p.barcode || "—"}</td>}
                     <td className="num">{fmtMoney(p.sale_price)}</td>
                     <td className="num">{fmtMoney(p.purchase_price ?? 0)}</td>
                     <td className="num">{p.tax_rate ?? 0}</td>

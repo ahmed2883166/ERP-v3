@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import datetime
 import json
 from dataclasses import dataclass
 from datetime import date
@@ -159,7 +160,9 @@ def check_license(
 ) -> License:
     """التوقيع + تاريخ الانتهاء + ارتباط الجهاز. يرفع LicenseError عند أي خلل."""
     license_ = parse_license(raw, public_key_pem=public_key_pem)
-    day = today or date.today()
+    # تاريخ اليوم بتوقيت UTC صراحةً: الوحدة بلا Django، وحارس المشروع
+    # يمنع date.today() لأنها تعطي تاريخ الخادم لا تاريخ المستخدم.
+    day = today or datetime.datetime.now(datetime.timezone.utc).date()
     if license_.expires is not None and day > license_.expires:
         raise LicenseError(f"انتهى الترخيص في {license_.expires.isoformat()} — راجع المورّد لتجديده.")
     if license_.machine:

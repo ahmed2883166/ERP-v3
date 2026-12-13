@@ -44,7 +44,7 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
     });
   };
   return (
-    <Card title="بنود إضافات وخصومات كل عميل">
+    <Card>
       <p className="muted">بنود خاصة بكل عميل تظهر عند إنشاء مستخلص مشروعه، ولكل بند حسابه المقابل في دليل الحسابات.</p>
       <ErrorBox message={error} />
       <label className="field"><span>عرض بنود عميل</span>

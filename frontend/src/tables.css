@@ -137,25 +137,6 @@ table.table,
   white-space: nowrap;
 }
 
-/* ---------- عمود الإجراءات يبقى ظاهرًا أثناء التمرير الأفقي ---------- */
-/* الجداول التي ينتهي عمودها الأخير بأزرار: يُثبَّت العمود على حافة البداية
-   حتى لا تختفي الأزرار خارج الشاشة حين يتجاوز الجدول عرضه. */
-.table:has(tbody td:last-child button) thead th:last-child,
-.table:has(tbody td:last-child button) tbody td:last-child {
-  position: sticky;
-  inset-inline-end: 0;
-  z-index: 1;
-  background: var(--surface);
-  border-inline-start: 1px solid var(--border);
-}
-.table:has(tbody td:last-child button) thead th:last-child {
-  z-index: 3;
-  background: var(--surface-muted);
-}
-.table:has(tbody td:last-child button) tbody tr:hover td:last-child {
-  background: var(--surface-hover);
-}
-
 /* ---------- خلية فارغة ---------- */
 .table td.is-empty {
   color: var(--muted);

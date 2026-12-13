@@ -99,6 +99,8 @@ from .services import (
     run_monthly_depreciation,
     seed_asset_categories,
     update_physical_line,
+    dispute_insurance_claim,
+    settle_insurance_claim,
 )
 
 READ = ("assets", "view")
@@ -1121,6 +1123,8 @@ class AssetInsuranceClaimViewSet(
         "reject": ("assets", "post"),
         "reverse_approval": ("assets", "reverse"),
         "reverse_collection": ("assets", "reverse"),
+        "dispute": ("assets", "post"),
+        "settle": ("assets", "post"),
     }
     company_field = "asset__company"
 
@@ -1201,4 +1205,22 @@ class AssetInsuranceClaimViewSet(
     @action(detail=True, methods=["post"])
     def reject(self, request, pk=None):
         claim = reject_insurance_claim(self.get_object(), user=request.user, branch=write_branch_from_request(request))
+        return Response(AssetInsuranceClaimSerializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def dispute(self, request, pk=None):
+        claim = dispute_insurance_claim(self.get_object(), user=request.user, branch=write_branch_from_request(request))
+        return Response(AssetInsuranceClaimSerializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def settle(self, request, pk=None):
+        claim = settle_insurance_claim(
+            self.get_object(),
+            settlement_amount=request.data.get("settlement_amount"),
+            settlement_date=request.data.get("settlement_date"),
+            user=request.user,
+            branch=write_branch_from_request(request),
+        )
         return Response(AssetInsuranceClaimSerializer(claim).data)

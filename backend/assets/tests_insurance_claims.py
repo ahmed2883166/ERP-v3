@@ -12,7 +12,9 @@ from assets.services import (
     approve_insurance_claim,
     collect_insurance_claim,
     create_insurance_claim,
+    dispute_insurance_claim,
     reject_insurance_claim,
+    settle_insurance_claim,
 )
 from assets.tests import AssetsTestBase, gl_balance
 
@@ -194,3 +196,114 @@ class InsuranceClaimTests(AssetsTestBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
+
+
+class InsuranceDisputeSettlementTests(AssetsTestBase):
+    """مسار المنازعة: مرفوضة ← منازع فيها ← تسوية جزئية/كاملة ← تحصيل.
+
+    التسوية بديل الاعتماد: قيد استحقاق واحد بالمبلغ المتفق عليه،
+    والتحصيل بعده كأي تعويض معتمد بلا إيراد ثانٍ.
+    """
+
+    def _asset_80k(self):
+        self._fund(self.cash, "500000")
+        data = self._create_asset(cost="80000", life=60)
+        self._acquire_cash(data["id"])
+        return self._asset(data["id"])
+
+    def _rejected_claim(self):
+        asset = self._asset_80k()
+        claim = create_insurance_claim(
+            asset,
+            incident_date=datetime.date(2027, 2, 1),
+            claimed_amount=D("70000"),
+            incident_type="ACCIDENT",
+            description="حادث",
+            damage_loss_amount=D("0"),
+            user=self.user,
+        )
+        reject_insurance_claim(claim, user=self.user)
+        return self._claim_row(claim.pk)
+
+    def _approver(self):
+        from core.models import User
+
+        return User.objects.create_user(
+            username="insurance-approver",
+            password="x",
+            company=self.company,
+            role=User.Role.ADMIN,
+        )
+
+    def _claim_row(self, pk):
+        return AssetInsuranceClaim.objects.get(pk=pk)
+
+    def test_dispute_then_partial_settlement_posts_once_and_collects(self):
+        claim = self._rejected_claim()
+        self.assertEqual(claim.status, AssetInsuranceClaim.Status.REJECTED)
+        disputed = dispute_insurance_claim(claim, user=self.user)
+        self.assertEqual(disputed.status, AssetInsuranceClaim.Status.DISPUTED)
+        # المنازعة وحدها لا تُثبت استحقاقًا.
+        self.assertEqual(gl_balance(self.company, "1420"), D("0"))
+        self.assertEqual(gl_balance(self.company, "4220"), D("0"))
+
+        settled = settle_insurance_claim(
+            disputed,
+            settlement_amount=D("40000"),
+            settlement_date=datetime.date(2027, 3, 1),
+            user=self._approver(),
+        )
+        self.assertEqual(settled.status, AssetInsuranceClaim.Status.SETTLED_PARTIAL)
+        self.assertEqual(settled.approved_amount, D("40000"))
+        self.assertEqual(gl_balance(self.company, "1420"), D("40000"))
+        self.assertEqual(gl_balance(self.company, "4220"), D("-40000"))
+
+        self.cash.refresh_from_db()
+        cash_before = self.cash.current_balance
+        collect_insurance_claim(
+            settled,
+            amount=D("40000"),
+            collection_date=datetime.date(2027, 3, 5),
+            treasury_account_id=self.cash.id,
+            user=self.user,
+        )
+        claim = self._claim_row(claim.pk)
+        self.assertEqual(claim.status, AssetInsuranceClaim.Status.COLLECTED)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, cash_before + D("40000"))
+        # لا إيراد ثانٍ عند التحصيل.
+        self.assertEqual(gl_balance(self.company, "4220"), D("-40000"))
+
+    def test_full_settlement_marks_settled_full(self):
+        claim = self._rejected_claim()
+        disputed = dispute_insurance_claim(claim, user=self.user)
+        settled = settle_insurance_claim(
+            disputed,
+            settlement_amount=D("70000"),
+            settlement_date=datetime.date(2027, 3, 1),
+            user=self._approver(),
+        )
+        self.assertEqual(settled.status, AssetInsuranceClaim.Status.SETTLED_FULL)
+        self.assertEqual(gl_balance(self.company, "1420"), D("70000"))
+        self.assertEqual(gl_balance(self.company, "4220"), D("-70000"))
+
+    def test_dispute_only_from_rejected_and_settle_only_from_disputed(self):
+        asset = self._asset_80k()
+        submitted = create_insurance_claim(
+            asset,
+            incident_date=datetime.date(2027, 2, 1),
+            claimed_amount=D("70000"),
+            incident_type="ACCIDENT",
+            description="حادث",
+            damage_loss_amount=D("0"),
+            user=self.user,
+        )
+        with self.assertRaises(ValueError):
+            dispute_insurance_claim(submitted, user=self.user)
+        with self.assertRaises(ValueError):
+            settle_insurance_claim(
+                submitted,
+                settlement_amount=D("1000"),
+                settlement_date=datetime.date(2027, 3, 1),
+                user=self.user,
+            )

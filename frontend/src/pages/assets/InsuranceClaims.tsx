@@ -42,6 +42,8 @@ export default function InsuranceClaimsPage() {
   const [approvedAmount, setApprovedAmount] = useState("");
   const [approvalDate, setApprovalDate] = useState(today());
   const [collectAmount, setCollectAmount] = useState("");
+  const [settleAmount, setSettleAmount] = useState("");
+  const [settleDate, setSettleDate] = useState(today());
   const [collectDate, setCollectDate] = useState(today());
   const [treasuryId, setTreasuryId] = useState("");
 
@@ -242,7 +244,47 @@ export default function InsuranceClaimsPage() {
               </button>
             </div>
           )}
-          {(selected.status === "APPROVED" || selected.status === "PARTIALLY_COLLECTED") && (
+          {selected.status === "REJECTED" && (
+            <div className="form-actions">
+              <button
+                className="btn btn-outline-primary"
+                onClick={() => {
+                  if (!window.confirm("فتح منازعة على المطالبة المرفوضة؟ تُفتح للتسوية مع شركة التأمين بلا قيد.")) return;
+                  void run(() => insuranceClaimsApi.dispute(selected.id), "فُتحت منازعة على المطالبة");
+                }}
+              >
+                فتح منازعة
+              </button>
+            </div>
+          )}
+          {selected.status === "DISPUTED" && (
+            <div className="form-grid">
+              <label>
+                مبلغ التسوية المتفق عليه (المطالب به {fmtMoney(selected.claimed_amount)})
+                <input type="number" min="0" step="0.01" value={settleAmount} onChange={(e) => setSettleAmount(e.target.value)} />
+              </label>
+              <label>
+                تاريخ التسوية
+                <DateInput value={settleDate} onChange={setSettleDate} />
+              </label>
+              <button
+                className="btn btn-success"
+                onClick={() => {
+                  if (!window.confirm(`تسوية المطالبة بمبلغ ${fmtMoney(Number(settleAmount) || 0)}؟ سيُثبت الاستحقاق بقيد محاسبي مرة واحدة.`)) return;
+                  void run(
+                    () => insuranceClaimsApi.settle(selected.id, {
+                      settlement_amount: Number(settleAmount),
+                      settlement_date: settleDate,
+                    }),
+                    "سُوّيت المطالبة وأُثبت استحقاقها",
+                  );
+                }}
+              >
+                تسوية المطالبة
+              </button>
+            </div>
+          )}
+          {(selected.status === "APPROVED" || selected.status === "PARTIALLY_COLLECTED" || selected.status === "SETTLED_PARTIAL" || selected.status === "SETTLED_FULL") && (
             <div className="form-grid">
               <label>
                 مبلغ التحصيل (المتبقي {fmtMoney(selected.outstanding_amount)})

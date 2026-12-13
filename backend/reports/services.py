@@ -74,6 +74,7 @@ OTHER_EXPENSE_CODES = {
     "6401",
     "5700",  # شطب أدوية مصروفة
     "5710",
+    "5790",  # فروقات جرد النقدية (عجز/زيادة)
 }  # 6220 مصروف الزكاة
 ALL_EXPENSE_CODES = COGS_CODES | PROJECT_COST_CODES | STD_VARIANCE_CODES | STOCK_DIFF_CODES | OTHER_EXPENSE_CODES
 ASSET_CODES = {

@@ -5,8 +5,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from audit.models import AuditLog
-from audit.serializers import AuditLogSerializer
+from audit.history import DocumentHistoryMixin
 from audit.services import audit_values, log_action, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.numbering import assign_number, display_number
@@ -550,7 +549,8 @@ class SalesInvoiceAdjustmentViewSet(CompanyScopedMixin, BranchScopedMixin, views
         self._recompute(invoice)
 
 
-class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "sales_invoice"
     queryset = (
         SalesInvoice.objects.select_related("customer", "branch", "journal_entry")
         .prefetch_related("lines__product", "payments")
@@ -669,23 +669,6 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             .order_by("invoice_date", "pk")
         )
         return Response(self.get_serializer(invoices, many=True).data)
-
-    @action(detail=True, methods=["get"])
-    def history(self, request, pk=None):
-        """سجل حياة الفاتورة: أحداث التدقيق الخاصة بها بالترتيب الزمني."""
-        invoice = self.get_object()
-        # صلاحية القراءة من الفاتورة نفسها؛ فرع التدقيق القديم قد يكون
-        # فارغًا أو منسوبًا إلى فرع الفاعل بدل فرع الفاتورة.
-        entries = (
-            AuditLog.objects.filter(
-                company=invoice.company,
-                resource_type="sales_invoice",
-                object_id=invoice.pk,
-            )
-            .select_related("user", "branch")
-            .order_by("created_at", "pk")
-        )
-        return Response(AuditLogSerializer(entries, many=True).data)
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -1099,7 +1082,10 @@ class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMi
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
-class SalesReturnViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class SalesReturnViewSet(
+    DocumentHistoryMixin, AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    history_resource_type = "sales_return"
     audit_resource = "sales_return"
     audit_fields = (
         "customer",
@@ -1125,6 +1111,7 @@ class SalesReturnViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedM
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
         "create": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
@@ -1158,7 +1145,8 @@ class SalesReturnViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedM
         return Response(self.get_serializer(sales_return).data)
 
 
-class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "customer_receipt"
     queryset = CustomerReceipt.objects.select_related("customer", "branch", "treasury_account").all()
     serializer_class = CustomerReceiptSerializer
     filter_backends = [SearchFilter]
@@ -1167,6 +1155,7 @@ class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
         "create": ("retail", "create"),
         "reverse": ("retail", "reverse"),
     }

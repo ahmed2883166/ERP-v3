@@ -4,6 +4,7 @@ import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee,
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 
 // دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
@@ -21,6 +22,7 @@ const STATUS: Record<string, string> = {
 const SCOPE: Record<string, string> = { all: "الكل", department: "إدارة", list: "قائمة" };
 
 export default function BonusRunsPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
@@ -131,11 +133,11 @@ export default function BonusRunsPage() {
         </div>
         {runs.loading ? <Loading /> : runs.error ? <ErrorBox message={runs.error} /> : (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>العنوان</th><th>العنصر</th><th>النطاق</th><th>الإجمالي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <thead><tr><th>العنوان</th><th>العنصر</th><th>النطاق</th><th>الإجمالي</th><th>الحالة</th><th>إجراءات</th><th>سجل</th></tr></thead>
             <tbody>
               {(runs.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                  <td colSpan={7} className="muted">لا توجد بيانات بعد.</td>
                 </tr>
               )}
               {(runs.data ?? []).map((r) => (
@@ -163,6 +165,9 @@ export default function BonusRunsPage() {
                         {selectedRun === r.id ? "إخفاء" : "التفاصيل"}
                       </button>
                     )}
+                  </td>
+                  <td>
+                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button>
                   </td>
                 </tr>
               ))}
@@ -194,6 +199,16 @@ export default function BonusRunsPage() {
         })()}
       </Card>
         </>
+      )}
+      {historyDoc && (
+        <Card title={`سجل دورة المكافآت رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/hr/bonus-runs/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+              إغلاق
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

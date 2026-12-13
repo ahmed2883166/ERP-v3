@@ -26,6 +26,7 @@ import {
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -36,6 +37,7 @@ const STATUS_OPTIONS = [
 ];
 
 export default function PurchaseOrdersPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("purchasing:create");
@@ -219,7 +221,7 @@ export default function PurchaseOrdersPage() {
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
                   <th>البنود</th><th>الإجمالي</th>
-                  <th>طباعة</th>{canApprove && <th>إجراءات</th>}
+                  <th>طباعة</th><th>سجل</th>{canApprove && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -232,6 +234,7 @@ export default function PurchaseOrdersPage() {
                     <td>{linesSummary(o.lines ?? [])}</td>
                     <td>{fmtMoney(o.total ?? 0)}</td>
                     <td><PrintDocumentButton docType="purchase_order" id={o.id} /></td>
+                    <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === o.id ? null : o)}>سجل</button></td>
                     {canApprove && (
                       <td className="row-actions">
                         {o.status === "DRAFT" && (
@@ -254,6 +257,16 @@ export default function PurchaseOrdersPage() {
         )}
       </Card>
         </>
+      )}
+      {historyDoc && (
+        <Card title={`سجل أمر الشراء رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/purchasing/orders/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+              إغلاق
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

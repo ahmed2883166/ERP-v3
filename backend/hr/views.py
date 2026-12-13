@@ -17,6 +17,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.history import DocumentHistoryMixin
 from audit.services import audit_values, log_model_change
 from core.permissions import (
     BranchScopedMixin,
@@ -28,6 +29,7 @@ from core.permissions import (
 )
 from permissions.permissions import ModulePermission
 
+from .audit_trail import HrAuditMixin, hr_audit_fields
 from .models import (
     AttendanceRecord,
     BonusLine,
@@ -273,7 +275,10 @@ class _EmployeeRecordBranchMixin(BranchScopedMixin):
         super().perform_update(serializer)
 
 
-class DepartmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class DepartmentViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "department"
+    audit_fields = hr_audit_fields(Department)
+    audit_label_field = "name"
     queryset = Department.objects.all()
     serializer_class = DepartmentSerializer
     permission_map = {
@@ -289,7 +294,10 @@ class DepartmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
         return self.apply_branch_filter(super().get_queryset())
 
 
-class JobGradeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class JobGradeViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "job_grade"
+    audit_fields = hr_audit_fields(JobGrade)
+    audit_label_field = "name"
     queryset = JobGrade.objects.all()
     serializer_class = JobGradeSerializer
     permission_map = {
@@ -302,7 +310,10 @@ class JobGradeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
 
-class JobPositionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class JobPositionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "job_position"
+    audit_fields = hr_audit_fields(JobPosition)
+    audit_label_field = "name"
     queryset = JobPosition.objects.all()
     serializer_class = JobPositionSerializer
     permission_map = {
@@ -315,7 +326,9 @@ class JobPositionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
 
-class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "employee"
+    audit_fields = hr_audit_fields(Employee)
     queryset = Employee.objects.select_related("branch", "department", "position", "currency").all()
     serializer_class = EmployeeSerializer
     permission_map = {
@@ -421,8 +434,10 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
             employee = serializer.save()
         # العناصر القانونية تُسند تلقائيًا للموظف الجديد.
         assign_default_components(employee)
+        self.log_audit("create", employee)
 
     def perform_update(self, serializer):
+        before = audit_values(serializer.instance, self.audit_fields)
         branch = self.get_active_branch()
         new_branch = serializer.validated_data.get("branch")
         if (
@@ -433,11 +448,12 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         ):
             raise DRFValidationError({"branch": "لا يمكن نقل الموظف إلى فرع آخر خارج نطاقك."})
         try:
-            serializer.save()
+            employee = serializer.save()
         except DjangoValidationError as exc:
             raise DRFValidationError(
                 exc.message_dict if hasattr(exc, "message_dict") else "؛ ".join(exc.messages)
             ) from exc
+        self.log_audit("update", employee, before=before)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -494,7 +510,10 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         return Response(employee_annual_ledger(employee, year=int(year) if year else None))
 
 
-class EmployeeContractViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeContractViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "employee_contract"
+    audit_fields = hr_audit_fields(EmployeeContract)
+    audit_branch_path = "employee__branch"
     queryset = EmployeeContract.objects.select_related("employee").all()
     serializer_class = EmployeeContractSerializer
     company_field = "employee__company"
@@ -529,7 +548,10 @@ class EmployeeSalaryHistoryViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixi
         return self.apply_branch_filter(qs)
 
 
-class PayrollComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PayrollComponentViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "payroll_component"
+    audit_fields = hr_audit_fields(PayrollComponent)
+    audit_label_field = "name"
     queryset = PayrollComponent.objects.all()
     serializer_class = PayrollComponentSerializer
     permission_map = {
@@ -550,7 +572,10 @@ class PayrollComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             raise DRFValidationError({"detail": "البند مسند لموظفين ولا يمكن حذفه؛ أوقفه من الحالة بدل حذفه."}) from exc
 
 
-class EmployeeComponentViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "employee_component"
+    audit_fields = hr_audit_fields(EmployeeComponent)
+    audit_branch_path = "employee__branch"
     queryset = EmployeeComponent.objects.select_related("employee", "component").all()
     serializer_class = EmployeeComponentSerializer
     company_field = "employee__company"
@@ -775,7 +800,10 @@ class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewse
         return Response(self.get_serializer(leave).data)
 
 
-class EmployeeLoanViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "employee_loan"
+    audit_fields = hr_audit_fields(EmployeeLoan)
+    audit_branch_path = "employee__branch"
     queryset = EmployeeLoan.objects.select_related("employee").all()
     serializer_class = EmployeeLoanSerializer
     permission_map = {
@@ -832,7 +860,9 @@ class TaxTableViewSet(viewsets.ReadOnlyModelViewSet):
     permission_map = {"list": HR_READ, "retrieve": HR_READ}
 
 
-class TaxTableVersionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "tax_table_version"
+    audit_fields = hr_audit_fields(TaxTableVersion)
     """إصدارات الجداول الضريبية — إضافة إصدار جديد فقط؛ لا حذف ولا تعديل
     جوهري على إصدار قائم."""
 
@@ -856,7 +886,10 @@ class TaxTableVersionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return None
 
 
-class PayrollRuleSetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PayrollRuleSetViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "payroll_rule_set"
+    audit_fields = hr_audit_fields(PayrollRuleSet)
+    audit_label_field = "name"
     queryset = PayrollRuleSet.objects.all()
     serializer_class = PayrollRuleSetSerializer
     permission_map = {
@@ -1099,7 +1132,10 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         return response
 
 
-class PayrollLiabilitySettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "payroll_settlement"
+    audit_fields = hr_audit_fields(PayrollLiabilitySettlement)
+    audit_branch_path = "treasury_account__branch"
     queryset = PayrollLiabilitySettlement.objects.select_related("treasury_account").all()
     serializer_class = PayrollLiabilitySettlementSerializer
     # فرع التسوية = فرع حساب الخزينة الذي خرج منه المبلغ (التسوية نفسها
@@ -1204,8 +1240,13 @@ class LeavePolicyView(APIView):
         return Response(serializer.data)
 
 
-class EmployeeBonusViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeBonusViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """مكافآت الموظفين — سجلات فقط، لا ترحّل قيودًا ولا تصرف تلقائيًا."""
+
+    audit_resource_type = "employee_bonus"
+    audit_fields = hr_audit_fields(EmployeeBonus)
+    audit_branch_path = "employee__branch"
+    audit_label_field = "reason"
 
     queryset = EmployeeBonus.objects.select_related("employee").all()
     serializer_class = EmployeeBonusSerializer
@@ -1227,7 +1268,20 @@ class EmployeeBonusViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, views
     def perform_create(self, serializer):
         # الشركة عبر الموظف — لا حقل company في النموذج.
         self.assert_employee_in_branch(serializer.validated_data.get("employee"))
-        serializer.save(created_by=self.request.user)
+        bonus = serializer.save(created_by=self.request.user)
+        self.log_audit("create", bonus)
+
+    def perform_destroy(self, instance):
+        """المكافأة المرتبطة بمستند صرف أو مرتب لا تُحذف — تُفصل أولًا."""
+        for relation in instance._meta.related_objects:
+            if relation.related_model.objects.filter(**{relation.field.name: instance}).exists():
+                raise DRFValidationError("لا تُحذف المكافأة بعد ارتباطها بمستند صرف أو مرتب؛ افصل الارتباط أولًا.")
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError:
+            raise DRFValidationError(
+                "لا تُحذف المكافأة لارتباطها بمستند آخر (صرف/مرتب)؛ افصل الارتباط أو اعكس الصرف أولًا."
+            ) from None
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -1237,8 +1291,13 @@ class EmployeeBonusViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, views
         return self.apply_branch_filter(qs)
 
 
-class EmployeeDisciplinaryViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeDisciplinaryViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """سجل الجزاءات والمخالفات — سجلات فقط، لا خصم تلقائي من المرتب."""
+
+    audit_resource_type = "employee_disciplinary"
+    audit_fields = hr_audit_fields(EmployeeDisciplinary)
+    audit_branch_path = "employee__branch"
+    audit_label_field = "reason"
 
     queryset = EmployeeDisciplinary.objects.select_related("employee").all()
     serializer_class = EmployeeDisciplinarySerializer
@@ -1260,7 +1319,8 @@ class EmployeeDisciplinaryViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin
     def perform_create(self, serializer):
         # الشركة عبر الموظف — لا حقل company في النموذج.
         self.assert_employee_in_branch(serializer.validated_data.get("employee"))
-        serializer.save(created_by=self.request.user)
+        record = serializer.save(created_by=self.request.user)
+        self.log_audit("create", record)
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -1296,9 +1356,14 @@ def _treasury_account_from(request, required=True):
         raise DRFValidationError("حساب الخزينة غير موجود.") from None
 
 
-class RecruitmentRequestViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class RecruitmentRequestViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """طلب توظيف: فرعه من إدارته (department__branch)، والطلب بلا إدارة
     مستند شركة يُقرأ بصلاحية العرض ويُكتب لمدير الشركة وحده."""
+
+    audit_resource_type = "recruitment_request"
+    audit_fields = hr_audit_fields(RecruitmentRequest)
+    audit_branch_path = "department__branch"
+    audit_label_field = "title"
 
     queryset = RecruitmentRequest.objects.select_related("position", "department").all()
     serializer_class = RecruitmentRequestSerializer
@@ -1322,11 +1387,14 @@ class RecruitmentRequestViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.
 
     def perform_create(self, serializer):
         self._assert_branch(serializer.validated_data)
-        serializer.save(company=self.get_company(), requested_by=self.request.user)
+        request_obj = serializer.save(company=self.get_company(), requested_by=self.request.user)
+        self.log_audit("create", request_obj)
 
     def perform_update(self, serializer):
         self._assert_branch(serializer.validated_data)
-        serializer.save()
+        before = audit_values(serializer.instance, self.audit_fields)
+        request_obj = serializer.save()
+        self.log_audit("update", request_obj, before=before)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1354,8 +1422,12 @@ class RecruitmentRequestViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.
         )
 
 
-class RecruitmentCandidateViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class RecruitmentCandidateViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """مرشح يتبع فرع طلب التوظيف (request__department__branch)."""
+
+    audit_resource_type = "recruitment_candidate"
+    audit_fields = hr_audit_fields(RecruitmentCandidate)
+    audit_branch_path = "request__department__branch"
 
     queryset = RecruitmentCandidate.objects.select_related("request").all()
     serializer_class = RecruitmentCandidateSerializer
@@ -1390,11 +1462,14 @@ class RecruitmentCandidateViewSet(BranchScopedMixin, CompanyScopedMixin, viewset
 
     def perform_create(self, serializer):
         self._assert_branch(serializer.validated_data)
-        serializer.save()
+        candidate = serializer.save()
+        self.log_audit("create", candidate)
 
     def perform_update(self, serializer):
         self._assert_branch(serializer.validated_data)
-        serializer.save()
+        before = audit_values(serializer.instance, self.audit_fields)
+        candidate = serializer.save()
+        self.log_audit("update", candidate, before=before)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1446,8 +1521,12 @@ class RecruitmentCandidateViewSet(BranchScopedMixin, CompanyScopedMixin, viewset
         return Response(RecruitmentOfferSerializer(offer).data, status=status.HTTP_201_CREATED)
 
 
-class RecruitmentInterviewViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class RecruitmentInterviewViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """مقابلة تتبع فرع مرشحها (candidate__request__department__branch)."""
+
+    audit_resource_type = "recruitment_interview"
+    audit_fields = hr_audit_fields(RecruitmentInterview)
+    audit_branch_path = "candidate__request__department__branch"
 
     queryset = RecruitmentInterview.objects.select_related("candidate").all()
     serializer_class = RecruitmentInterviewSerializer
@@ -1467,11 +1546,14 @@ class RecruitmentInterviewViewSet(BranchScopedMixin, CompanyScopedMixin, viewset
 
     def perform_create(self, serializer):
         self._assert_branch(serializer.validated_data)
-        serializer.save()
+        interview = serializer.save()
+        self.log_audit("create", interview)
 
     def perform_update(self, serializer):
         self._assert_branch(serializer.validated_data)
-        serializer.save()
+        before = audit_values(serializer.instance, self.audit_fields)
+        interview = serializer.save()
+        self.log_audit("update", interview, before=before)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1519,12 +1601,21 @@ class RecruitmentOfferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Re
         return Response(self.get_serializer(offer).data)
 
 
-class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "salary_increase_decision"
+    audit_resource_type = "salary_increase_decision"
+    audit_fields = hr_audit_fields(SalaryIncreaseDecision)
+    audit_label_field = "title"
     queryset = SalaryIncreaseDecision.objects.prefetch_related(
         "lines__employee", "employees", "excluded_employees"
     ).all()
     serializer_class = SalaryIncreaseDecisionSerializer
-    permission_map = {**_HR_CRUD_PERMISSIONS, "approve": ("hr", "approve"), "apply": ("hr", "post")}
+    permission_map = {
+        **_HR_CRUD_PERMISSIONS,
+        "approve": ("hr", "approve"),
+        "apply": ("hr", "post"),
+        "history": HR_READ,
+    }
 
     def get_queryset(self):
         """Only decisions entirely in the user's branch are safe to serialize.
@@ -1560,11 +1651,14 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         _assert_company_document_in_branch(self, serializer.validated_data, document="قرار الزيادة")
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        decision = serializer.save(company=self.get_company(), created_by=self.request.user)
+        self.log_audit("create", decision)
 
     def perform_update(self, serializer):
         _assert_company_document_in_branch(self, serializer.validated_data, document="قرار الزيادة")
-        serializer.save()
+        before = audit_values(serializer.instance, self.audit_fields)
+        decision = serializer.save()
+        self.log_audit("update", decision, before=before)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1589,8 +1683,14 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
 
-class EndOfServiceSettlementViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class EndOfServiceSettlementViewSet(
+    HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
     """تسوية نهاية خدمة: إنشاء مسودة، ترحيل صريح، صرف صريح، عكس صريح."""
+
+    audit_resource_type = "eos_settlement"
+    audit_fields = hr_audit_fields(EndOfServiceSettlement)
+    audit_branch_path = "employee__branch"
 
     queryset = EndOfServiceSettlement.objects.select_related("employee").all()
     serializer_class = EndOfServiceSettlementSerializer
@@ -1677,10 +1777,19 @@ class EndOfServiceSettlementViewSet(_EmployeeRecordBranchMixin, CompanyScopedMix
         )
 
 
-class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BonusRunViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "bonus_run"
+    audit_resource_type = "bonus_run"
+    audit_fields = hr_audit_fields(BonusRun)
+    audit_label_field = "title"
     queryset = BonusRun.objects.select_related("component").prefetch_related("lines__employee", "employees").all()
     serializer_class = BonusRunSerializer
-    permission_map = {**_HR_CRUD_PERMISSIONS, "approve": ("hr", "approve"), "release": ("hr", "edit")}
+    permission_map = {
+        **_HR_CRUD_PERMISSIONS,
+        "approve": ("hr", "approve"),
+        "release": ("hr", "edit"),
+        "history": HR_READ,
+    }
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -1700,11 +1809,29 @@ class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         self.assert_bonus_run_in_branch(serializer.validated_data)
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        run = serializer.save(company=self.get_company(), created_by=self.request.user)
+        self.log_audit("create", run)
 
     def perform_update(self, serializer):
         self.assert_bonus_run_in_branch(serializer.validated_data)
-        serializer.save()
+        before = audit_values(serializer.instance, self.audit_fields)
+        run = serializer.save()
+        self.log_audit("update", run, before=before)
+
+    def perform_destroy(self, instance):
+        """حذف دورة المكافآت للمسودة وحدها — المعتمدة/المُدرجة أثرها قائم."""
+        if instance.status != BonusRun.Status.DRAFT:
+            raise DRFValidationError(
+                "لا تُحذف دورة مكافآت بعد اعتمادها أو إدراجها في المرتبات أو إلغائها — اعكس أثرها بدل حذفها."
+            )
+        if instance.lines.exists():
+            raise DRFValidationError("دورة المكافآت عليها سطور محتسبة — احذف السطور أولًا ثم الدورة.")
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError:
+            raise DRFValidationError(
+                "لا تُحذف دورة المكافآت لارتباطها بدورة مرتبات أو مستند آخر؛ افصل الارتباط أولًا."
+            ) from None
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1721,7 +1848,10 @@ class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(release_bonus_run(self.get_object().pk, actor=request.user)).data)
 
 
-class BonusLineViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class BonusLineViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "bonus_line"
+    audit_fields = hr_audit_fields(BonusLine)
+    audit_branch_path = "employee__branch"
     queryset = BonusLine.objects.select_related("run", "employee").all()
     serializer_class = BonusLineSerializer
     company_field = "run__company"
@@ -1734,7 +1864,11 @@ class BonusLineViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.
         return self.apply_branch_filter(qs)
 
 
-class BusinessTripViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class BusinessTripViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "business_trip"
+    audit_fields = hr_audit_fields(BusinessTrip)
+    audit_branch_path = "employee__branch"
+    audit_label_field = "destination"
     queryset = BusinessTrip.objects.select_related("employee", "currency").all()
     serializer_class = BusinessTripSerializer
     permission_map = {
@@ -1805,7 +1939,7 @@ class BusinessTripViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewse
         return Response(self.get_serializer(trip).data)
 
 
-class _EmployeeChildViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class _EmployeeChildViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     company_field = "employee__company"
     permission_map = dict(_HR_CRUD_PERMISSIONS)
 
@@ -1822,11 +1956,17 @@ class _EmployeeChildViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, view
 
 
 class EmployeeFamilyMemberViewSet(_EmployeeChildViewSet):
+    audit_resource_type = "employee_family_member"
+    audit_fields = hr_audit_fields(EmployeeFamilyMember)
+    audit_branch_path = "employee__branch"
     queryset = EmployeeFamilyMember.objects.select_related("employee").all()
     serializer_class = EmployeeFamilyMemberSerializer
 
 
 class EmployeeInsuranceEventViewSet(_EmployeeChildViewSet):
+    audit_resource_type = "employee_insurance_event"
+    audit_fields = hr_audit_fields(EmployeeInsuranceEvent)
+    audit_branch_path = "employee__branch"
     queryset = EmployeeInsuranceEvent.objects.select_related("employee").all()
     serializer_class = EmployeeInsuranceEventSerializer
 
@@ -1848,9 +1988,13 @@ class EmployeeInsuranceEventViewSet(_EmployeeChildViewSet):
             notes=request.data.get("notes") or "",
             actor=request.user,
         )
+        self.log_audit("create", event)
         return Response(self.get_serializer(event).data, status=status.HTTP_201_CREATED)
 
 
 class EmployeeBenefitViewSet(_EmployeeChildViewSet):
+    audit_resource_type = "employee_benefit"
+    audit_fields = hr_audit_fields(EmployeeBenefit)
+    audit_branch_path = "employee__branch"
     queryset = EmployeeBenefit.objects.select_related("employee").all()
     serializer_class = EmployeeBenefitSerializer

@@ -18,6 +18,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 
 interface DraftLine {
   account: string;
@@ -52,6 +53,7 @@ const STATUS_OPTIONS = [
 ];
 
 export default function JournalsPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   // Backend: creating a journal requires accounting:post.
@@ -355,6 +357,7 @@ export default function JournalsPage() {
                       <th>الحالة</th>
                       <th>البنود</th>
                       {canReverse && <th>إجراءات</th>}
+                      <th>سجل</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -424,6 +427,15 @@ export default function JournalsPage() {
                             )}
                           </td>
                         )}
+                        <td>
+<button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                      >
+                        سجل
+                      </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -432,6 +444,16 @@ export default function JournalsPage() {
             )}
           </Card>
         </>
+      )}
+      {historyDoc && (
+        <Card title={`سجل القيد رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/accounting/journals/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+              إغلاق
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

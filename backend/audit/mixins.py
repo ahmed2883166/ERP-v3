@@ -35,6 +35,18 @@ class AuditLogMixin:
         get_company = getattr(self, "get_company", None)
         return get_company() if callable(get_company) else None
 
+    def audit_label(self, instance):
+        """وسم المستند في الحدث — تُجاوزه الواجهات التي تعرف حقولها."""
+        label = getattr(instance, self.audit_label_field, "") if self.audit_label_field else ""
+        if not label and self.audit_label_field == "number":
+            # مسودة بلا رقم: «مسودة #<المعرّف>» بدل ملصق فارغ في سجل التدقيق.
+            label = document_label(instance)
+        return label
+
+    def audit_branch(self, instance):
+        """فرع الحدث الصريح — None يعني: فرع المستند ثم فرع الفاعل."""
+        return None
+
     def log_audit(self, action, instance, *, before=None):
         """كتابة حدث واحد للمستند — بلا حدث إن لم يتغيّر شيء في التعديل."""
         if not self.audit_resource_type:
@@ -48,18 +60,15 @@ class AuditLogMixin:
             payload["changes"] = changes
         elif after:
             payload["snapshot"] = after
-        label = getattr(instance, self.audit_label_field, "") if self.audit_label_field else ""
-        if not label and self.audit_label_field == "number":
-            # مسودة بلا رقم: «مسودة #<المعرّف>» بدل ملصق فارغ في سجل التدقيق.
-            label = document_label(instance)
         return log_action(
             user=self.audit_actor(),
             company=self.audit_company(instance),
             action=action,
             resource_type=self.audit_resource_type,
             object_id=instance.pk,
-            label=label,
+            label=self.audit_label(instance),
             details=payload,
+            branch=self.audit_branch(instance),
             # الفرع من المستند نفسه: حقله المباشر أو مساره المعلن
             # (audit_branch_field) — وإلا فرع الفاعل.
             document=instance,

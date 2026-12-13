@@ -970,13 +970,27 @@ textarea:focus {
 
 .pos-layout {
   display: grid;
-  grid-template-columns: 1.2fr 1fr;
+  /* عمود واحد: السلة بعرض الصفحة (أعمدة البند + سطر التشغيلة/السيريال
+     كانت تخرج من كادر ضيق)، وشبكة المنتجات تحتها بالعرض نفسه. */
+  grid-template-columns: 1fr;
   gap: 1.25rem;
   align-items: start;
 }
 .search-input {
   margin-bottom: 1rem;
 }
+/* جدول السلة ضيق بطبيعته (بجانب شبكة المنتجات): حشو أصغر وحقول كمية
+   أضيق حتى لا يخرج عمود الخصم/المجموع من كادر السلة. */
+/* السلة بعرض الصفحة كاملًا: أعمدة البند + سطر التشغيلة/السيريال لا
+   تتسع في عمود ضيق، وكانت تخرج من الكادر. */
+.pos-cart-wide {
+  grid-column: 1 / -1;
+}
+.pos-layout .table th,
+.pos-layout .table td {
+  padding: 0.35rem 0.4rem;
+}
+
 .product-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));

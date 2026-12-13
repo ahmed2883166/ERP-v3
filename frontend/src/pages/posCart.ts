@@ -7,19 +7,33 @@
  */
 
 export interface PosCartLine {
-  product: { id: number; name: string; sale_price: string | number; tax_rate?: string | number | null };
+  product: {
+    id: number;
+    name: string;
+    sale_price: string | number;
+    tax_rate?: string | number | null;
+    tracking_mode?: string;
+  };
   quantity: number;
   /** السعر المعتمد يدويًا (فقط عند حامل retail:approve)، وإلا undefined. */
   override_price?: number;
   /** نسبة ضريبة معتمدة يدويًا مع السعر، وإلا undefined. */
   override_tax_rate?: number;
   discount_amount: number;
+  /** تشغيلة مختارة لصنف متتبع بالتشغيلة (Batch). */
+  batch?: number;
+  /** رقم التشغيلة كما يظهر في السلة. */
+  batch_label?: string;
+  /** سيريالات مختارة لصنف متتبع بالسيريال — عددها = الكمية. */
+  serial_numbers?: string[];
 }
 
 export interface PosSaleItem {
   product: number;
   quantity: number;
   discount_amount: number;
+  batch?: number;
+  serial_numbers?: string[];
 }
 
 export interface PosPriceOverride {
@@ -28,13 +42,50 @@ export interface PosPriceOverride {
   tax_rate?: number;
 }
 
-/** بنود السلة كما يرسلها السيرفر: صنف وكمية وخصم بند فقط. */
+/** بنود السلة كما يرسلها السيرفر: صنف وكمية وخصم بند، مع تتبع التشغيلة/السيريال. */
 export function buildPosItems(cart: PosCartLine[]): PosSaleItem[] {
-  return cart.map((line) => ({
-    product: line.product.id,
-    quantity: line.quantity,
-    discount_amount: line.discount_amount || 0,
-  }));
+  return cart.map((line) => {
+    const item: PosSaleItem = {
+      product: line.product.id,
+      quantity: line.quantity,
+      discount_amount: line.discount_amount || 0,
+    };
+    if (line.batch) item.batch = line.batch;
+    if (line.serial_numbers && line.serial_numbers.length > 0) {
+      item.serial_numbers = [...line.serial_numbers];
+    }
+    return item;
+  });
+}
+
+/** بنود المعاينة: بلا تشغيلة، ومع السيريالات.
+
+ *  معاينة الإجماليات لا تعرف فرع الجلسة، وبند بتشغيلة بلا فرع ترفضه
+ *  خدمة الخادم — فتُحذف التشغيلة من المعاينة. السيريالات تبقى لأن
+ *  الخادم يتحقق من عددها مقابل الكمية حتى في المعاينة.
+ */
+export function buildPosPreviewItems(cart: PosCartLine[]): PosSaleItem[] {
+  return cart.map((line) => {
+    const item: PosSaleItem = {
+      product: line.product.id,
+      quantity: line.quantity,
+      discount_amount: line.discount_amount || 0,
+    };
+    if (line.serial_numbers && line.serial_numbers.length > 0) {
+      item.serial_numbers = [...line.serial_numbers];
+    }
+    return item;
+  });
+}
+
+/** بنود متتبعة بلا اختيار تشغيلة/سيريالات — تمنع البيع قبل الإرسال. */
+export function linesMissingTracking(cart: PosCartLine[]): PosCartLine[] {
+  return cart.filter((line) => {
+    const mode = line.product.tracking_mode;
+    if (mode === "BATCH") return !line.batch;
+    if (mode === "SERIAL") return (line.serial_numbers ?? []).length !== line.quantity;
+    return false;
+  });
 }
 
 /** تعديلات السعر المعتمدة فقط — سلة بلا تعديل تعطي قائمة فارغة. */

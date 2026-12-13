@@ -273,9 +273,9 @@ const AR_BUCKETS: {
   color: string;
 }[] = [
   { key: "current", label: "غير مستحقة بعد", color: "#4f46e5" },
-  { key: "1_30", label: "1 – 30 يومًا", color: "#818cf8" },
-  { key: "31_60", label: "31 – 60 يومًا", color: "#6366f1" },
-  { key: "61_90", label: "61 – 90 يومًا", color: "#a5b4fc" },
+  { key: "1_30", label: "من 1 إلى 30 يومًا", color: "#818cf8" },
+  { key: "31_60", label: "من 31 إلى 60 يومًا", color: "#6366f1" },
+  { key: "61_90", label: "من 61 إلى 90 يومًا", color: "#a5b4fc" },
   { key: "over_90", label: "أكثر من 90 يومًا", color: "#dc2626" },
 ];
 

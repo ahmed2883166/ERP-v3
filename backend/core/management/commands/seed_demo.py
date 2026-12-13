@@ -21,7 +21,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import get_account, post_journal, seed_default_chart
+from accounting.services import get_account, seed_default_chart
 from core.models import Branch, Company, User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
@@ -40,6 +40,8 @@ from retail.services import (
     post_sales_invoice,
     submit_sales_invoice,
 )
+from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
 from warehouses.models import Warehouse
 
 CUSTOMERS = [
@@ -128,6 +130,7 @@ class Command(BaseCommand):
         password = options["password"]
         name = options["name"]
         today = timezone.localdate()
+        self._skipped = []
 
         with transaction.atomic():
             company = self._stage("بزرع الشركة ودليل الحسابات", lambda: self._company(name, today))
@@ -135,6 +138,7 @@ class Command(BaseCommand):
             second = self._stage("بزرع فرعًا ثانيًا", lambda: self._second_branch(company))
             users = self._stage("بزرع المستخدمين والأدوار", lambda: self._users(company, branch, password))
             warehouse = self._stage("بزرع المخزن", lambda: self._warehouse(company, branch))
+            treasury = self._stage("بزرع الخزينة النقدية", lambda: self._treasury(company, branch))
             self._stage("بزرع العملاء", lambda: self._customers(company))
             self._stage("بزرع الموردين", lambda: self._suppliers(company))
             products = self._stage(
@@ -152,12 +156,18 @@ class Command(BaseCommand):
             )
             receipts = self._optional(
                 "بزرع مقبوضات نقدية من العملاء (تزيد الخزينة)",
-                lambda: self._receipts(company, branch, users["owner"], today),
+                lambda: self._receipts(company, branch, treasury, users["owner"], today),
             )
             expenses = self._optional(
                 "بزرع مصروفات تشغيلية (إيجار وكهرباء)",
-                lambda: self._expenses(company, branch, users["owner"], today),
+                lambda: self._expenses(company, branch, treasury, users["owner"], today),
             )
+            # العرض التجريبي لا يُسلَّم ناقصًا: أي مرحلة تخطّيتها تُلغي الزرع
+            # كله (تراجع كامل) بدل أن يفتح المالك برنامجًا نصفه فارغ ويظنه تامًّا.
+            if self._skipped:
+                raise CommandError(
+                    "لم يكتمل الزرع، وتم التراجع عن كل ما زُرع. المراحل التي فشلت: " + " | ".join(self._skipped)
+                )
 
         self._summary(name, users, invoices, second, purchases, receipts, expenses)
 
@@ -212,6 +222,22 @@ class Command(BaseCommand):
         )
         self._say("المخزن: " + warehouse.name)
         return warehouse
+
+    def _treasury(self, company, branch):
+        """خزينة نقدية واحدة على حساب 1000 — لازمة للمقبوضات وللمصروفات."""
+        account = get_account(company, "1000")
+        treasury = TreasuryAccount.objects.filter(company=company, account=account).first()
+        if treasury:
+            return treasury
+        treasury = TreasuryAccount.objects.create(
+            company=company,
+            name="الخزينة الرئيسية",
+            kind=TreasuryAccount.Kind.CASH,
+            account=account,
+            branch=branch,
+        )
+        self._say("الخزينة: " + treasury.name)
+        return treasury
 
     def _customers(self, company):
         created = []
@@ -296,6 +322,7 @@ class Command(BaseCommand):
                 invoice_date=invoice_date,
                 due_date=invoice_date + timedelta(days=30),
                 status=SalesInvoice.Status.DRAFT,
+                payment_method=SalesInvoice.PaymentMethod.CREDIT,
                 created_by=users["sales"],
                 notes="فاتورة تجريبية",
             )
@@ -316,12 +343,13 @@ class Command(BaseCommand):
         return created
 
     def _optional(self, label, func):
-        """مرحلة إضافية: فشلها لا يلغي الزرع، لكن يُطبع بوضوح."""
+        """مرحلة إضافية: تُنفَّذ، وفشلها يُسجَّل ليُلغي الزرع كله في النهاية."""
         self._step(label + " ...")
         try:
             return func()
-        except Exception as exc:  # noqa: BLE001 - عرض تجريبي: نكمل ونقول
-            self._say("تخطيتها: " + str(exc))
+        except Exception as exc:  # noqa: BLE001 - نكمل المراحل لنعرض كل الفشل مرة واحدة
+            self._say("فشلت: " + str(exc))
+            self._skipped.append(label + " — " + str(exc))
             return None
 
     def _purchases(self, company, branch, products, user, today):
@@ -356,8 +384,7 @@ class Command(BaseCommand):
             self._say("فاتورة مشتريات " + invoice.number + " — " + supplier.name + " — " + str(invoice.total) + " ج.م")
         return created
 
-    def _receipts(self, company, branch, user, today):
-        cash = get_account(company, "1000")
+    def _receipts(self, company, branch, treasury, user, today):
         created = []
         invoices = list(
             SalesInvoice.objects.filter(company=company, status=SalesInvoice.Status.POSTED).order_by("pk")[:8]
@@ -368,35 +395,38 @@ class Command(BaseCommand):
                 company=company,
                 branch=branch,
                 customer=invoice.customer,
-                treasury_account=cash,
+                treasury_account=treasury,
                 amount=amount,
                 receipt_date=min(today, invoice.invoice_date + timedelta(days=5)),
                 notes="تحصيل تجريبي",
-                allocations=[{"invoice": invoice, "amount": amount}],
+                allocations=[{"invoice": invoice.pk, "amount": amount}],
                 created_by=user,
             )
             created.append(receipt)
             self._say("إيصال " + receipt.number + " — " + str(amount) + " ج.م")
         return created
 
-    def _expenses(self, company, branch, user, today):
-        cash = get_account(company, "1000")
-        rent = get_account(company, "6200")
-        utilities = get_account(company, "6300")
+    def _expenses(self, company, branch, treasury, user, today):
+        # صرف من الخزينة عبر خدمة الخزينة لا بقيد مباشر: القيد المباشر على
+        # حساب 1000 لا يحرّك رصيد الخزينة، فتصبح شاشة الخزينة (8,605) مخالفة
+        # لدفتر الأستاذ (7,405) — عيب عرض لا يليق بزر تجريبي.
+        general = get_account(company, "6000")
         entries = []
-        for description, account, amount, days in (
-            ("إيجار المقر - الشهر الحالي", rent, Decimal("1000"), 6),
-            ("كهرباء ومياه - الشهر الحالي", utilities, Decimal("200"), 3),
+        for description, amount, days in (
+            ("إيجار المقر - الشهر الحالي", Decimal("1000"), 6),
+            ("كهرباء ومياه - الشهر الحالي", Decimal("200"), 3),
         ):
             entries.append(
-                post_journal(
+                post_treasury_transaction(
                     company=company,
-                    entry_date=today - timedelta(days=days),
+                    treasury_account=treasury,
+                    kind=TreasuryTransaction.Kind.PAYMENT,
+                    amount=amount,
+                    transaction_date=today - timedelta(days=days),
                     description=description,
-                    lines=[
-                        {"account": account, "debit": amount, "credit": Decimal("0")},
-                        {"account": cash, "debit": Decimal("0"), "credit": amount},
-                    ],
+                    counterpart_account=general,
+                    created_by=user,
+                    branch=branch,
                 )
             )
             self._say(description + " — " + str(amount) + " ج.م")
@@ -406,10 +436,7 @@ class Command(BaseCommand):
         revenue = sum((invoice.total for invoice in invoices), Decimal("0"))
         purchase_total = sum((invoice.total for invoice in (purchases or [])), Decimal("0"))
         receipt_total = sum((receipt.amount for receipt in (receipts or [])), Decimal("0"))
-        expense_total = Decimal("0")
-        for entry in expenses or []:
-            for line in entry.lines.all():
-                expense_total += line.debit or Decimal("0")
+        expense_total = sum((txn.amount for txn in (expenses or [])), Decimal("0"))
         self.stdout.write("")
         self.stdout.write(self.style.SUCCESS("تم الزرع: " + name))
         self.stdout.write("  إيراد المبيعات: " + str(revenue) + " ج.م في " + str(len(invoices)) + " فاتورة")

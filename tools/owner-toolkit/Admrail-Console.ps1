@@ -143,11 +143,27 @@ function Invoke-SetupWizard {
     Write-Line ("مجلد النسخ: " + $backupDir)
     $diskWarning = Get-BackupSameDiskWarning -Path $backupDir
     if ($diskWarning) { Write-Line $diskWarning "Yellow" }
+
+    Write-Line ""
+    Write-Line "مجلد مفاتيح النسخ" "White"
+    Write-Line "منفصل عن مجلد النسخ: المفتاح جنب النسخة المشفرة يلغي فايدة التشفير."
+    $keyDir = ""
+    while (-not $keyDir) {
+        $entered = Read-Host ("مجلد المفاتيح [" + (Get-DefaultKeyDirectory) + "]")
+        if ([string]::IsNullOrWhiteSpace($entered)) { $entered = Get-DefaultKeyDirectory }
+        try {
+            $keyDir = Initialize-KeyDirectory -Path $entered -BackupDir $backupDir
+        } catch {
+            Write-Line $_.Exception.Message "Red"
+        }
+    }
+    Write-Line ("مجلد المفاتيح: " + $keyDir)
     $build = Read-Host "بناء الواجهة بعد الإعداد؟ (ن/ي) [ي]"
     $wantBuild = ($build -ne "ن" -and $build -ne "n" -and $build -ne "no")
     $confirm = Read-Host "اكتب موافق للمتابعة"
     if ($confirm -ne "موافق" -and $confirm -ne "yes" -and $confirm -ne "y") { Write-Line "أُلغي." "Yellow"; return }
     $savedBackupDir = Set-BackupDirectory -Path $backupDir
+    $savedKeyDir = Set-KeyDirectory -Path $keyDir -BackupDir $savedBackupDir
     $savedConfig = Get-ToolkitConfig
     $savedConfig.CompanyName = $companyName
     Save-ToolkitConfig -Config $savedConfig
@@ -160,6 +176,8 @@ function Invoke-SetupWizard {
     Write-Line ("ملف الإعداد: " + $result.EnvPath)
     Write-Line ("مجلد النسخ الاحتياطي: " + $savedBackupDir)
     Write-Line ("اسم الشركة (لملف المفتاح): " + $companyName)
+    Write-Line ("مجلد المفاتيح: " + $savedKeyDir)
+    Write-Line "النسخة والمفتاح في مكانين مختلفين — متحطهمش في نفس المكان." "Yellow"
     Write-Line "احفظ مفتاح النسخ الاحتياطي التالي في مكان آمن خارج الجهاز:" "Yellow"
     Write-Line $result.BackupKey "Yellow"
     Write-Line "احفظه بره الجهاز. من غيره مفيش نسخة بتتفتح." "Yellow"
@@ -204,7 +222,10 @@ function Restore-Backup {
     if (-not (Test-Path -LiteralPath $file)) { Write-Line "الملف غير موجود." "Red"; return }
     $keyFiles = @(Find-BackupKeyFile -File $file)
     if ($keyFiles.Count -gt 0) {
-        Write-Line ("جنب النسخة ملف مفتاح: " + (Split-Path -Leaf $keyFiles[0]) + ". منه تعرف المفتاح الصح.")
+        Write-Line ("مجلد المفاتيح: " + (Get-KeyDirectory))
+        Write-Line ("فيه ملفات مفتاح، منها: " + (Split-Path -Leaf $keyFiles[0]) + ". منه تعرف المفتاح الصح.")
+    } else {
+        Write-Line ("مجلد المفاتيح: " + (Get-KeyDirectory) + " (فاضي أو مش موجود).")
     }
     $target = Read-Host "اسم قاعدة جديدة للاستعادة"
     if ([string]::IsNullOrWhiteSpace($target)) { return }

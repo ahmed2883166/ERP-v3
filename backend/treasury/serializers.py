@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.serializers import CompanyScopedRelatedFieldsMixin, OptionalTextFieldsMixin
 
 from core.permissions import company_from_request
 
@@ -120,7 +120,7 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         read_only_fields = ["company", "status", "journal_entry", "reversal_entry", "created_at"]
 
 
-class TreasuryFxTransactionSerializer(serializers.ModelSerializer):
+class TreasuryFxTransactionSerializer(OptionalTextFieldsMixin, serializers.ModelSerializer):
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     currency_code = serializers.CharField(source="currency.code", read_only=True)

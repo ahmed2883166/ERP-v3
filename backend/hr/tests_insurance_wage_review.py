@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 
 from core.models import User
 from core.services import create_company_with_setup
-from hr.models import Employee, EmployeeSalaryHistory, PayrollRuleSet
+from hr.models import Employee
 from hr.services import seed_default_components, seed_default_ruleset
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
@@ -24,7 +24,11 @@ class InsuranceWageReviewTests(TestCase):
         roles = seed_default_roles(self.company)
         branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(
-            username="hr", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=branch,
+            username="hr",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=branch,
         )
         assign_role(self.user, roles["admin"], self.company, branch)
         self.client = APIClient()
@@ -32,9 +36,15 @@ class InsuranceWageReviewTests(TestCase):
         seed_default_ruleset(self.company)
         seed_default_components(self.company)
         self.employee = Employee.objects.create(
-            company=self.company, code="E1", full_name_ar="موظف تجربة", branch=branch,
-            hire_date=datetime.date(2025, 1, 1), basic_salary=Decimal("15000"),
-            insurance_wage=Decimal("15000"), is_insured=True, currency=self.company.currency,
+            company=self.company,
+            code="E1",
+            full_name_ar="موظف تجربة",
+            branch=branch,
+            hire_date=datetime.date(2025, 1, 1),
+            basic_salary=Decimal("15000"),
+            insurance_wage=Decimal("15000"),
+            is_insured=True,
+            currency=self.company.currency,
         )
 
     def _raise_salary(self, new_salary, effective_date):
@@ -53,7 +63,9 @@ class InsuranceWageReviewTests(TestCase):
         self.company.save()
         self._raise_salary("18000", datetime.date(2026, 3, 1))
         self.assertEqual(self.employee.basic_salary, Decimal("18000.00"))
-        self.assertEqual(self.employee.insurance_wage, Decimal("15000.00"), "الزيادة خارج شهر المراجعة يجب ألا تمس أجر التأمين")
+        self.assertEqual(
+            self.employee.insurance_wage, Decimal("15000.00"), "الزيادة خارج شهر المراجعة يجب ألا تمس أجر التأمين"
+        )
 
     def test_salary_change_in_review_month_updates_insurance_wage_when_auto(self):
         self.company.insurance_wage_policy = "auto"
@@ -101,9 +113,7 @@ class InsuranceWageReviewTests(TestCase):
         self.assertIsNone(resp.data["insurance_wage_warning"])
 
     def test_insurance_below_basic_needs_explicit_confirmation(self):
-        resp = self.client.patch(
-            f"/api/hr/employees/{self.employee.pk}/", {"insurance_wage": "10000"}, format="json"
-        )
+        resp = self.client.patch(f"/api/hr/employees/{self.employee.pk}/", {"insurance_wage": "10000"}, format="json")
         self.assertEqual(resp.status_code, 409, resp.content)
         self.assertEqual(resp.data["code"], "insurance_below_basic_confirmation_required")
         self.employee.refresh_from_db()
@@ -128,7 +138,5 @@ class InsuranceWageReviewTests(TestCase):
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertTrue(
-            AuditLog.objects.filter(
-                company=self.company, details__event="insurance_wage_settings_changed"
-            ).exists()
+            AuditLog.objects.filter(company=self.company, details__event="insurance_wage_settings_changed").exists()
         )

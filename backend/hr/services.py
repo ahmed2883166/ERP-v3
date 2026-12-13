@@ -1788,8 +1788,6 @@ def seed_company_hr_defaults(company):
 
 
 @transaction.atomic
-
-
 def insurance_wage_gap(employee, on_date=None):
     """أجر التأمين أقل من الأساسي: الفرق وأثره الشهري على التأمينات.
 

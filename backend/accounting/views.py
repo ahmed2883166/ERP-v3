@@ -55,6 +55,17 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("accounting", "delete"),
     }
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        # ?treasury=1: حسابات النقدية والبنوك فقط — شاشة حساب الخزينة
+        # كانت تعرض كل حسابات الأصول (عملاء، تأمينات، سلف، عهد سائقين)
+        # فيختار المحاسب حسابًا لا يصح ربطه بخزينة.
+        if self.request.query_params.get("treasury") in ("1", "true"):
+            from .services import TREASURY_ACCOUNT_CODES
+
+            qs = qs.filter(code__in=TREASURY_ACCOUNT_CODES)
+        return qs
+
     def perform_destroy(self, instance):
         from django.db.models import ProtectedError
 

@@ -10,6 +10,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { fmtDateDMY } from "../dates";
+import { plKindAr } from "../labels";
 import {
   Card,
   DocumentStatusBadge,
@@ -232,9 +233,9 @@ export default function FiscalYearsPage() {
                         <tr key={r.code}>
                           <td>{r.code}</td>
                           <td>{r.name}</td>
-                          <td>{r.kind === "REVENUE" ? "إيراد" : "مصروف"}</td>
+                          <td>{plKindAr(r.kind)}</td>
                           <td>{fmtMoney(r.balance)}</td>
-                          <td>{r.kind === "REVENUE" ? "مدين" : "دائن"}</td>
+                          <td>{r.kind?.toUpperCase() === "REVENUE" ? "مدين" : "دائن"}</td>
                         </tr>
                       ))}
                       <tr>

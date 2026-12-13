@@ -112,3 +112,12 @@ export const COST_METHOD_AR: LabelMap = {
   AVG: "المتوسط المرجح",
   STD: "التكلفة المعيارية",
 };
+
+
+/** نوع صف الإيراد/المصروف في معاينة إقفال السنة.
+ *
+ *  الخادم يرسل نوع الحساب بحروف صغيرة ("revenue"/"expense")، وكانت
+ *  المقارنة بحروف كبيرة تُظهر كل صفوف الإيراد «مصروف». */
+export function plKindAr(kind?: string | null): string {
+  return String(kind ?? "").toUpperCase() === "REVENUE" ? "إيراد" : "مصروف";
+}

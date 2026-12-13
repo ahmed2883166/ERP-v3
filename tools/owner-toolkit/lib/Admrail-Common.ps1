@@ -75,6 +75,7 @@ function Get-ToolkitConfig {
         # يغيّرها صراحةً في إعدادات الأداة.
         BindAddress   = "127.0.0.1"
         BackupDir     = ""
+        CompanyName   = ""
         FrontendBuilt = $false
     }
     $path = Join-Path (Get-ToolkitStateRoot) "toolkit-config.json"

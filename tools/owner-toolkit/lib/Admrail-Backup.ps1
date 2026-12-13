@@ -166,6 +166,98 @@ function Test-BackupEncryptionKey {
     }
 }
 
+function Get-BackupCompanyName {
+    <# اسم الشركة لملف المفتاح: من الإعداد، وإلا اسم قاعدة البيانات. #>
+    param([string]$Company, [string]$Database)
+    if (-not [string]::IsNullOrWhiteSpace($Company)) { return $Company.Trim() }
+    try {
+        $config = Get-ToolkitConfig
+        if ($config -and -not [string]::IsNullOrWhiteSpace($config.CompanyName)) { return ([string]$config.CompanyName).Trim() }
+    } catch { }
+    if (-not [string]::IsNullOrWhiteSpace($Database)) { return $Database.Trim() }
+    return "شركة"
+}
+
+function ConvertTo-BackupFileSafeName {
+    <# اسم صالح لملف ويندوز: بلا رموز ممنوعة ولا مسافات زايدة. #>
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return "شركة" }
+    $safe = $Name.Trim()
+    foreach ($bad in @('\', '/', ':', '*', '?', '"', '<', '>', '|')) { $safe = $safe.Replace($bad, "-") }
+    $safe = ($safe -replace '\s+', ' ').Trim().TrimEnd('.')
+    if ($safe.Length -gt 80) { $safe = $safe.Substring(0, 80).Trim() }
+    if ([string]::IsNullOrWhiteSpace($safe)) { return "شركة" }
+    return $safe
+}
+
+function Get-BackupKeyFilePath {
+    <# ملف مفتاح واحد لكل شركة، جنب النسخ. #>
+    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][string]$Company)
+    $safe = ConvertTo-BackupFileSafeName -Name $Company
+    return (Join-Path $Directory ("مفتاح-" + $safe + ".txt"))
+}
+
+function Write-BackupKeyFile {
+    <#
+      يكتب (أو يحدّث) ملف مفتاح الشركة جنب النسخة:
+      اسم الشركة، تاريخ النسخة، اسم الملف، المفتاح، وتحذير الحفظ.
+      ملف واحد لكل شركة، وسجل النسخ جواه بيتحدّث بدل ما يتعمل ملف تاني.
+      لو المفتاح اتغيّر، المفتاح القديم يفضل في السجل فتفتح النسخ القديمة.
+      لا يُكتب المفتاح في أي لوج.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][string]$Company,
+        [Parameter(Mandatory = $true)][string]$BackupFile,
+        [Parameter(Mandatory = $true)][string]$Key
+    )
+    $full = Assert-BackupPathAllowed -Path $Directory
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { $null = Initialize-BackupDirectory -Path $full }
+    $path = Get-BackupKeyFilePath -Directory $full -Company $Company
+    $stamp = (Get-Date).ToString("yyyy-MM-dd HH:mm")
+    $fileName = Split-Path -Leaf $BackupFile
+
+    $history = @()
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        $inside = $false
+        foreach ($line in (Get-Content -LiteralPath $path -Encoding UTF8)) {
+            if ($line -match '^سجل النسخ') { $inside = $true; continue }
+            if ($inside) {
+                if ([string]::IsNullOrWhiteSpace($line)) { break }
+                $history += $line.Trim()
+            }
+        }
+    }
+    $record = $stamp + " | " + $fileName + " | المفتاح: " + $Key
+    $history = @($record) + @($history | Where-Object { $_ -notmatch [regex]::Escape($fileName) })
+    if ($history.Count -gt 100) { $history = $history[0..99] }
+
+    $lines = @(
+        "اسم الشركة: " + $Company,
+        "",
+        "النسخة الأحدث:",
+        "تاريخ النسخة: " + $stamp,
+        "ملف النسخة: " + $fileName,
+        "مفتاح التشفير: " + $Key,
+        "",
+        "سجل النسخ:"
+    ) + $history + @(
+        "",
+        "من غير المفتاح ده، النسخة دي مش بتتفتح. احفظه بره الجهاز."
+    )
+    Set-Content -LiteralPath $path -Value $lines -Encoding UTF8
+    Write-ToolkitLog ("ملف مفتاح الشركة: " + $path)
+    return $path
+}
+
+function Find-BackupKeyFile {
+    <# ملف مفتاح جنب نسخة معيّنة، لو موجود. #>
+    param([Parameter(Mandatory = $true)][string]$File)
+    $dir = Split-Path -Parent $File
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
+    return @(Get-ChildItem -LiteralPath $dir -File -Filter "مفتاح-*.txt" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+}
+
 function New-ErpBackup {
     <#
       نسخة مشفرة لقاعدة بيانات. تُعيد مسار الملف المشفر.
@@ -174,6 +266,7 @@ function New-ErpBackup {
     param(
         [Parameter(Mandatory = $true)][string]$Database,
         [string]$Destination,
+        [string]$Company,
         [scriptblock]$OnLine
     )
     $tools = Get-PgTools
@@ -207,6 +300,26 @@ function New-ErpBackup {
         if ($size -lt 1024) { throw "النسخة المشفرة أصغر من المتوقع — لم تُعتمد." }
         Write-ToolkitLog ("نسخة احتياطية مشفرة: {0} ({1} بايت)" -f $encrypted, $size)
         if ($OnLine) { & $OnLine ("تم: " + $encrypted + "  (" + (Format-FileSize $size) + ")") }
+
+        # ملف مفتاح الشركة جنب النسخة: المفتاح اللي بيفتحها، بدون ما يدوّر في .env قديم
+        $backupKey = ""
+        try {
+            $envValues = Read-EnvFile -Path (Get-EnvFilePath)
+            if ($envValues.Contains("BACKUP_ENCRYPTION_KEY")) { $backupKey = [string]$envValues["BACKUP_ENCRYPTION_KEY"] }
+        } catch { }
+        if (-not [string]::IsNullOrWhiteSpace($backupKey)) {
+            $companyName = Get-BackupCompanyName -Company $Company -Database $Database
+            try {
+                $keyPath = Write-BackupKeyFile -Directory $Destination -Company $companyName -BackupFile $encrypted -Key $backupKey.Trim()
+                if ($OnLine) { & $OnLine ("ملف المفتاح: " + $keyPath) }
+            } catch {
+                # النسخة نفسها نجحت: نفشل بصوت عالٍ على المفتاح فقط
+                Write-ToolkitLog ("تعذّر كتابة ملف المفتاح: " + $_.Exception.Message) "WARN"
+                if ($OnLine) { & $OnLine ("تنبيه: النسخة تمت لكن ملف المفتاح لم يُكتب: " + $_.Exception.Message) }
+            }
+        } else {
+            Write-ToolkitLog "لا يوجد BACKUP_ENCRYPTION_KEY في .env — لم يُكتب ملف مفتاح." "WARN"
+        }
         return $encrypted
     } finally {
         if (Test-Path -LiteralPath $plain) { Remove-Item -LiteralPath $plain -Force -ErrorAction SilentlyContinue }

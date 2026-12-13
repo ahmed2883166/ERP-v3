@@ -18,6 +18,7 @@ from decimal import Decimal
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.utils import timezone
 
 from accounting.models import JournalEntry
 from accounting.services import get_account, post_journal, seed_default_chart
@@ -126,7 +127,7 @@ class Command(BaseCommand):
 
         password = options["password"]
         name = options["name"]
-        today = date.today()
+        today = timezone.localdate()
 
         with transaction.atomic():
             company = self._stage("بزرع الشركة ودليل الحسابات", lambda: self._company(name, today))

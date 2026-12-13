@@ -88,6 +88,7 @@ from .services import (
     reverse_retention_release,
     reverse_subcontractor_payment,
     submit_billing,
+    cancel_billing,
 )
 
 C_READ = ("contracting", "view")
@@ -460,6 +461,7 @@ class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, Company
         "destroy": ("contracting", "delete"),
         "submit": ("contracting", "post"),
         "approve": ("contracting", "approve"),
+        "cancel": ("contracting", "edit"),
         "reverse": ("contracting", "reverse"),
         "collect": ("contracting", "post"),
         "release": ("contracting", "post"),
@@ -492,6 +494,18 @@ class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, Company
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
         billing = approve_billing(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(billing).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء مستخلص مسودة/مقدَّم بلا قيد — يخرج من موانع إقفال السنة."""
+        billing = cancel_billing(
             self.get_object().pk,
             company=self.get_company(),
             actor=request.user,

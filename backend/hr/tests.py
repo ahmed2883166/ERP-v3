@@ -185,6 +185,7 @@ class EmployeeApiTests(HrTestBase):
             f"/api/hr/employees/{employee.pk}/",
             {"basic_salary": "35000"},
             format="json",
+            HTTP_X_CONFIRM_INSURANCE_BELOW_BASIC="True",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         employee.refresh_from_db()
@@ -601,6 +602,7 @@ class PermissionTests(HrTestBase):
                 "insurance_wage": "16700",
             },
             format="json",
+            HTTP_X_CONFIRM_INSURANCE_BELOW_BASIC="True",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
 

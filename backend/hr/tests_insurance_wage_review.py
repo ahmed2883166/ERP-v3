@@ -1,0 +1,198 @@
+"""مراجعة أجر التأمين: مرة في السنة في شهر المراجعة، وبلا مساس في غيره."""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from core.models import User
+from core.services import create_company_with_setup
+from hr.models import Employee
+from hr.services import seed_default_components, seed_default_ruleset
+from modules.services import activate_core_modules
+from permissions.services import assign_role, seed_default_roles
+
+
+class InsuranceWageReviewTests(TestCase):
+    def setUp(self):
+        self.company = create_company_with_setup(name="شركة تأمين")
+        activate_core_modules(self.company)
+        from accounting.services import seed_default_chart
+
+        seed_default_chart(self.company)
+        roles = seed_default_roles(self.company)
+        branch = self.company.branches.filter(is_main=True).first()
+        self.user = User.objects.create_user(
+            username="hr",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=branch,
+        )
+        assign_role(self.user, roles["admin"], self.company, branch)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        seed_default_ruleset(self.company)
+        seed_default_components(self.company)
+        self.employee = Employee.objects.create(
+            company=self.company,
+            code="E1",
+            full_name_ar="موظف تجربة",
+            branch=branch,
+            hire_date=datetime.date(2025, 1, 1),
+            basic_salary=Decimal("15000"),
+            insurance_wage=Decimal("15000"),
+            is_insured=True,
+            currency=self.company.currency,
+        )
+
+    def _raise_salary(self, new_salary, effective_date):
+        resp = self.client.post(
+            f"/api/hr/employees/{self.employee.pk}/change_salary/",
+            {"new_salary": str(new_salary), "effective_date": str(effective_date), "change_type": "annual"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.employee.refresh_from_db()
+        return self.employee
+
+    def test_salary_change_outside_review_month_leaves_insurance_wage(self):
+        self.company.insurance_wage_policy = "auto"
+        self.company.insurance_review_month = 7
+        self.company.save()
+        self._raise_salary("18000", datetime.date(2026, 3, 1))
+        self.assertEqual(self.employee.basic_salary, Decimal("18000.00"))
+        self.assertEqual(
+            self.employee.insurance_wage, Decimal("15000.00"), "الزيادة خارج شهر المراجعة يجب ألا تمس أجر التأمين"
+        )
+
+    def test_salary_change_in_review_month_updates_insurance_wage_when_auto(self):
+        self.company.insurance_wage_policy = "auto"
+        self.company.insurance_review_month = 7
+        self.company.save()
+        self._raise_salary("18000", datetime.date(2026, 7, 1))
+        self.assertEqual(self.employee.insurance_wage, Decimal("18000.00"))
+
+    def test_review_month_warn_policy_keeps_wage(self):
+        self.company.insurance_wage_policy = "warn"
+        self.company.insurance_review_month = 7
+        self.company.save()
+        self._raise_salary("18000", datetime.date(2026, 7, 1))
+        self.assertEqual(self.employee.insurance_wage, Decimal("15000.00"))
+
+    def test_no_review_month_set_never_touches_wage(self):
+        self.company.insurance_wage_policy = "auto"
+        self.company.insurance_review_month = None
+        self.company.save()
+        self._raise_salary("18000", datetime.date(2026, 7, 1))
+        self.assertEqual(self.employee.insurance_wage, Decimal("15000.00"))
+
+    def test_warning_reports_monthly_gap(self):
+        from django.utils import timezone
+
+        self.company.insurance_review_month = timezone.localdate().month
+        self.company.save()
+        self._raise_salary("18000", datetime.date(2026, 3, 1))
+        resp = self.client.get(f"/api/hr/employees/{self.employee.pk}/")
+        warning = resp.data["insurance_wage_warning"]
+        self.assertIsNotNone(warning)
+        # الأساسي 18000 يُقصّ عند الحد الأقصى 16700، وأجر التأمين 15000:
+        # فرق الوعاء 1700 → موظف 11% = 187.00، صاحب عمل 18.75% = 318.75
+        self.assertEqual(Decimal(warning["employee_monthly_gap"]), Decimal("187.00"))
+        self.assertEqual(Decimal(warning["employer_monthly_gap"]), Decimal("318.75"))
+        self.assertEqual(Decimal(warning["monthly_gap"]), Decimal("505.75"))
+
+    def test_no_warning_outside_review_month(self):
+        from django.utils import timezone
+
+        self.company.insurance_review_month = 1 if timezone.localdate().month != 1 else 2
+        self.company.save()
+        self._raise_salary("18000", datetime.date(2026, 3, 1))
+        resp = self.client.get(f"/api/hr/employees/{self.employee.pk}/")
+        self.assertIsNone(resp.data["insurance_wage_warning"])
+
+    def test_insurance_below_basic_needs_explicit_confirmation(self):
+        resp = self.client.patch(f"/api/hr/employees/{self.employee.pk}/", {"insurance_wage": "10000"}, format="json")
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "insurance_below_basic_confirmation_required")
+        self.employee.refresh_from_db()
+        self.assertEqual(self.employee.insurance_wage, Decimal("15000.00"))
+        resp = self.client.patch(
+            f"/api/hr/employees/{self.employee.pk}/",
+            {"insurance_wage": "10000"},
+            format="json",
+            HTTP_X_CONFIRM_INSURANCE_BELOW_BASIC="true",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.employee.refresh_from_db()
+        self.assertEqual(self.employee.insurance_wage, Decimal("10000.00"))
+
+    def test_settings_change_is_audited(self):
+        from audit.models import AuditLog
+
+        resp = self.client.patch(
+            f"/api/core/companies/{self.company.pk}/",
+            {"insurance_wage_policy": "auto", "insurance_review_month": 7},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertTrue(
+            AuditLog.objects.filter(company=self.company, details__event="insurance_wage_settings_changed").exists()
+        )
+
+
+class DeductionComponentAccountGuardTests(TestCase):
+    """بند استقطاع مربوط بحساب مستحقات المرتبات: تحذير ومنع بلا تأكيد."""
+
+    def setUp(self):
+        from accounting.services import get_account, seed_default_chart
+        from hr.services import seed_default_components, seed_default_ruleset
+
+        self.company = create_company_with_setup(name="شركة خصم")
+        activate_core_modules(self.company)
+        seed_default_chart(self.company)
+        roles = seed_default_roles(self.company)
+        branch = self.company.branches.filter(is_main=True).first()
+        self.user = User.objects.create_user(
+            username="hr2",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=branch,
+        )
+        assign_role(self.user, roles["admin"], self.company, branch)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        seed_default_ruleset(self.company)
+        seed_default_components(self.company)
+        self.advance = get_account(self.company, "1150")
+        self.payable = get_account(self.company, "2200")
+
+    def _create(self, payable, confirm=False):
+        body = {
+            "code": "DED-T",
+            "name_ar": "قسط سلفة",
+            "kind": "deduction",
+            "method": "fixed",
+            "default_value": "500",
+            "payable_account": payable.pk,
+        }
+        extra = {"HTTP_X_CONFIRM_DEDUCTION_ON_PAYROLL_PAYABLE": "true"} if confirm else {}
+        return self.client.post("/api/hr/payroll-components/", body, format="json", **extra)
+
+    def test_deduction_on_payroll_payable_needs_confirmation(self):
+        resp = self._create(self.payable)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "deduction_on_payroll_payable_confirmation_required")
+        from hr.models import PayrollComponent
+
+        self.assertFalse(PayrollComponent.objects.filter(company=self.company, code="DED-T").exists())
+
+    def test_deduction_on_payroll_payable_saved_with_confirmation(self):
+        resp = self._create(self.payable, confirm=True)
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_deduction_on_advance_account_saved_without_confirmation(self):
+        resp = self._create(self.advance)
+        self.assertEqual(resp.status_code, 201, resp.content)

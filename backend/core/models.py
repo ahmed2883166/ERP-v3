@@ -3,6 +3,7 @@
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from .fields import EncryptedCharField
@@ -95,6 +96,24 @@ class Company(models.Model):
     rfq_counter = models.PositiveIntegerField("عدّاد طلبات عروض الأسعار", default=0)
     # فصل الأدوار: المنشئ لا يعتمد مستنده (افتراضيًا مفعّل؛ يمكن إيقافه لشركة بمستخدم واحد).
     prevent_self_approval = models.BooleanField("منع اعتماد المنشئ لمستنده", default=True)
+    # سياسة أجر التأمين عند تغيّر الراتب الأساسي (قرار أحمد 13/12/2026):
+    # «تحذير فقط» افتراضيًا — كثير من الشركات المصرية تؤمّن على أجر أقل من
+    # الفعلي، فلا يُغيَّر أجر التأمين تلقائيًا بلا قرار صريح من الشركة.
+    insurance_wage_policy = models.CharField(
+        "سلوك مراجعة أجر التأمين",
+        max_length=8,
+        choices=[("warn", "تنبيه فقط"), ("auto", "تحديث تلقائي")],
+        default="warn",
+    )
+    # في مصر يُراجع أجر التأمين مرة واحدة في السنة، لا مع كل زيادة.
+    # الشهر يحدده العميل (فارغ = لم يُحدَّد بعد: لا مراجعة تلقائية ولا تنبيه).
+    insurance_review_month = models.PositiveSmallIntegerField(
+        "شهر مراجعة أجر التأمين (1-12)",
+        null=True,
+        blank=True,
+        default=7,
+        validators=[MinValueValidator(1), MaxValueValidator(12)],
+    )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

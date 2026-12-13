@@ -164,6 +164,8 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "country",
             "activities",
             "prevent_self_approval",
+            "insurance_wage_policy",
+            "insurance_review_month",
             "logo",
             "created_at",
         ]

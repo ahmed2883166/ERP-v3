@@ -514,27 +514,7 @@ export default function BillingsPage() {
                     <td>
                       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelected(b)}>
                         التفاصيل
-                      </button>{" "}
-                      {b.status === "DRAFT" && canPost && (
-                        <button type="button" className="btn btn-sm btn-outline-primary" disabled={busy(b.id, "submit")} onClick={() => void act(b, "submit")}>
-                          {busy(b.id, "submit") ? "جارٍ…" : "تقديم"}
-                        </button>
-                      )}{" "}
-                      {(b.status === "DRAFT" || b.status === "SUBMITTED") && canApprove && (
-                        <button type="button" className="btn btn-sm btn-primary" disabled={busy(b.id, "approve")} onClick={() => void act(b, "approve")}>
-                          {busy(b.id, "approve") ? "جارٍ…" : "اعتماد"}
-                        </button>
-                      )}{" "}
-                      {b.status === "APPROVED" && canReverse && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" disabled={busy(b.id, "reverse")} onClick={() => void act(b, "reverse")}>
-                          {busy(b.id, "reverse") ? "جارٍ…" : "عكس"}
-                        </button>
-                      )}{" "}
-                      {b.status === "DRAFT" && canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(b)}>
-                          حذف
-                        </button>
-                      )}
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -705,6 +685,41 @@ export default function BillingsPage() {
           )}
 
           <div className="form-actions">
+            {selected.status === "DRAFT" && canPost && (
+              <button
+                type="button"
+                className="btn btn-outline-primary"
+                disabled={busy(selected.id, "submit")}
+                onClick={() => void act(selected, "submit")}
+              >
+                {busy(selected.id, "submit") ? "جارٍ…" : "تقديم"}
+              </button>
+            )}
+            {(selected.status === "DRAFT" || selected.status === "SUBMITTED") && canApprove && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy(selected.id, "approve")}
+                onClick={() => void act(selected, "approve")}
+              >
+                {busy(selected.id, "approve") ? "جارٍ…" : "اعتماد"}
+              </button>
+            )}
+            {selected.status === "APPROVED" && canReverse && (
+              <button
+                type="button"
+                className="btn btn-outline-danger"
+                disabled={busy(selected.id, "reverse")}
+                onClick={() => void act(selected, "reverse")}
+              >
+                {busy(selected.id, "reverse") ? "جارٍ…" : "عكس"}
+              </button>
+            )}
+            {selected.status === "DRAFT" && canDelete && (
+              <button type="button" className="btn btn-outline-danger" onClick={() => void remove(selected)}>
+                حذف
+              </button>
+            )}
             <button type="button" className="btn btn-outline-secondary" onClick={() => setSelected(null)}>
               إغلاق التفاصيل
             </button>

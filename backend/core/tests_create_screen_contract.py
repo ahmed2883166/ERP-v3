@@ -31,6 +31,7 @@ from contracting.serializers import (
 from logistics.serializers import ShipmentSerializer, TripSerializer, VehicleSerializer
 from partners.serializers import CustomerSerializer, SupplierSerializer
 from price_lists.serializers import PriceListSerializer
+from petty_cash.serializers import PettyCashFundCreateSerializer
 from purchasing.serializers import (
     PurchaseInvoiceSerializer,
     PurchaseOrderSerializer,
@@ -201,10 +202,6 @@ def payload_keys(page, locator):
     return _call_keys(text, value)
 
 
-# ليست في القائمة: شاشة إنشاء صندوق النثرية (/petty_cash/funds/) — الـView
-# يقرأ الحمولة مباشرة (funding_date، branch) ولا يمرّ بالمسلسل، فعقدها في الـView
-# لا في المسلسل، ومقارنتها بالمسلسل تعطي إنذارًا كاذبًا.
-#
 # (ملف الشاشة، مكان الحمولة، المسلسل، حقول زائدة مشروعة)
 SCREENS = [
     ("Partners.tsx", ("const", "payload"), CustomerSerializer, frozenset()),
@@ -251,6 +248,12 @@ SCREENS = [
         frozenset(),
     ),
     ("assets/Transfers.tsx", ("call", "assetMovementsApi.create"), AssetMovementSerializer, frozenset()),
+    (
+        "petty_cash/PettyCash.tsx",
+        ("call", "funds.create"),
+        PettyCashFundCreateSerializer,
+        frozenset(),
+    ),
 ]
 
 

@@ -84,7 +84,27 @@ class PriceListViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Model
         product = serializer.validated_data["product"]
         if product.company_id != self.get_company().pk:
             return Response({"detail": "المنتج من شركة أخرى."}, status=status.HTTP_400_BAD_REQUEST)
-        line = serializer.save(price_list=price_list)
+        # نفس المنتج بنفس الحد الأدنى مكرر في القائمة نفسها: قيد فريد في
+        # الموديل كان يرد IntegrityError (500). هنا 400 برسالة واضحة.
+        min_quantity = serializer.validated_data.get("min_quantity")
+        duplicate = price_list.lines.filter(product=product)
+        if min_quantity is not None:
+            duplicate = duplicate.filter(min_quantity=min_quantity)
+        if duplicate.exists():
+            return Response(
+                {"detail": "هذا المنتج مسجل في القائمة بنفس الحد الأدنى للكمية — عدّل البند القائم بدل تكراره."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        from django.db import IntegrityError, transaction
+
+        try:
+            with transaction.atomic():
+                line = serializer.save(price_list=price_list)
+        except IntegrityError:
+            return Response(
+                {"detail": "هذا المنتج مسجل في القائمة بنفس الحد الأدنى للكمية — عدّل البند القائم بدل تكراره."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(PriceListLineSerializer(line).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["delete"], url_path="lines/(?P<line_id>[^/.]+)")

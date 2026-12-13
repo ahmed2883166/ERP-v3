@@ -610,7 +610,21 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     variance_total = Decimal("0")
     grni_clearing = Decimal("0")
     nonrec_applied_to_stock = Decimal("0")
+    service_cost_base = Decimal("0")
     for line in lines:
+        if line.product.is_service:
+            # منتج خدمة: لا مخزون ولا طبقة تكلفة ولا 1200. تكلفته مصروف
+            # مشترى يُديَن بـ 5300 (إلا خدمة إذن استلام فهي مرفوضة أصلًا).
+
+            _rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
+            service_cost_base += ((line.quantity * line.unit_cost + line_non_recoverable_tax(line)) * _rate).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+            line.price_variance = Decimal("0")
+            line.nonrec_tax_applied_to_stock = Decimal("0")
+            line.nonrec_tax_applied_quantity = Decimal("0")
+            line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
+            continue
         if grn is not None:
             # لا استلام مخزون هنا: القيمة التي دخلت 2020 عند إذن
             # الاستلام (تكلفة الإذن × الكمية المفوترة) هي ما يُقفل.
@@ -771,6 +785,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     elif variance_total < 0:
         entry_lines.append(
             {"account": get_account(invoice.company, "5100"), "debit": Decimal("0"), "credit": -variance_total}
+        )
+    if service_cost_base > 0:
+        entry_lines.append(
+            {
+                "account": get_or_create_account(invoice.company, "5300"),
+                "debit": service_cost_base,
+                "credit": Decimal("0"),
+            }
         )
     # المستحق للمورّد بعد خصم المنبع؛ والمخصوم دائن على 2130.
     entry_lines.append(
@@ -957,6 +979,13 @@ def reverse_purchase_invoice(
         )
         return invoice
     for line in lines:
+        # مرتجع مرحّل على بند الفاتورة خصم نصيبه من المخزون أصلًا؛ عكس
+        # الفاتورة بعده يسحب الكمية كاملة فيُخصم النصيب مرتين وينقص
+        # المخزون عن 1200. نفس حارس مسار إذن الاستلام يُطبَّق هنا.
+        if PurchaseReturnLine.objects.filter(
+            invoice_line=line, purchase_return__status=PurchaseReturn.Status.POSTED
+        ).exists():
+            raise ValueError("يوجد مرتجع مرحّل على بند هذه الفاتورة — اعكسه قبل عكس الفاتورة.")
         # تكلفة الوحدة التي دخل بها المخزون فعلًا: سعر البند محوَّلًا
         # للعملة الأساسية + نصيب الوحدة من الضريبة غير القابلة
         # للاسترداد التي رُسملت عليه عند الترحيل. السحب بسعر البند
@@ -2769,6 +2798,11 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
     inventory_value = Decimal("0")
     variance_total = Decimal("0")
     for line in lines:
+        if line.product.is_service:
+            # إذن الاستلام للبضاعة: خدمة لا تُستلم مخزنيًا ولا تدخل 1200.
+            raise ValueError(
+                f"بند {line.product.name} منتج خدمة — لا يُستلم بمخزون؛ أزله من إذن الاستلام وفاتورته كخدمة."
+            )
         result = receive_stock(
             company=grn.company,
             branch=grn.branch,

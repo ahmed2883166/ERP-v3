@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.serializers import CompanyScopedRelatedFieldsMixin, NonNegativeLineMixin
 
 from core.permissions import default_branch_for_create, write_branch_from_request
 from core.validation import line_tax_rate_error
@@ -62,7 +62,7 @@ class DocumentNumberMixin:
         return display_number(obj)
 
 
-class PurchaseOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -709,7 +709,7 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
 # ---------------------------------------------------------------------------
 
 
-class SupplierRFQLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SupplierRFQLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -774,7 +774,7 @@ class SupplierRFQSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
         return instance
 
 
-class SupplierQuoteLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SupplierQuoteLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # بند طلب عرض السعر: يُقيَّد بشركة عرض المورد عبر طلبه (SEC-03).
     company_lookups = {"rfq_line": "rfq"}
 

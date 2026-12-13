@@ -266,6 +266,7 @@ DEFAULT_CHART = [
     ("1220", "تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     ("1230", "ذمم غير مفوترة — بوالص مسلمة", ChartOfAccount.Kind.ASSET),
     ("2320", "تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    ("5300", "مصروفات خدمات مشتراة", ChartOfAccount.Kind.EXPENSE),
     ("4010", "إيرادات نقل غير مفوترة", ChartOfAccount.Kind.REVENUE),
 ]
 
@@ -341,6 +342,9 @@ _KNOWN_ACCOUNTS = {
     "1190": ("دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     "1220": ("تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     "2320": ("تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    # خدمات مشتراة من موردين (بنود منتج خدمة في فاتورة الشراء): مصروف
+    # مباشر — لا تدخل المخزون ولا طبقات التكلفة.
+    "5300": ("مصروفات خدمات مشتراة", ChartOfAccount.Kind.EXPENSE),
 }
 
 

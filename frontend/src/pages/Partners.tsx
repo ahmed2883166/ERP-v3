@@ -293,7 +293,6 @@ function PartnerSection({
           <table className="table">
             <thead>
               <tr>
-                <th>#</th>
                 <th>الاسم</th>
                 <th>الهاتف</th>
                 <th>الرصيد الافتتاحي</th>
@@ -312,7 +311,6 @@ function PartnerSection({
             <tbody>
               {(list.data ?? []).map((p) => (
                 <tr key={p.id}>
-                  <td>{p.id}</td>
                   <td>{p.name}</td>
                   <td>{p.phone ?? "—"}</td>
                   <td>{fmtMoney(p.opening_balance ?? 0)}</td>

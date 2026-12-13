@@ -193,7 +193,9 @@ export function PartnerStatementPage() {
           ) : rep.error ? (
             <ErrorBox message={rep.error} />
           ) : !report ? (
-            <p className="muted">لا توجد بيانات.</p>
+            <p className="muted empty-hint">
+              اختر الشريك والفترة ثم اضغط «عرض».
+            </p>
           ) : (
             <>
               <div className="kpi-row">

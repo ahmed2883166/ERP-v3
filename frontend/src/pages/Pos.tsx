@@ -741,12 +741,11 @@ export default function PosPage() {
           <div className="table-wrap">
             <table className="table">
               <thead>
-                <tr><th>#</th><th>الفرع</th><th>الخزينة</th><th>الحالة</th><th>رصيد الافتتاح</th><th>المتوقع</th><th>المعدود</th><th>الفرق</th></tr>
+                <tr><th>الفرع</th><th>الخزينة</th><th>الحالة</th><th>رصيد الافتتاح</th><th>المتوقع</th><th>المعدود</th><th>الفرق</th></tr>
               </thead>
               <tbody>
                 {(sessions.data ?? []).slice(0, 10).map((s) => (
                   <tr key={s.id}>
-                    <td>{s.id}</td>
                     <td>{s.branch_name ?? s.branch}</td>
                     <td>{s.treasury_account_name ?? "—"}</td>
                     <td>{statusAr(s.status)}</td>

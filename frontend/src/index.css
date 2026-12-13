@@ -1639,6 +1639,13 @@ textarea:focus {
   flex: 1 1 14rem;
   min-width: 10rem;
   margin: 0;
+  /* التسمية جنب حقلها في نفس السطر — زي شريط الفلترة */
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+.form-grid-inline .field > span {
+  white-space: nowrap;
 }
 .form-grid-inline .form-actions {
   flex: 0 0 auto;

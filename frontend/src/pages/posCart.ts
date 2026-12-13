@@ -14,18 +14,12 @@ export interface PosCartLine {
   /** نسبة ضريبة معتمدة يدويًا مع السعر، وإلا undefined. */
   override_tax_rate?: number;
   discount_amount: number;
-  /** التشغيلة المختارة للصنف المتتبع بالتشغيلة. */
-  batch?: number | null;
-  /** أرقام السيريالات المختارة للصنف المتتبع بالسيريال (بعدد الكمية). */
-  serial_numbers?: string[];
 }
 
 export interface PosSaleItem {
   product: number;
   quantity: number;
   discount_amount: number;
-  batch?: number;
-  serial_numbers?: string[];
 }
 
 export interface PosPriceOverride {
@@ -36,17 +30,11 @@ export interface PosPriceOverride {
 
 /** بنود السلة كما يرسلها السيرفر: صنف وكمية وخصم بند فقط. */
 export function buildPosItems(cart: PosCartLine[]): PosSaleItem[] {
-  return cart.map((line) => {
-    const row: PosSaleItem = {
-      product: line.product.id,
-      quantity: line.quantity,
-      discount_amount: line.discount_amount || 0,
-    };
-    // الأصناف المتتبعة فقط تحمل تشغيلة/سيريالات؛ غير المتتبع يبقى كما كان.
-    if (line.batch !== undefined && line.batch !== null) row.batch = line.batch;
-    if (line.serial_numbers && line.serial_numbers.length > 0) row.serial_numbers = line.serial_numbers;
-    return row;
-  });
+  return cart.map((line) => ({
+    product: line.product.id,
+    quantity: line.quantity,
+    discount_amount: line.discount_amount || 0,
+  }));
 }
 
 /** تعديلات السعر المعتمدة فقط — سلة بلا تعديل تعطي قائمة فارغة. */

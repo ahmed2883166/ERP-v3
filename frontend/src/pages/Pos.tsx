@@ -6,8 +6,6 @@ import {
   fmtMoney,
   type PosSession,
   type Product,
-  type ProductBatch,
-  type ProductSerial,
   type SalesInvoice,
   type ZReport,
 } from "../api";
@@ -29,18 +27,6 @@ import { DateInput } from "../components/DateInput";
 import { fmtDateDMY } from "../dates";
 
 type CartLine = PosCartLine & { product: Product };
-
-/** نافذة اختيار التشغيلة/السيريالات لصنف متتبع قبل دخوله السلة. */
-type TrackingPicker = {
-  product: Product;
-  quantity: number;
-  loading: boolean;
-  error: string | null;
-  batches: ProductBatch[];
-  serials: ProductSerial[];
-  batchId: string;
-  serialIds: number[];
-};
 
 interface PosPreview {
   lines: {
@@ -162,17 +148,7 @@ export default function PosPage() {
   const total = preview ? Number(preview.total) : 0;
   const lineTotals = (preview?.lines ?? []).map((line) => Number(line.line_total));
 
-  // الصنف المتتبع لا يدخل السلة قبل اختيار تشغيلته/سيريالاته: الخادم
-  // يرفض بيع صنف متتبع بلا تشغيلة أو بعدد سيريالات مخالف، فبدل ما
-  // يتفاجأ الكاشير عند الدفع نطلب الاختيار أولًا من نفس الشاشة.
-  const isTracked = (p: Product) => p.tracking_mode === "BATCH" || p.tracking_mode === "SERIAL";
-
   const addProduct = (p: Product, qty = 1) => {
-    const existing = cart.find((l) => l.product.id === p.id);
-    if (isTracked(p)) {
-      void openPicker(p, (existing?.quantity ?? 0) + qty);
-      return;
-    }
     setCart((prev) => {
       const hit = prev.find((l) => l.product.id === p.id);
       if (hit) {
@@ -189,97 +165,6 @@ export default function PosPage() {
         },
       ];
     });
-  };
-
-  const [picker, setPicker] = useState<TrackingPicker | null>(null);
-
-  const openPicker = async (p: Product, qty: number) => {
-    if (!isTracked(p)) return;
-    const existing = cart.find((l) => l.product.id === p.id);
-    const quantity = normalizeQuantity(qty);
-    setPicker({
-      product: p,
-      quantity,
-      loading: true,
-      error: null,
-      batches: [],
-      serials: [],
-      batchId: existing?.batch ? String(existing.batch) : "",
-      serialIds: [],
-    });
-    try {
-      const q = new URLSearchParams({ company: String(companyId ?? ""), product: String(p.id) });
-      const branchId = openSession ? String(openSession.branch) : "";
-      if (branchId) q.set("branch", branchId);
-      if (p.tracking_mode === "BATCH") {
-        const rows = await apiGet<ProductBatch[]>(`/retail/batches/?${q.toString()}`);
-        const available = rows.filter((b) => Number(b.quantity) > 0);
-        setPicker((cur) =>
-          cur && cur.product.id === p.id ? { ...cur, loading: false, batches: available } : cur,
-        );
-      } else {
-        q.set("status", "AVAILABLE");
-        const rows = await apiGet<ProductSerial[]>(`/retail/serials/?${q.toString()}`);
-        setPicker((cur) =>
-          cur && cur.product.id === p.id ? { ...cur, loading: false, serials: rows } : cur,
-        );
-      }
-    } catch (err) {
-      setPicker((cur) =>
-        cur && cur.product.id === p.id
-          ? {
-              ...cur,
-              loading: false,
-              error: err instanceof Error ? err.message : "تعذّر تحميل التشغيلات/السيريالات",
-            }
-          : cur,
-      );
-    }
-  };
-
-  const confirmPicker = () => {
-    if (!picker) return;
-    const qty = picker.quantity;
-    const chosenSerials = picker.serials
-      .filter((row) => picker.serialIds.includes(row.id))
-      .map((row) => row.serial_number);
-    if (picker.product.tracking_mode === "BATCH" && !picker.batchId) return;
-    if (picker.product.tracking_mode === "SERIAL" && chosenSerials.length !== qty) return;
-    setCart((prev) => {
-      const hit = prev.find((l) => l.product.id === picker.product.id);
-      const patch: Partial<CartLine> = {
-        quantity: qty,
-        batch: picker.product.tracking_mode === "BATCH" ? Number(picker.batchId) : undefined,
-        serial_numbers: picker.product.tracking_mode === "SERIAL" ? chosenSerials : [],
-      };
-      if (hit) return prev.map((l) => (l.product.id === picker.product.id ? { ...l, ...patch } : l));
-      return [...prev, { product: picker.product, discount_amount: 0, ...patch } as CartLine];
-    });
-    setPicker(null);
-  };
-
-  // تغيير كمية بند متتبع بالسيريال يُبطل اختيار السيريالات (العدد يجب أن
-  // يساوي الكمية)، فيُطلب الاختيار من جديد قبل البيع.
-  const changeQuantity = (line: CartLine, next: number) => {
-    const quantity = normalizeQuantity(next);
-    if (line.product.tracking_mode === "SERIAL") {
-      setCartLine(line.product.id, { quantity, serial_numbers: [] });
-    } else {
-      setCartLine(line.product.id, { quantity });
-    }
-  };
-
-  const trackingLabel = (line: CartLine) => {
-    if (line.product.tracking_mode === "BATCH") {
-      if (!line.batch) return "اختر التشغيلة";
-      const row = picker?.batches.find((b) => b.id === line.batch);
-      return row ? `تشغيلة ${row.batch_number}` : `تشغيلة #${line.batch}`;
-    }
-    if (line.product.tracking_mode === "SERIAL") {
-      const count = line.serial_numbers?.length ?? 0;
-      return count === line.quantity ? `${count} سيريال` : "اختر السيريالات";
-    }
-    return "—";
   };
 
   const setCartLine = (id: number, patch: Partial<CartLine>) =>
@@ -402,15 +287,6 @@ export default function PosPage() {
     if (cart.length === 0) return setError("أضف منتجًا واحدًا على الأقل.");
     if (!preview) return setError("انتظر حساب الإجماليات من الخادم قبل إتمام البيع.");
     if (total <= 0) return setError("الإجمالي يجب أن يكون أكبر من صفر.");
-    const untracked = cart.find((l) => {
-      if (l.product.tracking_mode === "BATCH") return !l.batch;
-      if (l.product.tracking_mode === "SERIAL") return (l.serial_numbers?.length ?? 0) !== l.quantity;
-      return false;
-    });
-    if (untracked)
-      return setError(
-        `اختر ${untracked.product.tracking_mode === "BATCH" ? "التشغيلة" : "السيريالات"} للصنف ${untracked.product.name} قبل البيع.`,
-      );
 
     const sessionTreasury = openSession.treasury_account;
     let payments: { treasury_account: number; method: string; amount: number }[] = [];
@@ -670,7 +546,7 @@ export default function PosPage() {
                 <div className="table-wrap">
                   <table className="table">
                     <thead>
-                      <tr><th>المنتج</th><th>التشغيلة/السيريال</th><th>الكمية</th><th>السعر</th><th>خصم</th><th>المجموع</th><th></th></tr>
+                      <tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>خصم</th><th>المجموع</th><th></th></tr>
                     </thead>
                     <tbody>
                       {cart.map((l, lineIndex) => {
@@ -679,34 +555,16 @@ export default function PosPage() {
                           <tr key={l.product.id}>
                             <td>{l.product.name}</td>
                             <td>
-                              {isTracked(l.product) ? (
-                                <>
-                                  <span className={trackingLabel(l).startsWith("اختر") ? "badge badge-danger" : "badge badge-off"}>
-                                    {trackingLabel(l)}
-                                  </span>{" "}
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-outline-secondary"
-                                    onClick={() => void openPicker(l.product, l.quantity)}
-                                  >
-                                    تغيير
-                                  </button>
-                                </>
-                              ) : (
-                                "—"
-                              )}
-                            </td>
-                            <td>
-                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => changeQuantity(l, l.quantity - 1)}>−</button>{" "}
+                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: normalizeQuantity(l.quantity - 1) })}>−</button>{" "}
                               <input
                                 className="qty-input"
                                 type="number"
                                 min="1"
                                 step="1"
                                 value={l.quantity}
-                                onChange={(e) => changeQuantity(l, Number(e.target.value))}
+                                onChange={(e) => setCartLine(l.product.id, { quantity: normalizeQuantity(Number(e.target.value)) })}
                               />{" "}
-                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => changeQuantity(l, l.quantity + 1)}>+</button>
+                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: normalizeQuantity(l.quantity + 1) })}>+</button>
                             </td>
                             <td>
                               {canOverridePrice ? (
@@ -912,109 +770,6 @@ export default function PosPage() {
           </div>
         )}
       </Card>
-
-      {picker && (
-        <div className="erp-modal-backdrop" role="dialog" aria-modal="true">
-          <div className="erp-modal">
-            <div className="erp-modal-head">
-              <h2>اختيار {picker.product.tracking_mode === "BATCH" ? "التشغيلة" : "السيريالات"} — {picker.product.name}</h2>
-            </div>
-            <p className="muted">الكمية المطلوبة: {picker.quantity}</p>
-            {picker.loading ? (
-              <Loading />
-            ) : picker.error ? (
-              <ErrorBox message={picker.error} />
-            ) : picker.product.tracking_mode === "BATCH" ? (
-              picker.batches.length === 0 ? (
-                <p className="muted">
-                  لا توجد تشغيلات متاحة للصنف {picker.product.name} في هذا الفرع — استلم بضاعة للصنف أو أنشئ تشغيلة أولًا.
-                </p>
-              ) : (
-                <label className="field">
-                  <span>التشغيلة</span>
-                  <select
-                    value={picker.batchId}
-                    onChange={(e) => {
-                      const batchId = e.target.value;
-                      setPicker((cur) => (cur ? { ...cur, batchId } : cur));
-                    }}
-                  >
-                    <option value="">اختر التشغيلة</option>
-                    {picker.batches.map((b) => (
-                      <option key={b.id} value={String(b.id)}>
-                        {b.batch_number} — متاح {b.quantity}
-                        {b.expiry_date ? ` — انتهاء ${fmtDateDMY(b.expiry_date)}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )
-            ) : picker.serials.length === 0 ? (
-              <p className="muted">
-                لا توجد سيريالات متاحة للصنف {picker.product.name} في هذا الفرع — استلم بضاعة للصنف أولًا.
-              </p>
-            ) : (
-              <div className="table-wrap">
-                <table className="table table--compact">
-                  <thead>
-                    <tr><th></th><th>السيريال</th><th>التشغيلة</th></tr>
-                  </thead>
-                  <tbody>
-                    {picker.serials.map((row) => {
-                      const checked = picker.serialIds.includes(row.id);
-                      return (
-                        <tr key={row.id}>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              aria-label={`سيريال ${row.serial_number}`}
-                              onChange={() =>
-                                setPicker((cur) => {
-                                  if (!cur) return cur;
-                                  const next = checked
-                                    ? cur.serialIds.filter((id) => id !== row.id)
-                                    : [...cur.serialIds, row.id];
-                                  return { ...cur, serialIds: next };
-                                })
-                              }
-                            />
-                          </td>
-                          <td>{row.serial_number}</td>
-                          <td>{row.batch ?? "—"}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {picker.product.tracking_mode === "SERIAL" && picker.serials.length > 0 && (
-              <p className="muted">
-                اخترت {picker.serialIds.length} من {picker.quantity} — العدد لازم يساوي الكمية.
-              </p>
-            )}
-            <div className="erp-modal-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={confirmPicker}
-                disabled={
-                  picker.loading ||
-                  (picker.product.tracking_mode === "BATCH"
-                    ? !picker.batchId
-                    : picker.serialIds.length !== picker.quantity)
-                }
-              >
-                إضافة للسلة
-              </button>
-              <button type="button" className="btn btn-outline-secondary" onClick={() => setPicker(null)}>
-                إلغاء
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

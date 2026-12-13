@@ -21,7 +21,6 @@ export default function StockPage() {
   const [branch, setBranch] = useState("");
   const [warehouse, setWarehouse] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
-  const [inTransitOnly, setInTransitOnly] = useState(false);
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
 
@@ -41,11 +40,10 @@ export default function StockPage() {
       if (branch) q.set("branch", branch);
       if (warehouse) q.set("warehouse", warehouse);
       if (lowOnly) q.set("low_stock", "1");
-      if (inTransitOnly) q.set("in_transit", "1");
       if (debouncedSearch) q.set("search", debouncedSearch);
       return apiGet<StockRowWithWarehouse[]>(`/retail/stock/?${q.toString()}`);
     },
-    [companyId, branch, warehouse, lowOnly, inTransitOnly, debouncedSearch],
+    [companyId, branch, warehouse, lowOnly, debouncedSearch],
   );
   // reorder_level lives on the product, not on the stock row — join client-side.
   const products = useLoad<Product[]>(
@@ -65,7 +63,7 @@ export default function StockPage() {
     <div>
       <PageHeader title="المخزون" subtitle="أرصدة المنتجات حسب الفرع والمخزن" />
       <Card title="تصفية">
-        <div className="form-grid">
+        <div className="form-grid form-grid-inline">
           <label className="field">
             <span>الفرع</span>
             <select
@@ -93,14 +91,6 @@ export default function StockPage() {
                 </option>
               ))}
             </select>
-          </label>
-          <label className="field">
-            <span>في الطريق فقط (تحويلات مشحونة لم تُستلم)</span>
-            <input
-              type="checkbox"
-              checked={inTransitOnly}
-              onChange={(e) => setInTransitOnly(e.target.checked)}
-            />
           </label>
           <label className="field">
             <span>منخفض فقط</span>

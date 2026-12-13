@@ -58,6 +58,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/analytical-expenses",
   "/cost-centers",
   "/accounting/accounts",
+  "/accounting/account-mapping",
   "/accounting/journals",
   "/accounting/trial-balance",
   "/accounting/fiscal-years",
@@ -262,7 +263,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     children: [
       {
         key: "hr-people",
-        label: "الموظفون",
+        // اسم المجموعة الفرعية لا يكرر اسم أول بند تحتها («الموظفون»)
+        label: "شؤون الموظفين",
         test: (m) =>
           ["/hr/employees", "/hr/departments", "/hr/job-grades", "/hr/job-positions", "/hr/annual-ledger"].includes(
             m.path,

@@ -782,6 +782,23 @@ export default function InvoicesPage() {
               onDateFromChange={setDateFrom}
               onDateToChange={setDateTo}
               count={(invoices.data ?? []).length}
+              extra={
+                canApprove ? (
+                  <>
+  <button
+                    type="button"
+                    className={
+                      pendingOnly
+                        ? "btn btn-sm btn-primary"
+                        : "btn btn-sm btn-outline-secondary"
+                    }
+                    onClick={() => setPendingOnly((v) => !v)}
+                  >
+                    بانتظار اعتمادي
+                  </button>
+                  </>
+                ) : undefined
+              }
               onClear={() => {
                 setSearch("");
                 setStatus("");
@@ -789,21 +806,7 @@ export default function InvoicesPage() {
                 setDateTo("");
               }}
             />
-            {canApprove && (
-              <div style={{ marginBottom: "0.75rem" }}>
-                <button
-                  type="button"
-                  className={
-                    pendingOnly
-                      ? "btn btn-sm btn-primary"
-                      : "btn btn-sm btn-outline-secondary"
-                  }
-                  onClick={() => setPendingOnly((v) => !v)}
-                >
-                  بانتظار اعتمادي
-                </button>
-              </div>
-            )}
+
             {invoices.loading ? (
               <Loading />
             ) : invoices.error ? (

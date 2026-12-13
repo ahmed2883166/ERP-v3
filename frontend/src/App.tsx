@@ -31,6 +31,7 @@ import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
 const JournalsPage = lazy(() => import("./pages/Journals"));
 const ChartOfAccountsPage = lazy(() => import("./pages/ChartOfAccounts"));
+const AccountMappingPage = lazy(() => import("./pages/accounting/AccountMapping"));
 const CompaniesPage = lazy(() => import("./pages/Companies"));
 import LoginPage from "./pages/Login";
 import ConfirmEmailChangePage from "./pages/ConfirmEmailChange";
@@ -697,6 +698,7 @@ export default function App() {
                   <Route path="/cost-centers" element={<CostCentersPage />} />
                   <Route path="/cost-centers/new" element={<CostCentersPage />} />
                   <Route path="/accounting/accounts" element={<ChartOfAccountsPage />} />
+                  <Route path="/accounting/account-mapping" element={<AccountMappingPage />} />
                   <Route path="/accounting/journals" element={<JournalsPage />} />
                   <Route path="/accounting/journals/new" element={<JournalsPage />} />
                   <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />

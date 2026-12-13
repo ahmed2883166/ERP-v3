@@ -22,7 +22,7 @@ MODULE_META = {
             "path": "/retail/opening-stock",
             "icon": "clipboard",
         },
-        {"key": "transfers", "label_ar": "تحويلات المخزون", "path": "/retail/transfers", "icon": "transfer"},
+        {"key": "transfers", "label_ar": "تحويل بين فروع", "path": "/retail/transfers", "icon": "transfer"},
         {"key": "adjustments", "label_ar": "تسويات المخزون", "path": "/retail/adjustments", "icon": "adjust"},
         {"key": "receipts", "label_ar": "إيصالات العملاء", "path": "/retail/receipts", "icon": "receipt-cash"},
         {

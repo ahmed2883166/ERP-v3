@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { DateInput } from "./DateInput";
 
 export interface StatusOption {
@@ -20,6 +20,8 @@ interface ListFiltersProps {
   onDateToChange?: (value: string) => void;
   count?: number | null;
   onClear?: () => void;
+  /** عنصر إضافي (زرار/فلتر) يظهر في نفس صف البحث */
+  extra?: ReactNode;
 }
 
 /** شريط بحث + فلاتر موحّد لقوائم البرنامج (بحث، شارات حالة، نطاق تاريخ، عدّاد نتائج). */
@@ -38,6 +40,7 @@ export function ListFilters(props: ListFiltersProps) {
     onDateToChange,
     count,
     onClear,
+    extra,
   } = props;
   const hasActiveFilter =
     search !== "" || status !== "" || dateFrom !== "" || dateTo !== "";
@@ -92,6 +95,7 @@ export function ListFilters(props: ListFiltersProps) {
             مسح الفلاتر
           </button>
         )}
+        {extra}
         {count !== undefined && count !== null && (
           <span style={{ color: "var(--muted)" }}>عدد النتائج: {count}</span>
         )}

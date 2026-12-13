@@ -32,6 +32,12 @@ export default function ProductsPage() {
   const [salePrice, setSalePrice] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
   const [taxRate, setTaxRate] = useState("0");
+  // الكود الضريبي مصدر النسبة: النسبة تُقرأ منه ولا تُكتب يدويًا.
+  const [taxCode, setTaxCode] = useState("");
+  const taxCodes = useLoad<{ id: number; code: string; name: string; rate: string | number }[]>(
+    () => apiGet(`/tax/tax-codes/?company=${companyId}`),
+    [companyId],
+  );
   // تتبع المخزون (الحزمة ب): بدون تتبع / تشغيلة / سيريال.
   const [trackingMode, setTrackingMode] = useState("NONE");
   // المنتج الجاري تعديله (null = إضافة جديدة).
@@ -84,6 +90,7 @@ export default function ProductsPage() {
     setSalePrice(String(p.sale_price));
     setPurchasePrice(p.purchase_price != null ? String(p.purchase_price) : "");
     setTaxRate(p.tax_rate != null ? String(p.tax_rate) : "0");
+    setTaxCode(p.tax_code != null ? String(p.tax_code) : "");
     setTrackingMode(p.tracking_mode ?? "NONE");
     setFormError(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -120,6 +127,7 @@ export default function ProductsPage() {
         sale_price: Number(salePrice),
         purchase_price: purchasePrice ? Number(purchasePrice) : 0,
         tax_rate: taxRate ? Number(taxRate) : 0,
+        tax_code: taxCode ? Number(taxCode) : null,
         // منتج الخدمة لا مخزون له فلا وضع تتبع.
         tracking_mode: isService ? "NONE" : trackingMode,
       };
@@ -208,8 +216,27 @@ export default function ProductsPage() {
             <input type="number" step="0.01" min="0" value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} />
           </label>
           <label className="field">
-            <span>نسبة الضريبة %</span>
-            <input type="number" step="0.01" min="0" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
+            <span>الكود الضريبي</span>
+            <select
+              value={taxCode}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTaxCode(next);
+                const code = (taxCodes.data ?? []).find((c) => String(c.id) === next);
+                setTaxRate(code ? String(code.rate) : "0");
+              }}
+            >
+              <option value="">— بدون كود ضريبي —</option>
+              {(taxCodes.data ?? []).map((c) => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.code} — {c.name} ({c.rate}%)
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>نسبة الضريبة % (من الكود)</span>
+            <input value={taxRate} readOnly title="تُملأ من الكود الضريبي المختار" />
           </label>
           <label className="field">
             <span>تتبع المخزون</span>

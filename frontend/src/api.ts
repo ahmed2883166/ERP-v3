@@ -382,6 +382,7 @@ export interface Company {
   currency_code?: string;
   country?: string;
   prevent_self_approval?: boolean;
+  sales_invoice_approval_required?: boolean;
 }
 
 export interface Activity {
@@ -879,6 +880,7 @@ export interface Product {
   standard_cost?: number;
   /** تتبع المخزون: NONE | BATCH | SERIAL */
   tracking_mode?: string;
+  tax_code?: number | null;
 }
 
 export interface StockRow {

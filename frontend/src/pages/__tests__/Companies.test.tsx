@@ -90,7 +90,8 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
         <CompaniesPage />
       </MemoryRouter>,
     );
-    await waitFor(() => expect(screen.getByRole("checkbox")).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/منع اعتماد المنشئ لمستنده/)).toBeTruthy());
+    expect(screen.getByLabelText(/فاتورة البيع تحتاج إرسال واعتماد/)).toBeTruthy();
   });
 
   it("يعرض المفتاح للمشرف العام", async () => {
@@ -102,7 +103,7 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
         </PermissionsProvider>
       </MemoryRouter>,
     );
-    await waitFor(() => expect(screen.getByRole("checkbox")).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText(/منع اعتماد المنشئ لمستنده/)).toBeTruthy());
   });
 });
 

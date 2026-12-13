@@ -133,17 +133,17 @@ class BranchDashboardTests(TaxReportBase):
         row_1000 = next(r for r in tb_a["rows"] if r["code"] == "1000")
         self.assertEqual(Decimal(row_1000["balance"]), Decimal("500.00"))
 
-        # إيراد الفرع الرئيسي = 1000 مبيعات + 500 إيرادات أخرى (4200)
-        # من قبض الخزينة — القيد بفرعه فعلًا، فالإيراد يتبع الفرع.
+        # إيراد الفرع الرئيسي = 1000 مبيعات فقط: قبض الخزينة بلا مقابل
+        # يُرحَّل على الحساب الوسيط 1990 ولا يُحتسب إيرادًا.
         self.assertEqual(
             Decimal(income_statement(self.company, self.today, self.today, branch=self.branch)["revenue"]),
-            Decimal("1500.00"),
+            Decimal("1000.00"),
         )
         self.assertEqual(
             Decimal(income_statement(self.company, self.today, self.today, branch=self.branch_b)["revenue"]),
             Decimal("2000.00"),
         )
-        self.assertEqual(Decimal(income_statement(self.company, self.today, self.today)["revenue"]), Decimal("3500.00"))
+        self.assertEqual(Decimal(income_statement(self.company, self.today, self.today)["revenue"]), Decimal("3000.00"))
 
         self.assertEqual(Decimal(ar_aging(self.company, self.today, branch=self.branch)["total"]), Decimal("1000.00"))
         self.assertEqual(Decimal(ar_aging(self.company, self.today, branch=self.branch_b)["total"]), Decimal("2000.00"))
@@ -208,21 +208,21 @@ class BranchDashboardTests(TaxReportBase):
         tb_a = trial_balance(self.company, branch=self.branch)
         self.assertEqual(Decimal(s_a["trial_balance_totals"]["debit"]), Decimal(tb_a["totals"]["debit"]))
         self.assertEqual(Decimal(s_a["trial_balance_totals"]["credit"]), Decimal(tb_a["totals"]["credit"]))
-        # إيراد اليوم/الشهر والأعمار والمبيعات للفرع نفسه — 1500 لأن
-        # قبض 500 دخل إيرادات أخرى (4200) في الفرع الرئيسي.
-        self.assertEqual(Decimal(s_a["today_revenue"]), Decimal("1500.00"))
-        self.assertEqual(Decimal(s_a["month_revenue"]), Decimal("1500.00"))
+        # إيراد اليوم/الشهر والأعمار والمبيعات للفرع نفسه — 1000 مبيعات
+        # فقط: قبض الخزينة بلا مقابل على الحساب الوسيط 1990 لا إيراد.
+        self.assertEqual(Decimal(s_a["today_revenue"]), Decimal("1000.00"))
+        self.assertEqual(Decimal(s_a["month_revenue"]), Decimal("1000.00"))
         self.assertEqual(Decimal(s_a["ar_total"]), Decimal("1000.00"))
-        # إيراد الكل = 3000 مبيعات + 1200 إيرادات أخرى (قبضا 500 و700).
-        self.assertEqual(Decimal(s_all["today_revenue"]), Decimal("4200.00"))
+        # إيراد الكل = 3000 مبيعات فقط؛ القبضان على 1990 الوسيط.
+        self.assertEqual(Decimal(s_all["today_revenue"]), Decimal("3000.00"))
         self.assertEqual(Decimal(s_all["ar_total"]), Decimal("3000.00"))
         # العدد: فواتير الفرع 1 والكل 2؛ المنتجات/العملاء على مستوى الشركة.
         self.assertEqual(s_a["counts"]["invoices"], 1)
         self.assertEqual(s_all["counts"]["invoices"], 2)
         self.assertEqual(s_a["counts"]["products"], 1)
-        # الرسم الشهري: آخر شهر إيراده 1500 للفرع و4200 للكل.
-        self.assertEqual(Decimal(s_a["chart"][-1]["revenue"]), Decimal("1500.00"))
-        self.assertEqual(Decimal(s_all["chart"][-1]["revenue"]), Decimal("4200.00"))
+        # الرسم الشهري: آخر شهر إيراده 1000 للفرع و3000 للكل.
+        self.assertEqual(Decimal(s_a["chart"][-1]["revenue"]), Decimal("1000.00"))
+        self.assertEqual(Decimal(s_all["chart"][-1]["revenue"]), Decimal("3000.00"))
         # الأكثر مبيعًا: منتج واحد بإيراد الفرع.
         self.assertEqual(len(s_a["top_products"]), 1)
         self.assertEqual(Decimal(s_a["top_products"][0]["revenue"]), Decimal("1000.00"))

@@ -744,7 +744,7 @@ export default function EmployeesPage() {
         </div>
       </div>
 
-      <Card title="قائمة الموظفين">
+      <Card>
         <div className="list-toolbar">
           <div className="chip-tabs" role="tablist" aria-label="تصفية الموظفين بالحالة">
             {STATUS_TABS.map((tab) => (

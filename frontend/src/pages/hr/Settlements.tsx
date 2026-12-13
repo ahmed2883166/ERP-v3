@@ -103,11 +103,6 @@ export default function SettlementsPage() {
         title={isNew ? "تسوية التزامات جديدة" : "تسويات الالتزامات"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للسجل تلقائيًا" : "سداد مستحقات المرتبات من الخزينة وعكس التسويات"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/settlements">← رجوع للسجل</Link>
-        </div>
-      )}
 
       {!isNew && (
       <Card title="الرصيد المتاح للتسوية">

@@ -146,11 +146,6 @@ export default function LoansPage() {
         title={isNew ? "سلفة جديدة" : "سلف الموظفين"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "سلف تُصرف من الخزينة وتُسدد بأقساط شهرية تُخصم من المرتب"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/loans">← رجوع للقائمة</Link>
-        </div>
-      )}
       {success && <div className="success-box">{success}</div>}
 
       {isNew && canCreate && (
@@ -215,7 +210,7 @@ export default function LoansPage() {
 
       {!isNew && (
         <>
-      <Card title="السلف">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/loans/new">+ جديد</Link>
         </div>

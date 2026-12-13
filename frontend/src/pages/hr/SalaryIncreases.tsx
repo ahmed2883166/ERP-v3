@@ -76,13 +76,13 @@ export default function SalaryIncreasesPage() {
   };
 
   const employeePicker = (label: string, list: number[], setList: (v: number[]) => void) => (
-    <div className="field">
+    <div className="field" style={{ gridColumn: "1 / -1" }}>
       <span>{label}</span>
-      <div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(15rem, 1fr))", gap: "0.35rem 1rem" }}>
         {(employees.data ?? []).filter((emp) => emp.status === "active").map((emp) => (
-          <label key={emp.id} style={{ display: "inline-block", marginInlineEnd: 12 }}>
-            <input type="checkbox" checked={list.includes(emp.id)} onChange={() => toggle(list, setList, emp.id)} />{" "}
-            {emp.full_name_ar} ({emp.code})
+          <label key={emp.id} style={{ display: "flex", alignItems: "center", gap: "0.4rem", whiteSpace: "nowrap" }}>
+            <input type="checkbox" checked={list.includes(emp.id)} onChange={() => toggle(list, setList, emp.id)} />
+            <span>{emp.full_name_ar} ({emp.code})</span>
           </label>
         ))}
       </div>
@@ -95,11 +95,6 @@ export default function SalaryIncreasesPage() {
         title={isNew ? "قرار زيادة جديد" : "قرارات زيادة الراتب الجماعية"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "نسبة أو مبلغ ثابت بنطاق ومستبعدين وشهر سريان — تُطبَّق مرة واحدة وتسري من شهرها فقط"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/salary-increases">← رجوع للقائمة</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
       {isNew && canCreate && (
         <Card title="بيانات القرار">
@@ -128,14 +123,13 @@ export default function SalaryIncreasesPage() {
             <label className="field"><span>سنة السريان *</span><input type="number" value={year} onChange={(e) => setYear(e.target.value)} required /></label>
             {scope === "list" && employeePicker("الموظفون المشمولون", selected, setSelected)}
             {employeePicker("المستبعدون", excluded, setExcluded)}
-            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button></div>
-            <Link className="btn btn-outline-secondary" to="/hr/salary-increases">رجوع للقائمة</Link>
+            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button><Link className="btn btn-outline-secondary" to="/hr/salary-increases">رجوع للقائمة</Link></div>
           </form>
         </Card>
       )}
       {!isNew && (
         <>
-      <Card title="القرارات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/salary-increases/new">+ جديد</Link>
         </div>

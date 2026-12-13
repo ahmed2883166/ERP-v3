@@ -210,7 +210,7 @@ export default function PayslipsPage() {
       </Card>
 
       {cycleId && (
-        <Card title="القسائم">
+        <Card>
           {payslips.loading ? (
             <Loading />
           ) : payslips.error ? (

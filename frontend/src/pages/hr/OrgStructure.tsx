@@ -109,11 +109,6 @@ export function DepartmentsPage() {
             : "الإدارات التنظيمية التي يُنسب إليها الموظفون والمسميات الوظيفية"
         }
       />
-      {isForm && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/departments">← رجوع للقائمة</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
 
       {isForm ? (
@@ -281,11 +276,6 @@ export function JobGradesPage() {
             : "درجات السلم الوظيفي ونطاق الراتب لكل درجة"
         }
       />
-      {isForm && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/job-grades">← رجوع للقائمة</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
 
       {isForm ? (
@@ -479,11 +469,6 @@ export function JobPositionsPage() {
             : "المسميات الوظيفية وربطها بالإدارات والدرجات"
         }
       />
-      {isForm && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/job-positions">← رجوع للقائمة</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
 
       {isForm ? (

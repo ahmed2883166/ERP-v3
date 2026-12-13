@@ -144,11 +144,6 @@ export default function PayrollPage() {
         title={isNew ? "دورة مرتبات جديدة" : "دورات المرتبات"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "احتساب ومراجعة واعتماد وترحيل وصرف المرتبات الشهرية"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/payroll">← رجوع للقائمة</Link>
-        </div>
-      )}
       <p className="muted small">
         مسار الدورة: احتساب ← إرسال للمراجعة ← اعتماد ← ترحيل ← صرف.
         عكس الصرف يعيد الدورة لمرحّلة، وعكس الترحيل يعيدها لمعتمدة.
@@ -193,7 +188,7 @@ export default function PayrollPage() {
 
       {!isNew && (
         <>
-      <Card title="الدورات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/payroll/new">+ جديد</Link>
         </div>

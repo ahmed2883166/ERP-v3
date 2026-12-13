@@ -79,11 +79,6 @@ export function LeavePolicyPage() {
             : "الاستحقاق السنوي لكل نوع، ورصيد كل موظف = الاستحقاق − المعتمد في السنة"
         }
       />
-      {isEdit && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/leave-policy">← رجوع للقائمة</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
 
       {loading ? (

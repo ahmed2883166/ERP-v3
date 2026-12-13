@@ -74,11 +74,6 @@ export default function BonusRunsPage() {
         title={isNew ? "دورة مكافآت جديدة" : "دورات المكافآت"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف — مرة واحدة فقط"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/bonus-runs">← رجوع للقائمة</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
       {isNew && canCreate && (
         <Card title="بيانات الدورة">
@@ -123,14 +118,13 @@ export default function BonusRunsPage() {
                 </div>
               </div>
             )}
-            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button></div>
-            <Link className="btn btn-outline-secondary" to="/hr/bonus-runs">رجوع للقائمة</Link>
+            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button><Link className="btn btn-outline-secondary" to="/hr/bonus-runs">رجوع للقائمة</Link></div>
           </form>
         </Card>
       )}
       {!isNew && (
         <>
-      <Card title="الدورات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/bonus-runs/new">+ جديد</Link>
         </div>

@@ -165,7 +165,7 @@ export default function PayrollComponentsPage() {
       )}
       <ErrorBox message={actionError} />
 
-      <Card title="قائمة البنود">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           {canCreate && (
             <Link className="btn btn-primary" to="/hr/payroll-components/new">

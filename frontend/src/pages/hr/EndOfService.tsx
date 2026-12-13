@@ -76,11 +76,6 @@ export default function EndOfServicePage() {
         title={isNew ? "تسوية نهاية خدمة جديدة" : "تسويات نهاية الخدمة"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مسودة بلقطات كاملة، ثم ترحيل صريح، ثم صرف من الخزينة — لا شيء تلقائيًا"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/end-of-service">← رجوع للقائمة</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
       {isNew && canCreate && (
         <Card title="بيانات التسوية">
@@ -98,15 +93,14 @@ export default function EndOfServicePage() {
                 {Object.entries(REASONS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select></label>
             <label className="field"><span>أيام إجازة غير مستخدمة (فارغ = الرصيد)</span><input type="number" step="0.5" min="0" value={unusedDays} onChange={(e) => setUnusedDays(e.target.value)} /></label>
-            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة التسوية</button></div>
-            <Link className="btn btn-outline-secondary" to="/hr/end-of-service">رجوع للقائمة</Link>
+            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة التسوية</button><Link className="btn btn-outline-secondary" to="/hr/end-of-service">رجوع للقائمة</Link></div>
           </form>
           <p className="muted small">المكافأة حسب دولة الشركة وسبب الانتهاء: السعودية نصف شهر لأول 5 سنوات ثم شهر كامل مع تخفيض الاستقالة (لا شيء قبل سنتين، ثلث حتى 5، ثلثان دون 10)؛ ومصر لا مكافأة عامة — حالات قانون 14/2025 فقط (ما بعد الستين م172، وعقد محدد فوق 5 سنوات أنهاه صاحب العمل م154). على الراتب الساري وقت الانتهاء، زائد بدل الإجازات ناقص السلف.</p>
         </Card>
       )}
       {!isNew && (
         <>
-      <Card title="التسويات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/end-of-service/new">+ جديد</Link>
         </div>

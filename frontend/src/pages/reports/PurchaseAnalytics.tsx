@@ -10,6 +10,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportEmpty } from "../../components/ReportEmpty";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { ReportPrint } from "../../components/ReportPrint";
@@ -118,7 +119,7 @@ export default function PurchaseAnalyticsPage() {
         ) : tab === "ontime" ? (
           <OnTimeTable data={data.data} />
         ) : (
-          <SummaryTable data={data.data} tab={tab} />
+          <SummaryTable data={data.data} tab={tab} from={dateFrom} to={dateTo} />
         )}
       </Card>
 
@@ -175,9 +176,9 @@ export default function PurchaseAnalyticsPage() {
 }
 
 
-function SummaryTable({ data, tab }: { data?: PurchaseAnalytics | null; tab: Tab }) {
+function SummaryTable({ data, tab, from, to }: { data?: PurchaseAnalytics | null; tab: Tab; from: string; to: string }) {
   const rows = data?.rows ?? [];
-  if (rows.length === 0) return <p className="muted">لا توجد بيانات في هذه الفترة.</p>;
+  if (rows.length === 0) return <ReportEmpty from={from} to={to} />;
   return (
     <>
       <p>

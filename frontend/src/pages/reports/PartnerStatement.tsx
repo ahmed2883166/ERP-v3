@@ -10,6 +10,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportEmpty } from "../../components/ReportEmpty";
 import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
@@ -243,7 +244,7 @@ export function PartnerStatementPage() {
                 </div>
               )}
               {report.lines.length === 0 ? (
-                <p className="muted">لا حركات في هذه الفترة.</p>
+                <ReportEmpty from={applied.from} to={applied.to} hint="لا حركات لهذا الشريك في الفترة — اختر شريكًا آخر أو وسّع الفترة." />
               ) : (
                 <div className="table-wrap">
                   <table className="table">

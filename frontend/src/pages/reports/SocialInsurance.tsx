@@ -9,6 +9,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
@@ -119,7 +120,7 @@ export function SocialInsurancePage() {
         ) : !report ? (
           <p className="muted">لا توجد بيانات.</p>
         ) : report.rows.length === 0 ? (
-          <p className="muted">لا توجد دورات مرتبات معتمدة في هذه الفترة.</p>
+          <ReportEmpty from={applied.from} to={applied.to} hint="لا توجد دورات مرتبات معتمدة في هذه الفترة — اعتمد دورة مرتبات أولًا أو وسّع الفترة." />
         ) : (
           <>
             <p className="muted">{report.system_name_ar}</p>

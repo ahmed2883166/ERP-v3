@@ -30,6 +30,7 @@ from .services import (
     cancel_cheque,
     clear_cheque,
     create_cheque,
+    deposit_cheque,
     due_cheques,
     refresh_due_cheques,
 )
@@ -98,6 +99,8 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "due": READ,
         "create": ("cheques", "create"),
         "partial_update": ("cheques", "edit"),
+        # الإيداع انتقال حالة بلا قيد محاسبي، فيحتاج صلاحية التعديل فقط.
+        "deposit": ("cheques", "edit"),
         "clear": ("cheques", "post"),
         "bounce": ("cheques", "reverse"),
         # CHQ-02: إلغاء الشيك يعكس أثره المحاسبي، فيحتاج صلاحية العكس لا التعديل.
@@ -234,6 +237,19 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
 
     @_service_error
     @action(detail=True, methods=["post"])
+    def deposit(self, request, pk=None):
+        """إيداع الشيك في البنك للتحصيل — بلا أي قيد محاسبي."""
+        cheque = self.get_object()
+        cheque = deposit_cheque(
+            cheque,
+            user=request.user,
+            deposit_date=request.data.get("deposit_date") or None,
+            active_branch=self.get_active_branch(),
+        )
+        return Response(ChequeSerializer(cheque).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
     def clear(self, request, pk=None):
         cheque = self.get_object()
         active_branch = self.get_active_branch()
@@ -293,7 +309,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         مع عدد كل مجموعة وhas_next؛ والشكل القديم (قوائم) محفوظ فما زال
         المستهلك القائم يقرأ due_today/overdue/due_soon كما هو.
         """
-        groups_keys = ("due_today", "overdue", "due_soon")
+        groups_keys = ("due_today", "overdue", "due_soon", "under_collection")
         page, page_size = self._due_page(request)
         company = self.get_company()
         if company is None:

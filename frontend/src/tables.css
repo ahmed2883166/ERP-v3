@@ -374,3 +374,60 @@ table.table,
 .table.table-dense tbody td {
   padding-inline: 0.45rem;
 }
+
+/* ---------- عمود الإجراءات ثابت على الطرف ---------- */
+/* آخر عمود هو أقصى الشمال في RTL: بلا تثبيت يخرج خارج الكارت عند الأعمدة
+   الكثيرة فيحتاج المستخدم سحبًا أفقيًا للوصول إلى أهم أزرار الصف. عمود
+   الحالة/البيان يُثبَّت معه ملاصقًا حتى لا يغطيه التثبيت أبدًا — وعرض
+   عمود الإجراءات ثابت لهذا السبب. بقية الأعمدة تبقى ظاهرة كلها وتُمرَّر
+   تحتهما. */
+.table.sticky-actions th:last-child,
+.table.sticky-actions td:last-child {
+  position: sticky;
+  inset-inline-end: 0;
+  width: 16rem;
+  min-width: 16rem;
+  max-width: 16rem;
+  z-index: 1;
+  background: var(--surface);
+  border-inline-start: 1px solid var(--border);
+  /* ظل خفيف يعلن أن تحت العمود محتوى يُمرَّر أفقيًا. */
+  box-shadow: 6px 0 8px -6px rgba(15, 23, 42, 0.18);
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  /* ارتفاع الصف ثابت في .table tbody td؛ بلا auto كان السطر الثاني من
+     الأزرار يُقصّ عند ضيق الشاشة. */
+  height: auto;
+  min-height: var(--row-h);
+}
+.table.sticky-actions th:nth-last-child(2),
+.table.sticky-actions td:nth-last-child(2) {
+  position: sticky;
+  inset-inline-end: 16rem;
+  z-index: 1;
+  background: var(--surface);
+  border-inline-start: 1px solid var(--border);
+}
+.table.sticky-actions thead th:last-child,
+.table.sticky-actions thead th:nth-last-child(2) {
+  z-index: 3;
+  background: var(--surface-muted);
+}
+.table.sticky-actions tbody tr:hover td:last-child,
+.table.sticky-actions tbody tr:hover td:nth-last-child(2) {
+  background: var(--surface-hover);
+}
+
+/* ---------- جدول مضغوط: أعمدة نصية أضيق ---------- */
+/* يُستخدم حين يبقى الجدول أعرض من الكارت بعد تثبيت الإجراءات. */
+.table.table-dense th,
+.table.table-dense td {
+  padding: 0.4rem 0.45rem;
+  font-size: 0.84rem;
+}
+.table.table-dense td.row-actions {
+  padding-inline: 0.35rem;
+}
+.table.table-dense .btn-sm {
+  padding: 0.2rem 0.5rem;
+}

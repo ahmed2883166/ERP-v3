@@ -207,7 +207,7 @@ export default function ChequesPage() {
 
   const runAction = async (
     cheque: Cheque,
-    actionName: "clear" | "bounce" | "cancel",
+    actionName: "deposit" | "clear" | "bounce" | "cancel",
     confirmText: string,
   ) => {
     if (!window.confirm(confirmText)) return;
@@ -219,7 +219,9 @@ export default function ChequesPage() {
         {},
       );
       setMsg(
-        actionName === "clear"
+        actionName === "deposit"
+          ? `أُودع الشيك ${cheque.cheque_number} للتحصيل (بلا قيد محاسبي).`
+          : actionName === "clear"
           ? `تم تحصيل/صرف الشيك ${cheque.cheque_number} (قيد ${updated.journal_entry_number ?? ""}).`
           : actionName === "bounce"
             ? `ارتد الشيك ${cheque.cheque_number}.`
@@ -473,6 +475,7 @@ export default function ChequesPage() {
           searchPlaceholder="ابحث برقم الشيك أو اسم البنك أو الشريك…"
           statusOptions={[
             { value: "PENDING", label: "بانتظار الاستحقاق" },
+            { value: "UNDER_COLLECTION", label: "مودع للتحصيل" },
             { value: "DUE", label: "مستحق" },
             { value: "CLEARED", label: "مصفّى" },
             { value: "BOUNCED", label: "مرتد" },
@@ -517,7 +520,7 @@ export default function ChequesPage() {
           <p className="muted">لا توجد شيكات مطابقة للفلاتر.</p>
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table sticky-actions table-dense">
               <thead>
                 <tr>
                   <th>الرقم</th>
@@ -525,10 +528,10 @@ export default function ChequesPage() {
                   <th>الشريك</th>
                   <th>البنك</th>
                   <th>المبلغ</th>
-                  <th>الإصدار</th>
-                  <th>الاستحقاق</th>
+                  {/* تاريخان في عمود واحد ورقم القيد تحت الحالة: عشرة
+                      أعمدة + أزرار كانت تدفع الجدول 150 بكسل خارج الكارت. */}
+                  <th>الإصدار / الاستحقاق</th>
                   <th>الحالة</th>
-                  <th>القيد</th>
                   <th></th>
                 </tr>
               </thead>
@@ -540,19 +543,43 @@ export default function ChequesPage() {
                     <td>{c.partner_name || "—"}</td>
                     <td>{c.bank_name}</td>
                     <td>{fmtMoney(c.amount)}</td>
-                    <td className="nowrap">{fmtDateDMY(c.issue_date)}</td>
-                    <td>
-                      {fmtDateDMY(c.due_date)}
-                      {c.is_overdue ? " — متأخر" : ""}
+                    <td className="nowrap">
+                      <div>{fmtDateDMY(c.issue_date)}</div>
+                      <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                        {fmtDateDMY(c.due_date)}
+                        {c.is_overdue ? " — متأخر" : ""}
+                      </div>
                     </td>
                     <td>
                       <ChequeStatusBadge status={c.status} />
+                      {c.deposit_date && (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          إيداع {fmtDateDMY(c.deposit_date)}
+                        </div>
+                      )}
+                      {c.journal_entry_number && (
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          قيد {c.journal_entry_number}
+                        </div>
+                      )}
                     </td>
-                    <td>{c.journal_entry_number ?? "—"}</td>
                     <td className="row-actions">
                       <PrintDocumentButton docType="cheque" id={c.id} />{" "}
                       {(c.status === "PENDING" || c.status === "DUE") && (
                         <>
+                          <button
+                            className="btn btn-sm btn-outline-primary"
+                            disabled={busy || !canCreate}
+                            onClick={() =>
+                              runAction(
+                                c,
+                                "deposit",
+                                `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
+                              )
+                            }
+                          >
+                            إيداع
+                          </button>
                           <button
                             className="btn btn-sm btn-outline-secondary"
                             disabled={busy || !canClear}
@@ -585,6 +612,43 @@ export default function ChequesPage() {
                             }
                           >
                             إلغاء
+                          </button>
+                        </>
+                      )}
+                      {c.status === "UNDER_COLLECTION" && (
+                        <>
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            disabled={busy || !canClear}
+                            onClick={() => openClear(c)}
+                          >
+                            تحصيل/صرف
+                          </button>
+                          <button
+                            className="btn btn-sm btn-outline-danger"
+                            disabled={busy || !canBounce}
+                            onClick={() =>
+                              runAction(
+                                c,
+                                "bounce",
+                                `ارتداد الشيك المودع ${c.cheque_number}؟ لم يُرحَّل شيء بعد فلا قيد عكس.`,
+                              )
+                            }
+                          >
+                            ارتداد
+                          </button>
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            disabled={busy || !canCreate}
+                            onClick={() =>
+                              runAction(
+                                c,
+                                "cancel",
+                                `سحب/إلغاء الشيك المودع ${c.cheque_number} من البنك؟`,
+                              )
+                            }
+                          >
+                            سحب/إلغاء
                           </button>
                         </>
                       )}

@@ -1033,7 +1033,6 @@ def post_journal(
     return entry
 
 
-@transaction.atomic
 def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
     """يرجّع المستندات المرتبطة بالقيد إلى الحالة التي يقولها الدليل.
 
@@ -1128,6 +1127,7 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
         root.save(update_fields=["status"])
 
 
+@transaction.atomic
 def reverse_journal(
     entry: JournalEntry,
     *,

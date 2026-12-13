@@ -110,6 +110,9 @@ function Invoke-SetupWizard {
     Write-Line "سيُنشأ مستخدم قاعدة بيانات وقاعدة جديدة ومفاتيح، ثم تُجهَّز الجداول."
     $dbName = Read-Host "اسم قاعدة البيانات [erp_v3]"
     if ([string]::IsNullOrWhiteSpace($dbName)) { $dbName = "erp_v3" }
+    $companyName = Read-Host ("اسم الشركة [" + $dbName + "]")
+    if ([string]::IsNullOrWhiteSpace($companyName)) { $companyName = $dbName }
+    $companyName = $companyName.Trim()
     $roleName = Read-Host "اسم مستخدم قاعدة البيانات [erp]"
     if ([string]::IsNullOrWhiteSpace($roleName)) { $roleName = "erp" }
     $adminPassword = Read-PasswordFromConsole "كلمة سر مدير PostgreSQL (postgres)"
@@ -145,6 +148,9 @@ function Invoke-SetupWizard {
     $confirm = Read-Host "اكتب موافق للمتابعة"
     if ($confirm -ne "موافق" -and $confirm -ne "yes" -and $confirm -ne "y") { Write-Line "أُلغي." "Yellow"; return }
     $savedBackupDir = Set-BackupDirectory -Path $backupDir
+    $savedConfig = Get-ToolkitConfig
+    $savedConfig.CompanyName = $companyName
+    Save-ToolkitConfig -Config $savedConfig
     $result = Initialize-ErpInstallation -AdminPassword $adminPassword -DatabaseName $dbName -RoleName $roleName `
         -CreateSuperuser:$wantSuper -SuperuserName $superName -SuperuserEmail $superMail -SuperuserPassword $superPass `
         -BuildFrontend:$wantBuild -OnLine { param($l) Write-Line $l }
@@ -153,6 +159,7 @@ function Invoke-SetupWizard {
     Write-Line ("تم الإعداد الأول. قاعدة البيانات: " + $result.Database) "Green"
     Write-Line ("ملف الإعداد: " + $result.EnvPath)
     Write-Line ("مجلد النسخ الاحتياطي: " + $savedBackupDir)
+    Write-Line ("اسم الشركة (لملف المفتاح): " + $companyName)
     Write-Line "احفظ مفتاح النسخ الاحتياطي التالي في مكان آمن خارج الجهاز:" "Yellow"
     Write-Line $result.BackupKey "Yellow"
     Write-Line "احفظه بره الجهاز. من غيره مفيش نسخة بتتفتح." "Yellow"
@@ -195,6 +202,10 @@ function Restore-Backup {
     if (-not (Connect-AdminConsole)) { return }
     $file = Read-Host "مسار ملف النسخة"
     if (-not (Test-Path -LiteralPath $file)) { Write-Line "الملف غير موجود." "Red"; return }
+    $keyFiles = @(Find-BackupKeyFile -File $file)
+    if ($keyFiles.Count -gt 0) {
+        Write-Line ("جنب النسخة ملف مفتاح: " + (Split-Path -Leaf $keyFiles[0]) + ". منه تعرف المفتاح الصح.")
+    }
     $target = Read-Host "اسم قاعدة جديدة للاستعادة"
     if ([string]::IsNullOrWhiteSpace($target)) { return }
     $active = ""

@@ -2263,6 +2263,20 @@ export interface SubcontractorContractLine {
   total?: number;
 }
 
+export interface SubcontractorCertificate {
+  id: number;
+  company?: number;
+  contract: number;
+  contract_number?: string;
+  number: string;
+  certificate_date: string;
+  amount: number | string;
+  retention_amount?: number | string;
+  notes?: string;
+  status: "DRAFT" | "APPROVED";
+  journal_entry?: number | null;
+}
+
 export interface SubcontractorContract {
   id: number;
   company?: number;
@@ -2505,6 +2519,18 @@ export const contractingApi = {
       apiPost<SubcontractorPayment>("/contracting/subcontractor-payments/", body),
     reverse: (id: number) =>
       apiPostNoBody<SubcontractorPayment>(`/contracting/subcontractor-payments/${id}/reverse/`),
+  },
+  certificates: {
+    list: (company: number, opts?: { contract?: number }) =>
+      apiGet<SubcontractorCertificate[]>(
+        `/contracting/subcontractor-certificates/${qs({ company, contract: opts?.contract })}`,
+      ),
+    create: (body: unknown) =>
+      apiPost<SubcontractorCertificate>("/contracting/subcontractor-certificates/", body),
+    approve: (id: number) =>
+      apiPostNoBody<SubcontractorCertificate>(
+        `/contracting/subcontractor-certificates/${id}/approve/`,
+      ),
   },
   billings: {
     list: (company: number, opts?: { project?: number }) =>

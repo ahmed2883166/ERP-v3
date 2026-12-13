@@ -124,6 +124,7 @@ const ContractingProjectsPage = lazy(() => import("./pages/contracting").then((m
 const SubContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubContractsPage })));
 const SubcontractorsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubcontractorsPage })));
 const SubPaymentsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubPaymentsPage })));
+const CertificatesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CertificatesPage })));
 const AttendancePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AttendancePage })));
 const EmployeesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.EmployeesPage })));
 const DepartmentsPage = lazy(() => import("./pages/hr/OrgStructure").then((m) => ({ default: m.DepartmentsPage })));
@@ -885,6 +886,8 @@ export default function App() {
                   <Route path="/contracting/sub-contracts/new" element={<SubContractsPage />} />
                   <Route path="/contracting/sub-payments" element={<SubPaymentsPage />} />
                   <Route path="/contracting/sub-payments/new" element={<SubPaymentsPage />} />
+                  <Route path="/contracting/sub-certificates" element={<CertificatesPage />} />
+                  <Route path="/contracting/sub-certificates/new" element={<CertificatesPage />} />
                   <Route path="/contracting/billings/adjustments" element={<BillingAdjustmentsPage />} />
                   <Route path="/contracting/billings" element={<BillingsPage />} />
                   <Route path="/contracting/billings/new" element={<BillingsPage />} />

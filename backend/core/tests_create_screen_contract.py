@@ -26,6 +26,7 @@ from contracting.serializers import (
     ContractSerializer,
     ProgressBillingSerializer,
     ProjectSerializer,
+    SubcontractorCertificateSerializer,
     SubcontractorSerializer,
 )
 from logistics.serializers import ShipmentSerializer, TripSerializer, VehicleSerializer
@@ -248,6 +249,12 @@ SCREENS = [
         frozenset(),
     ),
     ("assets/Transfers.tsx", ("call", "assetMovementsApi.create"), AssetMovementSerializer, frozenset()),
+    (
+        "contracting/Certificates.tsx",
+        ("const", "payload"),
+        SubcontractorCertificateSerializer,
+        frozenset(),
+    ),
     (
         "petty_cash/PettyCash.tsx",
         ("call", "funds.create"),

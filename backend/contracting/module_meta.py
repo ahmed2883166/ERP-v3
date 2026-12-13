@@ -30,6 +30,12 @@ MODULE_META = {
             "path": "/contracting/sub-payments",
             "icon": "subpayment",
         },
+        {
+            "key": "subcertificates",
+            "label_ar": "شهادات مقاولي الباطن",
+            "path": "/contracting/sub-certificates",
+            "icon": "subcontract",
+        },
         {"key": "billings", "label_ar": "المستخلصات", "path": "/contracting/billings", "icon": "billing"},
         {
             "key": "billing-adjustments",

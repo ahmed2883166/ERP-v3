@@ -92,6 +92,9 @@ export default function RegisterPage() {
   const [revalueDate, setRevalueDate] = useState(today());
   const [prodUnits, setProdUnits] = useState("");
   const [prodDate, setProdDate] = useState(today());
+  // الإنتاج يُسجَّل على الجزء الأساسي أو على مكوّن بعينه، ومعه ملاحظة الوردية.
+  const [prodComponent, setProdComponent] = useState("");
+  const [prodNotes, setProdNotes] = useState("");
   const [estimateDate, setEstimateDate] = useState(today());
   const [estimateReason, setEstimateReason] = useState("");
   const [estimateComponent, setEstimateComponent] = useState("");
@@ -1081,12 +1084,29 @@ export default function RegisterPage() {
                     الوحدة الواحدة.
                   </p>
                   <label>
+                    الوحدة
+                    <select value={prodComponent} onChange={(e) => setProdComponent(e.target.value)}>
+                      <option value="">الجزء الأساسي</option>
+                      {(selected.components ?? [])
+                        .filter((c) => c.status === "ACTIVE")
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.code} — {c.name_ar}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <label>
                     الوحدات المنتَجة
                     <input type="number" min="0" step="0.01" value={prodUnits} onChange={(e) => setProdUnits(e.target.value)} />
                   </label>
                   <label>
                     التاريخ
                     <DateInput value={prodDate} onChange={setProdDate} />
+                  </label>
+                  <label>
+                    ملاحظات
+                    <input value={prodNotes} onChange={(e) => setProdNotes(e.target.value)} placeholder="وردية، ماكينة، سبب التوقف" />
                   </label>
                   <button
                     className="btn btn-primary"
@@ -1097,6 +1117,8 @@ export default function RegisterPage() {
                           assetsApi.assets.recordProduction(selected.id, {
                             units: Number(prodUnits),
                             production_date: prodDate,
+                            component: prodComponent ? Number(prodComponent) : null,
+                            notes: prodNotes.trim(),
                           }),
                         "تم تسجيل الإنتاج.",
                       )

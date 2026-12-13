@@ -487,6 +487,34 @@ class AssetProductionSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         read_only_fields = ["created_at"]
 
 
+class AssetProductionCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تسجيل إنتاج فعلي لأصل بوحدات الإنتاج — الحمولة تُفحص قبل الخدمة.
+
+    الـView كان يقرأ `request.data` مباشرة ويمرّر القيم كما هي إلى الخدمة:
+    كمية نصية أو سالبة تصل إلى الخدمة، ومكوّن من أصل آخر يُبحث عنه فيُرفض
+    برسالة خدمة لا برسالة حقل. الآن الحقول مفحوصة، والمكوّن مربوط بالأصل
+    الذي في المسار.
+    """
+
+    # صدى الشركة: كل الشاشات ترسل company مع الحفظ؛ تُقبل القيمة المطابقة
+    # لشركة الطلب وتُسقَط، وأي شركة أخرى تُرفض.
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    component = serializers.PrimaryKeyRelatedField(
+        queryset=AssetComponent.objects.all(), required=False, allow_null=True
+    )
+    production_date = serializers.DateField()
+    units = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+    notes = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+
+    def validate_component(self, value):
+        if value is None:
+            return value
+        asset = self.context.get("asset")
+        if asset is not None and value.asset_id != asset.pk:
+            raise serializers.ValidationError("المكوّن لا ينتمي إلى هذا الأصل.")
+        return value
+
+
 class AssetAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     kind_label = serializers.CharField(source="get_kind_display", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)

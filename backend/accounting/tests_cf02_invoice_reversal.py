@@ -97,7 +97,9 @@ class Cf02InvoiceReversalTests(TestCase):
         self.assertEqual(Stock.objects.get(branch=self.branch, product=product).quantity, Decimal("0"))
 
         # المسار الصحيح واحد: عكس الفاتورة نفسها يتبعها القيد والمخزون والضريبة.
-        resp = self.client.post(f"/api/retail/invoices/{invoice.pk}/reverse/", {}, format="json")
+        resp = self.client.post(
+            f"/api/retail/invoices/{invoice.pk}/reverse/", {"reason": "سبب اختباري للعكس"}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         invoice.refresh_from_db()
         entry.refresh_from_db()

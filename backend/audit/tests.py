@@ -71,7 +71,9 @@ class AuditLogTests(TestCase):
         inv_id = self._create_invoice()
         self.assertEqual([e.action for e in self._entries("sales_invoice", inv_id)], ["create"])
         self._post_invoice(inv_id)
-        resp = self.client.post(f"/api/retail/invoices/{inv_id}/reverse/", {}, format="json")
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv_id}/reverse/", {"reason": "سبب اختباري للعكس"}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(
             [e.action for e in self._entries("sales_invoice", inv_id)],

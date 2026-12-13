@@ -78,7 +78,7 @@ class PermissionTests(TestCase):
 
     def test_sales_cannot_reverse_invoice(self):
         client = self._client(self.sales)
-        resp = client.post("/api/retail/invoices/1/reverse/", {}, format="json")
+        resp = client.post("/api/retail/invoices/1/reverse/", {"reason": "سبب اختباري للعكس"}, format="json")
         self.assertEqual(resp.status_code, 403)
 
     def test_sales_cannot_delete_product(self):

@@ -39,7 +39,9 @@ class ReverseServiceInvoiceTests(ServicesBase):
         return resp.data
 
     def reverse_invoice(self, invoice_id):
-        return self.client.post(f"/api/retail/invoices/{invoice_id}/reverse/", {}, format="json")
+        return self.client.post(
+            f"/api/retail/invoices/{invoice_id}/reverse/", {"reason": "سبب اختباري للعكس"}, format="json"
+        )
 
     def test_reversing_cycle_invoice_releases_orders_and_cycle(self):
         contract = self.make_monthly_contract()

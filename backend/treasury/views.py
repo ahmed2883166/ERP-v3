@@ -314,6 +314,25 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
                     {"detail": "الحساب المقابل غير موجود."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+        # قبض على حساب إيراد: قرار صريح لا افتراضي. الافتراضي صار الحساب
+        # الوسيط 1990، فمن يختار إيرادًا بعينه يقصد اعتبار القبض إيرادًا —
+        # ويُطلب تأكيد صريح في الطلب كي لا يمرّ الإيراد الوهمي بصمت.
+        if (
+            counterpart is not None
+            and str(data.get("kind") or "").upper() == "RECEIPT"
+            and counterpart.kind == ChartOfAccount.Kind.REVENUE
+            and str(data.get("confirm_revenue_counterpart") or "").lower() not in ("1", "true", "yes")
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "الحساب المقابل المختار حساب إيراد: القبض سيُسجَّل إيرادًا ويزيد الربح. "
+                        "لو الإيراد مقصود أعد الإرسال مع confirm_revenue_counterpart=true، "
+                        "وإلا اختر الحساب الوسيط أو حساب الخزينة المحوَّل منه."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             txn = post_treasury_transaction(
                 company=company,

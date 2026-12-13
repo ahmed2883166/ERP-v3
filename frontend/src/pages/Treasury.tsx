@@ -330,6 +330,18 @@ export default function TreasuryPage() {
     if (!(Number(txAmount) > 0)) return setTxError("أدخل مبلغًا أكبر من صفر.");
     if (!txAccount) return setTxError("اختر حساب الخزينة.");
     setTxError(null);
+    // قبض على حساب إيراد = اعتبار الإيداع إيرادًا. الخادم يطلبه صريحًا،
+    // وهنا نأخذه بتأكيد من المستخدم حتى لا يضخّم الإيداع الإيراد بصمت.
+    const counterpartRow = (glAccounts.data ?? []).find((a) => String(a.id) === txCounterpart);
+    const revenueCounterpart =
+      txKind === "RECEIPT" && counterpartRow?.kind === "revenue";
+    if (revenueCounterpart) {
+      const ok = window.confirm(
+        `الحساب المقابل «${counterpartRow?.code} — ${counterpartRow?.name_ar}» حساب إيراد: ` +
+          "الإيداع هيظهر إيرادًا ويزيد الربح. متأكد إن ده إيراد فعلًا؟",
+      );
+      if (!ok) return;
+    }
     setSavingTx(true);
     try {
       await apiPost<TreasuryTx>("/treasury/transactions/", {
@@ -340,6 +352,7 @@ export default function TreasuryPage() {
         transaction_date: txDate,
         description: txDesc,
         counterpart_account: txCounterpart ? Number(txCounterpart) : null,
+        ...(revenueCounterpart ? { confirm_revenue_counterpart: true } : {}),
       });
       setTxAmount("");
       setTxDesc("");

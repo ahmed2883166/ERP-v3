@@ -142,7 +142,9 @@ class ImpairmentReversalTests(TestCase):
         # المسودة لا قيد لها ولا تغيّر السجل.
         asset.refresh_from_db()
         self.assertEqual(asset.net_book_value, Decimal("0"))
-        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-500000"))  # تمويل الإعداد فقط
+        # تمويل الإعداد قبض بلا مقابل → 1990 حساب وسيط، وليس إيرادًا.
+        self.assertEqual(gl_balance(self.company, "1990"), Decimal("-500000"))
+        self.assertEqual(gl_balance(self.company, "4200"), Decimal("0"))
 
         posted = post_impairment_reversal(draft, user=self.user)
         asset.refresh_from_db()
@@ -157,7 +159,9 @@ class ImpairmentReversalTests(TestCase):
         # أرصدة دفتر الأستاذ تطابق السجل: المجمع 2000+118000−108000.
         self.assertEqual(gl_balance(self.company, "1410"), Decimal("-12000"))
         self.assertEqual(asset.accumulated_depreciation, Decimal("12000"))
-        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-608000"))  # تمويل + دخل العكس
+        # 4200 = دخل العكس وحده؛ التمويل على 1990 الوسيط.
+        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-108000"))
+        self.assertEqual(gl_balance(self.company, "1990"), Decimal("-500000"))
         with self.assertRaises(ValueError):
             post_impairment_reversal(posted, user=self.user)
 
@@ -182,7 +186,9 @@ class ImpairmentReversalTests(TestCase):
         self.assertEqual(asset.net_book_value, Decimal("110000"))
         self.assertEqual(asset.accumulated_depreciation, Decimal("10000"))
         self.assertEqual(gl_balance(self.company, "1410"), Decimal("-10000"))
-        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-511694.92"))  # تمويل + دخل العكس
+        # 4200 = دخل العكس وحده؛ التمويل على 1990 الوسيط.
+        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-11694.92"))
+        self.assertEqual(gl_balance(self.company, "1990"), Decimal("-500000"))
         # مصروف الإهلاك: قسطا يناير وفبراير + الاضمحلال.
         self.assertEqual(gl_balance(self.company, "6400"), Decimal("21694.92"))
 
@@ -237,7 +243,9 @@ class ImpairmentReversalTests(TestCase):
         asset.refresh_from_db()
         self.assertEqual(reversed_doc.status, AssetImpairmentReversal.Status.REVERSED)
         self.assertEqual(asset.net_book_value, Decimal("98305.08"))
-        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-500000"))  # تمويل الإعداد فقط
+        # تمويل الإعداد قبض بلا مقابل → 1990 حساب وسيط، وليس إيرادًا.
+        self.assertEqual(gl_balance(self.company, "1990"), Decimal("-500000"))
+        self.assertEqual(gl_balance(self.company, "4200"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1410"), Decimal("-21694.92"))
         # الأثر محفوظ: قيد الإلغاء مربوط بالأصلي والأصلي معكوس لا محذوف.
         self.assertEqual(reversed_doc.reversal_journal.reversal_of_id, posted.journal_entry_id)

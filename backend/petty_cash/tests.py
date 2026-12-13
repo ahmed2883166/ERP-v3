@@ -304,9 +304,11 @@ class PettyCashCountTests(PettyCashTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(Decimal(resp.data["difference"]), Decimal("500"))
         # الزيادة تُقيَّد دائن 5790 فروقات جرد النقدية (لا 4200 إيرادات
-        # أخرى)؛ و4200 يبقى على −100000 من إيصال تمويل الخزينة وحده.
+        # أخرى)؛ وتمويل الصندوق من الخزينة قبض بلا مقابل → حساب وسيط 1990
+        # لا إيراد، فـ4200 يبقى صفرًا.
         self.assertEqual(gl_balance(self.company, "5790"), Decimal("-500"))
-        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-100000"))
+        self.assertEqual(gl_balance(self.company, "1990"), Decimal("-100000"))
+        self.assertEqual(gl_balance(self.company, "4200"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1020"), Decimal("8500"))
         detail = self.client.get(f"/api/petty_cash/funds/{fund['id']}/").data
         self.assertEqual(Decimal(detail["current_balance"]), Decimal("8500"))

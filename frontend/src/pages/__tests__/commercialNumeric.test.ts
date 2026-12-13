@@ -61,7 +61,7 @@ describe("draftLineError: بند بمنتج بلا كمية/سعر صحيح يُ
   });
 
   it("نسبة ضريبة فارغة تُرفض عند تفعيل الفحص", () => {
-    expect(draftLineError([line({ tax_rate: NaN })], { tax: true })).toBe("السطر 1: أدخل نسبة ضريبة صحيحة.");
+    expect(draftLineError([line({ tax_rate: NaN })], { tax: true })).toBe("السطر 1: نسبة الضريبة بين 0 و100.");
   });
 
   it("سطر بلا منتج لا يُفحص (يُسقَط أصلًا)", () => {

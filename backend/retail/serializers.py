@@ -1203,6 +1203,43 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         ]
         read_only_fields = ["line_total", "unit_cost", "cogs_amount"]
 
+    def validate(self, attrs):
+        """أرقام بند المرتجع تُفحص قبل الحفظ — نفس حراسة بنود الفاتورة.
+
+        المرتجع بيمسّ المخزون والذمم والقيد، وكمية أو خصم سالب فيه بيعكس
+        اتجاه الحركة بدل أن يُرفض. النسب الافتراضية تُورث من بند الفاتورة
+        الأصلية أو الصنف، فتُفحص القيمة الفعّالة لا المرسلة فقط.
+        """
+        quantity = attrs.get("quantity", getattr(self.instance, "quantity", None))
+        if quantity is not None and Decimal(str(quantity)) <= 0:
+            raise serializers.ValidationError({"quantity": "كمية المرتجع يجب أن تكون أكبر من صفر."})
+        unit_price = attrs.get("unit_price", getattr(self.instance, "unit_price", None))
+        if unit_price is not None and Decimal(str(unit_price)) < 0:
+            raise serializers.ValidationError({"unit_price": "سعر الوحدة لا يكون سالبًا."})
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        invoice_line = attrs.get("invoice_line", getattr(self.instance, "invoice_line", None))
+        tax_rate = attrs.get("tax_rate")
+        if tax_rate is None:
+            if invoice_line is not None:
+                tax_rate = invoice_line.tax_rate
+            elif product is not None:
+                tax_rate = product.tax_rate
+        error = line_tax_rate_error(tax_rate)
+        if error:
+            raise serializers.ValidationError({"tax_rate": error})
+        discount = attrs.get("discount_amount")
+        if discount is not None:
+            discount = Decimal(str(discount))
+            if discount < 0:
+                raise serializers.ValidationError({"discount_amount": "خصم البند لا يكون سالبًا."})
+            if quantity is not None and unit_price is not None:
+                gross = Decimal(str(quantity)) * Decimal(str(unit_price))
+                if discount > gross:
+                    raise serializers.ValidationError(
+                        {"discount_amount": "خصم البند أكبر من قيمته — قلّل الخصم أو ارفع سعر الوحدة."}
+                    )
+        return attrs
+
 
 class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     number = serializers.SerializerMethodField()
@@ -1302,7 +1339,11 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
                     batch=line_data.get("batch"),
                     serial_numbers=line_data.get("serial_numbers") or [],
                 )
-            compute_return_totals(sales_return)
+            try:
+                compute_return_totals(sales_return)
+            except ValueError as exc:
+                # إجمالي مرتجع غير منطقي: رفض 400 برسالة الخدمة بدل 500.
+                raise serializers.ValidationError(str(exc))
             sales_return.save(
                 update_fields=[
                     "subtotal",

@@ -19,7 +19,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { PrintPreview } from "../components/PrintPreview";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
-import { ReportExport } from "../components/ReportExport";
+import { ReportToolbar } from "../components/ReportToolbar";
 import { ReportEmpty } from "../components/ReportEmpty";
 import { ReportPrint } from "../components/ReportPrint";
 import { fmtPeriodArLong } from "../datesAr";
@@ -31,6 +31,8 @@ function ReportShell({
   children,
   filters,
   exportUrl,
+  onPrint,
+  printDisabled = false,
 }: {
   title: string;
   subtitle: string;
@@ -38,18 +40,26 @@ function ReportShell({
   filters: ReactNode;
   /** مسار التقرير مع فلاتر الشاشة المطبَّقة — لأزرار التصدير. */
   exportUrl: string;
+  /** زر الطباعة/PDF — يظهر في التولبار الموحّد فوق النتيجة. */
+  onPrint?: () => void;
+  printDisabled?: boolean;
 }) {
   const [exportPath, exportQuery] = exportUrl.split("?");
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
       <Card title="الفترة">
-        <div className="form-grid-inline">
-          {filters}
-          <ReportExport path={exportPath} query={exportQuery ?? ""} />
-        </div>
+        <div className="form-grid-inline">{filters}</div>
       </Card>
-      <Card title="النتيجة">{children}</Card>
+      <Card title="النتيجة">
+        <ReportToolbar
+          path={exportPath}
+          query={exportQuery ?? ""}
+          onPrint={onPrint}
+          disabled={printDisabled}
+        />
+        {children}
+      </Card>
     </div>
   );
 }
@@ -119,6 +129,8 @@ export function IncomeStatementPage() {
   return (
     <>
     <ReportShell
+      onPrint={() => setShowPrint(true)}
+      printDisabled={!rep.data}
       title="قائمة الدخل"
       exportUrl={`/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
       subtitle="إيرادات − تكلفة البضاعة − مصروفات = صافي الربح"
@@ -150,16 +162,6 @@ export function IncomeStatementPage() {
           </table>
         </div>
       )}
-      <div className="form-actions" style={{ marginTop: "0.75rem" }}>
-        <button
-          type="button"
-          className="btn btn-outline-secondary"
-          disabled={!rep.data}
-          onClick={() => setShowPrint(true)}
-        >
-          طباعة / PDF
-        </button>
-      </div>
     </ReportShell>
     {showPrint && rep.data && (
       <ReportPrint
@@ -378,6 +380,8 @@ export function ArAgingPage() {
     <>
     <ReportShell
       title="أعمار الذمم المدينة"
+      onPrint={() => setShowPrint(true)}
+      printDisabled={!rep.data}
       exportUrl={`/reports/ar-aging/?company=${companyId}&as_of=${applied}`}
       subtitle="مستحقات العملاء حسب عمر الفاتورة"
       filters={
@@ -389,14 +393,6 @@ export function ArAgingPage() {
           <div className="form-actions">
             <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
               عرض
-            </button>
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!rep.data}
-              onClick={() => setShowPrint(true)}
-            >
-              طباعة / PDF
             </button>
           </div>
         </div>
@@ -641,6 +637,8 @@ export function ApAgingPage() {
     <>
     <ReportShell
       title="أعمار الذمم الدائنة"
+      onPrint={() => setShowPrint(true)}
+      printDisabled={!rep.data}
       exportUrl={`/reports/ap-aging/?company=${companyId}&as_of=${applied}`}
       subtitle="مستحقات الموردين حسب عمر الفاتورة — مرآة أعمار الذمم المدينة"
       filters={
@@ -652,14 +650,6 @@ export function ApAgingPage() {
           <div className="form-actions">
             <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
               عرض
-            </button>
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!rep.data}
-              onClick={() => setShowPrint(true)}
-            >
-              طباعة / PDF
             </button>
           </div>
         </div>

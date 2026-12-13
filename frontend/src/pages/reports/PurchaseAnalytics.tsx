@@ -12,7 +12,7 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { fmtDateDMY } from "../../dates";
@@ -73,11 +73,6 @@ export default function PurchaseAnalyticsPage() {
         title="تحليلات المشتريات"
         subtitle="مشتريات الفترة حسب المورّد والمنتج، تباين الأسعار عن آخر سعر شراء، والالتزام بمواعيد التوريد"
       />
-      <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-        <button type="button" className="btn btn-outline-secondary" onClick={() => void openPrint()} disabled={printing}>
-          {printing ? "جارٍ التجهيز…" : "طباعة التقرير"}
-        </button>
-      </div>
       <Card title="الفترة">
         <div className="form-grid">
           <label className="field">
@@ -90,13 +85,7 @@ export default function PurchaseAnalyticsPage() {
           </label>
         </div>
 
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
-          <ReportExport
-            path={`/reports/${path}/`}
-            query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
-            disabled={!data.data}
-          />
-        </div><div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
+<div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
           {TABS.map((t) => (
             <button
               key={t.key}
@@ -110,6 +99,12 @@ export default function PurchaseAnalyticsPage() {
       </Card>
 
       <Card title={TABS.find((t) => t.key === tab)!.label}>
+        <ReportToolbar
+          path={`/reports/${path}/`}
+          query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
+          disabled={!data.data || printing}
+          onPrint={() => void openPrint()}
+        />
         {data.loading ? (
           <Loading />
         ) : data.error ? (

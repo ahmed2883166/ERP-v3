@@ -190,6 +190,94 @@ function ConvertTo-BackupFileSafeName {
     return $safe
 }
 
+function Get-DefaultKeyDirectory {
+    <# مفاتيح النسخ في مجلد مستقل عن مجلد النسخ: %USERPROFILE%\Documents\Admrail-Keys #>
+    $profileDir = $env:USERPROFILE
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { $profileDir = [Environment]::GetFolderPath("UserProfile") }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { $profileDir = $env:LOCALAPPDATA }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { $profileDir = [System.IO.Path]::GetTempPath() }
+    return (Join-Path (Join-Path $profileDir "Documents") "Admrail-Keys")
+}
+
+function Test-PathOverlap {
+    <# هل أحد المسارين جوه الآخر (أو هما نفس المسار)؟ #>
+    param([string]$A, [string]$B)
+    if ([string]::IsNullOrWhiteSpace($A) -or [string]::IsNullOrWhiteSpace($B)) { return $false }
+    $x = (Normalize-BackupPath $A).ToLowerInvariant()
+    $y = (Normalize-BackupPath $B).ToLowerInvariant()
+    if (-not $x -or -not $y) { return $false }
+    if ($x -eq $y) { return $true }
+    return ($x.StartsWith($y + "\") -or $y.StartsWith($x + "\"))
+}
+
+function Assert-KeyPathAllowed {
+    <#
+      مجلد المفاتيح: ممنوع جوه مجلد البرنامج، وممنوع يتقاطع مع مجلد النسخ
+      في أي اتجاه. المفتاح جنب النسخة المشفرة يلغي فايدة التشفير.
+    #>
+    param([string]$Path, [string]$AppRoot, [string]$BackupDir)
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw ("مجلد المفاتيح مطلوب. اختار مكان بره مجلد البرنامج وبره مجلد النسخ، مثل " + (Get-DefaultKeyDirectory) + ".")
+    }
+    if (Test-PathInsideAppRoot -Path $Path -AppRoot $AppRoot) {
+        throw "مجلد المفاتيح ممنوع يكون جوه مجلد البرنامج — لو البرنامج اتمسح أو اتعاد تنصيبه، المفاتيح هتضيع معاه. اختار مكان تاني."
+    }
+    if (-not $BackupDir) { $BackupDir = Get-BackupDirectory }
+    if (Test-PathOverlap -A $Path -B $BackupDir) {
+        throw "مجلد المفاتيح ممنوع يكون جوه مجلد النسخ، ومجلد النسخ ممنوع يكون جوه مجلد المفاتيح — المفتاح جنب النسخة يلغي فايدة التشفير. اختار مكان تاني."
+    }
+    return (Normalize-BackupPath $Path)
+}
+
+function Initialize-KeyDirectory {
+    <# ينشئ مجلد المفاتيح ويتأكد من الكتابة، بنفس أسلوب مجلد النسخ. #>
+    param([string]$Path, [string]$BackupDir)
+    $full = Assert-KeyPathAllowed -Path $Path -BackupDir $BackupDir
+    $message = "معرفتش أعمل مجلد المفاتيح في " + $full + ". اختار مجلد تاني تقدر تكتب فيه."
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) {
+        try { New-Item -ItemType Directory -Force -Path $full | Out-Null } catch { throw $message }
+    }
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw $message }
+    $probe = Join-Path $full (".write-test-" + [guid]::NewGuid().ToString("N"))
+    try {
+        Set-Content -LiteralPath $probe -Value "x" -Encoding ASCII -ErrorAction Stop
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    } catch {
+        throw $message
+    }
+    return $full
+}
+
+function Set-KeyDirectory {
+    <# يحفظ مجلد المفاتيح في إعدادات الأداة بعد التحقق. #>
+    param([string]$Path, [string]$BackupDir)
+    $full = Initialize-KeyDirectory -Path $Path -BackupDir $BackupDir
+    $config = Get-ToolkitConfig
+    $config.KeyDir = $full
+    Save-ToolkitConfig -Config $config
+    Write-ToolkitLog ("مجلد مفاتيح النسخ: " + $full)
+    return $full
+}
+
+function Get-KeyDirectory {
+    <#
+      مجلد المفاتيح المحفوظ. أي قيمة محفوظة جوه مجلد البرنامج أو متقاطعة مع
+      مجلد النسخ تُتجاهل ويُستخدم الافتراضي المستقل.
+    #>
+    $config = Get-ToolkitConfig
+    $configured = $config.KeyDir
+    if (-not [string]::IsNullOrWhiteSpace($configured)) {
+        $backupDir = Get-BackupDirectory
+        $bad = (Test-PathInsideAppRoot -Path $configured) -or (Test-PathOverlap -A $configured -B $backupDir)
+        if ($bad) {
+            Write-ToolkitLog ("مجلد مفاتيح محفوظ غير صالح (داخل البرنامج أو متقاطع مع النسخ) رُفض واستُبدل بالافتراضي: " + $configured) "WARN"
+        } else {
+            return (Normalize-BackupPath $configured)
+        }
+    }
+    return (Get-DefaultKeyDirectory)
+}
+
 function Get-BackupKeyFilePath {
     <# ملف مفتاح واحد لكل شركة، جنب النسخ. #>
     param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][string]$Company)
@@ -199,7 +287,7 @@ function Get-BackupKeyFilePath {
 
 function Write-BackupKeyFile {
     <#
-      يكتب (أو يحدّث) ملف مفتاح الشركة جنب النسخة:
+      يكتب (أو يحدّث) ملف مفتاح الشركة في مجلد المفاتيح المستقل:
       اسم الشركة، تاريخ النسخة، اسم الملف، المفتاح، وتحذير الحفظ.
       ملف واحد لكل شركة، وسجل النسخ جواه بيتحدّث بدل ما يتعمل ملف تاني.
       لو المفتاح اتغيّر، المفتاح القديم يفضل في السجل فتفتح النسخ القديمة.
@@ -211,8 +299,7 @@ function Write-BackupKeyFile {
         [Parameter(Mandatory = $true)][string]$BackupFile,
         [Parameter(Mandatory = $true)][string]$Key
     )
-    $full = Assert-BackupPathAllowed -Path $Directory
-    if (-not (Test-Path -LiteralPath $full -PathType Container)) { $null = Initialize-BackupDirectory -Path $full }
+    $full = Initialize-KeyDirectory -Path $Directory
     $path = Get-BackupKeyFilePath -Directory $full -Company $Company
     $stamp = (Get-Date).ToString("yyyy-MM-dd HH:mm")
     $fileName = Split-Path -Leaf $BackupFile
@@ -251,11 +338,23 @@ function Write-BackupKeyFile {
 }
 
 function Find-BackupKeyFile {
-    <# ملف مفتاح جنب نسخة معيّنة، لو موجود. #>
+    <#
+      ملفات المفتاح الخاصة بنسخة: في مجلد المفاتيح أولًا، وكمان جنب النسخة
+      (نسخ قديمة اتعملت قبل ما نفصل المجلدين).
+    #>
     param([Parameter(Mandatory = $true)][string]$File)
+    $found = @()
+    try {
+        $keyDir = Get-KeyDirectory
+        if (Test-Path -LiteralPath $keyDir -PathType Container) {
+            $found += @(Get-ChildItem -LiteralPath $keyDir -File -Filter "مفتاح-*.txt" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        }
+    } catch { }
     $dir = Split-Path -Parent $File
-    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
-    return @(Get-ChildItem -LiteralPath $dir -File -Filter "مفتاح-*.txt" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) {
+        $found += @(Get-ChildItem -LiteralPath $dir -File -Filter "مفتاح-*.txt" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    return @($found | Select-Object -Unique)
 }
 
 function New-ErpBackup {
@@ -310,7 +409,9 @@ function New-ErpBackup {
         if (-not [string]::IsNullOrWhiteSpace($backupKey)) {
             $companyName = Get-BackupCompanyName -Company $Company -Database $Database
             try {
-                $keyPath = Write-BackupKeyFile -Directory $Destination -Company $companyName -BackupFile $encrypted -Key $backupKey.Trim()
+                $keyDir = Get-KeyDirectory
+                $keyPath = Write-BackupKeyFile -Directory $keyDir -Company $companyName -BackupFile $encrypted -Key $backupKey.Trim()
+                if ($OnLine) { & $OnLine ("النسخة في " + $Destination + ". المفتاح في " + $keyDir + " — متحطهمش في نفس المكان.") }
                 if ($OnLine) { & $OnLine ("ملف المفتاح: " + $keyPath) }
             } catch {
                 # النسخة نفسها نجحت: نفشل بصوت عالٍ على المفتاح فقط

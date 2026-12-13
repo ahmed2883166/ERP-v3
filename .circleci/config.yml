@@ -1,0 +1,115 @@
+# CircleCI equivalent of .github/workflows/ci.yml
+# Backend: Django full test suite on PostgreSQL 19 + Ruff
+# Frontend: Vitest + build
+version: 2.1
+
+jobs:
+  backend:
+    docker:
+      - image: cimg/python:3.12.15
+        environment:
+          DATABASE_URL: postgres://erp:ci-only-password@localhost:5432/erp_v3
+          DEBUG: "true"
+          SECRET_KEY: ci-only-insecure-key
+      - image: postgres:19
+        environment:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: erp_v3
+    steps:
+      - checkout
+      - run:
+          name: Install PostgreSQL 19 client (pg_dump / pg_restore for backup tests)
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y curl ca-certificates lsb-release
+            sudo install -d /usr/share/postgresql-common/pgdg
+            sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client-19
+            pg_dump --version
+            pg_restore --version
+      - restore_cache:
+          keys:
+            - pip-v1-{{ checksum "requirements.txt" }}-{{ checksum "requirements-dev.txt" }}
+            - pip-v1-
+      - run:
+          name: Install dependencies
+          command: |
+            python -m pip install --upgrade pip
+            pip install -r requirements.txt
+            pip install -r requirements-dev.txt
+      - save_cache:
+          key: pip-v1-{{ checksum "requirements.txt" }}-{{ checksum "requirements-dev.txt" }}
+          paths:
+            - ~/.cache/pip
+      - run:
+          name: Wait for PostgreSQL
+          command: |
+            for i in $(seq 1 30); do
+              if (echo > /dev/tcp/localhost/5432) >/dev/null 2>&1; then
+                echo "PostgreSQL is up"
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "PostgreSQL did not start" >&2
+            exit 1
+      - run:
+          name: Ruff check + format check
+          command: |
+            ruff check backend
+            ruff format --check backend
+      - run:
+          name: Django checks + migrations check
+          command: |
+            cd backend
+            python manage.py check
+            python manage.py makemigrations --check --dry-run
+      - run:
+          name: Full test suite
+          command: |
+            cd backend
+            python manage.py test --noinput
+
+  frontend:
+    docker:
+      - image: cimg/node:24.22.1
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - npm-v1-{{ checksum "frontend/package-lock.json" }}
+            - npm-v1-
+      - run:
+          name: Install dependencies
+          command: |
+            cd frontend
+            npm ci
+      - save_cache:
+          key: npm-v1-{{ checksum "frontend/package-lock.json" }}
+          paths:
+            - ~/.npm
+      - run:
+          name: Vitest
+          command: |
+            cd frontend
+            npm test
+      - run:
+          name: Build
+          command: |
+            cd frontend
+            npm run build
+
+workflows:
+  ci:
+    jobs:
+      - backend:
+          filters:
+            branches:
+              only: main
+      - frontend:
+          filters:
+            branches:
+              only: main

@@ -151,14 +151,23 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
     serializer_class = JournalEntrySerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "description", "source_id"]
-    http_method_names = ["get", "post", "head", "options"]
+    http_method_names = ["get", "post", "delete", "head", "options"]
     permission_map = {
         "list": ("accounting", "view"),
         "retrieve": ("accounting", "view"),
         "history": ("accounting", "view"),
         "create": ("accounting", "post"),
+        "destroy": ("accounting", "delete"),
         "reverse": ("accounting", "reverse"),
     }
+
+    def perform_destroy(self, instance):
+        """حذف المسودة فقط: القيد المرحّل أثر في الدفاتر، تصحيحه بالعكس."""
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        if instance.status != JournalEntry.Status.DRAFT:
+            raise DRFValidationError({"detail": "لا يمكن حذف قيد مرحّل — اعكسه بدلًا من حذفه."})
+        super().perform_destroy(instance)
 
     def get_queryset(self):
         qs = super().get_queryset()

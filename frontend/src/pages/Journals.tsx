@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiDelete,
   apiGet,
   apiPost,
   apiPostNoBody,
@@ -60,6 +61,7 @@ export default function JournalsPage() {
   // Backend: creating a journal requires accounting:post.
   const canPost = hasPerm("accounting:post");
   const canReverse = hasPerm("accounting:reverse");
+  const canDelete = hasPerm("accounting:delete");
   const companyId = companyIdOf(user);
   // شاشتان مستقلتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/accounting/journals/new"));
@@ -168,6 +170,21 @@ export default function JournalsPage() {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ القيد");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const deleteDraft = async (j: Journal) => {
+    const label = j.number ?? `#${j.id}`;
+    if (!window.confirm(`حذف مسودة القيد ${label} نهائيًا؟ لا يمكن التراجع.`)) return;
+    setBusyId(j.id);
+    setRowError(null);
+    try {
+      await apiDelete(`/accounting/journals/${j.id}/?company=${companyId}`);
+      journals.setData(await apiGet<Journal[]>(listUrl()));
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -434,6 +451,15 @@ export default function JournalsPage() {
                           })}
                         </td>
                         <td className="row-actions">
+                          {canDelete && j.status === "DRAFT" && (
+                            <button
+                              className="btn btn-sm btn-outline-danger"
+                              disabled={busyId === j.id}
+                              onClick={() => void deleteDraft(j)}
+                            >
+                              {busyId === j.id ? "جارٍ…" : "حذف المسودة"}
+                            </button>
+                          )}
                           {canReverse &&
                             (JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
                               j.source_type ?? "",

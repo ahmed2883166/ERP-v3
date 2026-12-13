@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiDelete,
   apiGet,
   apiPost,
   apiPostNoBody,
@@ -27,6 +28,8 @@ export default function SupplierPaymentsPage() {
   const canCreate = hasPerm("purchasing:post");
   // Reversing one maps to purchasing:post too (SupplierPaymentViewSet).
   const canReverse = hasPerm("purchasing:post");
+  // حذف المسودة (دفعة لم تُرحّل بعد) — منفصل عن صلاحية العكس.
+  const canDelete = hasPerm("purchasing:delete");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/purchasing/payments/new"));
@@ -91,7 +94,23 @@ export default function SupplierPaymentsPage() {
     [companyId, debouncedSearch, dateFrom, dateTo],
   );
   const [reversingId, setReversingId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+
+  const deleteDraft = async (p: SupplierPayment) => {
+    const label = p.number ?? `#${p.id}`;
+    if (!window.confirm(`حذف مسودة دفعة المورد ${label} نهائيًا؟ لا يمكن التراجع.`)) return;
+    setDeletingId(p.id);
+    setListError(null);
+    try {
+      await apiDelete(`/purchasing/payments/${p.id}/?company=${companyId}`);
+      payments.setData(await apiGet<SupplierPayment[]>(listUrl()));
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const reverse = async (p: SupplierPayment) => {
     if (
@@ -432,6 +451,16 @@ export default function SupplierPaymentsPage() {
                     </td>
                     <td>{p.notes ?? "—"}</td>
                     <td className="row-actions">
+                      {canDelete && p.status === "DRAFT" && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger"
+                          disabled={deletingId === p.id}
+                          onClick={() => void deleteDraft(p)}
+                        >
+                          {deletingId === p.id ? "جارٍ…" : "حذف المسودة"}
+                        </button>
+                      )}
                       <PrintDocumentButton docType="supplier_payment" id={p.id} />
                       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === p.id ? null : p)}>سجل</button>
                     </td>

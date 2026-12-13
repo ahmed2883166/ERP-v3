@@ -1407,7 +1407,14 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = Period.objects.select_related("fiscal_year")
-    permission_map = {"list": ("accounting", "view"), "retrieve": ("accounting", "view")}
+    permission_map = {
+        "list": ("accounting", "view"),
+        "retrieve": ("accounting", "view"),
+        # قفل الشهر وإعادة فتحه ترحيل محاسبي بإذن إداري: نفس صلاحية
+        # إقفال السنة، لا صلاحية محاسب عادي.
+        "close": ("accounting", "post"),
+        "reopen": ("accounting", "post"),
+    }
 
     def get_queryset(self):
         # Period لا يحمل company مباشرة — الشركة عبر fiscal_year،
@@ -1425,6 +1432,106 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return qs
 
     serializer_class = PeriodSerializer
+
+    @action(detail=True, methods=["post"])
+    def close(self, request, pk=None):
+        """قفل فترة شهرية: بعدها يُرفض أي ترحيل أو عكس بتاريخ داخلها.
+
+        لا قيود إقفال ولا أرصدة تُنشأ — قفل ترحيل فقط؛ post_journal هو
+        الذي يقرأ is_closed ويرفض. الإقفال السنوي يبقى على السنة المالية.
+        """
+        from audit.services import log_action
+
+        assert_company_wide_admin(request.user, self.get_company(), action="قفل الفترة المحاسبية")
+        period = self.get_object()
+        if period.fiscal_year.is_closed:
+            return Response(
+                {"detail": "السنة المالية مقفلة — قفل الفترات جزء من إقفال السنة نفسها."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if period.is_closed:
+            return Response({"detail": "الفترة مقفلة بالفعل."}, status=status.HTTP_400_BAD_REQUEST)
+        period.is_closed = True
+        period.closed_by_year_close = False
+        period.save(update_fields=["is_closed", "closed_by_year_close"])
+        log_action(
+            user=request.user,
+            company=self.get_company(),
+            action="close",
+            resource_type="accounting_period",
+            object_id=period.pk,
+            label=f"قفل الفترة {period.name}",
+            details={
+                "event": "period_closed",
+                "period": period.pk,
+                "start_date": str(period.start_date),
+                "end_date": str(period.end_date),
+            },
+        )
+        return Response(PeriodSerializer(period).data)
+
+    @action(detail=True, methods=["post"])
+    def reopen(self, request, pk=None):
+        """إعادة فتح فترة مقفلة يدويًا — بإذن إداري وتُسجَّل في التدقيق.
+
+        تُرفض إن كان بعد الفترة أي ترحيل: فتح فترة سابقة بعد الترحيل في
+        فترة لاحقة يسمح بقيد يُدرج خلف أرصدة أُغلقت وتقارير نُشرت. إعادة
+        الفتح تسير من الأحدث إلى الأقدم.
+        """
+        from accounting.models import JournalEntry
+        from audit.services import log_action
+
+        assert_company_wide_admin(request.user, self.get_company(), action="إعادة فتح الفترة المحاسبية")
+        period = self.get_object()
+        if period.fiscal_year.is_closed:
+            return Response(
+                {"detail": "السنة المالية مقفلة — أعد فتح السنة المالية أولًا."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if period.closed_by_year_close:
+            return Response(
+                {"detail": "هذه الفترة أُغلقت بإقفال السنة المالية — أعد فتح السنة نفسها."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not period.is_closed:
+            return Response({"detail": "الفترة مفتوحة بالفعل."}, status=status.HTTP_400_BAD_REQUEST)
+        later = (
+            JournalEntry.objects.filter(
+                company=period.fiscal_year.company,
+                status=JournalEntry.Status.POSTED,
+                entry_date__gt=period.end_date,
+            )
+            .order_by("entry_date")
+            .values_list("entry_date", flat=True)
+            .first()
+        )
+        if later is not None:
+            return Response(
+                {
+                    "detail": (
+                        "لا يمكن إعادة فتح الفترة: توجد قيود مرحّلة بعدها "
+                        f"(أقدمها بتاريخ {later}). أعد فتح الفترات اللاحقة من الأحدث إلى الأقدم أولًا."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        period.is_closed = False
+        period.save(update_fields=["is_closed"])
+        log_action(
+            user=request.user,
+            company=self.get_company(),
+            action="reopen",
+            resource_type="accounting_period",
+            object_id=period.pk,
+            label=f"إعادة فتح الفترة {period.name}",
+            details={
+                "event": "period_reopened",
+                "period": period.pk,
+                "start_date": str(period.start_date),
+                "end_date": str(period.end_date),
+            },
+        )
+        return Response(PeriodSerializer(period).data)
 
 
 CSP_REPORT_MAX_BYTES = 16384

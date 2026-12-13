@@ -4,6 +4,7 @@ import {
   apiPost,
   companyIdOf,
   fmtMoney,
+  type AccountingPeriod,
   type ClosingPreview,
   type FiscalYear,
 } from "../api";
@@ -41,6 +42,42 @@ export default function FiscalYearsPage() {
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+
+  // فترات الشهر: قفل الفترة يمنع أي ترحيل بتاريخ داخلها، فالتحكم فيه
+  // من نفس شاشة السنوات المالية مع بيان الحالة لكل شهر.
+  const [periodYear, setPeriodYear] = useState("");
+  const [periodsKey, setPeriodsKey] = useState(0);
+  const [periodBusy, setPeriodBusy] = useState(false);
+  const [periodError, setPeriodError] = useState<string | null>(null);
+  const [periodMsg, setPeriodMsg] = useState("");
+  const periods = useLoad<AccountingPeriod[]>(
+    () =>
+      companyId
+        ? apiGet<AccountingPeriod[]>(`/core/periods/?company=${companyId}${periodYear ? `&fiscal_year=${periodYear}` : ""}`)
+        : Promise.resolve([]),
+    [companyId, periodYear, periodsKey],
+  );
+
+  const togglePeriod = async (period: AccountingPeriod, action: "close" | "reopen") => {
+    if (action === "close") {
+      const ok = window.confirm(
+        `قفل الفترة «${period.name}»؟ بعد القفل يُرفض أي ترحيل أو عكس بتاريخ داخلها حتى تُفتح من جديد.`,
+      );
+      if (!ok) return;
+    }
+    setPeriodError(null);
+    setPeriodMsg("");
+    setPeriodBusy(true);
+    try {
+      await apiPost(`/core/periods/${period.id}/${action}/?company=${companyId}`, {});
+      setPeriodMsg(action === "close" ? `تم قفل الفترة ${period.name}.` : `تم فتح الفترة ${period.name}.`);
+      setPeriodsKey((k) => k + 1);
+    } catch (err) {
+      setPeriodError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء على الفترة");
+    } finally {
+      setPeriodBusy(false);
+    }
+  };
 
   const years = useLoad<FiscalYear[]>(
     () => apiGet<FiscalYear[]>(`/core/fiscal-years/?company=${companyId}`),
@@ -169,6 +206,72 @@ export default function FiscalYearsPage() {
                           onClick={() => void doReopen(y)}
                         >
                           إعادة فتح
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card title="فترات الشهر (قفل الترحيل)">
+        <div className="form-grid" style={{ marginBottom: "0.75rem" }}>
+          <label className="field">
+            <span>السنة المالية</span>
+            <select value={periodYear} onChange={(e) => setPeriodYear(e.target.value)}>
+              <option value="">— كل السنوات —</option>
+              {(years.data ?? []).map((y) => (
+                <option key={y.id} value={String(y.id)}>
+                  {y.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <ErrorBox message={periodError} />
+        {periodMsg && <p style={{ color: "var(--success)" }}>{periodMsg}</p>}
+        {periods.loading ? (
+          <Loading />
+        ) : periods.error ? (
+          <ErrorBox message={periods.error} />
+        ) : (periods.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد فترات.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table table--compact">
+              <thead>
+                <tr>
+                  <th>الفترة</th>
+                  <th>من</th>
+                  <th>إلى</th>
+                  <th>الحالة</th>
+                  <th>إجراء</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(periods.data ?? []).map((p) => (
+                  <tr key={p.id}>
+                    <td>{p.name}</td>
+                    <td className="nowrap">{fmtDateDMY(p.start_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(p.end_date)}</td>
+                    <td>
+                      <DocumentStatusBadge status={p.is_closed ? "CLOSED" : "OPEN"} />
+                    </td>
+                    <td className="row-actions">
+                      {canClose && (
+                        <button
+                          className={
+                            p.is_closed
+                              ? "btn btn-sm btn-outline-danger"
+                              : "btn btn-sm btn-outline-secondary"
+                          }
+                          disabled={periodBusy}
+                          onClick={() => void togglePeriod(p, p.is_closed ? "reopen" : "close")}
+                        >
+                          {p.is_closed ? "إعادة فتح" : "قفل الفترة"}
                         </button>
                       )}
                     </td>

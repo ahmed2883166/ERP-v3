@@ -403,7 +403,7 @@ export default function SupplierPaymentsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الحالة</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة</th><th>سجل</th>{canReverse && <th>إجراءات</th>}
+                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الحالة</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة / سجل</th>{canReverse && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -423,8 +423,10 @@ export default function SupplierPaymentsPage() {
                         : "—"}
                     </td>
                     <td>{p.notes ?? "—"}</td>
-                    <td><PrintDocumentButton docType="supplier_payment" id={p.id} /></td>
-                    <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === p.id ? null : p)}>سجل</button></td>
+                    <td className="row-actions">
+                      <PrintDocumentButton docType="supplier_payment" id={p.id} />
+                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === p.id ? null : p)}>سجل</button>
+                    </td>
                     {canReverse && (
                       <td>
                         {p.status === "DRAFT" && (

@@ -356,8 +356,7 @@ export default function JournalsPage() {
                       <th>البيان</th>
                       <th>الحالة</th>
                       <th>البنود</th>
-                      {canReverse && <th>إجراءات</th>}
-                      <th>سجل</th>
+                      <th>إجراءات</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -365,7 +364,7 @@ export default function JournalsPage() {
                       <tr key={j.id}>
                         <td>{j.number ?? j.id}</td>
                         <td>{fmtDateDMY(j.entry_date)}</td>
-                        <td style={{ whiteSpace: "nowrap" }}>
+                        <td>
                           {j.description ?? "—"}
                           {j.currency_code &&
                             Number(j.exchange_rate ?? 1) !== 1 && (
@@ -394,7 +393,6 @@ export default function JournalsPage() {
                               <div
                                 key={i}
                                 className="small"
-                                style={{ whiteSpace: "nowrap" }}
                               >
                                 {isDebit ? "مدين" : "دائن"} {amount} —{" "}
                                 {l.account_name ?? l.account}
@@ -408,9 +406,9 @@ export default function JournalsPage() {
                             );
                           })}
                         </td>
-                        {canReverse && (
-                          <td>
-                            {JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
+                        <td className="row-actions">
+                          {canReverse &&
+                            (JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
                               j.source_type ?? "",
                             ) ? (
                               <button
@@ -424,17 +422,14 @@ export default function JournalsPage() {
                               <span className="muted small">
                                 من شاشة المستند
                               </span>
-                            )}
-                          </td>
-                        )}
-                        <td>
-<button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
-                      >
-                        سجل
-                      </button>
+                            ))}
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-secondary"
+                            onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                          >
+                            سجل
+                          </button>
                         </td>
                       </tr>
                     ))}

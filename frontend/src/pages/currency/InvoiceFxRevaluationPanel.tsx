@@ -86,7 +86,7 @@ export function InvoiceFxRevaluationPanel({
       }
       if (
         !window.confirm(
-          `ترحيل إعادة تقييم ${fresh.currency} بسعر ${fresh.rate} في ${fresh.as_of_date}: ` +
+          `ترحيل إعادة تقييم ${fresh.currency} بسعر ${fresh.rate} في ${fmtDateDMY(fresh.as_of_date)}: ` +
             `${fresh.invoices_with_difference} فاتورة بإجمالي فرق ${fmtMoney(fresh.total_difference)}؟ ` +
             "سيُرحَّل قيد لكل فاتورة بفرق (4710/5710).",
         )
@@ -109,7 +109,7 @@ export function InvoiceFxRevaluationPanel({
       const row = rows.find((r) => r.id === id);
       if (
         !window.confirm(
-          `عكس إعادة تقييم ${row?.invoice_number ?? id} بتاريخ ${row?.as_of_date ?? ""} ` +
+          `عكس إعادة تقييم ${row?.invoice_number ?? id} بتاريخ ${fmtDateDMY(row?.as_of_date)} ` +
             `بفرق ${fmtMoney(row?.difference ?? 0)}؟ سيُعكس قيد الفرق ولا يمكن التراجع عن العكس.`,
         )
       )
@@ -153,7 +153,7 @@ export function InvoiceFxRevaluationPanel({
       {preview && (
         <>
           <p className="muted">
-            السعر {preview.rate} في {preview.as_of_date} — {preview.invoices_with_difference} فاتورة بفرق.
+            السعر {preview.rate} في {fmtDateDMY(preview.as_of_date)} — {preview.invoices_with_difference} فاتورة بفرق.
           </p>
           <div className="table-wrap">
             <table className="table">
@@ -185,7 +185,7 @@ export function InvoiceFxRevaluationPanel({
               {rows.map((r) => (
                 <tr key={r.id}>
                   <td>{r.invoice_kind === "SALES" ? "بيع" : "شراء"} {r.invoice_number}</td>
-                  <td>{fmtDateDMY(r.as_of_date)}</td><td>{fmtMoney(r.difference)}</td>
+                  <td className="nowrap">{fmtDateDMY(r.as_of_date)}</td><td>{fmtMoney(r.difference)}</td>
                   <td>{fmtMoney(r.cumulative_difference)}</td><td>{r.journal_number ?? "—"}</td>
                   <td>{r.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>

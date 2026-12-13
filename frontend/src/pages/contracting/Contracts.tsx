@@ -259,8 +259,8 @@ export default function ContractsPage() {
                     <td>{c.project_name ?? "—"}</td>
                     <td className="num">{fmtMoney(c.amount)}</td>
                     <td>{Number(c.retention_rate ?? 0)}%</td>
-                    <td>{fmtDateDMY(c.start_date)}</td>
-                    <td>{fmtDateDMY(c.end_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(c.start_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(c.end_date)}</td>
                     <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
                     <td>
                       {canEdit && (

@@ -274,7 +274,7 @@ export default function CustomerAdvancesPage() {
                     <Fragment key={adv.id}>
                       <tr>
                         <td>{adv.number ?? adv.id}</td>
-                        <td>{fmtDateDMY(adv.advance_date)}</td>
+                        <td className="nowrap">{fmtDateDMY(adv.advance_date)}</td>
                         <td>{adv.customer_name ?? "—"}</td>
                         <td>{adv.treasury_account_name ?? "—"}</td>
                         <td>{fmtMoney(adv.amount)}</td>
@@ -337,7 +337,7 @@ export default function CustomerAdvancesPage() {
                             <span className="muted small">الاعترافات: </span>
                             {(adv.recognitions ?? []).map((rec) => (
                               <span key={rec.id} className="small">
-                                {rec.recognition_date}: {fmtMoney(rec.amount)} (حساب {rec.revenue_account_code})
+                                {fmtDateDMY(rec.recognition_date)}: {fmtMoney(rec.amount)} (حساب {rec.revenue_account_code})
                                 {rec.reversed ? " — معكوس" : ""}
                                 {canPost && !rec.reversed && adv.status !== "REVERSED" && (
                                   <>

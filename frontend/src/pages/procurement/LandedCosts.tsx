@@ -308,7 +308,7 @@ export default function LandedCostsPage() {
                   <>
                     <tr key={d.id}>
                       <td>{d.number ?? d.id}</td>
-                      <td>{fmtDateDMY(d.document_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(d.document_date)}</td>
                       <td>{d.invoice_number ?? d.purchase_invoice}</td>
                       <td>{d.supplier_name ?? "—"}</td>
                       <td>{d.allocation_basis === "QUANTITY" ? "بنسبة الكمية" : "بنسبة القيمة"}</td>

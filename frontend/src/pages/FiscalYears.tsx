@@ -148,8 +148,8 @@ export default function FiscalYearsPage() {
                 {(years.data ?? []).map((y) => (
                   <tr key={y.id}>
                     <td>{y.name}</td>
-                    <td>{fmtDateDMY(y.start_date)}</td>
-                    <td>{fmtDateDMY(y.end_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(y.start_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(y.end_date)}</td>
                     <td>
                       <DocumentStatusBadge status={y.is_closed ? "CLOSED" : "OPEN"} />
                     </td>
@@ -200,7 +200,7 @@ export default function FiscalYearsPage() {
                       <ul style={{ margin: "0.25rem 0 0", paddingInlineStart: "1.2rem" }}>
                         {b.items.map((it, i) => (
                           <li key={`${b.kind}-${i}`}>
-                            {it.label} — {it.date}
+                            {it.label} — {fmtDateDMY(it.date)}
                             {it.detail ? ` — ${it.detail}` : ""}
                           </li>
                         ))}

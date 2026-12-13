@@ -84,7 +84,7 @@ export default function SettlementsPage() {
   };
 
   const reverse = async (s: PayrollLiabilitySettlement) => {
-    if (!window.confirm(`عكس تسوية ${fmtMoney(s.amount)} بتاريخ ${s.settlement_date}؟`)) return;
+    if (!window.confirm(`عكس تسوية ${fmtMoney(s.amount)} بتاريخ ${fmtDateDMY(s.settlement_date)}؟`)) return;
     setActing(s.id);
     setFormError(null);
     try {
@@ -193,7 +193,7 @@ export default function SettlementsPage() {
               <tbody>
                 {(settlements.data ?? []).map((s) => (
                   <tr key={s.id}>
-                    <td>{fmtDateDMY(s.settlement_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(s.settlement_date)}</td>
                     <td>{fmtMoney(s.amount)}</td>
                     <td>{s.cycle ?? "—"}</td>
                     <td>{s.description ?? "—"}</td>

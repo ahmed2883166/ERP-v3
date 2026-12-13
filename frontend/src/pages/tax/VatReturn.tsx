@@ -21,6 +21,8 @@ import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
 
+import { fmtDateDMY } from "../../dates";
+
 interface VatReturn {
   id: number;
   period_key: string;
@@ -192,7 +194,7 @@ export function VatReturnPage() {
     const payable = Number(selected.net_payable);
     if (
       !window.confirm(
-        `تسوية إقرار القيمة المضافة ${selected.period_key} بتاريخ ${settlementDate}: ` +
+        `تسوية إقرار القيمة المضافة ${selected.period_key} بتاريخ ${fmtDateDMY(settlementDate)}: ` +
           (payable > 0
             ? `دفع ${fmtMoney(selected.net_payable)} من ${account?.name ?? "الخزينة"}`
             : `استرداد ${fmtMoney(Math.abs(payable))} إلى ${account?.name ?? "الخزينة"}`) +

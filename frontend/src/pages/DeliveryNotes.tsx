@@ -229,7 +229,7 @@ export default function DeliveryNotesPage() {
                             .filter((b) => String(b.product) === l.product && Number(b.quantity) > 0)
                             .map((b) => (
                               <option key={b.id} value={String(b.id)}>
-                                {b.batch_number} — {b.quantity} (تنتهي {b.expiry_date ?? "—"})
+                                {b.batch_number} — {b.quantity} (تنتهي {fmtDateDMY(b.expiry_date)})
                               </option>
                             ))}
                         </select>
@@ -307,7 +307,7 @@ export default function DeliveryNotesPage() {
                 {(list.data ?? []).map((n) => (
                   <tr key={n.id}>
                     <td>{n.number ?? n.id}</td>
-                    <td>{fmtDateDMY(n.delivery_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(n.delivery_date)}</td>
                     <td>{n.sales_order_number ?? n.sales_order}</td>
                     <td>{linesSummary((n.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })))}</td>
                     <td>{statusAr(n.status)}</td>

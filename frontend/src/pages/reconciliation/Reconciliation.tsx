@@ -127,7 +127,7 @@ export default function ReconciliationPage() {
       lineKind === "withdrawal" ? -Math.abs(Number(lineAmount)) : Math.abs(Number(lineAmount));
     if (
       !window.confirm(
-        `إضافة بند كشف بتاريخ ${lineDate} بمبلغ ${fmtMoney(Math.abs(amount))}` +
+        `إضافة بند كشف بتاريخ ${fmtDateDMY(lineDate)} بمبلغ ${fmtMoney(Math.abs(amount))}` +
           ` (${lineKind === "withdrawal" ? "سحب" : "إيداع"})` +
           (lineDesc ? ` — ${lineDesc}` : "") +
           "؟",
@@ -593,7 +593,7 @@ export default function ReconciliationPage() {
                 <tbody>
                   {(summary?.statement_lines ?? []).map((l) => (
                     <tr key={l.id}>
-                      <td>{fmtDateDMY(l.line_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(l.line_date)}</td>
                       <td>{l.description || "—"}</td>
                       <td>{fmtMoney(l.amount)}</td>
                       <td>{l.matched_entry_number ?? "غير مطابَق"}</td>
@@ -639,7 +639,7 @@ export default function ReconciliationPage() {
                     <option value="">— اختر —</option>
                     {unmatchedLines.map((l) => (
                       <option key={l.id} value={l.id}>
-                        {l.line_date} — {l.description || "بند"} (
+                        {fmtDateDMY(l.line_date)} — {l.description || "بند"} (
                         {fmtMoney(l.amount)})
                       </option>
                     ))}
@@ -656,7 +656,7 @@ export default function ReconciliationPage() {
                     <option value="">— اختر —</option>
                     {unmatchedBook.map((i) => (
                       <option key={i.entry_id} value={i.entry_id}>
-                        {i.number} — {i.entry_date} ({fmtMoney(i.amount)})
+                        {i.number} — {fmtDateDMY(i.entry_date)} ({fmtMoney(i.amount)})
                         {i.carried ? " — معلّق سابق" : ""}
                       </option>
                     ))}
@@ -693,7 +693,7 @@ export default function ReconciliationPage() {
                   {(summary?.book_items ?? []).map((i) => (
                     <tr key={i.entry_id}>
                       <td>{i.number}</td>
-                      <td>{fmtDateDMY(i.entry_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(i.entry_date)}</td>
                       <td>{i.description || "—"}</td>
                       <td>{fmtMoney(i.debit)}</td>
                       <td>{fmtMoney(i.credit)}</td>

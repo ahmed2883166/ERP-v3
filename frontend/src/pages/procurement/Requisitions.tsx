@@ -297,7 +297,7 @@ export default function RequisitionsPage() {
                   <>
                     <tr key={r.id}>
                       <td>{r.number ?? r.id}</td>
-                      <td>{fmtDateDMY(r.requisition_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(r.requisition_date)}</td>
                       <td>{r.department}</td>
                       <td>{r.purpose}</td>
                       <td>

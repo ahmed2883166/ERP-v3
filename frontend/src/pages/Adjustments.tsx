@@ -218,7 +218,7 @@ export default function AdjustmentsPage() {
                 {(adjustments.data ?? []).map((a) => (
                   <tr key={a.id}>
                     <td>{a.number ?? a.id}</td>
-                    <td>{fmtDateDMY(a.adjustment_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(a.adjustment_date)}</td>
                     <td>{a.branch_name ?? "—"}</td>
                     <td>{statusAr(a.status)}</td>
                     <td>

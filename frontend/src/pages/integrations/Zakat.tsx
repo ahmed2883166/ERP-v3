@@ -134,7 +134,7 @@ export function ZakatPage() {
               )}
               {(returns.data ?? []).map((r) => (
                 <tr key={r.id}>
-                  <td>{fmtDateDMY(r.period_start)} ← {fmtDateDMY(r.period_end)}</td>
+                  <td className="nowrap">{fmtDateDMY(r.period_start)} ← {fmtDateDMY(r.period_end)}</td>
                   <td>{fmtMoney(r.base)}</td><td>{r.rate}%</td><td>{fmtMoney(r.amount)}</td>
                   <td><StatusBadge tone={r.status === "paid" ? "green" : r.status === "approved" ? "amber" : "grey"}>{r.status_display}</StatusBadge></td>
                   {canManage && (

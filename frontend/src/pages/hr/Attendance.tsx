@@ -102,7 +102,7 @@ export default function AttendancePage() {
   };
 
   const remove = async (rec: AttendanceRecord) => {
-    if (!window.confirm(`حذف سجل حضور ${rec.employee_name ?? rec.employee} بتاريخ ${rec.work_date}؟`)) return;
+    if (!window.confirm(`حذف سجل حضور ${rec.employee_name ?? rec.employee} بتاريخ ${fmtDateDMY(rec.work_date)}؟`)) return;
     try {
       await hrApi.attendance.remove(rec.id);
       await refresh();
@@ -239,7 +239,7 @@ export default function AttendancePage() {
               <tbody>
                 {(records.data ?? []).map((r) => (
                   <tr key={r.id}>
-                    <td>{fmtDateDMY(r.work_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(r.work_date)}</td>
                     <td>{r.employee_name ?? r.employee}</td>
                     <td>{STATUS_LABELS[r.status] ?? r.status}</td>
                     <td>{r.worked_hours ?? 0}</td>

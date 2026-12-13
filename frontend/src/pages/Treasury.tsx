@@ -14,7 +14,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
-import { todayISO, fmtDateDMY } from "../dates";
+import { fmtDateDMY, fmtDateTimeDMY, todayISO } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 
@@ -573,7 +573,7 @@ export default function TreasuryPage() {
                 <tbody>
                   {(transfers.data ?? []).map((t) => (
                     <tr key={t.id}>
-                      <td>{fmtDateDMY(t.transfer_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(t.transfer_date)}</td>
                       <td>{t.from_account_name ?? t.from_account}</td>
                       <td>{t.to_account_name ?? t.to_account}</td>
                       <td>{fmtMoney(t.amount)}</td>
@@ -647,7 +647,7 @@ export default function TreasuryPage() {
               <tbody>
                 {(transactions.data ?? []).map((t) => (
                   <tr key={t.id}>
-                    <td>{fmtDateDMY(t.transaction_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(t.transaction_date)}</td>
                     <td>
                       {t.kind === "RECEIPT"
                         ? "قبض"
@@ -687,7 +687,7 @@ export default function TreasuryPage() {
               <tbody>
                 {(negativeWeekly.data?.rows ?? []).map((r, i) => (
                   <tr key={i}>
-                    <td>{r.confirmed_at.slice(0, 16).replace("T", " ")}</td>
+                    <td className="nowrap">{fmtDateTimeDMY(r.confirmed_at)}</td>
                     <td>{r.confirmed_by ?? "—"}</td>
                     <td>{r.journal_label}</td>
                     <td>{r.account_name}</td>

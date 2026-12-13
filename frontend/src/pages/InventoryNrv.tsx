@@ -185,7 +185,7 @@ export function InventoryNrvPanel() {
                 {(assessments.data ?? []).map((a) => (
                   <tr key={a.id}>
                     <td>{a.number ?? a.id}</td>
-                    <td>{fmtDateDMY(a.assessment_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(a.assessment_date)}</td>
                     <td>{a.product_name ?? "—"}</td>
                     <td>{a.branch_name ?? "—"}</td>
                     <td>{fmtMoney(Number(a.nrv_per_unit))}</td>

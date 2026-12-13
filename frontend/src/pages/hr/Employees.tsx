@@ -1108,7 +1108,7 @@ export default function EmployeesPage() {
                 <tbody>
                   {(salaryHistory.data ?? []).map((h) => (
                     <tr key={h.id}>
-                      <td>{fmtDateDMY(h.effective_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(h.effective_date)}</td>
                       <td>{fmtMoney(h.previous_salary)}</td>
                       <td>{fmtMoney(h.new_salary)}</td>
                       <td>
@@ -1144,8 +1144,8 @@ export default function EmployeesPage() {
                       <td>
                         {CONTRACT_LABELS[c.contract_type] ?? c.contract_type}
                       </td>
-                      <td>{fmtDateDMY(c.start_date)}</td>
-                      <td>{c.end_date ?? "—"}</td>
+                      <td className="nowrap">{fmtDateDMY(c.start_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(c.end_date)}</td>
                       <td>{fmtMoney(c.salary)}</td>
                     </tr>
                   ))}
@@ -1286,7 +1286,7 @@ export function EmployeeExtras({
       }[discType] ?? discType;
     if (
       !window.confirm(
-        `تسجيل جزاء «${actionLabel}» على الموظف ${employee.full_name_ar} بتاريخ ${discDate}` +
+        `تسجيل جزاء «${actionLabel}» على الموظف ${employee.full_name_ar} بتاريخ ${fmtDateDMY(discDate)}` +
           (discReason ? ` — السبب: ${discReason}` : "") +
           "؟ الجزاء يُحفظ في ملف الموظف ولا يُحذف.",
       )
@@ -1381,7 +1381,7 @@ export function EmployeeExtras({
             {(bonuses.data ?? []).map((b) => (
               <tr key={`b-${b.id}`}>
                 <td>مكافأة</td>
-                <td>{fmtDateDMY(b.bonus_date)}</td>
+                <td className="nowrap">{fmtDateDMY(b.bonus_date)}</td>
                 <td>{fmtMoney(b.amount)}</td>
                 <td>{b.reason ?? "—"}</td>
               </tr>
@@ -1389,7 +1389,7 @@ export function EmployeeExtras({
             {(disciplinary.data ?? []).map((d) => (
               <tr key={`d-${d.id}`}>
                 <td>جزاء</td>
-                <td>{fmtDateDMY(d.action_date)}</td>
+                <td className="nowrap">{fmtDateDMY(d.action_date)}</td>
                 <td>{d.action}</td>
                 <td>{d.description ?? "—"}</td>
               </tr>

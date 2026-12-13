@@ -665,7 +665,7 @@ export default function InvoicesPage() {
                         .map((b) => (
                           <option key={b.id} value={String(b.id)}>
                             {b.batch_number} — {b.quantity} (تنتهي{" "}
-                            {b.expiry_date ?? "—"})
+                            {fmtDateDMY(b.expiry_date)})
                           </option>
                         ))}
                     </select>
@@ -831,7 +831,7 @@ export default function InvoicesPage() {
                       <Fragment key={inv.id}>
                         <tr>
                           <td>{inv.number ?? inv.id}</td>
-                          <td>{fmtDateDMY(inv.invoice_date)}</td>
+                          <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
                           <td>{inv.customer_name ?? "—"}</td>
                           <td className="num">{fmtMoney(inv.total)}</td>
                           <td>
@@ -924,12 +924,12 @@ export default function InvoicesPage() {
                                   {inv.approved_by_name
                                     ? ` — اعتمدها: ${inv.approved_by_name}${
                                         inv.approved_at
-                                          ? ` (${inv.approved_at})`
+                                          ? ` (${fmtDateTimeDMY(inv.approved_at)})`
                                           : ""
                                       }`
                                     : ""}
                                   {inv.due_date
-                                    ? ` — تاريخ الاستحقاق: ${inv.due_date}`
+                                    ? ` — تاريخ الاستحقاق: ${fmtDateDMY(inv.due_date)}`
                                     : ""}
                                   {` — طريقة الدفع: ${labelOf(PAYMENT_METHOD_AR, inv.payment_method)}`}
                                   {inv.payment_status === "partial" &&

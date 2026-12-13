@@ -284,7 +284,7 @@ export default function CustomerRefundsPage() {
                 {(list.data ?? []).map((r) => (
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
-                    <td>{fmtDateDMY(r.refund_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(r.refund_date)}</td>
                     <td>{r.customer_name ?? "—"}</td>
                     <td>{r.receipt_number ?? r.receipt}</td>
                     <td>{r.treasury_name ?? "—"}</td>

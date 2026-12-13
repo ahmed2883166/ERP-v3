@@ -30,6 +30,7 @@ from core.permissions import treasury_branch_mismatch
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
+from core.dates_ar import fmt_date_ar
 from .models import (
     Accrual,
     AccrualInstallment,
@@ -141,7 +142,9 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
     if explicit not in (None, ""):
         parsed = _as_date(explicit, "تاريخ العكس")
         if parsed < entry.entry_date:
-            raise ValidationError(f"تاريخ العكس ({parsed}) لا يمكن أن يسبق تاريخ القيد الأصلي ({entry.entry_date}).")
+            raise ValidationError(
+                f"تاريخ العكس ({fmt_date_ar(parsed)}) لا يمكن أن يسبق تاريخ القيد الأصلي ({fmt_date_ar(entry.entry_date)})."
+            )
         if not _date_is_in_open_period(entry.company, parsed):
             raise ValidationError(
                 f"تاريخ العكس ({parsed}) داخل فترة مقفلة أو لا تغطيه فترة مفتوحة — اختر تاريخًا داخل فترة مفتوحة."
@@ -190,13 +193,15 @@ def record_accrual(
     record_date = _as_date(record_date, "تاريخ تسجيل الاستحقاق")
     if not _date_is_in_open_period(company, record_date):
         raise ValidationError(
-            f"تاريخ تسجيل الاستحقاق ({record_date}) خارج فترة محاسبية مفتوحة — سجّل الاستحقاق بتاريخ تغطيه فترة مفتوحة."
+            f"تاريخ تسجيل الاستحقاق ({fmt_date_ar(record_date)}) خارج فترة محاسبية مفتوحة — سجّل الاستحقاق بتاريخ تغطيه فترة مفتوحة."
         )
     # استحقاق يستحق قبل تاريخ تسجيله خطأ إدخال: يفسد أعمار الديون
     # وتنبيهات التأخر من أول يوم (AC-04).
     due_date = _as_date(due_date, "تاريخ استحقاق المصروف المستحق")
     if due_date < record_date:
-        raise ValidationError(f"تاريخ الاستحقاق ({due_date}) لا يمكن أن يسبق تاريخ التسجيل ({record_date}).")
+        raise ValidationError(
+            f"تاريخ الاستحقاق ({fmt_date_ar(due_date)}) لا يمكن أن يسبق تاريخ التسجيل ({fmt_date_ar(record_date)})."
+        )
     journal = post_journal(
         company=company,
         entry_date=record_date,
@@ -800,7 +805,7 @@ def set_accrual_installments(accrual, installments, *, actor=None):
         # قسط يستحق قبل تاريخ تسجيل الاستحقاق خطأ إدخال (AC-04).
         if due < locked.record_date:
             raise ValidationError(
-                f"تاريخ استحقاق القسط ({due}) لا يمكن أن يسبق تاريخ تسجيل الاستحقاق ({locked.record_date})."
+                f"تاريخ استحقاق القسط ({fmt_date_ar(due)}) لا يمكن أن يسبق تاريخ تسجيل الاستحقاق ({fmt_date_ar(locked.record_date)})."
             )
         parsed.append((due, amount))
         total += amount

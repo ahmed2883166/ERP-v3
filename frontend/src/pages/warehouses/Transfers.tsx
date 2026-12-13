@@ -352,7 +352,7 @@ export default function WarehouseTransfersPage() {
                   .map((t) => (
                     <tr key={t.id}>
                       <td>{t.number}</td>
-                      <td>{fmtDateDMY(t.transfer_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(t.transfer_date)}</td>
                       <td>{t.from_warehouse_name ?? t.from_warehouse}</td>
                       <td>{t.to_warehouse_name ?? t.to_warehouse}</td>
                       <td>

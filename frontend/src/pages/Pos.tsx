@@ -24,6 +24,8 @@ import {
 import { ReportExport } from "../components/ReportExport";
 import { DateInput } from "../components/DateInput";
 
+import { fmtDateDMY } from "../dates";
+
 type CartLine = PosCartLine & { product: Product };
 
 interface PosPreview {
@@ -443,7 +445,7 @@ export default function PosPage() {
             {receipt.company_address && <p className="muted small">{receipt.company_address}</p>}
             <p>
               فاتورة رقم: <strong>{receipt.number ?? receipt.id}</strong>
-              {" — "}التاريخ: {receipt.invoice_date}
+              {" — "}التاريخ: {fmtDateDMY(receipt.invoice_date)}
               {" — "}العميل: {receipt.customer_name ?? "نقدي"}
               {" — "}الدفع: {receipt.payment_method ?? "—"}
             </p>

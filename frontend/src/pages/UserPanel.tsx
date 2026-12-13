@@ -18,6 +18,8 @@ import { groupMenus, isMenuVisible, MODULE_LABELS } from "../nav";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import MfaEnrollment from "../components/MfaEnrollment";
 
+import { fmtDateTimeDMY } from "../dates";
+
 /** الترجمة العربية لأفعال الصلاحيات كما تأتي من الخادم "module:action". */
 const ACTION_LABELS: Record<string, string> = {
   view: "عرض",
@@ -390,7 +392,7 @@ export default function UserPanelPage() {
                 <p className="muted">
                   مفعّلة على: <strong>{mfa.device || "جهاز"}</strong>
                   {" — "}رموز استرجاع متاحة: <strong>{mfa.recovery_codes_left}</strong>
-                  {mfa.last_used_at ? ` — آخر استخدام: ${mfa.last_used_at}` : ""}
+                  {mfa.last_used_at ? ` — آخر استخدام: ${fmtDateTimeDMY(mfa.last_used_at)}` : ""}
                 </p>
                 <div className="form-grid">
                   <label className="field">

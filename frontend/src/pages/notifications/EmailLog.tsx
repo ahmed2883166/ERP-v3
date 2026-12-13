@@ -128,7 +128,7 @@ export default function EmailLogPage() {
                   {r.status_display}
                   {r.status === "FAILED" && r.error ? <div className="muted small">{r.error}</div> : null}
                 </td>
-                <td>{fmtDateTimeDMY(r.created_at)}</td>
+                <td className="nowrap">{fmtDateTimeDMY(r.created_at)}</td>
               </tr>
             ))}
             {rows.length === 0 && (

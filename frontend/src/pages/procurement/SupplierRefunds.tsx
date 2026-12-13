@@ -304,7 +304,7 @@ export default function SupplierRefundsPage() {
                 {(list.data ?? []).map((r) => (
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
-                    <td>{fmtDateDMY(r.refund_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(r.refund_date)}</td>
                     <td>{r.supplier_name ?? "—"}</td>
                     <td>{r.return_number ?? r.purchase_return}</td>
                     <td>{r.method === "BANK" ? "بنك" : "نقدي"}</td>

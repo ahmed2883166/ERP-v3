@@ -14,6 +14,7 @@ import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
 
+import { fmtDateDMY } from "../../dates";
 type Tab = "supplier" | "product" | "variance" | "ontime" | "top";
 
 const TABS: { key: Tab; label: string; path: string }[] = [
@@ -172,7 +173,7 @@ function VarianceTable({ data }: { data?: PurchaseAnalytics | null }) {
             return (
               <tr key={i}>
                 <td>{r.order_number ?? "—"}</td>
-                <td>{r.order_date ?? "—"}</td>
+                <td className="nowrap">{fmtDateDMY(r.order_date)}</td>
                 <td>{r.supplier_name ?? "—"}</td>
                 <td>{r.product_name ?? "—"}</td>
                 <td>{fmtMoney(Number(r.old_price ?? 0))}</td>
@@ -219,9 +220,9 @@ function OnTimeTable({ data }: { data?: PurchaseAnalytics | null }) {
               {rows.map((r, i) => (
                 <tr key={i}>
                   <td>{r.order_number ?? "—"}</td>
-                  <td>{r.order_date ?? "—"}</td>
+                  <td className="nowrap">{fmtDateDMY(r.order_date)}</td>
                   <td>{r.supplier_name ?? "—"}</td>
-                  <td>{r.first_receipt_date ?? "—"}</td>
+                  <td className="nowrap">{fmtDateDMY(r.first_receipt_date)}</td>
                   <td>{r.days_to_receive ?? "—"}</td>
                   <td>{r.on_time ? "في الموعد" : "متأخر"}</td>
                 </tr>

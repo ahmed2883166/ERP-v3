@@ -258,7 +258,7 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
                   <td dir="ltr">{token.serial_number || "—"}</td>
                   <td>{token.branch_name || "كل الفروع"}</td>
                   <td dir="ltr">{token.prefix}…</td>
-                  <td>{token.last_used_at ? fmtDateTimeDMY(token.last_used_at) : "—"}</td>
+                  <td className="nowrap">{token.last_used_at ? fmtDateTimeDMY(token.last_used_at) : "—"}</td>
                   <td>{token.active ? "مفعّل" : "ملغى"}</td>
                   <td>
                     {canEdit && token.active && (
@@ -286,7 +286,7 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
               {(unmatchedRows.data?.rows ?? []).map((row) => (
                 <tr key={row.id}>
                   <td dir="ltr">{row.device_code}</td>
-                  <td>{fmtDateTimeDMY(row.punched_at)}</td>
+                  <td className="nowrap">{fmtDateTimeDMY(row.punched_at)}</td>
                   <td>{row.punch_type === "in" ? "دخول" : row.punch_type === "out" ? "خروج" : "غير محدد"}</td>
                   <td>{row.branch_name || "—"}</td>
                   <td>

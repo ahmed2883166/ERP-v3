@@ -128,7 +128,7 @@ export default function BatchesPage() {
                     <td>{b.batch_number}</td>
                     <td>{b.branch_name ?? "—"}</td>
                     <td>{b.quantity}</td>
-                    <td>{fmtDateDMY(b.expiry_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(b.expiry_date)}</td>
                     <td>
                       {b.is_expired ? (
                         <span style={{ color: "var(--danger, red)" }}>منتهية</span>

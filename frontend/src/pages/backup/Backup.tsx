@@ -28,15 +28,13 @@ import {
   useLoad,
 } from "../../components/ui";
 
+import { fmtDateTimeDMY } from "../../dates";
+
 function fmtSize(bytes: number | null | undefined): string {
   if (bytes == null) return "—";
   if (bytes < 1024) return `${bytes} بايت`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} ك.ب`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
-}
-
-function fmtDate(iso: string): string {
-  return iso.replace("T", " ").slice(0, 19);
 }
 
 /** رمز تأكيد الاستعادة: يعود من خطوة رفع الملف ولا يبدّل شيئًا بعد. */
@@ -384,7 +382,7 @@ export default function BackupPage() {
                       <tr key={b.filename}>
                         <td>{b.filename}</td>
                         <td>{fmtSize(b.size)}</td>
-                        <td>{fmtDate(b.created_at)}</td>
+                        <td className="nowrap">{fmtDateTimeDMY(b.created_at)}</td>
                         <td>
                           <button
                             type="button"
@@ -437,7 +435,7 @@ export default function BackupPage() {
               <p className="muted small">
                 آخر نسخة ثانية:{" "}
                 {st.secondary.last_status === "OK" ? "ناجحة" : "فاشلة"}
-                {st.secondary.last_at ? ` — ${fmtDate(st.secondary.last_at)}` : ""}
+                {st.secondary.last_at ? ` — ${fmtDateTimeDMY(st.secondary.last_at)}` : ""}
                 {st.secondary.last_error ? ` — ${st.secondary.last_error}` : ""}
               </p>
             ) : null}
@@ -454,9 +452,9 @@ export default function BackupPage() {
               st.scheduler.setup_ok ? (
                 <div className="success-box">
                   المجدول يعمل: آخر نجاح{" "}
-                  {st.scheduler.last_success_at ? fmtDate(st.scheduler.last_success_at) : "—"}،
+                  {st.scheduler.last_success_at ? fmtDateTimeDMY(st.scheduler.last_success_at) : "—"}،
                   التشغيل التالي{" "}
-                  {st.scheduler.next_due_at ? fmtDate(st.scheduler.next_due_at) : "—"}.
+                  {st.scheduler.next_due_at ? fmtDateTimeDMY(st.scheduler.next_due_at) : "—"}.
                 </div>
               ) : (
                 <div className="error-box">
@@ -465,9 +463,9 @@ export default function BackupPage() {
                     : st.scheduler.failed_schedules > 0
                       ? `تنبيه للمدير: فشلت النسخة المجدولة — ${st.scheduler.last_error || "خطأ غير معروف"} (تُعاد المحاولة تلقائيًا).`
                       : "تنبيه للمدير: الجدول متأخر ولم يُنفَّذ — المجدول الخارجي (Task Scheduler/cron) لا يعمل غالبًا."}{" "}
-                  آخر تشغيل: {st.scheduler.last_run_at ? fmtDate(st.scheduler.last_run_at) : "لم يُنفَّذ أبدًا"}،
-                  آخر نجاح: {st.scheduler.last_success_at ? fmtDate(st.scheduler.last_success_at) : "—"}،
-                  التالي: {st.scheduler.next_due_at ? fmtDate(st.scheduler.next_due_at) : "—"}.{" "}
+                  آخر تشغيل: {st.scheduler.last_run_at ? fmtDateTimeDMY(st.scheduler.last_run_at) : "لم يُنفَّذ أبدًا"}،
+                  آخر نجاح: {st.scheduler.last_success_at ? fmtDateTimeDMY(st.scheduler.last_success_at) : "—"}،
+                  التالي: {st.scheduler.next_due_at ? fmtDateTimeDMY(st.scheduler.next_due_at) : "—"}.{" "}
                   {st.scheduler.setup_hint}
                 </div>
               )
@@ -541,7 +539,7 @@ export default function BackupPage() {
                       <td dir="ltr">{s.time_of_day}</td>
                       <td>{s.keep_n}</td>
                       <td>
-                        {s.last_run_at ? fmtDate(s.last_run_at) : "—"}
+                        {s.last_run_at ? fmtDateTimeDMY(s.last_run_at) : "—"}
                         {s.consecutive_failures > 0 ? (
                           <div className="muted small">
                             فاشلة ({s.consecutive_failures}) — {s.last_error}
@@ -549,8 +547,8 @@ export default function BackupPage() {
                         ) : null}
                         {s.overdue ? <div className="muted small">متأخرة — المجدول لا يعمل غالبًا</div> : null}
                       </td>
-                      <td>{s.last_success_at ? fmtDate(s.last_success_at) : "—"}</td>
-                      <td>{s.next_due_at ? fmtDate(s.next_due_at) : "—"}</td>
+                      <td className="nowrap">{s.last_success_at ? fmtDateTimeDMY(s.last_success_at) : "—"}</td>
+                      <td className="nowrap">{s.next_due_at ? fmtDateTimeDMY(s.next_due_at) : "—"}</td>
                       <td>{s.is_active ? "مفعّل" : "موقوف"}</td>
                       <td>
                         {isSystemAdmin ? (
@@ -601,7 +599,7 @@ export default function BackupPage() {
                           </div>
                         ) : null}
                       </td>
-                      <td>{fmtDate(r.started_at)}</td>
+                      <td className="nowrap">{fmtDateTimeDMY(r.started_at)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -726,7 +724,7 @@ export default function BackupPage() {
                   <p>
                     <StatusBadge tone="green">تم إنشاء النسخة الاحتياطية</StatusBadge>{" "}
                     {resetReq.backup.filename} ({fmtSize(resetReq.backup.size)}،{" "}
-                    {fmtDate(resetReq.backup.created_at)})
+                    {fmtDateTimeDMY(resetReq.backup.created_at)})
                   </p>
                   <button
                     type="button"

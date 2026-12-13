@@ -12,6 +12,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.conf import settings
 from django.db import models
 from django.db.models import Q, Sum
+from core.dates_ar import fmt_date_ar
 
 MONEY = {"max_digits": 15, "decimal_places": 2}
 CENT = Decimal("0.01")
@@ -395,7 +396,7 @@ class AccrualInstallment(models.Model):
         ]
 
     def __str__(self):
-        return f"قسط {self.sequence} لاستحقاق {self.accrual_id}: {self.amount} في {self.due_date}"
+        return f"قسط {self.sequence} لاستحقاق {self.accrual_id}: {self.amount} في {fmt_date_ar(self.due_date)}"
 
     @property
     def paid_amount(self) -> Decimal:

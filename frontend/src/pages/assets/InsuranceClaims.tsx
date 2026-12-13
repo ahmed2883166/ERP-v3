@@ -176,7 +176,7 @@ export default function InsuranceClaimsPage() {
                 {(list.data ?? []).map((c) => (
                   <tr key={c.id}>
                     <td>{c.asset_code} — {c.asset_name}</td>
-                    <td>{c.incident_type_label} {fmtDateDMY(c.incident_date)}</td>
+                    <td className="nowrap">{c.incident_type_label} {fmtDateDMY(c.incident_date)}</td>
                     <td>{fmtMoney(c.net_book_value_at_incident)}</td>
                     <td>{fmtMoney(c.damage_loss_amount)}</td>
                     <td>{fmtMoney(c.claimed_amount)}</td>

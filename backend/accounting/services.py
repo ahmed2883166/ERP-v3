@@ -20,6 +20,7 @@ from core.services import next_number
 from cost_centers.models import CostCenter
 
 from .models import ChartOfAccount, JournalEntry, JournalLine
+from core.dates_ar import fmt_date_ar
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
@@ -1140,7 +1141,7 @@ def reverse_journal(
     new_entry = post_journal(
         company=entry.company,
         entry_date=reversal_date,
-        description=f"عكس قيد {entry.number} بتاريخ {entry.entry_date}: {entry.description}",
+        description=f"عكس قيد {entry.number} بتاريخ {fmt_date_ar(entry.entry_date)}: {entry.description}",
         lines=reversed_lines,
         source_type=entry.source_type,
         source_id=entry.source_id,

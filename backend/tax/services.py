@@ -20,6 +20,7 @@ from accounting.services import get_account
 from audit.services import log_action
 from core.models import Company
 
+from core.dates_ar import fmt_date_ar
 from .models import (
     DEFAULT_TAX_CODES,
     DEFAULT_WHT_RATES,
@@ -52,8 +53,8 @@ def assert_period_not_filed(company, entry_date, *, allow_vat_return=None):
     if vat_return is not None:
         label = vat_return.period_key or f"{vat_return.period_start:%Y-%m}"
         raise ValidationError(
-            f"لا يمكن الترحيل بتاريخ {entry_date} داخل فترة إقرار القيمة المضافة "
-            f"المقدَّم {label} ({vat_return.period_start} إلى {vat_return.period_end}) — "
+            f"لا يمكن الترحيل بتاريخ {fmt_date_ar(entry_date)} داخل فترة إقرار القيمة المضافة "
+            f"المقدَّم {label} ({fmt_date_ar(vat_return.period_start)} إلى {fmt_date_ar(vat_return.period_end)}) — "
             "رحّل التصحيح بتاريخ في فترة لاحقة لم يُقدَّم إقرارها."
         )
 

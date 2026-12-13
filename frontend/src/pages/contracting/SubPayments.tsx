@@ -216,7 +216,7 @@ export default function SubPaymentsPage() {
                     <td>{p.number ?? "—"}</td>
                     <td>{p.contract_number ?? p.contract}</td>
                     <td>{p.subcontractor_name ?? "—"}</td>
-                    <td>{fmtDateDMY(p.payment_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
                     <td className="num">{fmtMoney(p.amount)}</td>
                     <td className="num">{fmtMoney(p.retention_held)}</td>
                     <td className="num">{fmtMoney(p.certified_amount ?? Number(p.amount ?? 0) + Number(p.retention_held ?? 0))}</td>

@@ -12,6 +12,8 @@ import {
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, useLoad } from "../components/ui";
 
+import { fmtDateDMY } from "../dates";
+
 const ACCEPTED = ".pdf,.jpg,.jpeg,.png,.xlsx,.xls,.docx,.doc";
 
 export function AttachmentsCard({
@@ -109,7 +111,7 @@ export function AttachmentsCard({
                   <td>{a.original_name}</td>
                   <td>{a.size != null ? `${(a.size / 1024).toFixed(1)} KB` : "—"}</td>
                   <td>{a.uploaded_by_name ?? "—"}</td>
-                  <td>{a.created_at?.slice(0, 10) ?? "—"}</td>
+                  <td className="nowrap">{fmtDateDMY(a.created_at)}</td>
                   <td>
                     <button className="btn btn-sm" onClick={() => download(a)}>
                       تنزيل

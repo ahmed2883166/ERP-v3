@@ -343,7 +343,7 @@ export default function CashCommitmentsPage() {
                 <td>{fmtMoney(c.amount)} {c.currency_code}</td>
                 <td>{fmtMoney(c.amount_base)}</td>
                 <td>{fmtMoney(c.remaining_amount)} {c.currency_code}</td>
-                <td>{fmtDateDMY(c.due_date)}</td>
+                <td className="nowrap">{fmtDateDMY(c.due_date)}</td>
                 <td>{STATUS_LABELS[c.status] ?? c.status}</td>
                 <td>
                   {canPost && c.status !== "PAID" && (
@@ -409,7 +409,7 @@ export default function CashCommitmentsPage() {
             <tbody>
               {selected.payments.map((p) => (
                 <tr key={p.id}>
-                  <td>{fmtDateDMY(p.payment_date)}</td>
+                  <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
                   <td>{fmtMoney(p.amount)}</td>
                   <td>{fmtMoney(p.amount_base)}</td>
                   <td>{p.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>

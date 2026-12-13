@@ -363,8 +363,8 @@ export default function JournalsPage() {
                     {(journals.data ?? []).map((j) => (
                       <tr key={j.id}>
                         <td>{j.number ?? j.id}</td>
-                        <td>{fmtDateDMY(j.entry_date)}</td>
-                        <td>
+                        <td className="nowrap">{fmtDateDMY(j.entry_date)}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>
                           {j.description ?? "—"}
                           {j.currency_code &&
                             Number(j.exchange_rate ?? 1) !== 1 && (

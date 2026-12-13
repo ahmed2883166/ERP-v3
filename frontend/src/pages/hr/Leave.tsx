@@ -243,8 +243,8 @@ export default function LeavePage() {
                   <tr key={r.id}>
                     <td>{r.employee_name ?? r.employee}</td>
                     <td>{KIND_LABELS[r.kind] ?? r.kind}</td>
-                    <td>{fmtDateDMY(r.start_date)}</td>
-                    <td>{fmtDateDMY(r.end_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(r.start_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(r.end_date)}</td>
                     <td>{r.days}</td>
                     <td>{r.reason ?? "—"}</td>
                     <td>{STATUS_LABELS[r.status ?? ""] ?? r.status ?? "—"}</td>

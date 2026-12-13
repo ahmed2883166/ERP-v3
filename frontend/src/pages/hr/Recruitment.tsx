@@ -197,7 +197,7 @@ export default function RecruitmentPage() {
               <tbody>
                 {(interviews.data ?? []).map((i) => (
                   <tr key={i.id}>
-                    <td>{fmtDateTimeDMY(i.scheduled_at)}</td><td>{i.interviewer_name || "—"}</td>
+                    <td className="nowrap">{fmtDateTimeDMY(i.scheduled_at)}</td><td>{i.interviewer_name || "—"}</td>
                     <td>{i.evaluation || "—"}</td><td>{i.score ?? "—"}</td>
                     <td>{i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد"}</td>
                   </tr>
@@ -227,7 +227,7 @@ export default function RecruitmentPage() {
               <tbody>
                 {(offers.data ?? []).map((o) => (
                   <tr key={o.id}>
-                    <td>{fmtMoney(o.salary)}</td><td>{fmtDateDMY(o.start_date)}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
+                    <td className="nowrap">{fmtMoney(o.salary)}</td><td>{fmtDateDMY(o.start_date)}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
                     <td>
                       {o.status === "sent" && canApprove && (
                         <button className="btn btn-sm btn-primary" disabled={busy}

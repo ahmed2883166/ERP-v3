@@ -344,7 +344,7 @@ export default function VisitsPage() {
                     <td>{docNumber(v)}</td>
                     <td>{v.patient_name ?? `#${v.patient}`}</td>
                     <td>{v.doctor_name ?? `#${v.doctor}`}</td>
-                    <td>{fmtDateDMY(v.visit_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(v.visit_date)}</td>
                     <td>{v.diagnosis || "—"}</td>
                     <td><StatusPill status={v.status} labels={VISIT_STATUS_AR} /></td>
                     <td>

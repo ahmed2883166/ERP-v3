@@ -22,6 +22,7 @@ import re
 from django.db import transaction
 
 from .services import next_number
+from core.dates_ar import fmt_date_ar
 
 DRAFT_LABEL = "مسودة"
 
@@ -84,8 +85,8 @@ def assert_not_before_last_numbered(company, model, date_field: str, value, *, l
     last = qs.order_by(f"-{date_field}").values_list(date_field, flat=True).first()
     if last is not None and value < last:
         raise ValueError(
-            f"لا يمكن ترحيل {label} بتاريخ {value} — آخر مستند مرحّل من النوع نفسه بتاريخ {last}. "
-            f"أقدم تاريخ مسموح: {last}."
+            f"لا يمكن ترحيل {label} بتاريخ {fmt_date_ar(value)} — آخر مستند مرحّل من النوع نفسه بتاريخ {fmt_date_ar(last)}. "
+            f"أقدم تاريخ مسموح: {fmt_date_ar(last)}."
         )
 
 
@@ -114,9 +115,9 @@ def assert_posting_date_order(
     if last is None or document_date >= last:
         return
     raise ValueError(
-        f"لا يمكن ترحيل {label or 'المستند'} بتاريخ {document_date}: "
-        f"آخر مستند مرحّل من النوع نفسه بتاريخ {last}، "
-        f"فأقدم تاريخ مسموح للترحيل هو {last}."
+        f"لا يمكن ترحيل {label or 'المستند'} بتاريخ {fmt_date_ar(document_date)}: "
+        f"آخر مستند مرحّل من النوع نفسه بتاريخ {fmt_date_ar(last)}، "
+        f"فأقدم تاريخ مسموح للترحيل هو {fmt_date_ar(last)}."
     )
 
 

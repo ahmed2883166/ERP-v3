@@ -131,7 +131,7 @@ export default function BusinessTripsPage() {
               {(trips.data ?? []).map((t) => (
                 <tr key={t.id}>
                   <td>{t.employee_name}</td><td style={{ maxWidth: "4.6rem" }}>{t.destination}</td>
-                  <td><span className="nowrap">{fmtDateDMY(t.start_date)}</span> ← <span className="nowrap">{fmtDateDMY(t.end_date)}</span> <span className="nowrap">({t.days} يوم)</span></td>
+                  <td className="nowrap"><span className="nowrap">{fmtDateDMY(t.start_date)}</span> ← <span className="nowrap">{fmtDateDMY(t.end_date)}</span> <span className="nowrap">({t.days} يوم)</span></td>
                   <td>{Number(t.exchange_rate) === 1
                     ? <span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>
                     : <><span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>{" = "}{fmtMoney(t.allowance_total_base)}</>}</td>

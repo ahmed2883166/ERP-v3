@@ -237,7 +237,7 @@ class ReportExportTests(TestCase):
         self.assertIsNotNone(header_row)
         first_data_row = list(worksheet.iter_rows(min_row=header_row + 1, max_row=header_row + 1))[0]
         self.assertIsInstance(first_data_row[0].value, datetime.datetime)
-        self.assertEqual(first_data_row[0].number_format, "yyyy-mm-dd")
+        self.assertEqual(first_data_row[0].number_format, "dd/mm/yyyy")
 
     def test_general_ledger_export_ignores_pagination(self):
         """الملف كامل: الترقيم للشاشة، فلا يُقصّ التصدير إلى صفحة واحدة."""

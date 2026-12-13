@@ -484,7 +484,7 @@ export default function PurchaseInvoicesPage() {
                   {(invoices.data ?? []).map((inv) => (
                     <tr key={inv.id}>
                       <td>{inv.number ?? inv.id}</td>
-                      <td>{fmtDateDMY(inv.invoice_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
                       <td>{inv.supplier_name ?? "—"}</td>
                       <td className="num">
                         {fmtMoney(inv.total ?? 0)}

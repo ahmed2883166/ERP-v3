@@ -307,7 +307,7 @@ export default function SalesReturnsPage() {
                     {(returns.data ?? []).map((r) => (
                       <tr key={r.id}>
                         <td>{r.number ?? r.id}</td>
-                        <td>{fmtDateDMY(r.return_date)}</td>
+                        <td className="nowrap">{fmtDateDMY(r.return_date)}</td>
                         <td>{r.customer_name ?? "—"}</td>
                         <td className="num">{fmtMoney(r.total ?? 0)}</td>
                         <td>

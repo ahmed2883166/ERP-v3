@@ -51,6 +51,7 @@ from .audit_trail import (
     subcontractor_payment_created,
     subcontractor_payment_reversed,
 )
+from core.dates_ar import fmt_date_ar
 from .models import (
     BillingCollection,
     BillingLine,
@@ -524,7 +525,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
         # تاريخ العكس الافتراضي = تاريخ الدفعة الأصلية (سياسة المشروع:
         # العكس بتاريخ القيد الأصلي) — لا تاريخ اليوم.
         transaction_date=payment.payment_date,
-        description=f"عكس دفعة مقاول باطن {document_label(payment)} بتاريخ {payment.payment_date}",
+        description=f"عكس دفعة مقاول باطن {document_label(payment)} بتاريخ {fmt_date_ar(payment.payment_date)}",
         counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,
     )
@@ -533,7 +534,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
         post_journal(
             company=payment.company,
             entry_date=payment.payment_date,
-            description=f"عكس محجوز ضمان دفعة مقاول الباطن {document_label(payment)} بتاريخ {payment.payment_date}",
+            description=f"عكس محجوز ضمان دفعة مقاول الباطن {document_label(payment)} بتاريخ {fmt_date_ar(payment.payment_date)}",
             lines=[
                 {"account": accounts["retention_payable"], "debit": payment.retention_held, "credit": Decimal("0")},
                 {

@@ -18,6 +18,7 @@ from accounting.services import (
 )
 from audit.services import log_action
 from core.models import Company, Currency
+from core.dates_ar import fmt_date_ar
 
 CENT = Decimal("0.01")
 
@@ -305,7 +306,7 @@ def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, u
     entry = post_journal(
         company=company,
         entry_date=as_of_date,
-        description=f"إعادة تقييم {currency.code} بسعر {preview['rate']} في {as_of_date}",
+        description=f"إعادة تقييم {currency.code} بسعر {preview['rate']} في {fmt_date_ar(as_of_date)}",
         lines=entry_lines,
         source_type="fx_revaluation",
         source_id=f"{currency.code}:{as_of_date}",

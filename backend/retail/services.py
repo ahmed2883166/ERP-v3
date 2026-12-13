@@ -1176,6 +1176,90 @@ def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> Sale
     return invoice
 
 
+def cancel_approved_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> SalesInvoice:
+    """إلغاء فاتورة معتمدة لم تُرحَّل — الحالة تصير «ملغاة» وتخرج من موانع الإقفال.
+
+    فاتورة معتمدة تعذّر ترحيلها (بضاعة غير متوفرة مثلًا) كانت عالقة:
+    الترحيل مرفوض، والحذف للمسودة فقط، والرفض للمعلَّقة فقط، والعكس
+    للمرحّلة فقط — فتمنع إقفال السنة المالية بلا مخرج. الإلغاء هنا
+    مختلف عن الإرجاع لمسودة: المستخدم قرر أن الفاتورة لن تُرحَّل،
+    فلا داعي لخطوة حذف ثانية.
+
+    الشروط: الحالة «معتمدة»، بلا قيد محاسبي، بلا كمية مُسلَّمة، وسبب
+    إلزامي يُسجَّل في سجل التدقيق.
+    """
+    if invoice.status != SalesInvoice.Status.APPROVED:
+        raise ValueError("الإلغاء يكون لفاتورة معتمدة لم تُرحَّل فقط.")
+    _require_approver(user, invoice.company)
+    if invoice.journal_entry_id is not None:
+        raise ValueError("الفاتورة لها قيد محاسبي — اعكسها بدل إلغائها.")
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب الإلغاء مطلوب.")
+    delivered = sum((line.delivered_quantity or Decimal("0")) for line in invoice.lines.all())
+    if delivered > 0:
+        raise ValueError("سُجِّل تسليم على الفاتورة — لا يمكن إلغاؤها؛ اعكس الفاتورة بدل ذلك.")
+    invoice.status = SalesInvoice.Status.CANCELLED
+    invoice.rejection_reason = reason[:500]
+    invoice.approved_by = None
+    invoice.approved_at = None
+    invoice.save(update_fields=["status", "rejection_reason", "approved_by", "approved_at"])
+    log_action(
+        user=user,
+        company=invoice.company,
+        action="cancel",
+        resource_type="sales_invoice",
+        object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
+        label=display_number(invoice),
+        details={"reason": reason[:500]},
+    )
+    return invoice
+
+
+def return_sales_invoice_to_draft(invoice: SalesInvoice, *, user=None, reason="") -> SalesInvoice:
+    """إرجاع فاتورة معتمدة (لم تُرحَّل) إلى مسودة — مسار نجاة من طريق مسدود.
+
+    فاتورة معتمدة بضاعة منتجها غير متوفرة: ترحيلها يُرفض لنقص المخزون،
+    وحذفها يُرفض لأنها ليست مسودة، ورفضها للمعلَّقة فقط، وعكسها
+    للمرحّلة فقط. فتبقى عالقة **وتمنع إقفال السنة المالية** بلا أي
+    مخرج من الشاشة.
+
+    الشروط (كلها لازمة ليكون الرجوع آمنًا):
+      - الحالة «معتمدة» فقط.
+      - بلا قيد محاسبي مرحّل، وبلا كمية مُسلَّمة على سطورها (لا حركة
+        مخزون ولا إذن تسليم).
+      - سبب إلزامي يُسجَّل في سجل التدقيق.
+    تعود مسودة ويُمسح اعتمادها، فتصبح قابلة للتعديل أو الحذف.
+    """
+    if invoice.status != SalesInvoice.Status.APPROVED:
+        raise ValueError("الإرجاع لمسودة يكون لفاتورة معتمدة لم تُرحَّل فقط.")
+    _require_approver(user, invoice.company)
+    if invoice.journal_entry_id is not None:
+        raise ValueError("الفاتورة لها قيد محاسبي — اعكسها بدل إرجاعها لمسودة.")
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب الإرجاع مطلوب.")
+    delivered = sum((line.delivered_quantity or Decimal("0")) for line in invoice.lines.all())
+    if delivered > 0:
+        raise ValueError("سُجِّل تسليم على الفاتورة — لا يمكن إرجاعها لمسودة؛ اعكس الفاتورة بدل ذلك.")
+    invoice.status = SalesInvoice.Status.DRAFT
+    invoice.approved_by = None
+    invoice.approved_at = None
+    invoice.save(update_fields=["status", "approved_by", "approved_at"])
+    log_action(
+        user=user,
+        company=invoice.company,
+        action="return_to_draft",
+        resource_type="sales_invoice",
+        object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
+        label=display_number(invoice),
+        details={"reason": reason[:500]},
+    )
+    return invoice
+
+
 def _notify_invoice_creator(invoice: SalesInvoice, *, approved: bool, reason: str = "") -> None:
     """إشعار بريد لمنشئ الفاتورة بقرار الاعتماد/الرفض (بعد التثبيت)."""
     creator = invoice.created_by

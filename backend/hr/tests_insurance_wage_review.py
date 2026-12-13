@@ -155,7 +155,11 @@ class DeductionComponentAccountGuardTests(TestCase):
         roles = seed_default_roles(self.company)
         branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(
-            username="hr2", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=branch,
+            username="hr2",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=branch,
         )
         assign_role(self.user, roles["admin"], self.company, branch)
         self.client = APIClient()
@@ -167,8 +171,12 @@ class DeductionComponentAccountGuardTests(TestCase):
 
     def _create(self, payable, confirm=False):
         body = {
-            "code": "DED-T", "name_ar": "قسط سلفة", "kind": "deduction", "method": "fixed",
-            "default_value": "500", "payable_account": payable.pk,
+            "code": "DED-T",
+            "name_ar": "قسط سلفة",
+            "kind": "deduction",
+            "method": "fixed",
+            "default_value": "500",
+            "payable_account": payable.pk,
         }
         extra = {"HTTP_X_CONFIRM_DEDUCTION_ON_PAYROLL_PAYABLE": "true"} if confirm else {}
         return self.client.post("/api/hr/payroll-components/", body, format="json", **extra)

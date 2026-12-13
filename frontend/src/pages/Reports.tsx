@@ -528,7 +528,7 @@ export function MedicalReceivablesAgingPage() {
       subtitle="حصة المريض (1100) وحصة شركات التأمين (1120) حسب عمر الفاتورة"
       exportUrl={`/reports/medical-receivables-aging/?company=${companyId}&as_of=${applied}`}
       filters={
-        <div className="form-grid">
+        <div className="form-grid-inline">
           <label className="field">
             <span>في تاريخ</span>
             <DateInput value={asOf} onChange={setAsOf} />

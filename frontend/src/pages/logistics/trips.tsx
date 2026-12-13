@@ -3,7 +3,7 @@
 // المصروفات المستحقة، والإيصال مرفق على المصروف نفسه. الإيراد رقم إداري على
 // الرحلة (الفاتورة الضريبية تُصدر من المبيعات)، فالتقرير يقابل الإيراد
 // المسجّل بالمصروفات المرحّلة فقط.
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Account, type TreasuryAccount } from "../../api";
 import { fmtDateDMY, todayISO } from "../../dates";
 import { useAuth } from "../../auth";
@@ -90,6 +90,7 @@ function Field({
   type = "text",
   required,
   step,
+  min,
 }: {
   label: string;
   value: string;
@@ -97,11 +98,19 @@ function Field({
   type?: string;
   required?: boolean;
   step?: string;
+  min?: string;
 }) {
   return (
     <label>
       {label}
-      <input required={required} type={type} step={step} value={value} onChange={(e) => onChange(e.target.value)} />
+      <input
+        required={required}
+        type={type}
+        step={step}
+        min={min}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
     </label>
   );
 }
@@ -320,6 +329,13 @@ export function TripsPage() {
     () => (expenseUrl ? apiGet(expenseUrl) : Promise.resolve([])),
     [expenseUrl],
   );
+  // مرفقات الرحلة تخص مصروفًا بعينه: كانت مثبّتة على أول مصروف دائمًا
+  // رغم أن النص يقول «اختر المصروف»، فصورة إيصال مصروف تُرفع على غيره.
+  const [attachmentExpense, setAttachmentExpense] = useState("");
+  useEffect(() => {
+    const rows = asRows(expenses.data);
+    setAttachmentExpense(rows.length ? String(rows[0].id) : "");
+  }, [expenses.data]);
   const canCreate = hasPerm("logistics:create");
   const canPost = hasPerm("logistics:post");
   const canReverse = hasPerm("logistics:reverse");
@@ -478,6 +494,7 @@ export function TripsPage() {
               label="إيراد الرحلة"
               type="number"
               step="0.01"
+              min="0"
               value={tripForm.revenue}
               onChange={(v) => setTripForm({ ...tripForm, revenue: v })}
             />
@@ -485,6 +502,7 @@ export function TripsPage() {
               label="المسافة (كم)"
               type="number"
               step="0.1"
+              min="0"
               value={tripForm.distance_km}
               onChange={(v) => setTripForm({ ...tripForm, distance_km: v })}
             />
@@ -593,12 +611,24 @@ export function TripsPage() {
               empty="لا توجد مصروفات مسجّلة على هذه الرحلة بعد."
             />
           )}
-          <p className="muted">المرفقات (صورة الإيصال) على المصروف نفسه من جدول المصروفات أعلاه — اختر المصروف ثم ارفع صورته.</p>
+          <p className="muted">المرفقات (صورة الإيصال) على المصروف نفسه — اختر المصروف ثم ارفع صورته.</p>
           {asRows(expenses.data).length > 0 && (
+            <label className="field" style={{ maxWidth: 420, marginBottom: "0.5rem" }}>
+              <span>مرفقات أي مصروف؟</span>
+              <select value={attachmentExpense} onChange={(e) => setAttachmentExpense(e.target.value)}>
+                {asRows(expenses.data).map((row) => (
+                  <option key={String(row.id)} value={String(row.id)}>
+                    {`${text(row.kind)} — ${money(row.amount)} — ${fmtDateDMY(String(row.expense_date ?? ""))}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {attachmentExpense && (
             <AttachmentsCard
               model="logistics.tripexpense"
-              objectId={Number(asRows(expenses.data)[0].id)}
-              title="إيصال أول مصروف في الرحلة"
+              objectId={Number(attachmentExpense)}
+              title="إيصال المصروف المحدد"
             />
           )}
         </Card>

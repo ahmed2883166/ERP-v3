@@ -79,7 +79,7 @@ describe("TreasuryPage — مطابقة الخزينة في الواجهة", () 
     expect(vi.mocked(apiGet)).toHaveBeenCalledWith(
       "/treasury/accounts/reconciliation/?company=1",
     );
-    expect(screen.getByText("-5,000.00")).toBeTruthy();
+    expect(screen.getByText("(5,000.00)")).toBeTruthy();
   });
 
   it("لا تعرض تحذيرًا عندما تكون المطابقة صفرية", async () => {

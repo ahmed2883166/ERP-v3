@@ -90,6 +90,8 @@ export default function PurchaseReturnsPage() {
     const inv = (invoices.data ?? []).find((x) => String(x.id) === invoiceId);
     if (!inv) return;
     setSupplier(String(inv.supplier ?? ""));
+    // فرع المرتجع = فرع فاتورة الشراء (الباك-إند يرفض غيره)، فيُختار تلقائيًا.
+    if (inv.branch) setBranch(String(inv.branch));
     setLines(
       (inv.lines ?? []).map((l) => ({
         product: String(l.product),

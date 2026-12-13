@@ -360,3 +360,17 @@ table.table,
     white-space: nowrap;
   }
 }
+
+/* ---------- جدول كثيف الأعمدة ----------
+   الجداول اللي فيها 10 أعمدة أو أكثر: 7rem لكل عمود (الحد الأدنى في thead)
+   كان يجبر الجدول على 1232px في دفع الـ11 عمود بره الكارت. هنا العمود
+   يقدر يضيق، والعنوان يلتف، والأرقام تفضل في سطر واحد. */
+.table.table-dense thead th {
+  min-width: 4.25rem;
+  width: auto;
+  max-width: 9rem;
+  padding-inline: 0.45rem;
+}
+.table.table-dense tbody td {
+  padding-inline: 0.45rem;
+}

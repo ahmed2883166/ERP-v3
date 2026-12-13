@@ -8,7 +8,7 @@
 //   /budgets       القائمة: فلاتر السنة + تقرير «مخطط مقابل فعلي».
 //   /budgets/grid  الفورم: شبكة الإدخال (12 شهرًا لكل حساب) والحفظ.
 // السنة المالية المختارة في المسار (`?fy=`) حتى تبقى عند التنقل بين الشاشتين.
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import {
   apiGet,
@@ -159,6 +159,20 @@ export function BudgetsPage() {
   }, [companyId]);
 
   const fy = meta.data?.years.find((y) => String(y.id) === fyId) ?? null;
+
+  // سنة مالية افتراضية: بلا ?fy= كانت الشاشة تفتح فارغة رغم وجود سنة مالية
+  // (يُظن أن لا موازنة). تُختار السنة الجارية تلقائيًا، وإلا أحدث سنة.
+  useEffect(() => {
+    if (fyId) return;
+    const years = meta.data?.years ?? [];
+    if (!years.length) return;
+    const thisYear = new Date().getFullYear();
+    const current = years.find((y) => Number(String(y.start_date).slice(0, 4)) === thisYear);
+    const pick = current ?? [...years].sort((a, b) => String(b.start_date).localeCompare(String(a.start_date)))[0];
+    const next = new URLSearchParams(params);
+    next.set("fy", String(pick.id));
+    setParams(next, { replace: true });
+  }, [fyId, meta.data, params, setParams]);
 
   // سطور الشبكة تُقرأ في شاشة الإدخال فقط، والتقرير في شاشة القائمة فقط.
   const lines = useLoad<BudgetLine[]>(

@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import os
 import struct
+import sys
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -63,13 +64,70 @@ class TamperedFileError(BackupCryptoError):
 # ---------------------------------------------------------------------------
 
 
+GENERATE_KEY_COMMAND = 'python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())"'
+GENERATE_KEY_HELP = (
+    "ولّد مفتاحًا صحيحًا بهذا الأمر ثم ضعه في .env (وعلى ويندوز PowerShell: "
+    '$env:BACKUP_ENCRYPTION_KEY = "<المفتاح>"): ' + GENERATE_KEY_COMMAND
+)
+
+
 def _decode_key(text, label):
     try:
         raw = base64.urlsafe_b64decode(text.strip().encode())
     except (binascii.Error, ValueError):
-        raise BackupCryptoError(f"{label} ليس base64 صالحًا — ولّده بالأمر الموثَّق في README.")
+        raise BackupCryptoError(f"{label} ليس base64 صالحًا. {GENERATE_KEY_HELP}") from None
     if len(raw) != 32:
-        raise BackupCryptoError(f"{label} يجب أن يكون 32 بايت (base64) — ولّده بالأمر الموثَّق في README.")
+        raise BackupCryptoError(
+            f"{label} يجب أن يكون 32 بايت بعد فك base64 (الطويل الحالي {len(raw)} بايت). {GENERATE_KEY_HELP}"
+        )
+    return raw
+
+
+def _autogenerate_dev_key():
+    """مفتاح تطوير تلقائي في أول تشغيل (DEBUG فقط) يُكتب في .env.
+
+    الإنتاج لا يولّد مفتاحًا صامتًا: المفتاح الضائع يعني نسخًا قديمة لا
+    تُستعاد، فالقرار قرار صاحبه. في التطوير الأولوية أن يفتح البرنامج
+    بلا توقف، فيُولَّد المفتاح ويُحفظ في .env مع تحذير صريح.
+    """
+    if not getattr(settings, "DEBUG", False):
+        return ""
+    from pathlib import Path
+
+    env_path = Path(getattr(settings, "BASE_DIR", ".")) / ".env"
+    existing = ""
+    try:
+        existing = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+    except OSError:
+        existing = ""
+    # مفتاح مكتوب في .env من تشغيل سابق يُعاد استخدامه — لا مفتاح جديد كل
+    # استدعاء (المفتاح الجديد يجعل نسخ نفس العملية غير قابلة للفك معًا).
+    for line in existing.splitlines():
+        if line.strip().startswith("BACKUP_ENCRYPTION_KEY="):
+            return line.split("=", 1)[1].strip().strip("\"'")
+    raw = base64.b64encode(os.urandom(32)).decode()
+    try:
+        if "BACKUP_ENCRYPTION_KEY" not in existing:
+            prefix = "" if existing.endswith("\n") or not existing else "\n"
+            env_path.write_text(
+                existing
+                + prefix
+                + "# مفتاح تشفير النسخ الاحتياطية — وُلّد تلقائيًا في أول تشغيل (تطوير).\n"
+                + "# احتفظ بنسخة منه خارج السيرفر: بدونه لا تُستعاد النسخ القديمة.\n"
+                + f"BACKUP_ENCRYPTION_KEY={raw}\n",
+                encoding="utf-8",
+            )
+    except OSError:
+        # تعذّر الكتابة (قرص للقراءة فقط مثلًا): المفتاح يعمل لهذه الجلسة فقط.
+        print(
+            "تحذير: وُلّد مفتاح نسخ احتياطي مؤقت لهذه الجلسة وتعذّرت كتابته في .env — "
+            "النسخ المأخوذة الآن لن تُستعاد بعد إعادة التشغيل. " + GENERATE_KEY_HELP,
+            file=sys.stderr,
+        )
+    print(
+        "ملاحظة: وُلّد مفتاح تشفير نسخ احتياطي تلقائيًا في أول تشغيل (تطوير) وحُفظ في .env. احتفظ بنسخة منه خارج السيرفر.",
+        file=sys.stderr,
+    )
     return raw
 
 
@@ -97,9 +155,11 @@ def load_keys():
         except OSError:
             raise BackupCryptoError("تعذّرت قراءة ملف مفتاح النسخ الاحتياطي (BACKUP_ENCRYPTION_KEY_FILE).")
     if not text:
+        text = _autogenerate_dev_key()
+    if not text:
         raise BackupCryptoError(
             "مفتاح تشفير النسخ الاحتياطي غير مضبوط — اضبط BACKUP_ENCRYPTION_KEY "
-            "(أو BACKUP_ENCRYPTION_KEY_FILE) قبل أخذ أي نسخة. لا تُكتب نسخة غير مشفرة."
+            "(أو BACKUP_ENCRYPTION_KEY_FILE) قبل أخذ أي نسخة. لا تُكتب نسخة غير مشفرة. " + GENERATE_KEY_HELP
         )
     if text in _forbidden_values():
         raise BackupCryptoError("مفتاح النسخ الاحتياطي يجب أن يكون مستقلًا عن SECRET_KEY و FIELD_ENCRYPTION_KEY.")

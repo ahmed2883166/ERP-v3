@@ -1113,6 +1113,8 @@ export interface SalesInvoice {
   wht_amount_fc?: string | number;
   customer?: number | null;
   customer_name?: string;
+  /** فرع الفاتورة — شاشة المرتجع تختاره تلقائيًا. */
+  branch?: number | null;
   branch_name?: string;
   sales_order?: number | null;
   treasury_account?: number | null;
@@ -1178,6 +1180,8 @@ export interface PurchaseInvoice {
   status?: string;
   supplier?: number | null;
   supplier_name?: string;
+  /** فرع الفاتورة — شاشة مرتجع الشراء تختاره تلقائيًا. */
+  branch?: number | null;
   purchase_order?: number | null;
   branch_name?: string;
   subtotal?: number;
@@ -3560,6 +3564,8 @@ export interface StockMovementRow {
 export interface StockLedgerRow {
   id?: number;
   date: string;
+  product_id?: number;
+  product_name?: string;
   kind: string;
   kind_display?: string;
   source_type?: string;

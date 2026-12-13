@@ -46,8 +46,8 @@ export default function StockMovementsPage() {
 
   const ledgerUrl = () => {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
-    if (!product) return "";
-    q.set("product", product);
+    // الصنف فلتر اختياري: بلا اختيار تظهر حركات كل الأصناف في الفترة.
+    if (product) q.set("product", product);
     if (branch) q.set("branch", branch);
     if (kind) q.set("kind", kind);
     if (dateFrom) q.set("date_from", dateFrom);
@@ -117,14 +117,12 @@ export default function StockMovementsPage() {
         </div>
       </Card>
 
-      {!product ? (
-        <p className="muted">اختر منتجًا لعرض سجل حركته.</p>
-      ) : ledger.loading ? (
+      {ledger.loading ? (
         <Loading />
       ) : ledger.error ? (
         <ErrorBox message={ledger.error} />
       ) : (
-        <Card title={`سجل حركة: ${productName}`}>
+        <Card title={product ? `سجل حركة: ${productName}` : "سجل حركة المخزون — كل الأصناف"}>
           <p>
             الرصيد الافتتاحي: <strong>{ledger.data?.opening_balance ?? "0"}</strong>
             {" — "}
@@ -140,6 +138,7 @@ export default function StockMovementsPage() {
                 <thead>
                   <tr>
                     <th>التاريخ</th>
+                    <th>الصنف</th>
                     <th>النوع</th>
                     <th>المستند</th>
                     <th>داخل</th>
@@ -153,6 +152,7 @@ export default function StockMovementsPage() {
                   {(ledger.data?.rows ?? []).map((r) => (
                     <tr key={r.id}>
                       <td className="nowrap">{fmtDateDMY(r.date)}</td>
+                      <td>{r.product_name ?? "—"}</td>
                       <td>{r.kind_display ?? KIND_AR[r.kind] ?? r.kind}</td>
                       <td>
                         {r.source_type ?? "—"}

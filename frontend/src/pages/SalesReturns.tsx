@@ -97,6 +97,9 @@ export default function SalesReturnsPage() {
     const inv = (invoices.data ?? []).find((x) => String(x.id) === invoiceId);
     if (!inv) return;
     setCustomer(String(inv.customer ?? ""));
+    // فرع المرتجع = فرع الفاتورة الأصلية (الباك-إند يرفض غيره أصلًا)،
+    // فيُختار تلقائيًا بدل ما المستخدم يختاره كل مرة.
+    if (inv.branch) setBranch(String(inv.branch));
     setLines(
       (inv.lines ?? []).map((l) => ({
         product: String(l.product),

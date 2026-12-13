@@ -104,6 +104,10 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
     await waitFor(() =>
       expect(vi.mocked(apiGet).mock.calls.some(([p]) => p.includes("/treasury/accounts/reconciliation/"))).toBe(true),
     );
+    // والعنوان بيوعد بالرجوع للقائمة — نرجع فعلًا: جدول الحسابات يظهر
+    // بدل النموذج.
+    expect(await screen.findByText("خزينة موجودة")).toBeTruthy();
+    expect(screen.queryByLabelText("اسم الحساب *")).toBeNull();
     expect(screen.queryByText(/تعذّر حفظ الحساب/)).toBeNull();
   });
 
@@ -120,5 +124,19 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
 
     expect(await screen.findByText("اختر حساب الدليل المرتبط بالخزينة.")).toBeTruthy();
     expect(vi.mocked(apiPost)).not.toHaveBeenCalled();
+  });
+  it("الانتقال من قائمة الحسابات إلى نموذج الإنشاء لا يكسر ترتيب الـhooks", async () => {
+    render(
+      <MemoryRouter initialEntries={["/treasury"]}>
+        <TreasuryPage />
+      </MemoryRouter>,
+    );
+
+    const link = await screen.findByText("+ حساب جديد");
+    fireEvent.click(link);
+
+    // الشاشة تتبدّل لنموذج الإنشاء بدل ما الصفحة تسقط بخطأ hooks.
+    expect(await screen.findByLabelText("اسم الحساب *")).toBeTruthy();
+    expect(screen.getByText("بيانات الحساب")).toBeTruthy();
   });
 });

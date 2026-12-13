@@ -32,7 +32,12 @@ export default function TreasuryPage() {
   const canReverse = hasPerm("treasury:reverse");
   const companyId = companyIdOf(user);
   // الخزينة ثلاث شاشات مستقلة بدل ثلاث كروت في صفحة واحدة.
-  const isAccounts = Boolean(useMatch("/treasury")) || Boolean(useMatch("/treasury/accounts"));
+  // نداءان منفصلان بلا اختصار: النداء الثاني داخل `||` كان يُتخطّى على
+  // مسار /treasury، فيختلف عدد الـhooks بين المسارات ويتعطّل الانتقال
+  // بين /treasury و/treasury/accounts (خطأ React في ترتيب الـhooks).
+  const onTreasuryRoot = useMatch("/treasury");
+  const onTreasuryAccounts = useMatch("/treasury/accounts");
+  const isAccounts = Boolean(onTreasuryRoot) || Boolean(onTreasuryAccounts);
   const isNewAccount = Boolean(useMatch("/treasury/accounts/new"));
   const isMovements = Boolean(useMatch("/treasury/movements"));
   const isNewTx = Boolean(useMatch("/treasury/movements/new"));
@@ -242,6 +247,8 @@ export default function TreasuryPage() {
       setAccOpening("");
       await refreshAccounts();
       await refreshRecon();
+      // العنوان بيوعد بالرجوع للقائمة بعد الحفظ — نرجع فعلاً للقائمة.
+      navigate("/treasury");
     } catch (err) {
       setAccError(err instanceof Error ? err.message : "تعذّر حفظ الحساب");
     } finally {

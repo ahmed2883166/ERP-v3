@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.serializers import CompanyScopedRelatedFieldsMixin, OptionalTextFieldsMixin
 
 from .models import (
     DeviceToken,
@@ -168,8 +168,11 @@ class RawPunchSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         read_only_fields = fields
 
 
-class DeviceTokenSerializer(serializers.ModelSerializer):
-    """توكن جهاز: النص الصريح يظهر مرة واحدة عند الإنشاء فقط."""
+class DeviceTokenSerializer(OptionalTextFieldsMixin, serializers.ModelSerializer):
+    """توكن جهاز: النص الصريح يظهر مرة واحدة عند الإنشاء فقط.
+
+    `serial_number` اختياري في الشاشة، فـnull أو "" منه مقبول.
+    """
 
     token = serializers.CharField(read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)

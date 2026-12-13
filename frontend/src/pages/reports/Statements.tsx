@@ -73,6 +73,12 @@ function ComparisonTable({
 }: {
   rows: { label: string; line: ComparisonLine; bold?: boolean }[];
 }) {
+  // عمود كل خلاياه «—» لا يحمل معلومة: بلا سنة مقارنة تصبح أعمدة
+  // السابق/الفرق/التغير كلها شرطات فتبدو الشاشة معطلة. نخفيها فقط
+  // حين تفرغ بالكامل، وتظهر فورًا حين تصل بيانات سنة المقارنة.
+  const priorEmpty = rows.every((r) => r.line.prior == null);
+  const varianceEmpty = rows.every((r) => r.line.variance == null);
+  const changeEmpty = rows.every((r) => r.line.change_pct == null);
   return (
     <div className="table-wrap">
       <table className="table">
@@ -80,9 +86,9 @@ function ComparisonTable({
           <tr>
             <th>البند</th>
             <th>الحالي</th>
-            <th>السابق</th>
-            <th>الفرق</th>
-            <th>التغير %</th>
+            {!priorEmpty && <th>السابق</th>}
+            {!varianceEmpty && <th>الفرق</th>}
+            {!changeEmpty && <th>التغير %</th>}
           </tr>
         </thead>
         <tbody>
@@ -90,9 +96,9 @@ function ComparisonTable({
             <tr key={r.label}>
               <td>{r.bold ? <strong>{r.label}</strong> : r.label}</td>
               <td>{r.bold ? <strong>{fmtMoney(r.line.current)}</strong> : fmtMoney(r.line.current)}</td>
-              <td>{fmtMoney(r.line.prior)}</td>
-              <td>{fmtMoney(r.line.variance)}</td>
-              <td>{fmtPct(r.line.change_pct)}</td>
+              {!priorEmpty && <td>{fmtMoney(r.line.prior)}</td>}
+              {!varianceEmpty && <td>{fmtMoney(r.line.variance)}</td>}
+              {!changeEmpty && <td>{fmtPct(r.line.change_pct)}</td>}
             </tr>
           ))}
         </tbody>

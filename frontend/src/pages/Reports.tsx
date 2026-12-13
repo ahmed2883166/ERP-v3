@@ -20,6 +20,7 @@ import { PrintPreview } from "../components/PrintPreview";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
 import { ReportExport } from "../components/ReportExport";
+import { ReportEmpty } from "../components/ReportEmpty";
 import { DateInput } from "../components/DateInput";
 
 function ReportShell({
@@ -740,7 +741,7 @@ export function SalesByProductPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : (rep.data?.rows ?? []).length === 0 ? (
-        <p className="muted">لا توجد مبيعات في هذه الفترة.</p>
+        <ReportEmpty from={p.applied.from} to={p.applied.to} />
       ) : (
         <>
           <div className="total-bar">
@@ -793,7 +794,7 @@ export function SalesByCustomerPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : (rep.data?.rows ?? []).length === 0 ? (
-        <p className="muted">لا توجد مبيعات في هذه الفترة.</p>
+        <ReportEmpty from={p.applied.from} to={p.applied.to} />
       ) : (
         <>
           <div className="total-bar">
@@ -870,7 +871,7 @@ export function SalesByPeriodPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : (rep.data?.rows ?? []).length === 0 ? (
-        <p className="muted">لا توجد مبيعات في هذه الفترة.</p>
+        <ReportEmpty from={p.applied.from} to={p.applied.to} />
       ) : (
         <>
           <div className="total-bar">
@@ -913,6 +914,16 @@ export function StockReportPage() {
     `/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
     [companyId, appliedBranch],
   );
+  // عمود كل خلاياه «—» لا يحمل معلومة (مخزن غير مسند، حد إعادة طلب غير
+  // مضبوط، منتج غير منخفض): نخفيه بدل صفوف شرطات بلا معنى.
+  const stockRows = rep.data?.rows ?? [];
+  const stockCols = {
+    sku: stockRows.some((r) => Boolean(r.sku)),
+    branch: stockRows.some((r) => Boolean(r.branch_name)),
+    warehouse: stockRows.some((r) => Boolean(r.warehouse_name)),
+    reorder: stockRows.some((r) => r.reorder_level != null),
+    low: stockRows.some((r) => Boolean(r.low_stock)),
+  };
   return (
     <ReportShell
       title="تقرير المخزون"
@@ -952,22 +963,30 @@ export function StockReportPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>المنتج</th><th>الكود</th><th>الفرع</th><th>المخزن</th><th>كمية المخزن</th><th>إجمالي الفرع</th><th>التكلفة</th><th>القيمة</th><th>حد إعادة الطلب</th><th>الحالة</th>
+                  <th>المنتج</th>
+                  {stockCols.sku && <th>الكود</th>}
+                  {stockCols.branch && <th>الفرع</th>}
+                  {stockCols.warehouse && <th>المخزن</th>}
+                  <th>كمية المخزن</th><th>إجمالي الفرع</th><th>التكلفة</th><th>القيمة</th>
+                  {stockCols.reorder && <th>حد إعادة الطلب</th>}
+                  {stockCols.low && <th>الحالة</th>}
                 </tr>
               </thead>
               <tbody>
                 {(rep.data?.rows ?? []).map((r, i) => (
                   <tr key={`${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}-${i}`}>
                     <td>{r.product_name}</td>
-                    <td>{r.sku ?? "—"}</td>
-                    <td>{r.branch_name ?? "—"}</td>
-                    <td>{r.warehouse_name ? `${r.warehouse_name}${r.warehouse_code ? ` (${r.warehouse_code})` : ""}` : "—"}</td>
+                    {stockCols.sku && <td>{r.sku ?? "—"}</td>}
+                    {stockCols.branch && <td>{r.branch_name ?? "—"}</td>}
+                    {stockCols.warehouse && (
+                      <td>{r.warehouse_name ? `${r.warehouse_name}${r.warehouse_code ? ` (${r.warehouse_code})` : ""}` : "—"}</td>
+                    )}
                     <td>{r.quantity}</td>
                     <td>{r.branch_quantity ?? r.quantity}</td>
                     <td>{fmtMoney(r.unit_cost)}</td>
                     <td>{fmtMoney(r.value)}</td>
-                    <td>{r.reorder_level ?? "—"}</td>
-                    <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>
+                    {stockCols.reorder && <td>{r.reorder_level ?? "—"}</td>}
+                    {stockCols.low && <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>}
                   </tr>
                 ))}
               </tbody>

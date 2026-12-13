@@ -323,7 +323,10 @@ class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         serializer.instance = payment
 
     def perform_destroy(self, instance):
-        raise ValidationError({"detail": "لا يمكن حذف دفعة مورّد مسجلة — اعكسها بإجراء العكس."})
+        # المسودة تُحذف؛ ما بعد الترحيل يُعكس ولا يُحذف (المستند أثر محاسبي).
+        if instance.status != SupplierPayment.Status.DRAFT:
+            raise ValidationError({"detail": "لا يمكن حذف دفعة مورّد مرحّلة — اعكسها بإجراء العكس."})
+        super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):

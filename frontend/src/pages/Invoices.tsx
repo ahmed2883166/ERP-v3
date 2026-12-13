@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, Fragment } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiDelete,
   apiGet,
   apiPost,
   apiPostNoBody,
@@ -86,6 +87,7 @@ export default function InvoicesPage() {
   const canApprove = hasPerm("retail:approve");
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
+  const canDelete = hasPerm("retail:delete");
   const showActions = canPost || canReverse || canEdit || canApprove;
   const companyId = companyIdOf(user);
   // شاشتان مستقلتان: /retail/invoices القائمة، /retail/invoices/new الفورم.
@@ -94,6 +96,8 @@ export default function InvoicesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // حذف مسودة الفاتورة من القائمة (المسودة وحدها؛ ما بعدها يُعكس).
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -366,6 +370,21 @@ export default function InvoicesPage() {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الفاتورة");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const deleteDraft = async (inv: Invoice) => {
+    const label = inv.number ?? `#${inv.id}`;
+    if (!window.confirm(`حذف مسودة الفاتورة ${label} نهائيًا؟ لا يمكن التراجع.`)) return;
+    setDeletingId(inv.id);
+    setFormError(null);
+    try {
+      await apiDelete(`/retail/invoices/${inv.id}/?company=${companyId}`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -924,6 +943,15 @@ export default function InvoicesPage() {
                                   onClick={() => void act(inv, "reverse")}
                                 >
                                   عكس
+                                </button>
+                              )}
+                              {inv.status === "DRAFT" && canDelete && (
+                                <button
+                                  className="btn btn-sm btn-outline-danger"
+                                  disabled={deletingId === inv.id}
+                                  onClick={() => void deleteDraft(inv)}
+                                >
+                                  {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
                                 </button>
                               )}
                               <button

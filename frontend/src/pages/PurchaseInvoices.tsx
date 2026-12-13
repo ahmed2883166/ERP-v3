@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiDelete,
   apiGet,
   apiPost,
   companyIdOf,
@@ -72,6 +73,7 @@ export default function PurchaseInvoicesPage() {
   const canCreate = hasPerm("purchasing:create");
   const canPost = hasPerm("purchasing:post");
   const canReverse = hasPerm("purchasing:reverse");
+  const canDelete = hasPerm("purchasing:delete");
   const showActions = canPost || canReverse;
   const companyId = companyIdOf(user);
   // شاشتان: /purchasing/invoices القائمة، /purchasing/invoices/new الفورم.
@@ -80,6 +82,7 @@ export default function PurchaseInvoicesPage() {
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   // ورقة فاتورة الشراء تُبنى في الخادم مثل فاتورة البيع (ترويسة الفرع،
   // رمز QR، المبلغ بالحروف) — لا نسخة محلية ناقصة منها.
@@ -164,6 +167,23 @@ export default function PurchaseInvoicesPage() {
     invoices.setData(await apiGet<PurchaseInvoice[]>(listUrl()));
   };
   const actions = useDocAction("/purchasing/invoices", reload);
+
+  // حذف المسودة من الشاشة: المسودة بلا رقم ولا أثر محاسبي، وحذفها
+  // يحرّر ما حُجز عليها. ما بعد الترحيل يُعكس لا يُحذف.
+  const deleteDraft = async (inv: PurchaseInvoice) => {
+    const label = inv.number ?? `#${inv.id}`;
+    if (!window.confirm(`حذف مسودة فاتورة الشراء ${label} نهائيًا؟ لا يمكن التراجع.`)) return;
+    setDeletingId(inv.id);
+    setFormError(null);
+    try {
+      await apiDelete(`/purchasing/invoices/${inv.id}/?company=${companyId}`);
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const pickOrder = (orderId: string) => {
     setPurchaseOrder(orderId);
@@ -577,6 +597,15 @@ export default function PurchaseInvoicesPage() {
                               }
                             >
                               عكس
+                            </button>
+                          )}
+                          {canDelete && inv.status === "DRAFT" && (
+                            <button
+                              className="btn btn-sm btn-outline-danger"
+                              disabled={deletingId === inv.id}
+                              onClick={() => void deleteDraft(inv)}
+                            >
+                              {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
                             </button>
                           )}
                           <button

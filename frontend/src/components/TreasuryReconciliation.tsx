@@ -1,6 +1,13 @@
 import { fmtMoney, type TreasuryReconRow } from "../api";
 import { Card, ErrorBox, Loading } from "./ui";
 
+/** «٣ خزائن» بصيغة عربية صحيحة حسب العدد. */
+function treasuryCountLabel(count: number): string {
+  if (count === 2) return "خزينتان";
+  if (count >= 3 && count <= 10) return `${count} خزائن`;
+  return `${count} خزينة`;
+}
+
 /**
  * مطابقة الخزينة مع الدليل:
  * الرصيد التشغيلي لكل خزينة (ما تحرّكه حركات الخزينة) مقابل رصيد حساب
@@ -54,16 +61,24 @@ export function TreasuryReconciliation({
                     <th>حساب الدليل</th>
                     <th className="num">الرصيد التشغيلي</th>
                     <th className="num">رصيد الدليل</th>
-                    <th className="num">الفرق</th>
+                    <th className="num">الفرق (التشغيلي − الدليل)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((row) => {
                     const difference = Number(row.difference);
                     const mismatched = difference !== 0;
+                    // صف مجمّع لعدة خزائن على حساب دليل واحد: اسم مختصر بدل
+                    // سطر طويل، وأسماء الخزائن كاملة في tooltip.
+                    const grouped = row.treasury_accounts.length > 1;
+                    const label = grouped
+                      ? `حساب الدليل ${row.gl_account_code} — ${treasuryCountLabel(row.treasury_accounts.length)}`
+                      : row.name;
                     return (
                       <tr key={row.treasury_account}>
-                        <td>{row.name}</td>
+                        <td title={row.name} style={{ whiteSpace: "nowrap" }}>
+                          {label}
+                        </td>
                         <td>{row.gl_account_code}</td>
                         <td className="num">{fmtMoney(row.current_balance)}</td>
                         <td className="num">{fmtMoney(row.gl_balance)}</td>

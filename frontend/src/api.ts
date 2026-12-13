@@ -582,6 +582,8 @@ export interface TreasuryAccount {
   kind: string;
   current_balance: number;
   is_active?: boolean;
+  /** حساب الدليل المرتبط (لتصفية الحسابات المتاحة عند الإنشاء). */
+  account?: number;
   /** فرع الخزينة (فارغ = خزينة عامة للشركة) — لتصفية قوائم التحصيل. */
   branch?: number | null;
   branch_name?: string | null;

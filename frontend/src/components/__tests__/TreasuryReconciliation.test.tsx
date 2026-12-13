@@ -95,4 +95,32 @@ describe("TreasuryReconciliation — مطابقة الخزينة مع الدلي
     expect(screen.getByText("لا توجد خزائن مرتبطة بحسابات دليل بعد.")).toBeTruthy();
     expect(document.querySelector(".notice-box")).toBeNull();
   });
+  it("يختصر صف الحساب المجمّع ويضع أسماء الخزائن في tooltip", () => {
+    render(
+      <TreasuryReconciliation
+        rows={[
+          row({
+            treasury_accounts: [1, 2, 3],
+            name: "الصندوق الرئيسي + صندوق الفرع + صندوق المخزن",
+            gl_account_code: "1010",
+            current_balance: "30000.00",
+            gl_balance: "30000.00",
+          }),
+        ]}
+        loading={false}
+        error={null}
+      />,
+    );
+
+    const label = screen.getByText("حساب الدليل 1010 — 3 خزائن");
+    expect(label).toBeTruthy();
+    expect(label.getAttribute("title")).toBe(
+      "الصندوق الرئيسي + صندوق الفرع + صندوق المخزن",
+    );
+  });
+
+  it("يسمّي عمود الفرق باتجاهه", () => {
+    render(<TreasuryReconciliation rows={[row()]} loading={false} error={null} />);
+    expect(screen.getByText("الفرق (التشغيلي − الدليل)")).toBeTruthy();
+  });
 });

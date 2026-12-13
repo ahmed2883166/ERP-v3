@@ -47,6 +47,9 @@ export default function TreasuryPage() {
   const [accName, setAccName] = useState("");
   const [accKind, setAccKind] = useState("CASH");
   const [accCurrency, setAccCurrency] = useState("");
+  // حساب الدليل مطلوب عند السيرفر: بلا اختياره يفشل الإنشاء 400.
+  const [accAccount, setAccAccount] = useState("");
+  const [accOpening, setAccOpening] = useState("");
 
   const [txAccount, setTxAccount] = useState("");
   const [txKind, setTxKind] = useState("RECEIPT");
@@ -219,18 +222,26 @@ export default function TreasuryPage() {
   const submitAccount = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
+    if (!accAccount) return setAccError("اختر حساب الدليل المرتبط بالخزينة.");
+    if (accOpening && Number.isNaN(Number(accOpening)))
+      return setAccError("الرصيد الافتتاحي يجب أن يكون رقمًا.");
     setAccError(null);
     setSavingAcc(true);
     try {
+      // company للقراءة فقط عند السيرفر — إرساله كان يرجّع 400 دائمًا.
       await apiPost<TreasuryAccount>("/treasury/accounts/", {
-        company: companyId,
         name: accName,
         kind: accKind,
+        account: Number(accAccount),
         currency: accCurrency ? Number(accCurrency) : null,
+        opening_balance: accOpening ? Number(accOpening) : 0,
       });
       setAccName("");
       setAccCurrency("");
+      setAccAccount("");
+      setAccOpening("");
       await refreshAccounts();
+      await refreshRecon();
     } catch (err) {
       setAccError(err instanceof Error ? err.message : "تعذّر حفظ الحساب");
     } finally {
@@ -383,6 +394,38 @@ export default function TreasuryPage() {
                 <option value="CASH">نقدية (خزينة)</option>
                 <option value="BANK">بنك</option>
               </select>
+            </label>
+            <label className="field">
+              <span>حساب الدليل *</span>
+              <select
+                value={accAccount}
+                onChange={(e) => setAccAccount(e.target.value)}
+              >
+                <option value="">— اختر حساب الأصول في الدليل —</option>
+                {(glAccounts.data ?? [])
+                  .filter((a) => a.kind === "asset")
+                  .filter(
+                    (a) =>
+                      !(accounts.data ?? []).some(
+                        (t) => t.account != null && t.account === a.id,
+                      ),
+                  )
+                  .map((a) => (
+                    <option key={a.id} value={String(a.id)}>
+                      {a.code} — {a.name_ar}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الرصيد الافتتاحي</span>
+              <input
+                type="number"
+                step="0.01"
+                value={accOpening}
+                onChange={(e) => setAccOpening(e.target.value)}
+                placeholder="0.00"
+              />
             </label>
             <label className="field">
               <span>العملة</span>

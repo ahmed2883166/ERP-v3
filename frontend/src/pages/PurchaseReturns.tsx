@@ -243,6 +243,9 @@ export default function PurchaseReturnsPage() {
       {!isNew && (
         <>
           <Card title="قائمة المرتجعات">
+            <div style={{ marginBottom: "0.75rem" }}>
+              <Link className="btn btn-primary" to="/purchasing/returns/new">+ مرتجع جديد</Link>
+            </div>
             <ErrorBox message={actions.error} />
             <ListFilters
               search={search}

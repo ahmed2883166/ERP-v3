@@ -232,6 +232,16 @@ export default function RequisitionsPage() {
                 >
                   +
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label="حذف السطر"
+                  title="حذف السطر"
+                  disabled={setLines.length === 1}
+                  onClick={() => setLines((p) => p.filter((_, idx) => idx !== i))}
+                >
+                  ×
+                </button>
               </div>
             ))}
             <ErrorBox message={formError} />

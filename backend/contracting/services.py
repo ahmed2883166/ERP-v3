@@ -739,6 +739,42 @@ def submit_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pro
 
 @transaction.atomic
 @audited(
+    action="cancel",
+    resource_type="progress_billing",
+    document=ProgressBilling,
+    source="billing_id",
+    fields=BILLING_AUDIT_FIELDS,
+    label_field="number",
+)
+def cancel_billing(billing_id, *, company, actor=None, branch_scope=None) -> ProgressBilling:
+    """إلغاء مستخلص مسودة أو مقدَّم (بلا قيد مرحّل) — مسار نجاة قبل الاعتماد.
+
+    مستخلص «مقدَّم» بلا اعتماد لم يكن له أي مخرج: الحذف للمسودة فقط،
+    والعكس للمعتمَد فقط. فيبقى المستند عالقًا **ويمنع إقفال السنة**
+    (الموانع تعدّ المسودة والمقدَّم). الإلغاء يحوّل الحالة إلى «معكوس»
+    بلا قيد عكسي (لا قيد أصلًا) فيخرج من موانع الإقفال ويبقى المستند
+    وأثره في سجل التدقيق.
+    """
+    billing = (
+        ProgressBilling.objects.select_for_update(of=("self",))
+        .select_related("project", "contract", "journal_entry")
+        .get(pk=billing_id, company=company)
+    )
+    _require_company(company, billing.project, "مشروع المستخلص")
+    _require_branch_scope(billing.project.branch, branch_scope, "المستخلص")
+    if billing.status not in (ProgressBilling.Status.DRAFT, ProgressBilling.Status.SUBMITTED):
+        raise ValueError("لا يمكن إلغاء مستخلص معتمَد أو مدفوع — اعكسه بقيد عكسي.")
+    if billing.journal_entry_id is not None:
+        raise ValueError("المستخلص له قيد مرحّل — اعكسه بقيد عكسي بدل الإلغاء.")
+    if billing_collected(billing) > 0 or retention_released(billing) > 0:
+        raise ValueError("المستخلص عليه تحصيل أو إفراج محجوز — اعكسهما أولًا.")
+    billing.status = ProgressBilling.Status.REVERSED
+    billing.save(update_fields=("status",))
+    return billing
+
+
+@transaction.atomic
+@audited(
     action="approve",
     resource_type="progress_billing",
     document=ProgressBilling,

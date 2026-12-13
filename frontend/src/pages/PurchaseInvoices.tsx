@@ -229,8 +229,8 @@ export default function PurchaseInvoicesPage() {
     try {
       await apiPost<PurchaseInvoice>("/purchasing/invoices/", {
         company: companyId,
-        branch: Number(branch),
-        supplier: Number(supplier),
+        branch: branch ? Number(branch) : null,
+        supplier: supplier ? Number(supplier) : null,
         purchase_order: purchaseOrder ? Number(purchaseOrder) : null,
         goods_receipt: goodsReceipt ? Number(goodsReceipt) : null,
         invoice_date: invoiceDate,

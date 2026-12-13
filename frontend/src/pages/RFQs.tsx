@@ -142,7 +142,7 @@ export default function RFQsPage() {
     try {
       await apiPost<SupplierRFQ>("/purchasing/rfqs/", {
         company: companyId,
-        branch: Number(branch),
+        branch: branch ? Number(branch) : null,
         rfq_date: rfqDate,
         title: rfqTitle.trim() || undefined,
         needed_by: neededBy || undefined,
@@ -172,7 +172,7 @@ export default function RFQsPage() {
       await apiPost<SupplierQuote>("/purchasing/quotes/", {
         company: companyId,
         rfq: rfq.id,
-        supplier: Number(quoteSupplier),
+        supplier: quoteSupplier ? Number(quoteSupplier) : null,
         status: "SENT",
         delivery_days: Number(quoteDeliveryDays) || 0,
         valid_until: quoteValidUntil || null,

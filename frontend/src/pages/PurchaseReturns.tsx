@@ -118,8 +118,8 @@ export default function PurchaseReturnsPage() {
     try {
       await apiPost<PurchaseReturn>("/purchasing/returns/", {
         company: companyId,
-        branch: Number(branch),
-        supplier: Number(supplier),
+        branch: branch ? Number(branch) : null,
+        supplier: supplier ? Number(supplier) : null,
         purchase_invoice: purchaseInvoice ? Number(purchaseInvoice) : null,
         return_date: returnDate,
         lines: valid.map((l) => ({

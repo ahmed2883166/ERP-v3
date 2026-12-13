@@ -93,8 +93,8 @@ export default function PurchaseOrdersPage() {
     try {
       await apiPost<PurchaseOrder>("/purchasing/orders/", {
         company: companyId,
-        branch: Number(branch),
-        supplier: Number(supplier),
+        branch: branch ? Number(branch) : null,
+        supplier: supplier ? Number(supplier) : null,
         order_date: orderDate,
         price_list: priceList ? Number(priceList) : null,
         lines: valid.map((l) => ({

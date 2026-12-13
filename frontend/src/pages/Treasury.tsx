@@ -256,8 +256,8 @@ export default function TreasuryPage() {
     try {
       await apiPost<TreasuryTransfer>("/treasury/transfers/", {
         company: companyId,
-        from_account: Number(trFrom),
-        to_account: Number(trTo),
+        from_account: trFrom ? Number(trFrom) : null,
+        to_account: trTo ? Number(trTo) : null,
         amount: Number(trAmount),
         transfer_date: trDate,
         description: trDesc,
@@ -334,7 +334,7 @@ export default function TreasuryPage() {
     try {
       await apiPost<TreasuryTx>("/treasury/transactions/", {
         company: companyId,
-        treasury_account: Number(txAccount),
+        treasury_account: txAccount ? Number(txAccount) : null,
         kind: txKind,
         amount: Number(txAmount),
         transaction_date: txDate,
@@ -364,9 +364,9 @@ export default function TreasuryPage() {
     try {
       const result = await apiPost<FxPreview>("/treasury/fx-transactions/preview/", {
         company: companyId,
-        treasury_account: Number(fxAccount),
+        treasury_account: fxAccount ? Number(fxAccount) : null,
         kind: fxKind,
-        currency: Number(fxCurrency),
+        currency: fxCurrency ? Number(fxCurrency) : null,
         amount_fc: Number(fxAmountFc),
         exchange_rate: Number(fxRate),
         transaction_date: fxDate,
@@ -393,14 +393,14 @@ export default function TreasuryPage() {
     try {
       await apiPost<FxDoc>("/treasury/fx-transactions/", {
         company: companyId,
-        treasury_account: Number(fxAccount),
+        treasury_account: fxAccount ? Number(fxAccount) : null,
         kind: fxKind,
-        currency: Number(fxCurrency),
+        currency: fxCurrency ? Number(fxCurrency) : null,
         amount_fc: Number(fxAmountFc),
         exchange_rate: Number(fxRate),
         transaction_date: fxDate,
         description: fxDesc,
-        counterpart_account: Number(fxCounterpart),
+        counterpart_account: fxCounterpart ? Number(fxCounterpart) : null,
       });
       setFxAmountFc("");
       setFxDesc("");

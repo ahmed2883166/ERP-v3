@@ -55,9 +55,9 @@ export default function SupplierAdvancesPage() {
     try {
       await apiPost<SupplierAdvance>("/purchasing/supplier-advances/", {
         company: companyId,
-        branch: Number(branch),
-        supplier: Number(supplier),
-        treasury_account: Number(treasuryAccount),
+        branch: branch ? Number(branch) : null,
+        supplier: supplier ? Number(supplier) : null,
+        treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         advance_date: advanceDate,
         amount: Number(amount),
         notes: notes || undefined,

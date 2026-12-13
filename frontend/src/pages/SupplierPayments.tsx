@@ -183,16 +183,16 @@ export default function SupplierPaymentsPage() {
     try {
       await apiPost<SupplierPayment>("/purchasing/payments/", {
         company: companyId,
-        branch: Number(branch),
-        supplier: Number(supplier),
-        treasury_account: Number(treasuryAccount),
+        branch: branch ? Number(branch) : null,
+        supplier: supplier ? Number(supplier) : null,
+        treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         payment_date: paymentDate,
         amount: amountNum,
         notes: notes || undefined,
         draft: draft || undefined,
         allocations_input: hasAllocations
           ? Object.entries(allocations).map(([invoice, amt]) => ({
-              invoice: Number(invoice),
+              invoice: invoice ? Number(invoice) : null,
               amount: amt,
             }))
           : undefined,

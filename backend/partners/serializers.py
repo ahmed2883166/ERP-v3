@@ -61,29 +61,7 @@ class _PaymentTermCompanyMixin:
         return term
 
 
-class _OpeningBalanceEchoMixin:
-    """شاشة الشركاء ترسل الرصيد الافتتاحي الحالي مع كل تعديل.
-
-    الحقل للقراءة فقط عند التعديل، والمزيج العام يرفض حقول القراءة
-    فقط المرسلة — فإرسال القيمة نفسها يُحذف هنا قبل الفحص ويمرّ
-    التعديل دون أثر، وأي قيمة مختلفة تبقى مرفوضة (الواجهة ترد
-    بخطأ «استخدم إجراء تعديل الرصيد الافتتاحي» قبل المسلسل).
-    """
-
-    def to_internal_value(self, data):
-        if self.instance is not None and hasattr(data, "get") and data.get("opening_balance") is not None:
-            try:
-                sent = Decimal(str(data.get("opening_balance")))
-            except Exception:
-                sent = None
-            if sent is not None and sent == Decimal(str(self.instance.opening_balance or "0")):
-                data = {k: v for k, v in data.items() if k != "opening_balance"}
-        return super().to_internal_value(data)
-
-
-class CustomerSerializer(
-    _OpeningBalanceEchoMixin, _PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
-):
+class CustomerSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # المستحق الحالي + حالة حد الائتمان — للعرض في قوائم العملاء
     # (حساب لكل عميل؛ القوائم قصيرة عادةً).
     outstanding = serializers.SerializerMethodField()
@@ -146,9 +124,7 @@ class CustomerSerializer(
         return "ok"
 
 
-class SupplierSerializer(
-    _OpeningBalanceEchoMixin, _PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
-):
+class SupplierSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # حقل إدخال فقط: تأكيد صريح عند تكرار اسم مورد موجود.
     confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
 

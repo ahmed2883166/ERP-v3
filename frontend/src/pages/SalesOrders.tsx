@@ -59,6 +59,8 @@ export default function SalesOrdersPage() {
   const [branch, setBranch] = useState("");
   const [orderDate, setOrderDate] = useState(today());
   const [priceList, setPriceList] = useState("");
+  // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
+  const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const [search, setSearch] = useState("");
@@ -107,10 +109,11 @@ export default function SalesOrdersPage() {
     try {
       await apiPost<SalesOrder>("/retail/orders/", {
         company: companyId,
-        branch: Number(branch),
-        customer: Number(customer),
+        branch: branch ? Number(branch) : null,
+        customer: customer ? Number(customer) : null,
         order_date: orderDate,
         price_list: priceList ? Number(priceList) : null,
+        notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           quantity: l.quantity,
@@ -121,6 +124,7 @@ export default function SalesOrdersPage() {
       });
       setLines([emptyPricedLine()]);
       setPriceList("");
+      setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة أوامر البيع.
       navigate("/retail/orders");
@@ -152,6 +156,10 @@ export default function SalesOrdersPage() {
         <Card title="بيانات أمر البيع">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
+              <label className="field" style={{ gridColumn: "1 / -1" }}>
+                <span>ملاحظات</span>
+                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              </label>
               <label className="field">
                 <span>العميل *</span>
                 <select

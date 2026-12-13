@@ -108,8 +108,8 @@ export default function DeliveryNotesPage() {
     try {
       await apiPost<DeliveryNote>("/retail/delivery-notes/", {
         company: companyId,
-        branch: Number(branch),
-        sales_order: Number(orderId),
+        branch: branch ? Number(branch) : null,
+        sales_order: orderId ? Number(orderId) : null,
         delivery_date: deliveryDate,
         notes: notes || undefined,
         lines: valid.map((l) => ({

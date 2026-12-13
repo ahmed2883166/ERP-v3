@@ -113,7 +113,7 @@ export default function PriceListsPage() {
     setLineError(null);
     try {
       await apiPost(`/price_lists/price-lists/${list.id}/lines/`, {
-        product: Number(lineProduct),
+        product: lineProduct ? Number(lineProduct) : null,
         price: Number(linePrice),
         // أقل كمية لا تكون سالبة ولا صفرًا: تُقيَّد بواحد.
         min_quantity: Math.max(1, Number(lineMinQty) || 1),

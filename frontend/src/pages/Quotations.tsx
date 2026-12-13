@@ -46,6 +46,8 @@ export default function QuotationsPage() {
   const [branch, setBranch] = useState("");
   const [quotationDate, setQuotationDate] = useState(today());
   const [validUntil, setValidUntil] = useState("");
+  // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
+  const [notes, setNotes] = useState("");
   const [priceList, setPriceList] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
@@ -83,10 +85,11 @@ export default function QuotationsPage() {
     try {
       await apiPost<Quotation>("/retail/quotations/", {
         company: companyId,
-        branch: Number(branch),
-        customer: Number(customer),
+        branch: branch ? Number(branch) : null,
+        customer: customer ? Number(customer) : null,
         quotation_date: quotationDate,
         valid_until: validUntil || null,
+        notes: notes.trim() || null,
         price_list: priceList ? Number(priceList) : null,
         lines: valid.map((l) => ({
           product: Number(l.product),
@@ -98,6 +101,7 @@ export default function QuotationsPage() {
       });
       setLines([emptyPricedLine()]);
       setValidUntil("");
+      setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة عروض الأسعار.
       navigate("/retail/quotations");
@@ -129,6 +133,10 @@ export default function QuotationsPage() {
         <Card title="بيانات عرض السعر">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
+              <label className="field" style={{ gridColumn: "1 / -1" }}>
+                <span>ملاحظات</span>
+                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              </label>
               <label className="field">
                 <span>العميل *</span>
                 <select

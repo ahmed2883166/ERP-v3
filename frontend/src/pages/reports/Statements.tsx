@@ -76,11 +76,19 @@ function ComparisonTable({
   // عمود كل خلاياه «—» لا يحمل معلومة: بلا سنة مقارنة تصبح أعمدة
   // السابق/الفرق/التغير كلها شرطات فتبدو الشاشة معطلة. نخفيها فقط
   // حين تفرغ بالكامل، وتظهر فورًا حين تصل بيانات سنة المقارنة.
-  const priorEmpty = rows.every((r) => r.line.prior == null);
-  const varianceEmpty = rows.every((r) => r.line.variance == null);
-  const changeEmpty = rows.every((r) => r.line.change_pct == null);
+  // الـAPI يرسل «0.00» لا null حين لا توجد سنة مقارنة، فالصفر يعني فراغًا
+  // هنا: عمود كله أصفار ياخد نص عرض الجدول بلا معلومة.
+  const priorEmpty = rows.every((r) => !Number(r.line.prior ?? 0));
+  const varianceEmpty = priorEmpty || rows.every((r) => !Number(r.line.variance ?? 0));
+  const changeEmpty = priorEmpty || rows.every((r) => r.line.change_pct == null);
   return (
     <div className="table-wrap">
+      {priorEmpty && (
+        <p className="muted">
+          لا توجد بيانات لسنة المقارنة — أعمدة «السابق» و«الفرق» و«التغير» تظهر
+          تلقائيًا عند توفرها.
+        </p>
+      )}
       <table className="table">
         <thead>
           <tr>

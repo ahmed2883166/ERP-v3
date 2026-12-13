@@ -115,6 +115,8 @@ export default function PurchaseInvoicesPage() {
   const [whtRate, setWhtRate] = useState("");
   // قائمة أسعار شراء (الحزمة ب).
   const [priceList, setPriceList] = useState("");
+  // ملاحظات حرة على الفاتورة — المسلسل يقبلها والشاشة كانت بلا خانة لها.
+  const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const currencies = useLoad<{
@@ -237,6 +239,7 @@ export default function PurchaseInvoicesPage() {
         currency: currency ? Number(currency) : null,
         wht_rate: whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
+        notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           purchase_order_line: goodsReceipt
@@ -263,6 +266,7 @@ export default function PurchaseInvoicesPage() {
       setCurrency("");
       setWhtRate("");
       setPriceList("");
+      setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة فواتير الشراء.
       navigate("/purchasing/invoices");
@@ -296,6 +300,10 @@ export default function PurchaseInvoicesPage() {
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
+              <label className="field" style={{ gridColumn: "1 / -1" }}>
+                <span>ملاحظات</span>
+                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              </label>
               <label className="field">
                 <span>أمر الشراء (اختياري — يعبئ البنود)</span>
                 <select

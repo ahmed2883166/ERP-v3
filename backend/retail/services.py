@@ -1748,6 +1748,30 @@ def delete_sales_invoice_draft(invoice, *, created_by=None):
     invoice.delete()
 
 
+def _invoice_receipts_policy(invoice: SalesInvoice):
+    """سياسة عكس فاتورة عليها تحصيل مخصص (موثقة).
+
+    التخصيص المخزَّن يربط الإيصال بهذه الفاتورة. عكسها وهو قائم يترك
+    التخصيص معلّقًا على فاتورة ملغاة ويحوّل ذمة العميل إلى رصيد دائن
+    بلا مستند يفسّره (1100 يصبح سالبًا بقيمة التحصيل). فيُرفض العكس حتى
+    يُلغى التخصيص أو يُعكس الإيصال نفسه.
+    """
+    from retail.models import ReceiptAllocation
+
+    allocations = list(
+        ReceiptAllocation.objects.filter(invoice=invoice, receipt__status=CustomerReceipt.Status.POSTED).select_related(
+            "receipt"
+        )
+    )
+    if allocations:
+        numbers = ", ".join(sorted({row.receipt.number for row in allocations}))
+        raise ValueError(
+            f"الفاتورة عليها تحصيل مخصص ({numbers}) — اعكس الإيصال أو ألغِ تخصيصه أولًا، "
+            "ثم اعكس الفاتورة. عكسها الآن يترك التخصيص على فاتورة ملغاة ويقلب ذمة العميل إلى رصيد دائن بلا مستند."
+        )
+    return allocations
+
+
 def _invoice_returns_policy(invoice: SalesInvoice):
     """سياسة عكس فاتورة بيع لها مرتجعات (موثقة):
 
@@ -1790,6 +1814,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
     if invoice.journal_entry is None:
         raise ValueError("الفاتورة بلا قيد لعكسه.")
     _invoice_returns_policy(invoice)
+    _invoice_receipts_policy(invoice)
     from .tracking import return_serials
 
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).

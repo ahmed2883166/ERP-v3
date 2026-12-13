@@ -90,7 +90,9 @@ def branch_from_request(request, explicit_only=False):
     if raw is not None:
         raw = str(raw).strip()
         company = company_from_request(request)
-        if raw.lower() in ("", "all", "0"):
+        # "company" مرادف "all": شاشة القيد الافتتاحي تنادي ?branch=company
+        # لتعرض قيد الشركة بلا فرع، وكانت تُرفض بـ400 قبل أن تصل للعرض.
+        if raw.lower() in ("", "all", "0", "company"):
             if can_view_all_branches(user, company):
                 return None
             own = getattr(user, "branch", None)

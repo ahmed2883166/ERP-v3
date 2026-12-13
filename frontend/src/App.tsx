@@ -75,6 +75,7 @@ const TrialBalanceComparisonPage = lazy(() => import("./pages/reports").then((m)
 const PurchaseAnalyticsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PurchaseAnalyticsPage })));
 import SetupPage from "./pages/Setup";
 const StockPage = lazy(() => import("./pages/Stock"));
+const OpeningStockPage = lazy(() => import("./pages/OpeningStock"));
 const PriceListsPage = lazy(() => import("./pages/PriceLists"));
 const DeliveryNotesPage = lazy(() => import("./pages/DeliveryNotes"));
 const StockCountsPage = lazy(() => import("./pages/StockCounts"));
@@ -629,6 +630,7 @@ export default function App() {
                   <Route path="/retail/invoices/new" element={<InvoicesPage />} />
                   <Route path="/retail/pos" element={<PosPage />} />
                   <Route path="/retail/stock" element={<StockPage />} />
+                  <Route path="/retail/opening-stock" element={<OpeningStockPage />} />
                   <Route path="/retail/quotations" element={<QuotationsPage />} />
                   <Route path="/retail/quotations/new" element={<QuotationsPage />} />
                   <Route path="/retail/orders" element={<SalesOrdersPage />} />

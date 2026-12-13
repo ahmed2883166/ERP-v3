@@ -21,6 +21,8 @@ import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
 import { ReportExport } from "../components/ReportExport";
 import { ReportEmpty } from "../components/ReportEmpty";
+import { ReportPrint } from "../components/ReportPrint";
+import { fmtPeriodArLong } from "../datesAr";
 import { DateInput } from "../components/DateInput";
 
 function ReportShell({
@@ -109,16 +111,20 @@ export function IncomeStatementPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const p = usePeriod();
+  const [showPrint, setShowPrint] = useState(false);
   const rep = useReport<IncomeStatement>(
     `/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
     [companyId, p.applied.from, p.applied.to],
   );
   return (
+    <>
     <ReportShell
       title="قائمة الدخل"
       exportUrl={`/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
       subtitle="إيرادات − تكلفة البضاعة − مصروفات = صافي الربح"
-      filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
+      filters={
+        <PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />
+      }
     >
       {rep.loading ? (
         <Loading />
@@ -144,7 +150,42 @@ export function IncomeStatementPage() {
           </table>
         </div>
       )}
+      <div className="form-actions" style={{ marginTop: "0.75rem" }}>
+        <button
+          type="button"
+          className="btn btn-outline-secondary"
+          disabled={!rep.data}
+          onClick={() => setShowPrint(true)}
+        >
+          طباعة / PDF
+        </button>
+      </div>
     </ReportShell>
+    {showPrint && rep.data && (
+      <ReportPrint
+        docType="income_statement"
+        title="قائمة الدخل"
+        period={fmtPeriodArLong(p.applied.from, p.applied.to)}
+        sections={[
+          {
+            columns: ["البند", "القيمة"],
+            numericFrom: 1,
+            rows: [
+              ["الإيرادات", fmtMoney(rep.data.revenue)],
+              ["تكلفة البضاعة المباعة", fmtMoney(rep.data.cogs)],
+              ["مجمل الربح", fmtMoney(rep.data.gross_profit)],
+              ["فروق التكلفة المعيارية", fmtMoney(rep.data.standard_cost_variance)],
+              ["فروق المخزون", fmtMoney(rep.data.stock_difference)],
+              ["تكاليف المشاريع", fmtMoney(rep.data.project_costs)],
+              ["مصروفات أخرى", fmtMoney(rep.data.other_expenses)],
+            ],
+            totalRow: ["صافي الربح", fmtMoney(rep.data.net_income)],
+          },
+        ]}
+        onClose={() => setShowPrint(false)}
+      />
+    )}
+    </>
   );
 }
 

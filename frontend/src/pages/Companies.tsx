@@ -333,6 +333,44 @@ export default function CompaniesPage() {
       setSaving(false);
     }
   };
+  // إدارة الفروع بصلاحية إدارية: إنشاء فرع وتعديل اسمه/هاتفه/عنوانه.
+  const canManageBranches = hasPerm("core:manage");
+  const [branchForm, setBranchForm] = useState<{ id: number; name: string; phone: string; address: string }>({
+    id: 0,
+    name: "",
+    phone: "",
+    address: "",
+  });
+  const [branchError, setBranchError] = useState<string | null>(null);
+  const [branchSaving, setBranchSaving] = useState(false);
+
+  const saveBranch = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!branchForm.name.trim()) {
+      setBranchError("اسم الفرع مطلوب.");
+      return;
+    }
+    setBranchSaving(true);
+    setBranchError(null);
+    try {
+      const body = {
+        company: companyId,
+        name: branchForm.name.trim(),
+        phone: branchForm.phone.trim(),
+        address: branchForm.address.trim(),
+      };
+      if (branchForm.id) await apiPatch(`/core/branches/${branchForm.id}/`, body);
+      else await apiPost("/core/branches/", body);
+      branches.setData(await apiGet<Branch[]>(`/core/branches/?company=${companyId}`));
+      setBranchForm({ id: 0, name: "", phone: "", address: "" });
+    } catch (err) {
+      setBranchError(err instanceof Error ? err.message : "تعذّر حفظ الفرع.");
+    } finally {
+      setBranchSaving(false);
+    }
+  };
+
   const loading = companies.loading || branches.loading;
   const error = companies.error ?? branches.error;
   // قاعدة العرض: عمود كل خلاياه فارغة لا يُعرض، فلا يمتلئ الجدول بشرطات.
@@ -463,6 +501,37 @@ export default function CompaniesPage() {
             </Card>
           ) : null}
           <Card title={`الفروع (${(branches.data ?? []).length})`}>
+            {canManageBranches && (
+              <form className="form-grid" onSubmit={saveBranch} style={{ marginBottom: "0.75rem" }}>
+                <label className="field">
+                  <span>اسم الفرع *</span>
+                  <input value={branchForm.name} onChange={(e) => setBranchForm({ ...branchForm, name: e.target.value })} required />
+                </label>
+                <label className="field">
+                  <span>الهاتف</span>
+                  <input value={branchForm.phone} onChange={(e) => setBranchForm({ ...branchForm, phone: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>العنوان</span>
+                  <input value={branchForm.address} onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })} />
+                </label>
+                <div className="form-actions">
+                  <button className="btn btn-primary" type="submit" disabled={branchSaving}>
+                    {branchSaving ? "جارٍ الحفظ…" : branchForm.id ? "حفظ تعديل الفرع" : "+ إضافة فرع"}
+                  </button>
+                  {branchForm.id ? (
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      onClick={() => setBranchForm({ id: 0, name: "", phone: "", address: "" })}
+                    >
+                      إلغاء التعديل
+                    </button>
+                  ) : null}
+                </div>
+                <ErrorBox message={branchError} />
+              </form>
+            )}
             {(branches.data ?? []).length === 0 ? (
               <p className="muted">لا توجد فروع للشركة الحالية.</p>
             ) : (
@@ -474,6 +543,7 @@ export default function CompaniesPage() {
                       <th>النوع</th>
                       {showBranchPhone ? <th>الهاتف</th> : null}
                       {showBranchAddress ? <th>العنوان</th> : null}
+                      {canManageBranches ? <th>إجراءات</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -487,6 +557,24 @@ export default function CompaniesPage() {
                         </td>
                         {showBranchPhone ? <td>{b.phone || "—"}</td> : null}
                         {showBranchAddress ? <td>{b.address || "—"}</td> : null}
+                        {canManageBranches ? (
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-secondary"
+                              onClick={() =>
+                                setBranchForm({
+                                  id: b.id,
+                                  name: b.name ?? "",
+                                  phone: b.phone ?? "",
+                                  address: b.address ?? "",
+                                })
+                              }
+                            >
+                              تعديل
+                            </button>
+                          </td>
+                        ) : null}
                       </tr>
                     ))}
                   </tbody>

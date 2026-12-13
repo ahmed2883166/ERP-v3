@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import datetime
+
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
@@ -49,13 +51,23 @@ def requested_format(request):
     return str(raw).strip().lower()
 
 
+def _dmy(value) -> str:
+    """تاريخ التقرير في الترويسة بصيغة الشاشة dd/mm/yyyy (لا ISO)."""
+    if not value:
+        return ""
+    try:
+        return datetime.date.fromisoformat(str(value)[:10]).strftime("%d/%m/%Y")
+    except ValueError:
+        return str(value)
+
+
 def period_label(payload) -> str:
     """وصف فترة التقرير من نتيجته نفسها (لا من الطلب) — كما تعرضها الشاشة."""
     if not isinstance(payload, dict):
         return ""
-    date_from = payload.get("date_from")
-    date_to = payload.get("date_to")
-    as_of = payload.get("as_of")
+    date_from = _dmy(payload.get("date_from"))
+    date_to = _dmy(payload.get("date_to"))
+    as_of = _dmy(payload.get("as_of"))
     if date_from and date_to:
         label = f"من {date_from} إلى {date_to}"
     elif date_to:
@@ -99,6 +111,30 @@ def build_header(request, company, branch) -> Header:
         exported_at=timezone.localtime(),
         company_tax_number=getattr(company, "tax_number", "") or "",
     )
+
+
+def file_response(request, document, key, *, company=None, branch=None):
+    """ملف تصدير من مستند جاهز — مشترك بين التقارير وقوائم الفواتير."""
+    fmt = requested_format(request)
+    if fmt is None:
+        return None
+    if fmt not in EXPORT_FORMATS:
+        return Response(
+            {"detail": "صيغة التصدير غير مدعومة — المتاح xlsx أو csv."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    company = company if company is not None else company_from_request(request)
+    if company is None:
+        return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+    if not document.filters:
+        document.filters = filter_rows(request)
+    header = build_header(request, company, branch)
+    body = render_xlsx(document, header) if fmt == "xlsx" else render_csv(document, header)
+    response = HttpResponse(body, content_type=EXPORT_FORMATS[fmt])
+    filename = f"{key}-{timezone.localdate().isoformat()}.{fmt}"
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["X-Report-Export"] = key
+    return response
 
 
 def export_response(request, payload, key, *, company=None, branch=None):

@@ -6,6 +6,8 @@ import {
   fmtMoney,
   type PosSession,
   type Product,
+  type ProductBatch,
+  type ProductSerial,
   type SalesInvoice,
   type ZReport,
 } from "../api";
@@ -15,6 +17,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { statusAr, today, useLookups } from "./commercial";
 import {
   buildPosItems,
+  buildPosPreviewItems,
+  linesMissingTracking,
   buildPriceOverrides,
   normalizeInvoiceDiscount,
   normalizeLineDiscount,
@@ -22,6 +26,7 @@ import {
   type PosCartLine,
 } from "./posCart";
 import { ReportExport } from "../components/ReportExport";
+import { PosTrackingPicker, type TrackingChoice } from "../components/PosTrackingPicker";
 import { DateInput } from "../components/DateInput";
 
 import { fmtDateDMY } from "../dates";
@@ -64,6 +69,18 @@ export default function PosPage() {
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<SalesInvoice | null>(null);
   const [busy, setBusy] = useState(false);
+  // نافذة اختيار التشغيلة/السيريالات: تُفتح عند إضافة صنف متتبع أو «تغيير».
+  const [trackingFor, setTrackingFor] = useState<{
+    product: Product;
+    mode: "BATCH" | "SERIAL";
+    batches: ProductBatch[];
+    serials: ProductSerial[];
+    loading: boolean;
+    error: string | null;
+    initialBatch?: number;
+    initialSerials?: string[];
+    initialQuantity: number;
+  } | null>(null);
 
   // Session
   const [sessBranch, setSessBranch] = useState("");
@@ -121,7 +138,7 @@ export default function PosPage() {
       apiPost<PosPreview>("/retail/pos-preview/", {
         company: companyId,
         customer: customer ? Number(customer) : null,
-        items: buildPosItems(cart),
+        items: buildPosPreviewItems(cart),
         price_overrides: buildPriceOverrides(cart),
         invoice_discount: invoiceDiscount || 0,
       })
@@ -148,7 +165,63 @@ export default function PosPage() {
   const total = preview ? Number(preview.total) : 0;
   const lineTotals = (preview?.lines ?? []).map((line) => Number(line.line_total));
 
+  const openTracking = async (product: Product, existing?: CartLine) => {
+    const mode = product.tracking_mode === "SERIAL" ? "SERIAL" : "BATCH";
+    setTrackingFor({
+      product,
+      mode,
+      batches: [],
+      serials: [],
+      loading: true,
+      error: null,
+      initialBatch: existing?.batch,
+      initialSerials: existing?.serial_numbers,
+      initialQuantity: existing?.quantity ?? 1,
+    });
+    try {
+      const qs = `company=${companyId}&product=${product.id}`;
+      if (mode === "BATCH") {
+        const batches = await apiGet<ProductBatch[]>(`/retail/batches/?${qs}`);
+        setTrackingFor((prev) => (prev && prev.product.id === product.id ? { ...prev, batches, loading: false } : prev));
+      } else {
+        const serials = await apiGet<ProductSerial[]>(`/retail/serials/?${qs}&status=AVAILABLE`);
+        setTrackingFor((prev) => (prev && prev.product.id === product.id ? { ...prev, serials, loading: false } : prev));
+      }
+    } catch (err) {
+      setTrackingFor((prev) =>
+        prev && prev.product.id === product.id
+          ? { ...prev, loading: false, error: err instanceof Error ? err.message : "تعذّر تحميل الاختيارات" }
+          : prev,
+      );
+    }
+  };
+
+  const confirmTracking = (choice: TrackingChoice) => {
+    if (!trackingFor) return;
+    const { product } = trackingFor;
+    setCart((prev) => {
+      const others = prev.filter((l) => l.product.id !== product.id);
+      const patch: Partial<CartLine> = {
+        quantity: choice.quantity,
+        batch: choice.batch,
+        batch_label: trackingFor.batches.find((b) => b.id === choice.batch)?.batch_number,
+        serial_numbers: choice.serialNumbers,
+      };
+      const existing = prev.find((l) => l.product.id === product.id);
+      if (existing) {
+        return prev.map((l) => (l.product.id === product.id ? { ...l, ...patch } : l));
+      }
+      return [...others, { product, quantity: choice.quantity, discount_amount: 0, ...patch }];
+    });
+    setTrackingFor(null);
+  };
+
   const addProduct = (p: Product, qty = 1) => {
+    if (p.tracking_mode === "BATCH" || p.tracking_mode === "SERIAL") {
+      const existing = cart.find((l) => l.product.id === p.id);
+      void openTracking(p, existing);
+      return;
+    }
     setCart((prev) => {
       const hit = prev.find((l) => l.product.id === p.id);
       if (hit) {
@@ -169,6 +242,13 @@ export default function PosPage() {
 
   const setCartLine = (id: number, patch: Partial<CartLine>) =>
     setCart((prev) => prev.map((l) => (l.product.id === id ? { ...l, ...patch } : l)));
+
+  // تغيير كمية بند متتبع يُصفّر اختياره: التشغيلة/السيريالات تُختار
+  // للكمية التي ستُباع، فلا يبقى اختيار قديم على كمية جديدة.
+  const changeQuantity = (line: CartLine, quantity: number) => {
+    const tracked = line.product.tracking_mode === "BATCH" || line.product.tracking_mode === "SERIAL";
+    setCartLine(line.product.id, tracked ? { quantity, batch: undefined, serial_numbers: [] } : { quantity });
+  };
 
   const removeLine = (id: number) =>
     setCart((prev) => prev.filter((l) => l.product.id !== id));
@@ -315,6 +395,12 @@ export default function PosPage() {
     }
     // CREDIT: no payments.
 
+    const missing = linesMissingTracking(cart);
+    if (missing.length > 0) {
+      return setError(
+        `اختر التشغيلة/السيريالات أولًا للأصناف: ${missing.map((l) => l.product.name).join("، ")}`,
+      );
+    }
     setError(null);
     setBusy(true);
     try {
@@ -538,6 +624,7 @@ export default function PosPage() {
             )}
           </Card>
 
+          <div className="pos-cart-wide">
           <Card title="السلة">
             <form className="form-col" onSubmit={submitSale}>
               {cart.length === 0 ? (
@@ -553,23 +640,56 @@ export default function PosPage() {
                         const lineTotal = lineTotals[lineIndex] ?? 0;
                         return (
                           <tr key={l.product.id}>
-                            <td>{l.product.name}</td>
                             <td>
-                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: normalizeQuantity(l.quantity - 1) })}>−</button>{" "}
-                              <input
-                                className="qty-input"
-                                type="number"
-                                min="1"
-                                step="1"
-                                value={l.quantity}
-                                onChange={(e) => setCartLine(l.product.id, { quantity: normalizeQuantity(Number(e.target.value)) })}
-                              />{" "}
-                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: normalizeQuantity(l.quantity + 1) })}>+</button>
+                              <div>{l.product.name}</div>
+                              {l.product.tracking_mode === "BATCH" && (
+                                <div className="muted small">
+                                  {l.batch ? (
+                                    <>
+                                      تشغيلة {l.batch_label ?? `#${l.batch}`}{" "}
+                                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void openTracking(l.product, l)}>تغيير</button>
+                                    </>
+                                  ) : (
+                                    <button type="button" className="btn btn-sm btn-danger" onClick={() => void openTracking(l.product, l)}>اختر التشغيلة</button>
+                                  )}
+                                </div>
+                              )}
+                              {l.product.tracking_mode === "SERIAL" && (
+                                <div className="muted small">
+                                  {(l.serial_numbers ?? []).length > 0 ? (
+                                    <>
+                                      سيريال: {(l.serial_numbers ?? []).join("، ")}{" "}
+                                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void openTracking(l.product, l)}>تغيير</button>
+                                    </>
+                                  ) : (
+                                    <button type="button" className="btn btn-sm btn-danger" onClick={() => void openTracking(l.product, l)}>اختر السيريالات</button>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              {l.product.tracking_mode === "SERIAL" ? (
+                                <span className="nowrap">{l.quantity}</span>
+                              ) : (
+                                <>
+                                  <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => changeQuantity(l, normalizeQuantity(l.quantity - 1))}>−</button>{" "}
+                                  <input
+                                    className="qty-input"
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    value={l.quantity}
+                                    onChange={(e) => changeQuantity(l, normalizeQuantity(Number(e.target.value)))}
+                                  />{" "}
+                                  <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => changeQuantity(l, normalizeQuantity(l.quantity + 1))}>+</button>
+                                </>
+                              )}
                             </td>
                             <td>
                               {canOverridePrice ? (
                                 <input
                                   className="qty-input"
+                                  style={{ width: "4.5rem" }}
                                   type="number"
                                   min="0"
                                   step="0.01"
@@ -591,6 +711,7 @@ export default function PosPage() {
                             <td>
                               <input
                                 className="qty-input"
+                                style={{ width: "4.5rem" }}
                                 type="number"
                                 min="0"
                                 step="0.01"
@@ -605,8 +726,14 @@ export default function PosPage() {
                             </td>
                             <td>{fmtMoney(lineTotal)}</td>
                             <td>
-                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => removeLine(l.product.id)}>
-                                حذف
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-secondary"
+                                aria-label={`حذف ${l.product.name}`}
+                                title="حذف البند"
+                                onClick={() => removeLine(l.product.id)}
+                              >
+                                ×
                               </button>
                             </td>
                           </tr>
@@ -687,6 +814,7 @@ export default function PosPage() {
               </button>
             </form>
           </Card>
+          </div>
         </div>
       )}
 
@@ -769,7 +897,22 @@ export default function PosPage() {
             </table>
           </div>
         )}
-      </Card>
+            </Card>
+      {trackingFor && (
+        <PosTrackingPicker
+          productName={trackingFor.product.name}
+          mode={trackingFor.mode}
+          batches={trackingFor.batches}
+          serials={trackingFor.serials}
+          loading={trackingFor.loading}
+          error={trackingFor.error}
+          initialBatch={trackingFor.initialBatch}
+          initialSerials={trackingFor.initialSerials}
+          initialQuantity={trackingFor.initialQuantity}
+          onConfirm={confirmTracking}
+          onCancel={() => setTrackingFor(null)}
+        />
+      )}
     </div>
   );
 }

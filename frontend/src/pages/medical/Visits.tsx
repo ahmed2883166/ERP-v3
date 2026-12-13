@@ -60,6 +60,7 @@ export default function VisitsPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("medical:create");
   const canPost = hasPerm("medical:post");
+  const canEdit = hasPerm("medical:edit");
   const [searchParams] = useSearchParams();
   const preselectAppointment = searchParams.get("appointment") ?? "";
   const { companyId, patients, appointments, doctors, branches, products } =
@@ -292,6 +293,7 @@ export default function VisitsPage() {
           labs={selectedLabs}
           products={products.data ?? []}
           canPost={canPost}
+          canEdit={canEdit}
           examFee={examFee}
           setExamFee={setExamFee}
           detailError={detailError}
@@ -377,6 +379,7 @@ function VisitDetail({
   labs,
   products,
   canPost,
+  canEdit,
   examFee,
   setExamFee,
   detailError,
@@ -389,6 +392,7 @@ function VisitDetail({
   labs: LabOrder[];
   products: Product[];
   canPost: boolean;
+  canEdit: boolean;
   examFee: string;
   setExamFee: (v: string) => void;
   detailError: string | null;
@@ -472,6 +476,23 @@ function VisitDetail({
         التشخيص: {visit.diagnosis || "—"} {visit.diagnosis_code ? `(${visit.diagnosis_code})` : ""} —{" "}
         حرارة {visit.temperature ?? "—"} — نبض {visit.pulse ?? "—"} — ضغط {visit.blood_pressure || "—"} — وزن {visit.weight_kg ?? "—"}
       </p>
+      {visit.status === "OPEN" && canEdit && (
+        <div className="form-actions" style={{ marginBottom: "0.75rem" }}>
+          <button
+            type="button"
+            className="btn btn-outline-danger"
+            onClick={() => {
+              if (!window.confirm("إلغاء الزيارة؟ لا يمكن متابعة إجراءاتها بعد الإلغاء.")) return;
+              void wrap(async () => {
+                await medicalApi.visits.cancel(visit.id);
+                await onRefresh();
+              });
+            }}
+          >
+            إلغاء الزيارة
+          </button>
+        </div>
+      )}
 
       <h3>الروشتة {rx && <StatusPill status={rx.status} labels={RX_STATUS_AR} />}</h3>
       {(rx?.lines ?? []).length > 0 && (

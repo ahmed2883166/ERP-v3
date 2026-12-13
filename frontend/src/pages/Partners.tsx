@@ -312,13 +312,13 @@ function PartnerSection({
               {(list.data ?? []).map((p) => (
                 <tr key={p.id}>
                   <td>{p.name}</td>
-                  <td>{p.phone ?? "—"}</td>
-                  <td>{fmtMoney(p.opening_balance ?? 0)}</td>
+                  <td className="nowrap" dir="ltr">{p.phone ?? "—"}</td>
+                  <td className="num nowrap">{fmtMoney(p.opening_balance ?? 0)}</td>
                   <td>{termName(p.payment_term)}</td>
                   {isCustomer && (
                     <>
-                      <td>{p.credit_limit != null && Number(p.credit_limit) > 0 ? fmtMoney(p.credit_limit) : "بلا حد"}</td>
-                      <td>{fmtMoney(p.outstanding ?? 0)}</td>
+                      <td className="num nowrap">{p.credit_limit != null && Number(p.credit_limit) > 0 ? fmtMoney(p.credit_limit) : "بلا حد"}</td>
+                      <td className="num nowrap">{fmtMoney(p.outstanding ?? 0)}</td>
                       <td>
                         <StatusBadge tone={CREDIT_BADGE[p.credit_status ?? "ok"].tone}>
                           {CREDIT_BADGE[p.credit_status ?? "ok"].label}

@@ -275,7 +275,7 @@ export default function SalesOrdersPage() {
                 <tbody>
                   {(orders.data ?? []).map((o) => (
                     <tr key={o.id}>
-                      <td>{o.number ?? o.id}</td>
+                      <td className="nowrap">{o.number ?? o.id}</td>
                       <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
                       <td>{o.customer_name ?? "—"}</td>
                       <td className="num">{fmtMoney(o.total ?? 0)}</td>

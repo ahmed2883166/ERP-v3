@@ -29,7 +29,9 @@ function suggestMapping(
         (!!norm(c.header) && norm(c.header).includes(norm(field.label_ar))) ||
         norm(field.label_ar).includes(norm(c.header)),
     );
-    if (hit) mapping[field.key] = hit.index;
+    // عمود واحد لحقل واحد: المطابقة المكررة كانت تربط حقلين بنفس العمود
+    // فيُكتب نفس الرقم في حقلين عند الاستيراد.
+    if (hit && !Object.values(mapping).includes(hit.index)) mapping[field.key] = hit.index;
   }
   return mapping;
 }
@@ -263,7 +265,14 @@ export default function ImportExportPage() {
                               setMapping((m) => {
                                 const next = { ...m };
                                 if (v === "") delete next[f.key];
-                                else next[f.key] = Number(v);
+                                else {
+                                  const column = Number(v);
+                                  // إزالة العمود من أي حقل آخر اختاره من قبل.
+                                  for (const key of Object.keys(next)) {
+                                    if (next[key] === column) delete next[key];
+                                  }
+                                  next[f.key] = column;
+                                }
                                 return next;
                               });
                               setPreview(null);

@@ -970,13 +970,27 @@ textarea:focus {
 
 .pos-layout {
   display: grid;
-  grid-template-columns: 1.2fr 1fr;
+  /* عمود واحد: السلة بعرض الصفحة (أعمدة البند + سطر التشغيلة/السيريال
+     كانت تخرج من كادر ضيق)، وشبكة المنتجات تحتها بالعرض نفسه. */
+  grid-template-columns: 1fr;
   gap: 1.25rem;
   align-items: start;
 }
 .search-input {
   margin-bottom: 1rem;
 }
+/* جدول السلة ضيق بطبيعته (بجانب شبكة المنتجات): حشو أصغر وحقول كمية
+   أضيق حتى لا يخرج عمود الخصم/المجموع من كادر السلة. */
+/* السلة بعرض الصفحة كاملًا: أعمدة البند + سطر التشغيلة/السيريال لا
+   تتسع في عمود ضيق، وكانت تخرج من الكادر. */
+.pos-cart-wide {
+  grid-column: 1 / -1;
+}
+.pos-layout .table th,
+.pos-layout .table td {
+  padding: 0.35rem 0.4rem;
+}
+
 .product-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -1357,9 +1371,11 @@ textarea:focus {
 }
 .print-head {
   display: flex;
+  /* يلتف بدل أن يزاحم العنوان سطر بيانات الشركة في A4 عرضي. */
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: 1rem;
+  gap: 0.4rem 1rem;
   padding-bottom: 0.75rem;
   border-bottom: 2px solid #111;
   margin-bottom: 1rem;
@@ -1367,14 +1383,23 @@ textarea:focus {
 .print-company {
   font-weight: 800;
   font-size: 1.25rem;
+  flex: 1 1 60%;
+  min-width: 0;
 }
 .print-title {
   font-weight: 700;
   font-size: 1.05rem;
+  flex: 1 1 auto;
+  text-align: center;
 }
 .print-date {
   color: #555;
   font-size: 0.85rem;
+  white-space: nowrap;
+}
+.print-date-label {
+  color: #777;
+  margin-inline-end: 0.35rem;
 }
 .print-meta {
   display: flex;
@@ -2106,5 +2131,13 @@ textarea:focus {
   }
   .print-area .print-page-foot {
     margin-top: 3mm;
+  }
+}
+
+/* لوحة التحكم على شاشة ضيقة: أرقام الأعمدة فوق الرسم تتلاصق (٦ أشهر في
+   ٣٩٠ بكسل)، فتختفي وتُقرأ القيمة من التلميح عند اللمس. */
+@media (max-width: 600px) {
+  .dash-chart-value {
+    display: none;
   }
 }

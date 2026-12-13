@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch } from "../../api";
 import { useAuth } from "../../auth";
@@ -73,6 +73,11 @@ export default function RecruitmentPage() {
   const [candEmail, setCandEmail] = useState("");
   const [interviewAt, setInterviewAt] = useState("");
   const [interviewer, setInterviewer] = useState("");
+  // تقييم المقابلة (درجة/نتيجة/ملاحظات) — كان الخادم يدعمه بلا واجهة.
+  const [evaluatingId, setEvaluatingId] = useState<number | null>(null);
+  const [evalScore, setEvalScore] = useState("");
+  const [evalResult, setEvalResult] = useState("passed");
+  const [evalNotes, setEvalNotes] = useState("");
   const [offerSalary, setOfferSalary] = useState("");
   const [offerStart, setOfferStart] = useState("");
   const [offerBranch, setOfferBranch] = useState("");
@@ -194,14 +199,76 @@ export default function RecruitmentPage() {
           <h3 className="card-subtitle">المقابلات</h3>
           {interviews.loading ? <Loading /> : (
             <div className="table-wrap"><table className="table">
-              <thead><tr><th>الموعد</th><th>المقابِل</th><th>التقييم</th><th>الدرجة</th><th>النتيجة</th></tr></thead>
+              <thead><tr><th>الموعد</th><th>المقابِل</th><th>التقييم</th><th>الدرجة</th><th>النتيجة</th><th>إجراءات</th></tr></thead>
               <tbody>
                 {(interviews.data ?? []).map((i) => (
-                  <tr key={i.id}>
-                    <td className="nowrap">{fmtDateTimeDMY(i.scheduled_at)}</td><td>{i.interviewer_name || "—"}</td>
-                    <td>{i.evaluation || "—"}</td><td>{i.score ?? "—"}</td>
-                    <td>{i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد"}</td>
-                  </tr>
+                  <Fragment key={i.id}>
+                    <tr>
+                      <td className="nowrap">{fmtDateTimeDMY(i.scheduled_at)}</td><td>{i.interviewer_name || "—"}</td>
+                      <td>{i.evaluation || "—"}</td><td>{i.score ?? "—"}</td>
+                      <td>{i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد"}</td>
+                      <td>
+                        {canEdit && i.result === "pending" && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-primary"
+                            onClick={() => {
+                              setEvaluatingId(evaluatingId === i.id ? null : i.id);
+                              setEvalScore(i.score == null ? "" : String(i.score));
+                              setEvalResult("passed");
+                              setEvalNotes(i.evaluation ?? "");
+                            }}
+                          >
+                            {evaluatingId === i.id ? "إخفاء" : "تقييم"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {evaluatingId === i.id && (
+                      <tr>
+                        <td colSpan={6}>
+                          <div className="form-grid">
+                            <label className="field">
+                              <span>الدرجة (من 100)</span>
+                              <input type="number" min="0" max="100" step="0.01" value={evalScore} onChange={(e) => setEvalScore(e.target.value)} />
+                            </label>
+                            <label className="field">
+                              <span>النتيجة *</span>
+                              <select value={evalResult} onChange={(e) => setEvalResult(e.target.value)}>
+                                <option value="passed">اجتاز</option>
+                                <option value="failed">لم يجتز</option>
+                              </select>
+                            </label>
+                            <label className="field">
+                              <span>ملاحظات التقييم</span>
+                              <input value={evalNotes} onChange={(e) => setEvalNotes(e.target.value)} />
+                            </label>
+                            <div className="form-actions">
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                disabled={busy}
+                                onClick={() => {
+                                  if (!window.confirm("حفظ تقييم المقابلة؟ لا يُعدَّل التقييم بعد الحفظ.")) return;
+                                  void run(async () => {
+                                    await apiPost(`/hr/recruitment-interviews/${i.id}/evaluate/`, {
+                                      evaluation: evalNotes,
+                                      score: evalScore === "" ? null : Number(evalScore),
+                                      result: evalResult,
+                                    });
+                                    setEvaluatingId(null);
+                                    interviews.setData(await apiGet(`/hr/recruitment-interviews/?candidate=${selectedCandidate}`));
+                                  });
+                                }}
+                              >
+                                حفظ التقييم
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table></div>

@@ -6,6 +6,7 @@ import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { PrintPreview } from "../components/PrintPreview";
+import { ReportExport } from "../components/ReportExport";
 import { fmtDateArLong, fmtPeriodArLong } from "../datesAr";
 import { todayISO } from "../dates";
 
@@ -178,6 +179,11 @@ export default function TrialBalancePage() {
             >
               طباعة الميزان
             </button>
+            {/* نفس مسار الشاشة: التصدير من الخادم بنفس الفلاتر والنطاق. */}
+            <ReportExport
+              path="/accounting/trial-balance/"
+              query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
+            />
           </div>
           <div className="table-wrap">
             <table className="table">
@@ -216,12 +222,12 @@ export default function TrialBalancePage() {
                     </td>
                     <td>{r.code ?? "—"}</td>
                     <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
-                    <td>{fmtMoney(r.openingDebit)}</td>
-                    <td>{fmtMoney(r.openingCredit)}</td>
-                    <td>{fmtMoney(r.movementDebit)}</td>
-                    <td>{fmtMoney(r.movementCredit)}</td>
-                    <td>{fmtMoney(r.closingDebit)}</td>
-                    <td>{fmtMoney(r.closingCredit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.openingDebit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.openingCredit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.movementDebit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.movementCredit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.closingDebit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.closingCredit)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -230,22 +236,22 @@ export default function TrialBalancePage() {
                   <td colSpan={3}>
                     <strong>الإجمالي</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.openingDebit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.openingCredit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.movementDebit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.movementCredit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.closingDebit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.closingCredit)}</strong>
                   </td>
                 </tr>

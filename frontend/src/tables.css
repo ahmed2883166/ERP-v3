@@ -291,3 +291,72 @@ table.table,
   color: var(--muted);
   font-size: 0.78rem;
 }
+
+/* ---------- الطباعة: صفوف مضغوطة فعلًا ----------
+   index.css يحمل قواعد طباعة أضيق، لكنه يُحمَّل قبل هذا الملف؛ فقواعد
+   `.table tbody td { height: var(--row-h); padding: 0 .7rem }` هنا كانت
+   تغلبها، فيخرج كل صف بارتفاع الشاشة وتُدفع المجاميع والتوقيعات لصفحة
+   ثانية في تقرير من ١١ سطرًا. القواعد أدناه بنوعية أعلى (`.print-area .table`)
+   فتفوز على قواعد الشاشة مهما كان ترتيب الملفات. */
+@media print {
+  .print-area .table-wrap {
+    max-height: none;
+    overflow: visible;
+    border: 0;
+    background-image: none;
+  }
+  .print-area .table,
+  .print-area table {
+    width: 100%;
+    min-width: 0;
+  }
+  .print-area .table thead th {
+    position: static;
+    min-width: 0;
+    width: auto;
+    max-width: none;
+    font-size: 0.68rem;
+    padding: 0.15rem 0.3rem;
+  }
+  .print-area .table tbody td,
+  .print-area .table tfoot td,
+  .print-area tbody td,
+  .print-area tfoot td {
+    height: auto;
+    min-height: 0;
+    padding: 0.06rem 0.3rem;
+    font-size: 0.72rem;
+    line-height: 1.25;
+  }
+}
+
+/* ---------- شاشات ضيقة: الجدول العريض يبقى واضح أنه قابل للسحب ----------
+   على ٣٩٠ بكسل يظهر من ميزان المراجعة ٣ أعمدة فقط بلا أي إشارة أن هناك
+   أعمدة أخرى؛ الظل على الحافة يعلن التمرير الأفقي، والأرقام والتواريخ
+   لا تتكسر في منتصفها. */
+@media (max-width: 600px) {
+  .table-wrap {
+    -webkit-overflow-scrolling: touch;
+    /* الظل يتحرك مع المحتوى (local) فيختفي عند نهاية التمرير. */
+    background-image: linear-gradient(to left, rgba(15, 23, 42, 0.16), rgba(15, 23, 42, 0));
+    background-size: 18px 100%;
+    background-position: left top;
+    background-repeat: no-repeat;
+    background-attachment: local;
+  }
+  .table td.num,
+  .table th.num,
+  .table td.nowrap,
+  .table th.nowrap {
+    white-space: nowrap;
+  }
+  /* أزرار شريط الإجراءات لا تتكسر كلماتها على سطرين («تصدير» / «CSV»). */
+  .row-actions,
+  .form-actions {
+    flex-wrap: wrap;
+  }
+  .row-actions .btn,
+  .form-actions .btn {
+    white-space: nowrap;
+  }
+}

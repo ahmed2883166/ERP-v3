@@ -154,17 +154,25 @@ function usePaperRule(paper: PrintPaper) {
 
 /** بيانات تواصل الشركة في الترويسة — كل حقل يظهر فقط لو معبّى. */
 function PrintContact({ company }: { company: PrintDocument["company"] }) {
-  const items = [
-    company.tax_number ? `الرقم الضريبي: ${company.tax_number}` : "",
-    company.phone ? `ت: ${company.phone}` : "",
-    company.email ? company.email : "",
-    company.address ? company.address : "",
-  ].filter(Boolean);
+  // الأرقام ذات الشرطات (هاتف 040-333-4455، رقم ضريبي 123-456-789) تُعكس
+  // داخل نص عربي إلا لو عُزلت كوحدة LTR — و<bdi dir="ltr"> يفعل ذلك.
+  const items: { key: string; label: string; value: ReactNode }[] = [];
+  if (company.tax_number) {
+    items.push({ key: "tax", label: "الرقم الضريبي: ", value: <bdi dir="ltr">{company.tax_number}</bdi> });
+  }
+  if (company.phone) {
+    items.push({ key: "phone", label: "ت: ", value: <bdi dir="ltr">{company.phone}</bdi> });
+  }
+  if (company.email) items.push({ key: "email", label: "", value: company.email });
+  if (company.address) items.push({ key: "address", label: "", value: company.address });
   if (items.length === 0) return null;
   return (
     <span className="print-contact">
       {items.map((item) => (
-        <span key={item}>{item}</span>
+        <span key={item.key}>
+          {item.label}
+          {item.value}
+        </span>
       ))}
     </span>
   );
@@ -205,7 +213,9 @@ export function PrintPreview({
   }, [document, companyId]);
 
   const sheetTitle = document?.title ?? title;
-  const sheetCompany = document?.company.name ?? companyName;
+  const sheetCompany = document?.company.name ?? companyName ?? header?.name;
+  // اسم الشركة: من ورقة المستند، وإلا من الصفحة، وإلا من ترويسة التقارير
+  // (كانت التقارير التي لا تمرّر companyName تطبع «شركتي» رغم وصول الاسم).
   const sheetBranch = document?.branch;
   const sheetCurrency = document?.currency;
   const sheetMeta = document?.meta ?? meta;
@@ -330,7 +340,10 @@ export function PrintPreview({
               {document ? <PrintContact company={document.company} /> : header ? <PrintContact company={header} /> : null}
             </div>
             <div className="print-title">{sheetTitle}</div>
-            <div className="print-date">{today}</div>
+            <div className="print-date">
+              <span className="print-date-label">تاريخ الطباعة</span>
+              {today}
+            </div>
             {document?.qr_svg && (
               <div className="print-qr">
                 <img src={document.qr_svg} alt="رمز الفاتورة الإلكترونية" width={96} height={96} />

@@ -25,7 +25,7 @@ describe("filterNavGroups", () => {
 
   it("filters by item label and hides groups without matches", () => {
     expect(filterNavGroups(groups, "فواتير")).toEqual([
-      { ...groups[0], items: [groups[0].items[0]], children: [] },
+      { ...groups[0], items: [groups[0].items[0]] },
     ]);
   });
 

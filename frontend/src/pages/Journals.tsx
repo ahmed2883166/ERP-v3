@@ -105,6 +105,8 @@ export default function JournalsPage() {
   const totalDebit = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
   const totalCredit = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
   const balanced = Math.abs(totalDebit - totalCredit) < 0.005;
+  // قيد بلا مبالغ (0 = 0) يظهر «متوازن» ويُحفظ؛ نطلب مبلغًا فعليًا.
+  const hasAmount = totalDebit > 0;
 
   const setLine = (i: number, patch: Partial<DraftLine>) =>
     setLines((prev) =>
@@ -117,6 +119,10 @@ export default function JournalsPage() {
     const validLines = lines.filter((l) => l.account);
     if (validLines.length < 2) {
       setFormError("القيد يحتاج سطرين على الأقل بحسابات محددة.");
+      return;
+    }
+    if (!hasAmount) {
+      setFormError("أدخل مبلغًا في أحد بنود القيد قبل الحفظ.");
       return;
     }
     if (!balanced) {
@@ -294,14 +300,18 @@ export default function JournalsPage() {
             >
               مجموع المدين: {fmtMoney(totalDebit)} — مجموع الدائن:{" "}
               {fmtMoney(totalCredit)} —{" "}
-              {balanced ? "القيد متوازن ✓" : "القيد غير متوازن"}
+              {!hasAmount
+                ? "أدخل مبالغ في بنود القيد"
+                : balanced
+                  ? "القيد متوازن ✓"
+                  : "القيد غير متوازن"}
             </div>
             <ErrorBox message={formError} />
             <div className="form-actions">
               <button
                 className="btn btn-primary"
                 type="submit"
-                disabled={saving || !balanced}
+                disabled={saving || !balanced || !hasAmount}
               >
                 {saving ? "جارٍ الحفظ…" : "حفظ القيد"}
               </button>

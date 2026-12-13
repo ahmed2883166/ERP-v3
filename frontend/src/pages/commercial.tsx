@@ -113,6 +113,7 @@ export function draftLineError(
     quantity: number;
     unit_price?: number;
     tax_rate?: number;
+    discount_amount?: number;
   }[],
   opts: { price?: boolean; tax?: boolean } = {},
 ): string | null {
@@ -130,9 +131,22 @@ export function draftLineError(
     }
     if (
       opts.tax &&
-      (!Number.isFinite(l.tax_rate as number) || (l.tax_rate as number) < 0)
+      (!Number.isFinite(l.tax_rate as number) ||
+        (l.tax_rate as number) < 0 ||
+        (l.tax_rate as number) > 100)
     ) {
-      return `السطر ${i + 1}: أدخل نسبة ضريبة صحيحة.`;
+      return `السطر ${i + 1}: نسبة الضريبة بين 0 و100.`;
+    }
+    // خصم أكبر من قيمة السطر ينتج إجماليًا سالبًا؛ يُرفض قبل الحفظ بدل أن
+    // يُكتشف من رد الخادم أو يمرّ بصمت.
+    const lineValue =
+      (Number.isFinite(l.quantity) ? l.quantity : 0) *
+      (Number.isFinite(l.unit_price as number) ? (l.unit_price as number) : 0);
+    const discount = Number.isFinite(l.discount_amount as number)
+      ? (l.discount_amount as number)
+      : 0;
+    if (discount > lineValue) {
+      return `السطر ${i + 1}: الخصم ${discount} أكبر من قيمة السطر ${lineValue}.`;
     }
   }
   return null;

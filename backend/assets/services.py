@@ -1136,9 +1136,7 @@ def run_monthly_depreciation(company, year, month, user=None, branch=None):
     آمنة: الوحدات المرحّلة تُتخطّى، والأصول المقتناة حديثًا تُلحق فقط.
     """
     if not (DEPRECIATION_MIN_YEAR <= year <= DEPRECIATION_MAX_YEAR):
-        raise ValueError(
-            f"السنة يجب أن تكون بين {DEPRECIATION_MIN_YEAR} و {DEPRECIATION_MAX_YEAR}."
-        )
+        raise ValueError(f"السنة يجب أن تكون بين {DEPRECIATION_MIN_YEAR} و {DEPRECIATION_MAX_YEAR}.")
     if not (1 <= month <= 12):
         raise ValueError("الشهر يجب أن يكون بين 1 و 12.")
     month_end = date(year, month, calendar.monthrange(year, month)[1])

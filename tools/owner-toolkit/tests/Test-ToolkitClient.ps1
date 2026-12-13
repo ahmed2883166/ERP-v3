@@ -109,7 +109,7 @@ try {
 
     Write-Host "4) تطهير الحزمة وفحصها"
     $systemDir = Join-Path $packageRoot "system"
-    foreach ($folder in @("lib", "web\assets", "license", "backups", "logs", "data\media")) {
+    foreach ($folder in @("lib", "web\assets", "license", "logs", "data\media")) {
         New-Item -ItemType Directory -Force -Path (Join-Path $systemDir $folder) | Out-Null
     }
     "x" | Set-Content -LiteralPath (Join-Path $systemDir "erp-backend.exe") -Encoding ASCII
@@ -135,7 +135,7 @@ try {
         ($problems.Count -eq 0)
     }
     Check "مجلد فيه بيانات يرفض" {
-        "data" | Set-Content -LiteralPath (Join-Path $systemDir "backups\old.dump") -Encoding ASCII
+        "data" | Set-Content -LiteralPath (Join-Path $systemDir "logs\old.log") -Encoding ASCII
         $problems = @(Test-ClientPackageTree -Path $packageRoot -ExeName "erp-backend.exe")
         ($problems.Count -ge 1)
     }

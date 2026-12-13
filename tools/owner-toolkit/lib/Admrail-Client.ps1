@@ -182,7 +182,7 @@ function Start-ErpClient {
     $config = Get-ClientConfig -Root $root
     if ($Port -gt 0) { $config.port = $Port }
 
-    foreach ($folder in @("license", "backups", "data\media", "logs")) {
+    foreach ($folder in @("license", "data\media", "logs")) {
         $path = Join-Path $root $folder
         if (-not (Test-Path -LiteralPath $path -PathType Container)) { New-Item -ItemType Directory -Force -Path $path | Out-Null }
     }

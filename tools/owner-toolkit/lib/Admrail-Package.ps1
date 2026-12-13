@@ -8,7 +8,7 @@
 #   ERP-v3\
 #     تشغيل البرنامج.cmd        ← الملف الوحيد الذي يراه العميل
 #     system\                   ← كل شيء آخر (يخفيه عن العميل)
-#        erp-backend.exe + مكتباته، web\، static\، lib\، license\، backups\،
+#        erp-backend.exe + مكتباته، web\، static\، lib\، license\،
 #        data\، logs\، .env.example، client.json، VERSION.txt
 #
 # ولا يعلن النجاح قبل فحص الناتج: لا سورس، لا أسرار، لا بيانات من جهاز المالك.
@@ -115,7 +115,7 @@ function Test-ClientPackageTree {
     if (-not (Test-Path -LiteralPath (Join-Path $systemDir "lib\Admrail-Client.ps1"))) { $problems += "system\lib\Admrail-Client.ps1 غير موجود." }
     if (-not (Test-Path -LiteralPath (Join-Path $systemDir $ExeName))) { $problems += ("الملف التنفيذي غير موجود: system\" + $ExeName) }
     if (-not (Test-Path -LiteralPath (Join-Path $systemDir "web\index.html"))) { $problems += "system\web\index.html غير موجود - الواجهة غير مبنية." }
-    foreach ($folder in @("backups", "logs", "data\media")) {
+    foreach ($folder in @("logs", "data\media")) {
         $target = Join-Path $systemDir $folder
         if (-not (Test-Path -LiteralPath $target -PathType Container)) { $problems += ("مجلد ناقص: system\" + $folder); continue }
         $leftovers = @(Get-ChildItem -LiteralPath $target -Recurse -File -Force -ErrorAction SilentlyContinue)
@@ -232,7 +232,7 @@ function New-ErpClientPackage {
     }
     $envExample = Join-Path $repoRoot ".env.example"
     if (Test-Path -LiteralPath $envExample -PathType Leaf) { Copy-Item -LiteralPath $envExample -Destination (Join-Path $systemDir ".env.example") -Force }
-    foreach ($folder in @("license", "backups", "data\media", "logs")) {
+    foreach ($folder in @("license", "data\media", "logs")) {
         New-Item -ItemType Directory -Force -Path (Join-Path $systemDir $folder) | Out-Null
     }
     if ($LicenseFile) {

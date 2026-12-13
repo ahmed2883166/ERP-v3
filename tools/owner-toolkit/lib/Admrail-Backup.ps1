@@ -6,11 +6,119 @@
 # لا تُكتب أي نسخة غير مشفرة على القرص.
 # ============================================================================
 
-function Get-BackupDirectory {
+function Get-DefaultBackupDirectory {
+    <#
+      الافتراضي خارج مجلد البرنامج وفي مسار يسمح للمستخدم العادي بالكتابة:
+      %ProgramData%\Admrail\Backups. جذر C:\ يطلب صلاحية مدير ولا يصلح.
+    #>
+    $base = $env:ProgramData
+    if ([string]::IsNullOrWhiteSpace($base)) {
+        $drive = $env:SystemDrive
+        if ([string]::IsNullOrWhiteSpace($drive)) { $drive = "C:" }
+        $base = Join-Path $drive "ProgramData"
+    }
+    return (Join-Path (Join-Path $base "Admrail") "Backups")
+}
+
+function Normalize-BackupPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
+    $clean = $Path.Trim().Trim('"').Trim()
+    if (-not $clean) { return "" }
+    try { $full = [System.IO.Path]::GetFullPath($clean) } catch { throw ("مسار غير صالح: " + $Path) }
+    return $full.TrimEnd("\")
+}
+
+function Test-PathInsideAppRoot {
+    <# هل المسار جوه مجلد البرنامج (أو هو نفسه)؟ المقارنة على المسار الكامل لا النص. #>
+    param([string]$Path, [string]$AppRoot)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    if (-not $AppRoot) { $AppRoot = Get-AppRoot }
+    $target = (Normalize-BackupPath $Path).ToLowerInvariant()
+    $root = ([System.IO.Path]::GetFullPath($AppRoot)).TrimEnd("\").ToLowerInvariant()
+    if ($target -eq $root) { return $true }
+    return $target.StartsWith($root + "\")
+}
+
+function Assert-BackupPathAllowed {
+    <#
+      القاعدة الإجبارية: مجلد النسخ ممنوع يكون جوه مجلد البرنامج.
+      لو البرنامج اتمسح أو اتعاد تنصيبه، النسخ تضيع معاه.
+    #>
+    param([string]$Path, [string]$AppRoot)
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw ("مجلد النسخ الاحتياطي مطلوب. اختار مكان بره مجلد البرنامج، مثل " + (Get-DefaultBackupDirectory) + ".")
+    }
+    if (Test-PathInsideAppRoot -Path $Path -AppRoot $AppRoot) {
+        throw "مجلد النسخ ممنوع يكون جوه مجلد البرنامج — لو البرنامج اتمسح أو اتعاد تنصيبه، النسخ هتضيع معاه. اختار مكان تاني."
+    }
+    return (Normalize-BackupPath $Path)
+}
+
+function Get-BackupSameDiskWarning {
+    <# تنبيه لا منع: نفس القرص يعني نفس الهارد، ولو باظ الاتنين يروحوا. #>
+    param([string]$Path, [string]$AppRoot)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
+    if (-not $AppRoot) { $AppRoot = Get-AppRoot }
+    $target = Normalize-BackupPath $Path
+    $root = Normalize-BackupPath $AppRoot
+    if (-not $target -or -not $root) { return "" }
+    $targetDrive = [System.IO.Path]::GetPathRoot($target)
+    $rootDrive = [System.IO.Path]::GetPathRoot($root)
+    if ($targetDrive -and $rootDrive -and ($targetDrive -ieq $rootDrive)) {
+        return "النسخ على نفس الهارد بتاع البرنامج — لو الهارد نفسه باظ، الاتنين يروحوا. الأفضل فلاشة أو هارد خارجي أو مجلد على جهاز تاني."
+    }
+    return ""
+}
+
+function Initialize-BackupDirectory {
+    <#
+      ينشئ مجلد النسخ لو مش موجود ويتأكد إن الكتابة ممكنة فعلًا.
+      مجلد موجود بلا صلاحية كتابة يفشل عند أول نسخة، فنسأل قبلها.
+    #>
+    param([string]$Path)
+    $full = Assert-BackupPathAllowed -Path $Path
+    $message = "معرفتش أعمل مجلد النسخ في " + $full + ". اختار مجلد تاني تقدر تكتب فيه."
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) {
+        try { New-Item -ItemType Directory -Force -Path $full | Out-Null } catch { throw $message }
+    }
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw $message }
+    $probe = Join-Path $full (".write-test-" + [guid]::NewGuid().ToString("N"))
+    try {
+        Set-Content -LiteralPath $probe -Value "x" -Encoding ASCII -ErrorAction Stop
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    } catch {
+        throw $message
+    }
+    return $full
+}
+
+function Set-BackupDirectory {
+    <# يحفظ مجلد النسخ في إعدادات الأداة بعد التحقق من القاعدة. #>
+    param([string]$Path)
+    $full = Initialize-BackupDirectory -Path $Path
     $config = Get-ToolkitConfig
-    if (-not [string]::IsNullOrWhiteSpace($config.BackupDir)) { return $config.BackupDir }
-    $appRoot = Get-AppRoot
-    return (Join-Path $appRoot "backups")
+    $config.BackupDir = $full
+    Save-ToolkitConfig -Config $config
+    Write-ToolkitLog ("مجلد النسخ الاحتياطي: " + $full)
+    return $full
+}
+
+function Get-BackupDirectory {
+    <#
+      مجلد النسخ المحفوظ. لا رجوع أبدًا إلى مجلد البرنامج: أي قيمة محفوظة
+      جوه مجلد البرنامج تُتجاهل ويُستخدم الافتراضي خارجه.
+    #>
+    $config = Get-ToolkitConfig
+    $configured = $config.BackupDir
+    if (-not [string]::IsNullOrWhiteSpace($configured)) {
+        if (Test-PathInsideAppRoot -Path $configured) {
+            Write-ToolkitLog ("مجلد نسخ محفوظ داخل مجلد البرنامج رُفض واستُبدل بالافتراضي: " + $configured) "WARN"
+        } else {
+            return (Normalize-BackupPath $configured)
+        }
+    }
+    return (Get-DefaultBackupDirectory)
 }
 
 function Get-ErpBackupScript {
@@ -29,13 +137,19 @@ function Get-ErpPythonEnvironment {
 }
 
 function Invoke-ErpBackupHelper {
-    <# تشغيل مساعد التشفير وإرجاع خرجه #>
-    param([string[]]$Arguments, [int]$TimeoutSec = 600)
+    <# تشغيل مساعد التشفير وإرجاع خرجه. -BackupKey يستبدل مفتاح .env بمفتاح المستخدم. #>
+    param([string[]]$Arguments, [int]$TimeoutSec = 600, [string]$BackupKey)
     $python = Get-PythonExe
     if (-not $python) { throw "بايثون غير موجود — شغّل «فحص المتطلبات» لمعرفة ما ينقص." }
     $script = Get-ErpBackupScript
     if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { throw "ملف مساعد التشفير مفقود: $script" }
-    $result = Invoke-Process -FilePath $python -Arguments (@($script) + $Arguments) -Environment (Get-ErpPythonEnvironment) -TimeoutSec $TimeoutSec
+    $helperEnv = Get-ErpPythonEnvironment
+    if (-not [string]::IsNullOrWhiteSpace($BackupKey)) {
+        # مفتاح المستخدم هو المرجع: لا نترك مفتاحًا قديمًا يخدع المحاولة
+        $helperEnv["BACKUP_ENCRYPTION_KEY"] = $BackupKey.Trim()
+        $helperEnv.Remove("BACKUP_ENCRYPTION_KEY_PREVIOUS")
+    }
+    $result = Invoke-Process -FilePath $python -Arguments (@($script) + $Arguments) -Environment $helperEnv -TimeoutSec $TimeoutSec
     if ($result.ExitCode -ne 0) {
         throw (($result.Error + " " + $result.Output).Trim())
     }
@@ -66,9 +180,8 @@ function New-ErpBackup {
     if (-not $tools -or -not $tools.pg_dump) { throw "أداة pg_dump غير موجودة — ثبّت PostgreSQL 19 كاملًا." }
     if ([string]::IsNullOrEmpty($script:PgAdminPassword)) { throw "كلمة سر مدير PostgreSQL مطلوبة لأخذ نسخة احتياطية." }
     if (-not $Destination) { $Destination = Get-BackupDirectory }
-    if (-not (Test-Path -LiteralPath $Destination -PathType Container)) {
-        New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-    }
+    # لا تُكتب نسخة داخل مجلد البرنامج في أي حال، والمجلد يُنشأ ويتحقق من الكتابة
+    $Destination = Initialize-BackupDirectory -Path $Destination
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $plain = Join-Path ([System.IO.Path]::GetTempPath()) ("erp-v3-$Database-$stamp.dump")
     $encrypted = Join-Path $Destination ("erp-v3-$Database-$stamp.dump")
@@ -109,6 +222,7 @@ function Restore-ErpBackup {
         [Parameter(Mandatory = $true)][string]$File,
         [Parameter(Mandatory = $true)][string]$TargetDatabase,
         [string]$ActiveDatabase,
+        [string]$BackupKey,
         [scriptblock]$OnLine
     )
     $tools = Get-PgTools
@@ -125,7 +239,7 @@ function Restore-ErpBackup {
     $env = @{ PGPASSWORD = $script:PgAdminPassword; PGCLIENTENCODING = "UTF8" }
     try {
         if ($OnLine) { & $OnLine "فك تشفير النسخة والتحقق منها ..." }
-        $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $File, $plain) -TimeoutSec 1800
+        $null = Invoke-ErpBackupHelper -Arguments @("decrypt", $File, $plain) -BackupKey $BackupKey -TimeoutSec 1800
         $check = Invoke-Process -FilePath $tools.pg_restore -Arguments @("-l", $plain) -Environment $env -TimeoutSec 600
         if ($check.ExitCode -ne 0) { throw "الملف ليس نسخة pg_dump صالحة." }
 
@@ -153,6 +267,62 @@ function Restore-ErpBackup {
     } finally {
         if (Test-Path -LiteralPath $plain) { Remove-Item -LiteralPath $plain -Force -ErrorAction SilentlyContinue }
     }
+}
+
+function Test-BackupKeyForFile {
+    <#
+      هل هذا المفتاح يفتح الملف؟ لا يرمي استثناء عند الفشل: يعيد $true/$false
+      حتى نستطيع تجربة المفتاح الحالي أولًا ثم سؤال المستخدم.
+    #>
+    param([Parameter(Mandatory = $true)][string]$File, [string]$Key)
+    if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { throw "ملف النسخة غير موجود: $File" }
+    $python = Get-PythonExe
+    if (-not $python) { throw "بايثون غير موجود — شغّل «فحص المتطلبات» لمعرفة ما ينقص." }
+    $script = Get-ErpBackupScript
+    if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { throw "ملف مساعد التشفير مفقود: $script" }
+    $helperEnv = Get-ErpPythonEnvironment
+    if (-not [string]::IsNullOrWhiteSpace($Key)) {
+        $helperEnv["BACKUP_ENCRYPTION_KEY"] = $Key.Trim()
+        $helperEnv.Remove("BACKUP_ENCRYPTION_KEY_PREVIOUS")
+    }
+    $result = Invoke-Process -FilePath $python -Arguments @($script, "verify", $File) -Environment $helperEnv -TimeoutSec 600
+    return ($result.ExitCode -eq 0)
+}
+
+function Resolve-BackupKeyForFile {
+    <#
+      مفتاح فك التشفير الصحيح لملف نسخة.
+      الحالة العادية: المفتاح الحالي في .env يفتح الملف، فلا سؤال.
+      لو فشل (ويندوز وقع وأُعد الإعداد بمفتاح جديد) نسأل عن المفتاح القديم
+      الذي حفظه المستخدم وقت أخذ النسخة.
+      يعيد كائنًا: Key، Source (current|entered).
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [scriptblock]$ReadKey,
+        [scriptblock]$OnLine
+    )
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text } }
+    if (Test-BackupKeyForFile -File $File) {
+        Say "المفتاح الحالي يفتح الملف."
+        return [pscustomobject]@{ Key = ""; Source = "current" }
+    }
+    if (-not $ReadKey) {
+        throw "ده ملف نسخة اتعمل بمفتاح تاني. المفتاح الحالي مش بيفتحه، ومفيش طريقة لسؤالك عن المفتاح هنا."
+    }
+    Say "ده ملف نسخة اتعمل بمفتاح تاني. الصق مفتاح التشفير اللي حفظته وقت ما عملت النسخة."
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        $entered = & $ReadKey "مفتاح التشفير"
+        if ([string]::IsNullOrWhiteSpace($entered)) {
+            throw "لم يُدخل مفتاح. الملف لم يُلمس، والنسخة زي ما هي."
+        }
+        if (Test-BackupKeyForFile -File $File -Key $entered) {
+            Say "المفتاح صحيح، والملف يُفتح به."
+            return [pscustomobject]@{ Key = $entered.Trim(); Source = "entered" }
+        }
+        Say "المفتاح مش بيشتغل مع الملف ده."
+    }
+    throw "المفتاح مش بيشتغل مع الملف ده. الملف لم يُلمس."
 }
 
 function Get-BackupFileList {

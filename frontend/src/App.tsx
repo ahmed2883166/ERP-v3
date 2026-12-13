@@ -295,10 +295,11 @@ function Shell({ children }: { children: ReactNode }) {
       const activeChild = (active.children ?? []).find((c) =>
         c.items.some((it) => it.path === location.pathname),
       );
-      setOpenGroups((prev) => {
-        const next = { ...prev };
-        if (!next[active.key]) next[active.key] = true;
-        if (activeChild && !next[activeChild.key]) next[activeChild.key] = true;
+      // قسم الصفحة الحالية وحده يبقى مفتوحًا؛ أي قسم آخر يُغلق تلقائيًا
+      // فلا تتكدس القائمة الطويلة مفتوحة أمام المستخدم.
+      setOpenGroups(() => {
+        const next: Record<string, boolean> = { [active.key]: true };
+        if (activeChild) next[activeChild.key] = true;
         return next;
       });
     }
@@ -486,9 +487,17 @@ function Shell({ children }: { children: ReactNode }) {
           >
             <span aria-hidden="true">☰</span>
           </button>
-          <span className="company-name" title={companyName || "شركتي"}>
-            {companyName || "شركتي"}
-          </span>
+          {companyName ? (
+            <span className="company-name" title={companyName}>
+              {companyName}
+            </span>
+          ) : (
+            <span
+              className="company-name-skeleton"
+              role="status"
+              aria-label="جارٍ تحميل اسم الشركة"
+            />
+          )}
           {branches.length > 0 && (
             <label className="branch-switcher">
               <span className="muted small branch-label">الفرع:</span>
@@ -546,7 +555,15 @@ function Shell({ children }: { children: ReactNode }) {
                         ))}
                       </div>
                     )}
-                    <div className="muted small">{companyName || "شركتي"}</div>
+                    {companyName ? (
+                      <div className="muted small">{companyName}</div>
+                    ) : (
+                      <span
+                        className="company-name-skeleton company-name-skeleton-sm"
+                        role="status"
+                        aria-label="جارٍ تحميل اسم الشركة"
+                      />
+                    )}
                     {branches.length > 0 && (
                       <div className="muted small">
                         الفروع: {branches.map((b) => b.name).join("، ")}

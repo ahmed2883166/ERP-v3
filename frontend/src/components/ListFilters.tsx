@@ -41,6 +41,13 @@ export function ListFilters(props: ListFiltersProps) {
   } = props;
   const hasActiveFilter =
     search !== "" || status !== "" || dateFrom !== "" || dateTo !== "";
+  // خمس شيبس كحد أقصى في الصف؛ الباقي في قائمة «المزيد…» فلا يلتف الصف
+  // إلى سطر ثانٍ بشيب وحيد.
+  const MAX_CHIPS = 5;
+  const allChips = [{ value: "", label: "الكل" }, ...(statusOptions ?? [])];
+  const primaryChips = allChips.slice(0, MAX_CHIPS);
+  const overflowChips = allChips.slice(MAX_CHIPS);
+  const selectedOverflowChip = overflowChips.find((c) => c.value === status);
   return (
     <div style={{ marginBottom: "0.75rem" }}>
       <div
@@ -98,7 +105,7 @@ export function ListFilters(props: ListFiltersProps) {
             marginTop: "0.5rem",
           }}
         >
-          {[{ value: "", label: "الكل" }, ...statusOptions].map((chip) => (
+          {primaryChips.map((chip) => (
             <button
               key={chip.value || "all"}
               type="button"
@@ -112,6 +119,30 @@ export function ListFilters(props: ListFiltersProps) {
               {chip.label}
             </button>
           ))}
+          {selectedOverflowChip && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => onStatusChange(selectedOverflowChip.value)}
+            >
+              {selectedOverflowChip.label}
+            </button>
+          )}
+          {overflowChips.length > 0 && (
+            <select
+              aria-label="حالات إضافية"
+              value={selectedOverflowChip ? selectedOverflowChip.value : ""}
+              onChange={(e) => onStatusChange(e.target.value)}
+              style={{ maxWidth: "10rem" }}
+            >
+              <option value="">المزيد…</option>
+              {overflowChips.map((chip) => (
+                <option key={chip.value} value={chip.value}>
+                  {chip.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       )}
     </div>

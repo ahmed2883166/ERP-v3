@@ -292,14 +292,6 @@ const ICON_PROPS = {
   strokeLinejoin: "round" as const,
 };
 
-function IconCalendar() {
-  return (
-    <svg {...ICON_PROPS} aria-hidden="true">
-      <rect x="3" y="5" width="18" height="16" rx="2" />
-      <path d="M3 10h18M8 3v4M16 3v4" />
-    </svg>
-  );
-}
 function IconChart() {
   return (
     <svg {...ICON_PROPS} aria-hidden="true">
@@ -330,15 +322,6 @@ function IconWallet() {
     <svg {...ICON_PROPS} aria-hidden="true">
       <rect x="3" y="6" width="18" height="14" rx="2" />
       <path d="M3 10h18M16 15h2" />
-    </svg>
-  );
-}
-function IconUsers() {
-  return (
-    <svg {...ICON_PROPS} aria-hidden="true">
-      <circle cx="9" cy="8" r="3.5" />
-      <path d="M2.5 20a6.5 6.5 0 0 1 13 0" />
-      <path d="M16.5 4.6a3.5 3.5 0 0 1 0 6.8M17.5 14.6a6.5 6.5 0 0 1 4 5.4" />
     </svg>
   );
 }
@@ -476,13 +459,10 @@ export default function DashboardPage() {
       ) : (
         <>
           {/* مؤشرات رئيسية */}
-          <div className="stat-grid dash-kpis" style={{ marginBottom: "1.5rem" }}>
-            <KpiCard
-              icon={<IconCalendar />}
-              label="إيراد اليوم"
-              value={money(data.todayRevenue)}
-              sub="من كل الأنشطة (قيود مرحّلة)"
-            />
+          <div
+            className="stat-grid dash-kpis dash-kpis-4"
+            style={{ marginBottom: "1.5rem" }}
+          >
             <KpiCard
               icon={<IconChart />}
               label="إيراد الشهر"
@@ -517,12 +497,6 @@ export default function DashboardPage() {
               label="رصيد النقدية"
               value={money(data.treasuryTotal)}
               sub="الخزينة والبنوك"
-            />
-            <KpiCard
-              icon={<IconUsers />}
-              label="إجمالي الذمم المدينة"
-              value={money(data.arTotal)}
-              sub="مستحق على العملاء"
             />
           </div>
 
@@ -685,10 +659,17 @@ export default function DashboardPage() {
           )}
 
           {/* ملخص كل نشاط — يظهر فقط للأنشطة المفعّلة */}
-          {(data.active.medical ||
-            data.active.contracting ||
-            data.active.retail) && (
-            <div style={GRID2}>
+          <div style={GRID2}>
+            {!data.active.retail && (
+              <Card title="اليوم">
+                <div className="stat-grid">
+                  <div>
+                    <div className="stat-num">{money(data.todayRevenue)}</div>
+                    <div className="muted">إيراد اليوم (كل الأنشطة)</div>
+                  </div>
+                </div>
+              </Card>
+            )}
               {data.active.medical && (
                 <Card title="القطاع الطبي — اليوم">
                   {data.medicalToday === null ? (
@@ -748,6 +729,10 @@ export default function DashboardPage() {
                         <div className="muted">مبيعات اليوم</div>
                       </div>
                       <div>
+                        <div className="stat-num">{money(data.todayRevenue)}</div>
+                        <div className="muted">إيراد اليوم (كل الأنشطة)</div>
+                      </div>
+                      <div>
                         <div className="stat-num">
                           {data.todayRetailSales.count}
                         </div>
@@ -757,8 +742,7 @@ export default function DashboardPage() {
                   )}
                 </Card>
               )}
-            </div>
-          )}
+          </div>
 
           {/* النظرة العامة السابقة — كما هي */}
           <div className="stat-grid dash-kpis">
@@ -773,10 +757,6 @@ export default function DashboardPage() {
             <Card title="فواتير البيع">
               <div className="stat-num">{data.counts.invoices}</div>
               <div className="muted">فاتورة</div>
-            </Card>
-            <Card title="رصيد الخزينة والبنوك">
-              <div className="stat-num">{fmtMoney(data.treasuryTotal)}</div>
-              <div className="muted">إجمالي الأرصدة الحالية</div>
             </Card>
             <Card title="ميزان المراجعة — مدين">
               <div className="stat-num">{fmtMoney(data.tbTotals?.debit ?? 0)}</div>

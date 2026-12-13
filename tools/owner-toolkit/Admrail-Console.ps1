@@ -16,6 +16,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
 
 $script:PgAdminPassword = $null
 $script:PgAppRole = ""
@@ -320,6 +321,29 @@ function New-DemoDataMenu {
     Write-Line ("الدخول: owner أو sales — كلمة السر: " + $password) "Yellow"
 }
 
+function New-LicenseMenu {
+    Write-Line ""
+    Write-Line "الترخيص" "White"
+    $status = Get-LicenseStatusSummary
+    if ($status.PrivateKey) { Write-Line "مفتاح المرخّص: موجود على هذا الجهاز" "Green" }
+    else { Write-Line "مفتاح المرخّص: غير موجود (اصنعه مرة واحدة بالخيار 20)" "Yellow" }
+    if ($status.License) { Write-Line ("ترخيص البرنامج: " + $status.License) "Green" }
+    else { Write-Line "ترخيص البرنامج: غير مسطّب على هذا الجهاز" "Yellow" }
+    Write-Line ""
+    Write-Line "20) اصنع مفتاح المرخّص (مرة واحدة)"
+    Write-Line "21) أصدر ترخيصًا لعميل"
+    Write-Line "22) اقرأ بصمة هذا الجهاز"
+    Write-Line "0) رجوع" "White"
+    $choice = Read-Host "اختر رقمًا"
+    switch ($choice) {
+        "20" { $null = Invoke-LicenseTool -Action Keygen }
+        "21" { $null = Invoke-LicenseTool -Action Issue }
+        "22" { $null = Invoke-LicenseTool -Action Fingerprint }
+        "0" { return }
+        default { Write-Line "اختيار غير معروف." "Yellow"; return }
+    }
+}
+
 $running = $true
 while ($running) {
     Write-Line ""
@@ -342,6 +366,7 @@ while ($running) {
     Write-Line "17) استخدام PostgreSQL المحلي"
     Write-Line "18) بناء حزمة عميل (بدون سورس)" "White"
     Write-Line "19) املا البرنامج ببيانات تجريبية (للعرض)"
+    Write-Line "20) الترخيص (مفتاح المرخّص / إصدار ترخيص / بصمة الجهاز)" "White"
     Write-Line "0) خروج" "White"
     $choice = Read-Host "اختر رقمًا"
     try {
@@ -365,6 +390,7 @@ while ($running) {
             "17" { Use-LocalDatabaseMenu }
             "18" { New-PackageMenu }
             "19" { New-DemoDataMenu }
+            "20" { New-LicenseMenu }
             "0" { $running = $false }
             default { Write-Line "اختيار غير معروف." "Yellow" }
         }

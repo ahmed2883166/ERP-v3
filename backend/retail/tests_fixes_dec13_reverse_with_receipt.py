@@ -126,6 +126,4 @@ class ReverseInvoiceWithReceiptTests(TestCase):
         self.assertEqual(invoice.status, SalesInvoice.Status.REVERSED)
         # الفاتورة والتحصيل اتلغوا: الذمة صفر ولا رصيد دائن معلّق.
         self.assertEqual(self._gl("1100"), Decimal("0.00"))
-        self.assertFalse(
-            ReceiptAllocation.objects.filter(invoice=invoice, receipt__status="POSTED").exists()
-        )
+        self.assertFalse(ReceiptAllocation.objects.filter(invoice=invoice, receipt__status="POSTED").exists())

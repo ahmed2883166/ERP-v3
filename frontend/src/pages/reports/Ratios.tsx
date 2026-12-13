@@ -8,7 +8,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 
@@ -111,11 +111,6 @@ export default function RatiosPage() {
             />
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/ratios/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
-              disabled={!rep.data}
-            />
             <button
               className="btn btn-primary"
               type="button"
@@ -127,6 +122,12 @@ export default function RatiosPage() {
         </div>
       </Card>
       <Card title="النسب">
+        <ReportToolbar
+          path="/reports/ratios/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
+          disabled={!rep.data}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
@@ -145,11 +146,6 @@ export default function RatiosPage() {
               return (
                 <div key={cat}>
                   <h3>{cat}</h3>
-                  <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-                    <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
-                      طباعة التقرير
-                    </button>
-                  </div>
                   <div className="table-wrap">
                     <table className="table">
                       <thead>

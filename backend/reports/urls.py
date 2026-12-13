@@ -3,6 +3,7 @@ from django.urls import path
 from .views import (
     AnalyticalExpensesView,
     ApAgingView,
+    MedicalReceivablesAgingView,
     ArAgingView,
     BalanceSheetView,
     CashFlowView,
@@ -34,6 +35,11 @@ urlpatterns = [
     path("equity-statement/", EquityStatementView.as_view(), name="equity-statement"),
     path("ar-aging/", ArAgingView.as_view(), name="ar-aging"),
     path("ap-aging/", ApAgingView.as_view(), name="ap-aging"),
+    path(
+        "medical-receivables-aging/",
+        MedicalReceivablesAgingView.as_view(),
+        name="medical-receivables-aging",
+    ),
     path("sales-by-product/", SalesByProductView.as_view(), name="sales-by-product"),
     path("sales-by-customer/", SalesByCustomerView.as_view(), name="sales-by-customer"),
     path("sales-by-period/", SalesByPeriodView.as_view(), name="sales-by-period"),

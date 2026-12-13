@@ -62,6 +62,9 @@ const SalesByProductPage = lazy(() => import("./pages/Reports").then((m) => ({ d
 const StockReportPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.StockReportPage })));
 const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
 const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
+const MedicalReceivablesAgingPage = lazy(() =>
+  import("./pages/Reports").then((m) => ({ default: m.MedicalReceivablesAgingPage })),
+);
 const BalanceSheetComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.BalanceSheetComparisonPage })));
 const CashFlowPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowPage })));
 const EquityStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.EquityStatementPage })));
@@ -677,6 +680,10 @@ export default function App() {
                   <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
                   <Route path="/reports/ar-aging" element={<ArAgingPage />} />
                   <Route path="/reports/ap-aging" element={<ApAgingPage />} />
+                  <Route
+                    path="/reports/medical-receivables-aging"
+                    element={<MedicalReceivablesAgingPage />}
+                  />
                   <Route path="/alerts" element={<AlertsPage />} />
                   <Route path="/alerts/tax-settings" element={<AlertsPage />} />
                   <Route path="/reports/sales-by-product" element={<SalesByProductPage />} />

@@ -460,6 +460,127 @@ export function ArAgingPage() {
   );
 }
 
+
+type MedicalAgingRow = {
+  partner_id: number | string;
+  partner_name: string;
+  current: string;
+  "1_30": string;
+  "31_60": string;
+  "61_90": string;
+  over_90: string;
+  total: string;
+  overdue: string;
+};
+
+type MedicalReceivablesAging = {
+  as_of: string;
+  buckets: { current: string; "1_30": string; "31_60": string; "61_90": string; over_90: string };
+  total: string;
+  patient_total: string;
+  insurance_total: string;
+  overdue: string;
+  patients: MedicalAgingRow[];
+  insurers: MedicalAgingRow[];
+};
+
+function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: string }) {
+  if (!rows || rows.length === 0) return <p className="muted">لا توجد مستحقات.</p>;
+  return (
+    <div className="table-wrap">
+      <table className="table table--sticky-first">
+        <thead>
+          <tr>
+            <th>{label}</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={`${r.partner_name}-${i}`}>
+              <td>{r.partner_name}</td>
+              <td>{fmtMoney(r.current)}</td>
+              <td>{fmtMoney(r["1_30"])}</td>
+              <td>{fmtMoney(r["31_60"])}</td>
+              <td>{fmtMoney(r["61_90"])}</td>
+              <td>{fmtMoney(r.over_90)}</td>
+              <td>{fmtMoney(r.overdue)}</td>
+              <td className="col-pin-end"><strong>{fmtMoney(r.total)}</strong></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function MedicalReceivablesAgingPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [asOf, setAsOf] = useState(today());
+  const [applied, setApplied] = useState(today());
+  const rep = useReport<MedicalReceivablesAging>(
+    `/reports/medical-receivables-aging/?company=${companyId}&as_of=${applied}`,
+    [companyId, applied],
+  );
+  return (
+    <ReportShell
+      title="أعمار ذمم المرضى والتأمين"
+      subtitle="حصة المريض (1100) وحصة شركات التأمين (1120) حسب عمر الفاتورة"
+      exportUrl={`/reports/medical-receivables-aging/?company=${companyId}&as_of=${applied}`}
+      filters={
+        <div className="form-grid">
+          <label className="field">
+            <span>في تاريخ</span>
+            <DateInput value={asOf} onChange={setAsOf} />
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
+              عرض
+            </button>
+          </div>
+        </div>
+      }
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : !rep.data ? (
+        <p className="muted">لا توجد بيانات.</p>
+      ) : (
+        <>
+          <div className="table-wrap">
+            <table className="table table--compact">
+              <thead>
+                <tr>
+                  <th>الشريحة</th><th className="col-pin-end">المبلغ</th>
+                </tr>
+              </thead>
+              <tbody>
+                <MoneyRow label="غير مستحقة بعد" value={Number(rep.data.buckets.current)} />
+                <MoneyRow label="1 – 30 يومًا" value={Number(rep.data.buckets["1_30"])} />
+                <MoneyRow label="31 – 60 يومًا" value={Number(rep.data.buckets["31_60"])} />
+                <MoneyRow label="61 – 90 يومًا" value={Number(rep.data.buckets["61_90"])} />
+                <MoneyRow label="أكثر من 90 يومًا" value={Number(rep.data.buckets.over_90)} />
+                <MoneyRow label="الإجمالي" value={Number(rep.data.total)} bold />
+                <MoneyRow label="منها: المرضى" value={Number(rep.data.patient_total)} />
+                <MoneyRow label="منها: شركات التأمين" value={Number(rep.data.insurance_total)} />
+              </tbody>
+            </table>
+          </div>
+          <h3 className="sub-title">حسب المريض</h3>
+          <MedicalAgingTable rows={rep.data.patients} label="المريض" />
+          <h3 className="sub-title">حسب شركة التأمين</h3>
+          <MedicalAgingTable rows={rep.data.insurers} label="شركة التأمين" />
+          <p className="muted">
+            المتأخر عن تاريخ الفاتورة: <strong>{fmtMoney(rep.data.overdue)}</strong>
+          </p>
+        </>
+      )}
+    </ReportShell>
+  );
+}
+
 export function ApAgingPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);

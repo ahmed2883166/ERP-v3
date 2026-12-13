@@ -362,31 +362,48 @@ export default function JournalsPage() {
                       <tr key={j.id}>
                         <td>{j.number ?? j.id}</td>
                         <td>{fmtDateDMY(j.entry_date)}</td>
-                        <td>
+                        <td style={{ whiteSpace: "nowrap" }}>
                           {j.description ?? "—"}
-                          {j.currency_code && (
-                            <div className="muted small">
-                              بعملة {j.currency_code} (سعر {j.exchange_rate})
-                            </div>
-                          )}
+                          {j.currency_code &&
+                            Number(j.exchange_rate ?? 1) !== 1 && (
+                              <div className="muted small">
+                                بعملة {j.currency_code} (سعر {j.exchange_rate})
+                              </div>
+                            )}
                         </td>
                         <td>{labelOf(DOCUMENT_STATUS_AR, j.status)}</td>
                         <td>
-                          {(j.lines ?? []).map((l, i) => (
-                            <div key={i} className="small">
-                              {l.account_name ?? l.account} — مدين{" "}
-                              {fmtMoney(l.debit)} / دائن {fmtMoney(l.credit)}
-                              {l.cost_center_code
-                                ? ` — مركز: ${l.cost_center_code}`
-                                : ""}
-                              {j.currency_code && Number(l.debit_fc ?? 0) > 0
-                                ? ` — مدين ${fmtMoney(l.debit_fc ?? 0)} ${j.currency_code}`
-                                : ""}
-                              {j.currency_code && Number(l.credit_fc ?? 0) > 0
-                                ? ` — دائن ${fmtMoney(l.credit_fc ?? 0)} ${j.currency_code}`
-                                : ""}
-                            </div>
-                          ))}
+                          {(j.lines ?? []).map((l, i) => {
+                            // سطر واحد قصير لكل حساب: الطرف اللي فيه مبلغ فقط
+                            // (مدين أو دائن)، والعملة الأجنبية لما تكون فعلية.
+                            const isDebit = Number(l.debit ?? 0) > 0;
+                            const amount = isDebit
+                              ? fmtMoney(l.debit)
+                              : fmtMoney(l.credit);
+                            const fc = isDebit
+                              ? Number(l.debit_fc ?? 0)
+                              : Number(l.credit_fc ?? 0);
+                            const showFc =
+                              !!j.currency_code &&
+                              Number(j.exchange_rate ?? 1) !== 1 &&
+                              fc > 0;
+                            return (
+                              <div
+                                key={i}
+                                className="small"
+                                style={{ whiteSpace: "nowrap" }}
+                              >
+                                {isDebit ? "مدين" : "دائن"} {amount} —{" "}
+                                {l.account_name ?? l.account}
+                                {showFc
+                                  ? ` (${fmtMoney(fc)} ${j.currency_code})`
+                                  : ""}
+                                {l.cost_center_code
+                                  ? ` — مركز: ${l.cost_center_code}`
+                                  : ""}
+                              </div>
+                            );
+                          })}
                         </td>
                         {canReverse && (
                           <td>

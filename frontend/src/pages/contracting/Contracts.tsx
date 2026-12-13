@@ -268,7 +268,7 @@ export default function ContractsPage() {
                           تعديل
                         </button>
                       )}{" "}
-                      {canDelete && (
+                      {canDelete && c.status === "DRAFT" && (
                         <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(c)}>
                           حذف
                         </button>

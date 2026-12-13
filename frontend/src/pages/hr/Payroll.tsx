@@ -111,7 +111,18 @@ export default function PayrollPage() {
     }
   };
 
+  // إجراءات المرتبات لا رجعة فيها: اعتماد/ترحيل/صرف/عكس — كلها كانت
+  // بضغطة واحدة بلا تأكيد، وضغطة خاطئة تنشئ قيدًا أو تصرف خزينة.
+  const ACTION_CONFIRM: Record<string, string> = {
+    approve: "اعتماد دورة المرتبات؟ بعد الاعتماد لا تعديل على القسائم.",
+    post: "ترحيل استحقاق المرتبات؟ سيُنشأ قيد محاسبي لكل فرع.",
+    pay: "صرف المرتبات من الخزينة؟ سيُنشأ قيد صرف وحركة خزينة.",
+    reverse_payment: "عكس صرف المرتبات؟ سيُردّ الصافي للخزينة بقيد عكسي.",
+    reverse_posting: "عكس ترحيل المرتبات؟ سيُعكس قيد الاستحقاق وتعود الدورة معتمدة.",
+  };
+
   const runAction = async (id: number, key: string, fn: () => Promise<unknown>) => {
+    if (ACTION_CONFIRM[key] && !window.confirm(ACTION_CONFIRM[key])) return;
     setActionError(null);
     setActing(`${id}:${key}`);
     try {
@@ -293,7 +304,7 @@ export default function PayrollPage() {
                     عكس الصرف
                   </button>
                 )}
-                {canReverse && (cycle.status === "posted" || cycle.status === "paid") && (
+                {canReverse && cycle.status === "posted" && (
                   <button
                     type="button"
                     className="btn btn-outline-danger"

@@ -34,11 +34,21 @@ const STATUS_OPTIONS = [
   { value: "CANCELLED", label: "ملغي" },
 ];
 
-const ORDER_STATUS = [
+// حالات الشحنة في الخادم: PENDING/IN_TRANSIT/DELIVERED/CANCELLED —
+// كانت القائمة تعرض حالات أوامر (IN_PROGRESS/DONE) فيرفضها الخادم دائمًا.
+const SHIPMENT_STATUS = [
   { value: "PENDING", label: "قيد الانتظار" },
-  { value: "IN_PROGRESS", label: "قيد التنفيذ" },
-  { value: "DONE", label: "منجز" },
-  { value: "CANCELLED", label: "ملغي" },
+  { value: "IN_TRANSIT", label: "في الطريق" },
+  { value: "DELIVERED", label: "تم التسليم" },
+  { value: "CANCELLED", label: "ملغاة" },
+];
+
+// حالات الرحلة في الخادم: PLANNED…COMPLETED — لا PENDING/IN_PROGRESS/DONE.
+const TRIP_STATUS = [
+  { value: "PLANNED", label: "مخططة" },
+  { value: "IN_PROGRESS", label: "جارية" },
+  { value: "COMPLETED", label: "مكتملة" },
+  { value: "CANCELLED", label: "ملغاة" },
 ];
 
 // ---------- Logistics ----------
@@ -68,7 +78,7 @@ export function ShipmentsPage() {
         { key: "destination", label: "إلى", type: "text" },
         { key: "shipment_date", label: "تاريخ الشحنة", type: "date" },
         { key: "weight", label: "الوزن (كجم)", type: "number" },
-        { key: "status", label: "الحالة", type: "select", options: ORDER_STATUS },
+        { key: "status", label: "الحالة", type: "select", options: SHIPMENT_STATUS },
       ]}
     />
   );
@@ -85,7 +95,7 @@ export function TripsPage() {
         { key: "origin", label: "من", type: "text" },
         { key: "destination", label: "إلى", type: "text" },
         { key: "trip_date", label: "تاريخ الرحلة", type: "date" },
-        { key: "status", label: "الحالة", type: "select", options: ORDER_STATUS },
+        { key: "status", label: "الحالة", type: "select", options: TRIP_STATUS },
       ]}
     />
   );

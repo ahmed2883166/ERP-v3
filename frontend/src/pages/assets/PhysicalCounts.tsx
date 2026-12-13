@@ -110,10 +110,11 @@ export default function PhysicalCountsPage() {
       );
       setNotes("");
       await reload();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة — لا عند الفشل،
+      // وإلا اختفت رسالة الخطأ وبدا الزر كأنه لم يفعل شيئًا.
+      navigate("/assets/physical-counts");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الجرد");
-      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
-      navigate("/assets/physical-counts");
     } finally {
       setSaving(false);
     }

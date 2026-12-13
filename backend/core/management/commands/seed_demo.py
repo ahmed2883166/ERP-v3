@@ -20,7 +20,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from accounting.models import JournalEntry
-from accounting.services import seed_default_chart
+from accounting.services import get_account, post_journal, seed_default_chart
 from core.models import Branch, Company, User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
@@ -28,10 +28,13 @@ from hr.services import seed_company_hr_defaults
 from modules.services import activate_activity, activate_core_modules
 from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
+from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
+from purchasing.services import post_purchase_invoice
 from retail.models import Product, SalesInvoice, SalesInvoiceLine
 from retail.services import (
     approve_sales_invoice,
     compute_invoice_totals,
+    create_customer_receipt,
     create_opening_stock,
     post_sales_invoice,
     submit_sales_invoice,
@@ -142,8 +145,20 @@ class Command(BaseCommand):
                 "بزرع الفواتير وأعتمدها وأرحّلها",
                 lambda: self._invoices(company, branch, warehouse, products, users, today),
             )
+            purchases = self._optional(
+                "بزرع فواتير المشتريات (تزيد المخزون والذمم الدائنة)",
+                lambda: self._purchases(company, branch, products, users["owner"], today),
+            )
+            receipts = self._optional(
+                "بزرع مقبوضات نقدية من العملاء (تزيد الخزينة)",
+                lambda: self._receipts(company, branch, users["owner"], today),
+            )
+            expenses = self._optional(
+                "بزرع مصروفات تشغيلية (إيجار وكهرباء)",
+                lambda: self._expenses(company, branch, users["owner"], today),
+            )
 
-        self._summary(name, users, invoices, second)
+        self._summary(name, users, invoices, second, purchases, receipts, expenses)
 
     def _stage(self, label, func):
         self._step(label + " ...")
@@ -288,7 +303,7 @@ class Command(BaseCommand):
                 SalesInvoiceLine.objects.create(
                     invoice=invoice,
                     product=product,
-                    quantity=Decimal("1") + Decimal(str(index % 3)),
+                    quantity=Decimal("5") * (Decimal("1") + Decimal(str(index % 3))),
                     unit_price=product.sale_price,
                 )
             compute_invoice_totals(invoice)
@@ -299,11 +314,107 @@ class Command(BaseCommand):
             self._say("فاتورة " + invoice.number + " — " + customer.name + " — " + str(invoice.total) + " ج.م")
         return created
 
-    def _summary(self, name, users, invoices, second_branch):
-        total = sum((invoice.total for invoice in invoices), Decimal("0"))
+    def _optional(self, label, func):
+        """مرحلة إضافية: فشلها لا يلغي الزرع، لكن يُطبع بوضوح."""
+        self._step(label + " ...")
+        try:
+            return func()
+        except Exception as exc:  # noqa: BLE001 - عرض تجريبي: نكمل ونقول
+            self._say("تخطيتها: " + str(exc))
+            return None
+
+    def _purchases(self, company, branch, products, user, today):
+        suppliers = list(Supplier.objects.filter(company=company).order_by("pk"))
+        if not suppliers:
+            raise CommandError("لا موردين")
+        created = []
+        for index in range(3):
+            supplier = suppliers[index % len(suppliers)]
+            invoice_date = today - timedelta(days=20 - (index * 5))
+            invoice = PurchaseInvoice.objects.create(
+                company=company,
+                branch=branch,
+                supplier=supplier,
+                number="PINV-" + str(500 + index),
+                invoice_date=invoice_date,
+                due_date=invoice_date + timedelta(days=30),
+                status=PurchaseInvoice.Status.DRAFT,
+                created_by=user,
+            )
+            for offset in range(2):
+                product = products[(index * 3 + offset) % len(products)]
+                PurchaseInvoiceLine.objects.create(
+                    invoice=invoice,
+                    product=product,
+                    quantity=Decimal("40"),
+                    unit_cost=product.purchase_price,
+                    line_total=product.purchase_price * Decimal("40"),
+                )
+            post_purchase_invoice(invoice, user=user)
+            created.append(invoice)
+            self._say("فاتورة مشتريات " + invoice.number + " — " + supplier.name + " — " + str(invoice.total) + " ج.م")
+        return created
+
+    def _receipts(self, company, branch, user, today):
+        cash = get_account(company, "1000")
+        created = []
+        invoices = list(
+            SalesInvoice.objects.filter(company=company, status=SalesInvoice.Status.POSTED).order_by("pk")[:8]
+        )
+        for invoice in invoices:
+            amount = invoice.total
+            receipt = create_customer_receipt(
+                company=company,
+                branch=branch,
+                customer=invoice.customer,
+                treasury_account=cash,
+                amount=amount,
+                receipt_date=min(today, invoice.invoice_date + timedelta(days=5)),
+                notes="تحصيل تجريبي",
+                allocations=[{"invoice": invoice, "amount": amount}],
+                created_by=user,
+            )
+            created.append(receipt)
+            self._say("إيصال " + receipt.number + " — " + str(amount) + " ج.م")
+        return created
+
+    def _expenses(self, company, branch, user, today):
+        cash = get_account(company, "1000")
+        rent = get_account(company, "6200")
+        utilities = get_account(company, "6300")
+        entries = []
+        for description, account, amount, days in (
+            ("إيجار المقر - الشهر الحالي", rent, Decimal("1000"), 6),
+            ("كهرباء ومياه - الشهر الحالي", utilities, Decimal("200"), 3),
+        ):
+            entries.append(
+                post_journal(
+                    company=company,
+                    entry_date=today - timedelta(days=days),
+                    description=description,
+                    lines=[
+                        {"account": account, "debit": amount, "credit": Decimal("0")},
+                        {"account": cash, "debit": Decimal("0"), "credit": amount},
+                    ],
+                )
+            )
+            self._say(description + " — " + str(amount) + " ج.م")
+        return entries
+
+    def _summary(self, name, users, invoices, second_branch, purchases=None, receipts=None, expenses=None):
+        revenue = sum((invoice.total for invoice in invoices), Decimal("0"))
+        purchase_total = sum((invoice.total for invoice in (purchases or [])), Decimal("0"))
+        receipt_total = sum((receipt.amount for receipt in (receipts or [])), Decimal("0"))
+        expense_total = Decimal("0")
+        for entry in expenses or []:
+            for line in entry.lines.all():
+                expense_total += line.debit or Decimal("0")
         self.stdout.write("")
         self.stdout.write(self.style.SUCCESS("تم الزرع: " + name))
-        self.stdout.write("  الفواتير المرحّلة: " + str(len(invoices)) + " بإجمالي " + str(total) + " ج.م")
+        self.stdout.write("  إيراد المبيعات: " + str(revenue) + " ج.م في " + str(len(invoices)) + " فاتورة")
+        self.stdout.write("  المشتريات: " + str(purchase_total) + " ج.م في " + str(len(purchases or [])) + " فاتورة")
+        self.stdout.write("  المقبوضات النقدية: " + str(receipt_total) + " ج.م")
+        self.stdout.write("  المصروفات التشغيلية: " + str(expense_total) + " ج.م")
         self.stdout.write("  الفرع الثاني: " + second_branch.name)
         self.stdout.write("")
         self.stdout.write(self.style.WARNING("بيانات الدخول:"))

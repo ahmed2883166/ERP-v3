@@ -239,7 +239,7 @@ export default function MaterialIssuesPage() {
                     <td>{Number(it.quantity ?? 0)}</td>
                     <td className="num">{fmtMoney(it.unit_cost)}</td>
                     <td className="num">{fmtMoney(it.total_cost)}</td>
-                    <td>{fmtDateDMY(it.issue_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(it.issue_date)}</td>
                     <td><StatusPill status={it.status} labels={POSTED_STATUS_AR} /></td>
                     <td>
                       {it.status === "DRAFT" && canPost && (

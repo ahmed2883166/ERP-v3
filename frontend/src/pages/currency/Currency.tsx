@@ -275,7 +275,7 @@ export function CurrencyPage() {
                     <td>
                       {r.currency_code} — {r.currency_name}
                     </td>
-                    <td>{fmtDateDMY(r.rate_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(r.rate_date)}</td>
                     <td>{r.rate}</td>
                     {canManage && (
                       <td>
@@ -341,7 +341,7 @@ export function CurrencyPage() {
         {preview && (
           <>
             <p className="muted">
-              السعر الفعّال في {preview.as_of_date}: {preview.rate} — الحسابات
+              السعر الفعّال في {fmtDateDMY(preview.as_of_date)}: {preview.rate} — الحسابات
               المعاد تقييمها على مستوى الحساب: نقدية (1000) وبنك (1010) فقط؛
               ذمم العملاء والموردين تُعاد تقييمها لكل فاتورة في القسم التالي.
             </p>

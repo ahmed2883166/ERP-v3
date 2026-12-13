@@ -240,7 +240,7 @@ export default function QuotationsPage() {
                   {(quotations.data ?? []).map((q) => (
                     <tr key={q.id}>
                       <td>{q.number ?? q.id}</td>
-                      <td>{fmtDateDMY(q.quotation_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(q.quotation_date)}</td>
                       <td>{q.customer_name ?? "—"}</td>
                       <td className="num">{fmtMoney(q.total ?? 0)}</td>
                       <td>{statusAr(q.status)}</td>

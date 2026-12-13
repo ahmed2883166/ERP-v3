@@ -17,6 +17,7 @@ import { fmtDateDMY } from "../../dates";
 import { DOC_TYPE_AR, labelOf } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 
+import { fmtPeriodArLong } from "../../datesAr";
 function StatementTable({ lines }: { lines: StatementLine[] }) {
   return (
     <table>
@@ -33,7 +34,7 @@ function StatementTable({ lines }: { lines: StatementLine[] }) {
       <tbody>
         {lines.map((line, i) => (
           <tr key={`${line.date}-${line.number}-${i}`}>
-            <td>{fmtDateDMY(line.date)}</td>
+            <td className="nowrap">{fmtDateDMY(line.date)}</td>
             <td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td>
             <td>{line.number}</td>
             <td>{fmtMoney(line.debit)}</td>
@@ -233,7 +234,7 @@ export function PartnerStatementPage() {
                     <tbody>
                       {(report.advance_lines ?? []).map((line, i) => (
                         <tr key={`adv-${line.date}-${line.number}-${i}`}>
-                          <td>{fmtDateDMY(line.date)}</td><td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td><td>{line.number}</td>
+                          <td className="nowrap">{fmtDateDMY(line.date)}</td><td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td><td>{line.number}</td>
                           <td>{fmtMoney(line.amount)}</td><td><strong>{fmtMoney(line.balance)}</strong></td>
                         </tr>
                       ))}
@@ -259,7 +260,7 @@ export function PartnerStatementPage() {
                     <tbody>
                       {report.lines.map((line, i) => (
                         <tr key={`${line.date}-${line.number}-${i}`}>
-                          <td>{fmtDateDMY(line.date)}</td>
+                          <td className="nowrap">{fmtDateDMY(line.date)}</td>
                           <td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td>
                           <td>{line.number}</td>
                           <td>{fmtMoney(line.debit)}</td>
@@ -280,11 +281,11 @@ export function PartnerStatementPage() {
       {showPrint && report && (
         <PrintPreview
           docType="partner_statement"
-          title={`كشف حساب ${report.partner_name} (${fmtDateDMY(report.date_from)} ← ${fmtDateDMY(report.date_to)})`}
+          title={`كشف حساب ${report.partner_name} (${fmtPeriodArLong(report.date_from, report.date_to)})`}
           companyName={typeof user?.company === "object" ? user.company?.name : ""}
           meta={[
             { label: "الشريك", value: report.partner_name },
-            { label: "الفترة", value: `${fmtDateDMY(report.date_from)} ← ${fmtDateDMY(report.date_to)}` },
+            { label: "الفترة", value: fmtPeriodArLong(report.date_from, report.date_to) },
           ]}
           totals={[
             { label: "رصيد افتتاحي", value: fmtMoney(report.opening_balance) },

@@ -540,7 +540,7 @@ export default function ChequesPage() {
                     <td>{c.partner_name || "—"}</td>
                     <td>{c.bank_name}</td>
                     <td>{fmtMoney(c.amount)}</td>
-                    <td>{fmtDateDMY(c.issue_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(c.issue_date)}</td>
                     <td>
                       {fmtDateDMY(c.due_date)}
                       {c.is_overdue ? " — متأخر" : ""}

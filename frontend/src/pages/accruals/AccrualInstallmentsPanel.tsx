@@ -92,7 +92,7 @@ export function AccrualInstallmentsPanel({
               {schedule.installments.map((i) => (
                 <tr key={i.id}>
                   <td>{i.sequence}</td>
-                  <td>{fmtDateDMY(i.due_date)}{i.overdue ? " (متأخر)" : ""}</td>
+                  <td className="nowrap">{fmtDateDMY(i.due_date)}{i.overdue ? " (متأخر)" : ""}</td>
                   <td>{fmtMoney(i.amount)}</td>
                   <td>{fmtMoney(i.paid_amount)}</td>
                   <td>{fmtMoney(i.remaining_balance)}</td>

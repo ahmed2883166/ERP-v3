@@ -346,8 +346,8 @@ export default function RulesPage() {
                   <tr key={r.id}>
                     <td>{r.name}</td>
                     <td>{r.country === "SA" ? "السعودية" : "مصر"}</td>
-                    <td>{fmtDateDMY(r.effective_from)}</td>
-                    <td>{r.effective_to ? fmtDateDMY(r.effective_to) : "—"}</td>
+                    <td className="nowrap">{fmtDateDMY(r.effective_from)}</td>
+                    <td className="nowrap">{r.effective_to ? fmtDateDMY(r.effective_to) : "—"}</td>
                     <td>{r.retirement_age}</td>
                     <td>{r.is_active ? "نعم" : "لا"}</td>
                     <td>
@@ -422,8 +422,8 @@ export default function RulesPage() {
                 {(taxVersions.data ?? []).map((v) => (
                   <tr key={v.id}>
                     <td>{v.table_code ?? v.tax_table}</td>
-                    <td>{fmtDateDMY(v.valid_from)}</td>
-                    <td>{v.valid_to ? fmtDateDMY(v.valid_to) : "—"}</td>
+                    <td className="nowrap">{fmtDateDMY(v.valid_from)}</td>
+                    <td className="nowrap">{v.valid_to ? fmtDateDMY(v.valid_to) : "—"}</td>
                     <td>{fmtMoney(v.annual_personal_exemption)}</td>
                   </tr>
                 ))}

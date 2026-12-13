@@ -39,8 +39,9 @@ MONEY_FORMAT = "#,##0.00"
 NUMBER_FORMAT = "#,##0.00"
 INT_FORMAT = "#,##0"
 PERCENT_FORMAT = '0.00"%"'
-DATE_FORMAT = "yyyy-mm-dd"
-DATETIME_FORMAT = "yyyy-mm-dd hh:mm"
+# صيغة العرض الموحّدة للتاريخ في كل شاشات البرنامج وملفاته: dd/mm/yyyy
+DATE_FORMAT = "dd/mm/yyyy"
+DATETIME_FORMAT = "dd/mm/yyyy hh:mm"
 
 MAX_WIDTH = 46
 MIN_WIDTH = 10
@@ -359,7 +360,8 @@ def _csv_value(value, kind, row=None) -> str:
         return "" if number is None else str(int(number))
     if kind == DATE:
         date_value = to_date(value)
-        return "" if date_value is None else date_value.isoformat()
+        # نفس صيغة الشاشة: dd/mm/yyyy بدل ISO في ملف CSV.
+        return "" if date_value is None else date_value.strftime("%d/%m/%Y")
     if kind == BOOL:
         return "نعم" if is_truthy(value) else "لا"
     text = str(value)
@@ -381,7 +383,7 @@ def render_csv(document: Document, header: Header) -> bytes:
     if header.company_tax_number:
         writer.writerow(["الرقم الضريبي", header.company_tax_number])
     writer.writerow(["أُعدّ بواسطة", header.exported_by])
-    writer.writerow(["تاريخ الإعداد", header.exported_at.strftime("%Y-%m-%d %H:%M")])
+    writer.writerow(["تاريخ الإعداد", header.exported_at.strftime("%d/%m/%Y %H:%M")])
     for label, value in document.filters:
         writer.writerow([label, value])
     for section in document.sections:

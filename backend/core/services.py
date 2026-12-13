@@ -7,6 +7,7 @@ from django.db import transaction
 
 from .models import Branch, Company, Currency, FiscalYear, Period, Sequence
 from django.utils import timezone
+from core.dates_ar import fmt_date_ar
 
 
 def get_or_create_currency(code: str) -> Currency:
@@ -186,7 +187,7 @@ def fiscal_year_delete_blockers(fiscal_year) -> list[str]:
     if count:
         first = posted.order_by("entry_date", "pk").first()
         blockers.append(
-            f"بها {count} من القيود المرحّلة داخل مداها (أقدمها {first.number} بتاريخ {first.entry_date})؛ "
+            f"بها {count} من القيود المرحّلة داخل مداها (أقدمها {first.number} بتاريخ {fmt_date_ar(first.entry_date)})؛ "
             "حذف السنة يُسقط فتراتها فتترك هذه القيود بلا فترة وتنكسر المطابقة الشهرية للسنة كلها."
         )
     return blockers
@@ -229,6 +230,6 @@ def fiscal_year_date_change_blockers(fiscal_year, start_date, end_date) -> list[
         first = outside.order_by("entry_date", "pk").first()
         blockers.append(
             f"تعديل الحدود يترك {count} من القيود المرحّلة خارج السنة المالية الجديدة "
-            f"(أقدمها {first.number} بتاريخ {first.entry_date}) — أبقِ الحدود أو راجع القيود أولًا."
+            f"(أقدمها {first.number} بتاريخ {fmt_date_ar(first.entry_date)}) — أبقِ الحدود أو راجع القيود أولًا."
         )
     return blockers

@@ -291,7 +291,7 @@ export default function PurchaseReturnsPage() {
                     {(returns.data ?? []).map((r) => (
                       <tr key={r.id}>
                         <td>{r.number ?? r.id}</td>
-                        <td>{fmtDateDMY(r.return_date)}</td>
+                        <td className="nowrap">{fmtDateDMY(r.return_date)}</td>
                         <td>{r.supplier_name ?? "—"}</td>
                         <td>{statusAr(r.status)}</td>
                         <td>{linesSummary(r.lines ?? [])}</td>

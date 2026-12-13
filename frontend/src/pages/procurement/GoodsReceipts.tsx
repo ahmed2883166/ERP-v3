@@ -313,7 +313,7 @@ export default function GoodsReceiptsPage() {
                 {(receipts.data ?? []).map((r) => (
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
-                    <td>{fmtDateDMY(r.receipt_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>
                     <td>{r.purchase_order_number ?? "—"}</td>
                     <td>{r.supplier_name ?? "—"}</td>
                     <td>{r.branch_name ?? "—"}</td>

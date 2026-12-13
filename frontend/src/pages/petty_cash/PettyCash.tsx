@@ -529,7 +529,7 @@ export default function PettyCashPage() {
             <tbody>
               {selected.expenses.map((ex) => (
                 <tr key={ex.id}>
-                  <td>{fmtDateDMY(ex.expense_date)}</td>
+                  <td className="nowrap">{fmtDateDMY(ex.expense_date)}</td>
                   <td>{ex.description}</td>
                   <td>{ex.expense_account_code} — {ex.expense_account_name}</td>
                   <td>{fmtMoney(ex.amount)}</td>
@@ -560,7 +560,7 @@ export default function PettyCashPage() {
             <tbody>
               {selected.settlements.map((s) => (
                 <tr key={s.id}>
-                  <td>{fmtDateDMY(s.settlement_date)}</td>
+                  <td className="nowrap">{fmtDateDMY(s.settlement_date)}</td>
                   <td>{fmtMoney(s.replenishment_amount)}</td>
                   <td>{s.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>
@@ -590,7 +590,7 @@ export default function PettyCashPage() {
             <tbody>
               {selected.counts.map((c) => (
                 <tr key={`c-${c.id}`}>
-                  <td>{fmtDateDMY(c.count_date)}</td>
+                  <td className="nowrap">{fmtDateDMY(c.count_date)}</td>
                   <td>جرد</td>
                   <td>{fmtMoney(c.counted_amount)}</td>
                   <td>{fmtMoney(c.expected_amount)}</td>
@@ -599,7 +599,7 @@ export default function PettyCashPage() {
               ))}
               {selected.handovers.map((h) => (
                 <tr key={`h-${h.id}`}>
-                  <td>{fmtDateDMY(h.handover_date)}</td>
+                  <td className="nowrap">{fmtDateDMY(h.handover_date)}</td>
                   <td>تسليم: {h.from_employee_name} ← {h.to_employee_name}</td>
                   <td>{fmtMoney(h.counted_amount)}</td>
                   <td>{fmtMoney(h.expected_amount)}</td>

@@ -241,7 +241,7 @@ export default function InvoicesPage() {
                     <td>{docNumber(inv)}</td>
                     <td>{inv.visit_number || `#${inv.visit}`}</td>
                     <td>{inv.patient_name ?? "—"}</td>
-                    <td>{fmtDateDMY(inv.invoice_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
                     <td>{fmtMoney(inv.total_amount)}</td>
                     <td>{fmtMoney(inv.patient_share)}</td>
                     <td>{fmtMoney(inv.insurance_share)}</td>

@@ -182,7 +182,7 @@ export default function SupplierAdvancesPage() {
                   return (
                     <tr key={adv.id}>
                       <td>{adv.number ?? adv.id}</td>
-                      <td>{fmtDateDMY(adv.advance_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(adv.advance_date)}</td>
                       <td>{adv.supplier_name ?? "—"}</td>
                       <td>{adv.treasury_account_name ?? "—"}</td>
                       <td>{fmtMoney(adv.amount)}</td>

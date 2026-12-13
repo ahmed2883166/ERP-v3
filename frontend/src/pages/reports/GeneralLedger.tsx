@@ -16,6 +16,7 @@ import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
 
+import { fmtPeriodArLong } from "../../datesAr";
 interface LedgerLine {
   date: string;
   entry_number: string;
@@ -75,7 +76,7 @@ function LedgerTable({ lines }: { lines: LedgerLine[] }) {
       <tbody>
         {lines.map((line) => (
           <tr key={`${line.entry_id}-${line.date}`}>
-            <td>{fmtDateDMY(line.date)}</td>
+            <td className="nowrap">{fmtDateDMY(line.date)}</td>
             <td>
               {line.entry_number}
               {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
@@ -254,7 +255,7 @@ export function GeneralLedgerPage() {
                       // المفتاح بالفهرس: قيد واحد له أكثر من سطر بنفس التاريخ،
                       // فتكرار المفتاح كان يترك صفوف الصفحة السابقة في الجدول.
                       <tr key={`${idx}-${line.entry_id}`}>
-                        <td>{fmtDateDMY(line.date)}</td>
+                        <td className="nowrap">{fmtDateDMY(line.date)}</td>
                         <td>
                           {line.entry_number}
                           {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
@@ -302,11 +303,11 @@ export function GeneralLedgerPage() {
       {showPrint && printReport && (
         <PrintPreview
           docType="general_ledger"
-          title={`دفتر الأستاذ العام — ${printReport.account} ${printReport.account_name} (${fmtDateDMY(printReport.date_from)} ← ${fmtDateDMY(printReport.date_to)})`}
+          title={`دفتر الأستاذ العام — ${printReport.account} ${printReport.account_name} (${fmtPeriodArLong(printReport.date_from, printReport.date_to)})`}
           companyName={typeof user?.company === "object" ? user.company?.name : ""}
           meta={[
             { label: "الحساب", value: `${printReport.account} — ${printReport.account_name}` },
-            { label: "الفترة", value: `${fmtDateDMY(printReport.date_from)} ← ${fmtDateDMY(printReport.date_to)}` },
+            { label: "الفترة", value: fmtPeriodArLong(printReport.date_from, printReport.date_to) },
           ]}
           totals={[
             { label: "رصيد افتتاحي", value: fmtMoney(printReport.opening_balance) },

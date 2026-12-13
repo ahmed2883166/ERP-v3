@@ -236,8 +236,8 @@ export default function ProjectsPage() {
                     <td>{p.name}</td>
                     <td>{p.client_name ?? "—"}</td>
                     <td>{p.location || "—"}</td>
-                    <td>{fmtDateDMY(p.start_date)}</td>
-                    <td>{fmtDateDMY(p.end_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(p.start_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(p.end_date)}</td>
                     <td className="num">{fmtMoney(p.budget)}</td>
                     <td><StatusPill status={p.status} labels={PROJECT_STATUS_AR} /></td>
                     <td>

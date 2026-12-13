@@ -276,7 +276,7 @@ export default function AccrualsPage() {
                 <td>{fmtMoney(a.amount)}</td>
                 <td>{fmtMoney(a.paid_amount)}</td>
                 <td>{fmtMoney(a.remaining_balance)}</td>
-                <td>{fmtDateDMY(a.due_date)}</td>
+                <td className="nowrap">{fmtDateDMY(a.due_date)}</td>
                 <td>{STATUS_LABELS[a.status] ?? a.status}</td>
                 <td>
                   {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
@@ -350,7 +350,7 @@ export default function AccrualsPage() {
               <tbody>
                 {payTarget.payments.map((p) => (
                   <tr key={p.id}>
-                    <td>{fmtDateDMY(p.payment_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
                     <td>{fmtMoney(p.amount)}</td>
                     <td>{p.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>

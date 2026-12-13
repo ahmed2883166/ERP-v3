@@ -125,7 +125,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
             {(family.data ?? []).map((m) => (
               <tr key={m.id}>
                 <td>{m.full_name}</td><td>{RELATIONSHIPS[m.relationship] ?? m.relationship}</td>
-                <td>{m.birth_date ?? "—"}</td><td>{m.is_dependent ? "نعم" : "لا"}</td><td>{m.national_id || "—"}</td>
+                <td className="nowrap">{fmtDateDMY(m.birth_date)}</td><td>{m.is_dependent ? "نعم" : "لا"}</td><td>{m.national_id || "—"}</td>
                 {canEdit && <td><button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف فرد الأسرة؟ لا يمكن التراجع.")) void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`)); }}>حذف</button></td>}
               </tr>
             ))}
@@ -157,7 +157,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
                 </tr>
               )}
             {(events.data ?? []).map((ev) => (
-              <tr key={ev.id}><td>{fmtDateDMY(ev.event_date)}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td>{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
+              <tr key={ev.id}><td className="nowrap">{fmtDateDMY(ev.event_date)}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td>{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
             ))}
           </tbody>
         </table></div>

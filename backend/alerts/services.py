@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from django.db.models import Q
 from django.utils import timezone
+from core.dates_ar import fmt_date_ar
 
 DUE_SOON_DAYS = 7
 INSURANCE_SOON_DAYS = 30
@@ -195,7 +196,7 @@ def collect_alerts(company, branch=None, today=None):
                 "accrual_overdue",
                 "danger",
                 f"مصروف مستحق متأخر: {acc.description}",
-                f"مستحق منذ {acc.due_date} — المتبقي {acc.remaining_balance}",
+                f"مستحق منذ {fmt_date_ar(acc.due_date)} — المتبقي {acc.remaining_balance}",
                 "/accruals",
                 acc.remaining_balance,
             )
@@ -213,7 +214,7 @@ def collect_alerts(company, branch=None, today=None):
                 "accrual_due_soon",
                 "warning",
                 f"مصروف مستحق قريب: {acc.description}",
-                f"يستحق في {acc.due_date} — المتبقي {acc.remaining_balance}",
+                f"يستحق في {fmt_date_ar(acc.due_date)} — المتبقي {acc.remaining_balance}",
                 "/accruals",
                 acc.remaining_balance,
             )
@@ -240,7 +241,7 @@ def collect_alerts(company, branch=None, today=None):
                     "accrual_installment_overdue",
                     "danger",
                     f"قسط استحقاق متأخر: {inst.accrual.description} (قسط {inst.sequence})",
-                    f"مستحق منذ {inst.due_date} — المتبقي من القسط {remaining}",
+                    f"مستحق منذ {fmt_date_ar(inst.due_date)} — المتبقي من القسط {remaining}",
                     "/accruals",
                     remaining,
                 )
@@ -251,7 +252,7 @@ def collect_alerts(company, branch=None, today=None):
                     "accrual_installment_due_soon",
                     "warning",
                     f"قسط استحقاق قريب: {inst.accrual.description} (قسط {inst.sequence})",
-                    f"يستحق في {inst.due_date} — المتبقي من القسط {remaining}",
+                    f"يستحق في {fmt_date_ar(inst.due_date)} — المتبقي من القسط {remaining}",
                     "/accruals",
                     remaining,
                 )
@@ -274,7 +275,7 @@ def collect_alerts(company, branch=None, today=None):
                 "custody_open",
                 "warning" if age > 30 else "info",
                 f"عهدة مفتوحة: {cust.employee.full_name_ar}",
-                f"المتبقي {remaining} — منذ {cust.issue_date} ({age} يومًا)",
+                f"المتبقي {remaining} — منذ {fmt_date_ar(cust.issue_date)} ({age} يومًا)",
                 "/custody",
                 remaining,
             )
@@ -292,7 +293,7 @@ def collect_alerts(company, branch=None, today=None):
                     "cheque_overdue",
                     "danger",
                     f"شيك متأخر: {ch.cheque_number}",
-                    f"مستحق منذ {ch.due_date} — {ch.amount}",
+                    f"مستحق منذ {fmt_date_ar(ch.due_date)} — {ch.amount}",
                     "/cheques",
                     ch.amount,
                 )
@@ -303,7 +304,7 @@ def collect_alerts(company, branch=None, today=None):
                     "cheque_due_soon",
                     "warning",
                     f"شيك يستحق قريبًا: {ch.cheque_number}",
-                    f"يستحق في {ch.due_date} — {ch.amount}",
+                    f"يستحق في {fmt_date_ar(ch.due_date)} — {ch.amount}",
                     "/cheques",
                     ch.amount,
                 )
@@ -428,7 +429,7 @@ def collect_alerts(company, branch=None, today=None):
                 "danger" if expired else "warning",
                 f"تشغيلة {'منتهية الصلاحية' if expired else 'قريبة الانتهاء'}: "
                 f"{batch.product.name} — {batch.batch_number}",
-                f"تنتهي {batch.expiry_date} — الكمية {batch.quantity} ({batch.branch.name if batch.branch else '—'})",
+                f"تنتهي {fmt_date_ar(batch.expiry_date)} — الكمية {batch.quantity} ({batch.branch.name if batch.branch else '—'})",
                 "/retail/batches",
             )
         )
@@ -446,7 +447,7 @@ def collect_alerts(company, branch=None, today=None):
                     "cash_commitment_overdue",
                     "danger",
                     f"التزام نقدي متأخر: {com.title}",
-                    f"مستحق منذ {com.due_date} — المتبقي {com.remaining_amount} "
+                    f"مستحق منذ {fmt_date_ar(com.due_date)} — المتبقي {com.remaining_amount} "
                     f"{com.currency.code} ({com.get_type_display()})",
                     "/cash_commitments",
                     com.remaining_base,
@@ -458,7 +459,7 @@ def collect_alerts(company, branch=None, today=None):
                     "cash_commitment_due_soon",
                     "warning",
                     f"التزام نقدي يستحق قريبًا: {com.title}",
-                    f"يستحق في {com.due_date} — المتبقي {com.remaining_amount} "
+                    f"يستحق في {fmt_date_ar(com.due_date)} — المتبقي {com.remaining_amount} "
                     f"{com.currency.code} ({com.get_type_display()})",
                     "/cash_commitments",
                     com.remaining_base,

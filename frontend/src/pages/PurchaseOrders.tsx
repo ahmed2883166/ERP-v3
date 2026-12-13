@@ -228,7 +228,7 @@ export default function PurchaseOrdersPage() {
                 {(orders.data ?? []).map((o) => (
                   <tr key={o.id}>
                     <td>{o.number ?? o.id}</td>
-                    <td>{fmtDateDMY(o.order_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
                     <td>{o.supplier_name ?? "—"}</td>
                     <td>{statusAr(o.status)}</td>
                     <td>{linesSummary(o.lines ?? [])}</td>

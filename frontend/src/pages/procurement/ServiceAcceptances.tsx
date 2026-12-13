@@ -312,7 +312,7 @@ export default function ServiceAcceptancesPage() {
                   <>
                     <tr key={a.id}>
                       <td>{a.number ?? a.id}</td>
-                      <td>{fmtDateDMY(a.acceptance_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(a.acceptance_date)}</td>
                       <td>{a.order_number ?? a.purchase_order}</td>
                       <td>{a.supplier_name ?? "—"}</td>
                       <td>{a.received_by_name ?? "—"}</td>

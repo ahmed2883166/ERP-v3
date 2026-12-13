@@ -12,6 +12,7 @@ import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 
+import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
 interface ComparisonLine {
   current: string;
   prior: string;
@@ -216,7 +217,7 @@ export function IncomeStatementComparisonPage() {
       {showPrint && rep.data && (
         <PrintPreview
           docType="income_statement"
-          title={`قائمة الدخل — ${fmtDateDMY(rep.data.date_from)} ← ${fmtDateDMY(rep.data.date_to)} (مقارنة ${rep.data.compare_year})`}
+          title={`قائمة الدخل — ${fmtPeriodArLong(rep.data.date_from, rep.data.date_to)} (مقارنة ${rep.data.compare_year})`}
           companyName={typeof user?.company === "object" ? user.company?.name : ""}
           onClose={() => setShowPrint(false)}
         >
@@ -317,7 +318,7 @@ export function BalanceSheetComparisonPage() {
       {showPrint && rep.data && (
         <PrintPreview
           docType="balance_sheet"
-          title={`الميزانية العمومية — في ${fmtDateDMY(rep.data.as_of)} (مقارنة ${rep.data.compare_year})`}
+          title={`الميزانية العمومية — في ${fmtDateArLong(rep.data.as_of)} (مقارنة ${rep.data.compare_year})`}
           companyName={typeof user?.company === "object" ? user.company?.name : ""}
           onClose={() => setShowPrint(false)}
         >

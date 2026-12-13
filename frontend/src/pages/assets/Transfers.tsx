@@ -299,7 +299,7 @@ export default function TransfersPage() {
             {(list.data ?? []).map((m) => (
               <tr key={m.id}>
                 <td>{m.document_number}</td>
-                <td>{fmtDateDMY(m.movement_date)}</td>
+                <td className="nowrap">{fmtDateDMY(m.movement_date)}</td>
                 <td>
                   {m.asset_code} — {m.asset_name}
                 </td>

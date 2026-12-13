@@ -290,7 +290,7 @@ export default function StockCountsPage() {
                   <Fragment key={s.id}>
                     <tr key={s.id}>
                       <td>{s.number ?? s.id}</td>
-                      <td>{fmtDateDMY(s.count_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(s.count_date)}</td>
                       <td>{s.branch_name ?? "—"}</td>
                       <td>{statusAr(s.status)}</td>
                       <td>{(s.lines ?? []).length}</td>

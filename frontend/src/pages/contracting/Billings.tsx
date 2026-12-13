@@ -505,7 +505,7 @@ export default function BillingsPage() {
                   <tr key={b.id} className={selected?.id === b.id ? "row-selected" : undefined}>
                     <td>{b.display_number ?? b.number}</td>
                     <td>{b.project_name ?? "—"}</td>
-                    <td>{fmtDateDMY(b.billing_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(b.billing_date)}</td>
                     <td className="num">{fmtMoney(b.amount)}</td>
                     <td className="num">{fmtMoney(b.retention_amount)}</td>
                     <td className="num">{fmtMoney(b.net_amount)}</td>
@@ -637,7 +637,7 @@ export default function BillingsPage() {
                   {(collections.data ?? []).map((c) => (
                     <tr key={c.id}>
                       <td>{c.display_number ?? c.number ?? "—"}</td>
-                      <td>{fmtDateDMY(c.collection_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(c.collection_date)}</td>
                       <td className="num">{fmtMoney(c.amount)}</td>
                       <td><StatusPill status={c.status} labels={POSTED_STATUS_AR} /></td>
                       <td>
@@ -668,7 +668,7 @@ export default function BillingsPage() {
                 <tbody>
                   {(releases.data ?? []).map((r) => (
                     <tr key={r.id}>
-                      <td>{fmtDateDMY(r.release_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(r.release_date)}</td>
                       <td className="num">{fmtMoney(r.amount)}</td>
                       <td><StatusPill status={r.status} labels={POSTED_STATUS_AR} /></td>
                       <td>

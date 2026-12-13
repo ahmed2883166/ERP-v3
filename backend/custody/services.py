@@ -30,6 +30,7 @@ from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .models import Custody, CustodySettlement, CustodySettlementLine
+from core.dates_ar import fmt_date_ar
 
 ZERO = Decimal("0")
 
@@ -367,7 +368,7 @@ def reverse_settlement(settlement_id, *, actor=None, reversal_date=None, branch=
             amount=ret.amount,
             transaction_date=reversal_date,
             description=(
-                f"عكس مرتجع تسوية عهدة {custody.employee.full_name_ar} (تسوية بتاريخ {settlement.settlement_date})"
+                f"عكس مرتجع تسوية عهدة {custody.employee.full_name_ar} (تسوية بتاريخ {fmt_date_ar(settlement.settlement_date)})"
             ),
             counterpart_account=get_or_create_account(settlement.company, "1160"),
             created_by=actor,
@@ -421,7 +422,7 @@ def reverse_issue(custody_id, *, actor=None, reversal_date=None, branch=None) ->
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
         transaction_date=_reversal_date(reversal_date),
-        description=(f"عكس صرف عهدة {custody.employee.full_name_ar} (صرف بتاريخ {custody.issue_date})"),
+        description=(f"عكس صرف عهدة {custody.employee.full_name_ar} (صرف بتاريخ {fmt_date_ar(custody.issue_date)})"),
         counterpart_account=get_or_create_account(custody.company, "1160"),
         created_by=actor,
     )

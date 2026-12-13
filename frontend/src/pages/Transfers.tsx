@@ -260,7 +260,7 @@ export default function TransfersPage() {
                   <Fragment key={t.id}>
                     <tr>
                       <td>{docNumber(t)}</td>
-                      <td>{fmtDateDMY(t.transfer_date)}</td>
+                      <td className="nowrap">{fmtDateDMY(t.transfer_date)}</td>
                       <td>{t.from_branch_name ?? "—"}</td>
                       <td>{t.to_branch_name ?? "—"}</td>
                       <td>

@@ -163,7 +163,7 @@ export function StatementImportPanel({
               <tbody>
                 {preview.rows.map((r) => (
                   <tr key={r.row_number}>
-                    <td>{fmtDateDMY(r.line_date)}</td><td>{r.description}</td><td>{fmtMoney(r.amount)}</td>
+                    <td className="nowrap">{fmtDateDMY(r.line_date)}</td><td>{r.description}</td><td>{fmtMoney(r.amount)}</td>
                     <td>{r.reference}</td><td>{r.duplicate ? "مكرر" : "—"}</td>
                   </tr>
                 ))}
@@ -175,7 +175,7 @@ export function StatementImportPanel({
       {proposals.map((p) => (
         <div key={p.statement_line}>
           <p>
-            بند كشف {p.line_date} — {p.description} ({fmtMoney(p.unmatched_amount)})
+            بند كشف {fmtDateDMY(p.line_date)} — {p.description} ({fmtMoney(p.unmatched_amount)})
             {p.reference ? ` — مرجع ${p.reference}` : ""}
           </p>
           {p.group_proposal && (
@@ -197,7 +197,7 @@ export function StatementImportPanel({
                 {p.candidates.map((c) => (
                   <tr key={c.journal_entry}>
                     <td>{c.entry_number}{c.exact_amount ? " (مبلغ مطابق)" : ""}</td>
-                    <td>{fmtDateDMY(c.entry_date)}</td><td>{fmtMoney(c.proposed_amount)}</td><td>{c.date_distance_days}</td>
+                    <td className="nowrap">{fmtDateDMY(c.entry_date)}</td><td>{fmtMoney(c.proposed_amount)}</td><td>{c.date_distance_days}</td>
                     <td>
                       <button
                         className="btn btn-ghost"

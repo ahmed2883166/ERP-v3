@@ -214,7 +214,7 @@ export default function ExpensesPage() {
                     <td>{ex.project_name ?? "—"}</td>
                     <td>{ex.description}</td>
                     <td className="num">{fmtMoney(ex.amount)}</td>
-                    <td>{fmtDateDMY(ex.expense_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(ex.expense_date)}</td>
                     <td><StatusPill status={ex.status} labels={POSTED_STATUS_AR} /></td>
                     <td>
                       {canReverse && ex.status === "POSTED" && (

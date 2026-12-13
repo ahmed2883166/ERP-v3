@@ -1645,6 +1645,24 @@ textarea:focus {
   margin: 0;
 }
 
+/* قسم «المزيد» المطوي في لوحة التحكم: الأرقام الثانوية بلا ازدحام */
+.dash-more {
+  margin: 1.25rem 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 0.5rem 0.9rem;
+}
+.dash-more > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 0.35rem 0;
+}
+.dash-more[open] > summary {
+  margin-bottom: 0.25rem;
+}
+
 /* اسم الشركة في الشريط العلوي قبل وصول البيانات: بلوك رمادي بدل نص مؤقت */
 .company-name-skeleton {
   display: inline-block;

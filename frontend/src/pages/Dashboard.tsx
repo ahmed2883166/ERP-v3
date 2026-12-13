@@ -670,7 +670,10 @@ export default function DashboardPage() {
                 </div>
               </Card>
             )}
-              {data.active.medical && (
+              {data.active.medical &&
+                data.medicalToday &&
+                (num(data.medicalToday.appointments) > 0 ||
+                  num(data.medicalToday.visitRevenue) > 0) && (
                 <Card title="القطاع الطبي — اليوم">
                   {data.medicalToday === null ? (
                     <p className="muted">تعذّر تحميل بيانات اليوم.</p>
@@ -692,7 +695,10 @@ export default function DashboardPage() {
                   )}
                 </Card>
               )}
-              {data.active.contracting && (
+              {data.active.contracting &&
+                data.contractingMonth &&
+                (num(data.contractingMonth.billings) > 0 ||
+                  num(data.contractingMonth.openAmount) > 0) && (
                 <Card title="المقاولات — هذا الشهر">
                   {data.contractingMonth === null ? (
                     <p className="muted">تعذّر تحميل بيانات الشهر.</p>
@@ -716,7 +722,11 @@ export default function DashboardPage() {
                   )}
                 </Card>
               )}
-              {data.active.retail && (
+              {data.active.retail &&
+                data.todayRetailSales &&
+                (num(data.todayRetailSales.total) > 0 ||
+                  num(data.todayRetailSales.count) > 0 ||
+                  num(data.todayRevenue) > 0) && (
                 <Card title="التجارة — اليوم">
                   {data.todayRetailSales === null ? (
                     <p className="muted">تعذّر تحميل مبيعات اليوم.</p>
@@ -744,29 +754,32 @@ export default function DashboardPage() {
               )}
           </div>
 
-          {/* النظرة العامة السابقة — كما هي */}
-          <div className="stat-grid dash-kpis">
-            <Card title="المنتجات">
-              <div className="stat-num">{data.counts.products}</div>
-              <div className="muted">منتج مسجّل</div>
-            </Card>
-            <Card title="العملاء">
-              <div className="stat-num">{data.counts.customers}</div>
-              <div className="muted">عميل مسجّل</div>
-            </Card>
-            <Card title="فواتير البيع">
-              <div className="stat-num">{data.counts.invoices}</div>
-              <div className="muted">فاتورة</div>
-            </Card>
-            <Card title="ميزان المراجعة — مدين">
-              <div className="stat-num">{fmtMoney(data.tbTotals?.debit ?? 0)}</div>
-              <div className="muted">إجمالي المدين</div>
-            </Card>
-            <Card title="ميزان المراجعة — دائن">
-              <div className="stat-num">{fmtMoney(data.tbTotals?.credit ?? 0)}</div>
-              <div className="muted">إجمالي الدائن</div>
-            </Card>
-          </div>
+          {/* أرقام ثانوية — مطوية في «المزيد» حتى تبقى الصفحة نظرة واحدة */}
+          <details className="dash-more">
+            <summary>المزيد من الأرقام</summary>
+            <div className="stat-grid dash-kpis" style={{ marginTop: "1rem" }}>
+              <Card title="المنتجات">
+                <div className="stat-num">{data.counts.products}</div>
+                <div className="muted">منتج مسجّل</div>
+              </Card>
+              <Card title="العملاء">
+                <div className="stat-num">{data.counts.customers}</div>
+                <div className="muted">عميل مسجّل</div>
+              </Card>
+              {data.counts.invoices > 0 && (
+                <Card title="فواتير البيع">
+                  <div className="stat-num">{data.counts.invoices}</div>
+                  <div className="muted">فاتورة</div>
+                </Card>
+              )}
+              <Card title="ميزان المراجعة">
+                <div className="stat-num">{fmtMoney(data.tbTotals?.debit ?? 0)}</div>
+                <div className="muted">
+                  مدين — ودائن {fmtMoney(data.tbTotals?.credit ?? 0)}
+                </div>
+              </Card>
+            </div>
+          </details>
         </>
       )}
     </div>

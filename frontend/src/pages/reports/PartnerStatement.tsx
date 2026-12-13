@@ -115,7 +115,7 @@ export function PartnerStatementPage() {
         subtitle="دفتر الأستاذ المساعد — رصيد افتتاحي + حركات برصيد متحرك"
       />
       <Card title="الشريك والفترة">
-        <div className="form-grid">
+        <div className="form-grid-inline">
           <label className="field">
             <span>النوع</span>
             <select

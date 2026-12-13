@@ -220,9 +220,8 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
     if not locked_lines:
         raise ValueError("أمر الشراء بلا بنود.")
     # رقم أمر الشراء يُمنح عند الاعتماد (أول خروج من المسودة).
-    assert_not_before_last_numbered(
-        order.company, PurchaseOrder, "order_date", order.order_date, label="أمر الشراء", exclude_pk=order.pk
-    )
+    # بلا حارس ترتيب تاريخ: أمر الشراء ليس مستندًا مُرقَّمًا عند الترحيل،
+    # وحارس التاريخ كان يمنع اعتماد أوامر قديمة بلا سبب.
     assign_number(order, "purchase_order_counter", "PO")
     order.status = PurchaseOrder.Status.APPROVED
     order.save(update_fields=["number", "status"])
@@ -318,15 +317,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         raise ValueError("المورّد من شركة أخرى — اختر مورّدًا من شركة الفاتورة.")
     if invoice.status != PurchaseInvoice.Status.DRAFT:
         raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
-    # الرقم يُمنح عند الترحيل، وبتاريخ لا يسبق آخر فاتورة شراء مرحّلة.
-    assert_not_before_last_numbered(
-        invoice.company,
-        PurchaseInvoice,
-        "invoice_date",
-        invoice.invoice_date,
-        label="فاتورة الشراء",
-        exclude_pk=invoice.pk,
-    )
+    # الرقم يُمنح عند الترحيل، بلا حارس ترتيب تاريخ: فاتورة المورّد تصل
+    # متأخرة وبحمل تاريخها الحقيقي، ومنع ترحيلها لأن قيدًا أحدث سبقها
+    # يخالف واقع المستند.
     assign_number(invoice, "purchase_invoice_counter", "PI")
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate
@@ -1278,10 +1271,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     pr._state.fields_cache.clear()
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
-    # الرقم يُمنح عند الترحيل، وبتاريخ لا يسبق آخر مرتجع مرحّل.
-    assert_not_before_last_numbered(
-        pr.company, PurchaseReturn, "return_date", pr.return_date, label="مرتجع الشراء", exclude_pk=pr.pk
-    )
+    # الرقم يُمنح عند الترحيل، بلا حارس ترتيب تاريخ: المرتجع يتبع تاريخ
+    # فاتورة المورّد التي قد تصل متأخرة.
     assign_number(pr, "purchase_return_counter", "PR")
     lines = list(
         pr.lines.select_related(
@@ -2742,9 +2733,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
     grn = _adopt_locked(grn, _locked_grn)
     if grn.status != GoodsReceiptNote.Status.DRAFT:
         raise ValueError("إذن الاستلام هذا ليس في حالة مسودة.")
-    assert_not_before_last_numbered(
-        grn.company, GoodsReceiptNote, "receipt_date", grn.receipt_date, label="إذن الاستلام", exclude_pk=grn.pk
-    )
+    # بلا حارس ترتيب تاريخ: إذن الاستلام يتبع تسليم المورّد وقد يصل متأخرًا.
     assign_number(grn, "goods_receipt_counter", "GRN")
     order, locked_pols = _lock_purchase_order(grn.purchase_order_id)
     grn.purchase_order = order

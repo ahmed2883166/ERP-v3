@@ -525,6 +525,8 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
 
     class Meta:
         model = SalesInvoice
+        # الفاتورة بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
+        extra_kwargs = {"invoice_date": {"required": False}}
         fields = [
             "id",
             "company",
@@ -972,7 +974,8 @@ class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
 
     class Meta:
         model = SalesQuotation
-        extra_kwargs = {"branch": {"required": False}}
+        # عرض السعر بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
+        extra_kwargs = {"branch": {"required": False}, "quotation_date": {"required": False}}
         fields = [
             "id",
             "company",
@@ -1116,7 +1119,8 @@ class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin,
 
     class Meta:
         model = SalesOrder
-        extra_kwargs = {"branch": {"required": False}}
+        # أمر البيع بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
+        extra_kwargs = {"branch": {"required": False}, "order_date": {"required": False}}
         fields = [
             "id",
             "company",
@@ -1350,7 +1354,8 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
             "journal_entry",
             "created_at",
         ]
-        extra_kwargs = {"branch": {"required": False}}
+        # المرتجع بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
+        extra_kwargs = {"branch": {"required": False}, "return_date": {"required": False}}
 
     def validate(self, attrs):
         # فرع المرتجع = فرع الفاتورة الأصلية (إنشاءً وتعديلًا)؛ الخدمة

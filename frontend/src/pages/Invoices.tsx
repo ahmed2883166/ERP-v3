@@ -36,6 +36,8 @@ import {
   useAdjustmentSelection,
 } from "../components/InvoiceAdjustments";
 import { fmtDateDMY, fmtDateTimeDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
+import { today } from "./commercial";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
 
 interface DraftLine {
@@ -126,6 +128,9 @@ export default function InvoicesPage() {
   // فاتورة رفض ترحيلها لتجاوز حد الائتمان — يظهر زر التجاوز الصريح.
   const [overLimitId, setOverLimitId] = useState<number | null>(null);
 
+  // تاريخ الفاتورة: ظاهر بقيمة اليوم وقابل للتعديل (كان غير موجود
+  // والشاشة تُرفض لأن الخادم يطلب invoice_date).
+  const [invoiceDate, setInvoiceDate] = useState(today());
   const [customer, setCustomer] = useState("");
   const [branch, setBranch] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
@@ -322,6 +327,7 @@ export default function InvoicesPage() {
     try {
       await apiPost<Invoice>("/retail/invoices/", {
         company: companyId,
+        invoice_date: invoiceDate,
         branch: branch ? Number(branch) : null,
         customer: customer ? Number(customer) : null,
         payment_method: paymentMethod,
@@ -347,6 +353,7 @@ export default function InvoicesPage() {
       ]);
       setCurrency("");
       setWhtRate("");
+      setInvoiceDate(today());
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة الفواتير.
       navigate("/retail/invoices");
@@ -468,6 +475,10 @@ export default function InvoicesPage() {
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
+              <label className="field">
+                <span>تاريخ الفاتورة</span>
+                <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
+              </label>
               <label className="field">
                 <span>العميل</span>
                 <select

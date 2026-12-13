@@ -26,6 +26,11 @@ from treasury.models import TreasuryAccount
 class InvoiceApprovalTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        # افتراضي الشركة الجديد: الترحيل مباشرة بلا اعتماد (إعداد
+        # sales_invoice_approval_required=False). هذه الاختبارات تخصّ
+        # دورة الاعتماد نفسها، فتُشغَّل الرقابة صراحةً.
+        self.company.sales_invoice_approval_required = True
+        self.company.save(update_fields=["sales_invoice_approval_required"])
         self.approver = make_approver(self.company, self.branch)
         # موظف مبيعات بلا صلاحية اعتماد.
         roles = seed_default_roles(self.company)

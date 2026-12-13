@@ -95,8 +95,7 @@ class WarehouseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelView
         super().perform_create(serializer)
 
     def perform_update(self, serializer):
-        # نقل مخزن قائم إلى فرع آخر لمدير الشركة/صلاحية branch:all وحدهم —
-        # مستخدم محدود بفرع لا يُخرج مخزنه من نطاقه بتعديل الفرع — وممنوع
+        # نقل مخزن قائم إلى فرع آخر لمدير الشركة/صلاحية branch:all وحدهم —        # مستخدم محدود بفرع لا يُخرج مخزنه من نطاقه بتعديل الفرع — وممنوع
         # بعد وجود أرصدة أو حركات مخزون على المخزن.
         new_branch = serializer.validated_data.get("branch")
         instance = serializer.instance
@@ -113,6 +112,15 @@ class WarehouseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelView
                     }
                 )
         serializer.save()
+
+    def perform_destroy(self, instance):
+        # حذف مخزن له أرصدة أو حركات يمحو صفوف المخزون وطبقات التكلفة
+        # والتحويلات (CASCADE) ويترك 1200 بلا مقابل مخزني — يُرفض.
+        if _warehouse_has_stock(instance):
+            raise ValidationError(
+                {"detail": ("لا يمكن حذف مخزن له أرصدة أو حركات مخزون — صفّر رصيده بتحويل أو تسوية مخزون أولًا.")}
+            )
+        instance.delete()
 
     @action(detail=True, methods=["post"], url_path="set-default")
     def set_default(self, request, pk=None):
@@ -251,6 +259,11 @@ class StorageLocationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             self._log_location(serializer.instance, "update", {"changes": changes})
 
     def perform_destroy(self, instance):
+        # موقع عليه حركة مخزون لا يُحذف: الحركة تشير إليه فتفقد وجهتها.
+        from retail.models import StockMovement
+
+        if StockMovement.objects.filter(location=instance).exists():
+            raise ValidationError({"detail": "لا يمكن حذف موقع تخزين عليه حركات مخزون — انقل أرصدته أولًا."})
         self._log_location(instance, "delete")
         instance.delete()
 

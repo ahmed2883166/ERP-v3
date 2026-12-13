@@ -3,7 +3,7 @@ from decimal import Decimal, InvalidOperation
 from rest_framework import serializers
 
 from core.numbering import number_on_draft_exit
-from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
+from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin, NonNegativeLineMixin
 
 from .models import (
     BillingCollection,
@@ -134,7 +134,24 @@ class ProjectSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMix
         ]
         read_only_fields = ["company"]
 
+    # انتقالات حالة المشروع المسموحة: لا قفز من تخطيط إلى مكتمل ولا
+    # عودة من حالة نهائية.
+    STATUS_TRANSITIONS = {
+        "PLANNING": {"ACTIVE", "CANCELLED"},
+        "ACTIVE": {"ON_HOLD", "COMPLETED", "CANCELLED"},
+        "ON_HOLD": {"ACTIVE", "CANCELLED"},
+        "COMPLETED": set(),
+        "CANCELLED": set(),
+    }
+
     def validate(self, attrs):
+        status = attrs.get("status")
+        if status is not None and self.instance is not None and status != self.instance.status:
+            allowed = self.STATUS_TRANSITIONS.get(self.instance.status, set())
+            if status not in allowed:
+                raise serializers.ValidationError(
+                    {"status": f"لا يمكن الانتقال من حالة «{self.instance.get_status_display()}» إلى «{status}»."}
+                )
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
         if branch is not None:
             company = getattr(self.instance, "company", None)
@@ -191,8 +208,22 @@ class ContractSerializer(
         ]
         read_only_fields = ["company", "number"]
 
+    STATUS_TRANSITIONS = {
+        "DRAFT": {"ACTIVE", "CANCELLED"},
+        "ACTIVE": {"COMPLETED", "CANCELLED"},
+        "COMPLETED": set(),
+        "CANCELLED": set(),
+    }
+
     def validate(self, attrs):
         """لا عقد ينتهي قبل أن يبدأ — الحقول اختيارية ولا خدمة تتحقق من الترتيب."""
+        status = attrs.get("status")
+        if status is not None and self.instance is not None and status != self.instance.status:
+            allowed = self.STATUS_TRANSITIONS.get(self.instance.status, set())
+            if status not in allowed:
+                raise serializers.ValidationError(
+                    {"status": f"لا يمكن الانتقال من حالة «{self.instance.get_status_display()}» إلى «{status}»."}
+                )
         start = attrs.get("start_date") or getattr(self.instance, "start_date", None)
         end = attrs.get("end_date") or getattr(self.instance, "end_date", None)
         if start and end and end < start:
@@ -210,7 +241,7 @@ class ContractSerializer(
         return contract
 
 
-class BOQItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class BOQItemSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
 
     class Meta:
@@ -248,7 +279,9 @@ class SubcontractorSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         read_only_fields = ["company"]
 
 
-class SubcontractorContractLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SubcontractorContractLineSerializer(
+    NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     boq_code = serializers.CharField(source="boq_item.code", read_only=True)
 

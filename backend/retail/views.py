@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -1080,9 +1081,13 @@ class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMi
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         order = self.get_object()
-        if order.status == SalesOrder.Status.INVOICED:
+        # إلغاء أمر فُوتر أو سُلّم منه جزء يترك فواتير/مخزونًا على أمر ملغي.
+        if (
+            order.status == SalesOrder.Status.INVOICED
+            or order.lines.filter(Q(invoiced_quantity__gt=0) | Q(delivered_quantity__gt=0)).exists()
+        ):
             return Response(
-                {"detail": "لا يمكن إلغاء أمر تم فوترته."},
+                {"detail": "لا يمكن إلغاء أمر تم فوترته أو تسليم جزء منه."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         previous = order.status
@@ -1693,16 +1698,23 @@ class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
         return self.apply_branch_filter(super().get_queryset())
 
     def perform_create(self, serializer):
-        company = self.get_company()
-        if PosSession.objects.filter(
-            company=company,
-            branch_id=serializer.validated_data["branch"].pk,
-            status=PosSession.Status.OPEN,
-        ).exists():
-            from rest_framework.exceptions import ValidationError
+        from rest_framework.exceptions import ValidationError
 
-            raise ValidationError("توجد جلسة مفتوحة بالفعل لهذا الفرع.")
-        serializer.save(company=company, opened_by=self.request.user)
+        from core.models import Branch
+
+        company = self.get_company()
+        branch = serializer.validated_data["branch"]
+        with transaction.atomic():
+            # قفل الفرع يُسلسل فتح ورديتين متزامنتين: الثانية ترى الأولى
+            # بعد الالتزام فتُرفض (لا فحص بلا قفل ولا قيد فريد جزئي).
+            Branch.objects.select_for_update().get(pk=branch.pk)
+            if PosSession.objects.filter(
+                company=company,
+                branch_id=branch.pk,
+                status=PosSession.Status.OPEN,
+            ).exists():
+                raise ValidationError("توجد جلسة مفتوحة بالفعل لهذا الفرع.")
+            serializer.save(company=company, opened_by=self.request.user)
 
     @action(detail=True, methods=["post"])
     def close(self, request, pk=None):

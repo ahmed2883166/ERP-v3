@@ -50,6 +50,7 @@ from .models import (
     CustomerReceipt,
     DeliveryNote,
     InventoryValuationAssessment,
+    InvoiceLineSerial,
     PosSession,
     Product,
     ProductBatch,
@@ -1962,7 +1963,7 @@ def _pos_overrides_by_product(price_overrides):
     return overrides
 
 
-def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_override_price=False):
+def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_override_price=False, branch=None):
     """بنود نقطة البيع بعد استبدال سعر وضريبة العميل بكتالوج الأصناف.
 
     السعر والنسبة يأتيان من قائمة الأسعار أو سعر بيع الصنف ونسبته
@@ -1992,6 +1993,7 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
     resolved = []
     used_overrides = {}
     seen = set()
+    seen_products = set()
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("بند البيع غير صحيح.")
@@ -2020,6 +2022,24 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
             if raw_tax not in (None, ""):
                 tax_rate = _decimal(raw_tax, "نسبة الضريبة المعتمدة")
             used_overrides[product.pk] = {"unit_price": unit_price, "tax_rate": tax_rate}
+        # تتبع التشغيلة/السيريال من البند نفسه: بند بلا تشغيلة/سيريالات
+        # كان يُنشأ ثم يرفضه الترحيل (المنتج متتبع) فتتعطل نقطة البيع.
+        batch = None
+        serial_numbers = [str(n).strip() for n in (item.get("serial_numbers") or []) if str(n).strip()]
+        if product.tracking_mode == Product.TrackingMode.BATCH:
+            raw_batch = item.get("batch")
+            if raw_batch in (None, "") and branch is not None:
+                raise ValueError(f"المنتج {product.name} متتبع بالتشغيلة — اختر التشغيلة قبل البيع.")
+            if raw_batch not in (None, ""):
+                try:
+                    batch = ProductBatch.objects.get(pk=int(raw_batch), company=company, branch=branch, product=product)
+                except (ProductBatch.DoesNotExist, TypeError, ValueError):
+                    raise ValueError(
+                        f"التشغيلة المختارة للمنتج {product.name} غير صحيحة أو ليست في فرع البيع."
+                    ) from None
+        elif product.tracking_mode == Product.TrackingMode.SERIAL:
+            if len(serial_numbers) != int(quantity):
+                raise ValueError(f"عدد سيريالات {product.name} ({len(serial_numbers)}) لا يساوي الكمية ({quantity}).")
         discount_amount = _decimal(item.get("discount_amount") or "0", "خصم البند")
         if unit_price < 0 or tax_rate < 0 or discount_amount < 0:
             raise ValueError("السعر والضريبة والخصم لا يمكن أن تكون سالبة.")
@@ -2028,9 +2048,15 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         gross = (quantity * unit_price).quantize(CENT, rounding=ROUND_HALF_UP)
         if discount_amount > gross:
             raise ValueError("خصم البند أكبر من قيمته.")
-        resolved.append((product, quantity, unit_price, tax_rate, discount_amount))
-        seen.add(product.pk)
-    if set(overrides) - seen:
+        # نفس المنتج (ونفس التشغيلة) مرتين في السلة كان يصطدم بقيد
+        # uniq_invoice_product فيرد 500 من قاعدة البيانات.
+        key = (product.pk, batch.pk if batch is not None else None)
+        if key in seen:
+            raise ValueError(f"الصنف {product.name} مكرر في السلة — اجمع كميته في بند واحد.")
+        resolved.append((product, quantity, unit_price, tax_rate, discount_amount, batch, serial_numbers))
+        seen.add(key)
+        seen_products.add(product.pk)
+    if set(overrides) - seen_products:
         raise ValueError("تعديل سعر لصنف ليس في السلة.")
     return resolved, used_overrides
 
@@ -2063,10 +2089,11 @@ def preview_pos_sale(
         customer=customer,
         price_overrides=price_overrides,
         can_override_price=can_override_price,
+        branch=None,
     )
     totals_lines = []
     rows = []
-    for product, quantity, unit_price, tax_rate, discount_amount in resolved:
+    for product, quantity, unit_price, tax_rate, discount_amount, _batch, _serials in resolved:
         line_total = (quantity * unit_price - discount_amount).quantize(CENT, rounding=ROUND_HALF_UP)
         totals_lines.append(_TotalsLine(line_total, tax_rate))
         rows.append(
@@ -2177,9 +2204,10 @@ def pos_sale(
         customer=customer,
         price_overrides=price_overrides,
         can_override_price=can_override_price,
+        branch=branch,
     )
     overriding = invoice_discount != 0 or bool(used_overrides)
-    if any(discount_amount != 0 for _product, _qty, _price, _tax, discount_amount in resolved_items):
+    if any(row[4] != 0 for row in resolved_items):
         overriding = True
     if overriding and not can_override_price:
         raise ValueError("تعديل سعر الوحدة أو الضريبة أو الخصم في نقطة البيع يحتاج صلاحية الاعتماد.")
@@ -2194,15 +2222,24 @@ def pos_sale(
         discount_total_fc=Decimal(str(invoice_discount or "0")),
         created_by=created_by,
     )
-    for product, quantity, unit_price, tax_rate, discount_amount in resolved_items:
-        SalesInvoiceLine.objects.create(
+    from .tracking import validate_serials_for_sale
+
+    for product, quantity, unit_price, tax_rate, discount_amount, batch, serial_numbers in resolved_items:
+        line = SalesInvoiceLine.objects.create(
             invoice=invoice,
             product=product,
             quantity=quantity,
             unit_price=unit_price,
             tax_rate=tax_rate,
             discount_amount=discount_amount,
+            batch=batch,
         )
+        if serial_numbers:
+            rows = validate_serials_for_sale(
+                company=company, branch=branch, product=product, serial_numbers=serial_numbers
+            )
+            for row in rows:
+                InvoiceLineSerial.objects.create(invoice_line=line, serial=row)
     if payment_method == SalesInvoice.PaymentMethod.MIXED and payments:
         from treasury.models import TreasuryAccount
 
@@ -2459,11 +2496,32 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     lines = list(sales_return.lines.select_related("product", "invoice_line__invoice").all())
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
+    # عميل المرتجع هو عميل الفاتورة الأصلية: مرتجع باسم عميل آخر يخصم
+    # ذمة من لم يبع له أحد. يُفحص عند الترحيل لأن المسار الخدمي متاح
+    # لمن أُنشئ مرتجعه خارج المسلسل.
+    if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.customer_id != sales_return.customer_id:
+        raise ValueError("عميل المرتجع لا يطابق عميل الفاتورة الأصلية — يُردّ المرتجع على عميل البيع نفسه.")
+    invoiced_products = {}
+    if sales_return.sales_invoice_id is not None:
+        for invoice_line in sales_return.sales_invoice.lines.all():
+            invoiced_products[invoice_line.product_id] = invoiced_products.get(
+                invoice_line.product_id, Decimal("0")
+            ) + Decimal(str(invoice_line.quantity))
     for line in lines:
         if line.invoice_line_id and line.invoice_line.invoice.branch_id != sales_return.branch_id:
             raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
         if line.invoice_line_id and line.invoice_line.invoice.currency_id is not None:
             raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
+        # بند بلا ربط ببند فاتورة: منتجه يجب أن يكون في الفاتورة الأصلية
+        # وبكمية لا تتجاوز المباع، وإلا عاد للمخزون ما لم يخرج منها.
+        if sales_return.sales_invoice_id is not None and not line.invoice_line_id:
+            sold = invoiced_products.get(line.product_id)
+            if sold is None:
+                raise ValueError(f"المنتج {line.product.name} ليس في الفاتورة الأصلية — لا يمكن ردّه عليها.")
+            if line.quantity > sold:
+                raise ValueError(
+                    f"كمية المرتجع من {line.product.name} ({line.quantity}) تتجاوز الكمية المباعة ({sold})."
+                )
     # قفل الفاتورة الأصلية يسلسل المرتجعات الجزئية عليها، فلا يعكس
     # مرتجعان متزامنان نصيب البنود المرنة نفسه مرتين.
     invoice_ids = sorted(
@@ -2956,6 +3014,10 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
     branch: الفرع النشط للطلب (None = كل الفروع) — أمر فرع آخر مرفوض.
     """
     assert_document_branch(order, branch, label="أمر البيع")
+    # قفل صف الأمر: تحويلان متزامنان كانا يُنشئان فاتورتين لنفس الكمية.
+    locked = SalesOrder.objects.select_for_update().get(pk=order.pk)
+    order.__dict__.update(locked.__dict__)
+    order._state.fields_cache.clear()
     if order.status == SalesOrder.Status.CANCELLED:
         raise ValueError("لا يمكن فوترة أمر ملغي.")
     all_lines = list(order.lines.all())
@@ -4051,9 +4113,14 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     branch: الفرع النشط للطلب (None = كل الفروع) — جلسة فرع آخر مرفوضة.
     """
     assert_document_branch(session, branch, label="جلسة نقطة البيع")
+    # قفل الصف: إغلاقان متزامنان كانا يحسبان الفرق مرتين ويكتبان فوق بعضهما.
+    locked = PosSession.objects.select_for_update().get(pk=session.pk)
+    session.__dict__.update(locked.__dict__)
     if session.status != PosSession.Status.OPEN:
         raise ValueError("الجلسة مغلقة بالفعل.")
     counted_cash = Decimal(str(counted_cash))
+    if counted_cash < 0:
+        raise ValueError("النقدية المعدودة لا تكون سالبة.")
     now = timezone.now()
     cash_sales = Decimal("0")
     invoices = SalesInvoice.objects.filter(
@@ -4472,6 +4539,9 @@ def save_counted_quantities(session: StockCountSession, *, counts, user=None) ->
     counts: [{line_id, counted_quantity}]. الكمية الدفترية لا تُعاد
     ولا تُعرض هنا؛ البند بلا كمية يبقى بلا عدّ حتى يُكمل.
     """
+    # قفل الجلسة: حفظ عدّ متزامن مع اعتماد كان يكتب فوق جلسة معتمدة.
+    locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
+    session.status = locked.status
     if session.status != StockCountSession.Status.COUNTING:
         raise ValueError("لا يمكن إدخال عدّ لجلسة ليست في حالة العدّ.")
     counts = list(counts or [])
@@ -4514,6 +4584,9 @@ def submit_count_session(session: StockCountSession, *, created_by=None, branch=
     branch: الفرع النشط للطلب (None = كل الفروع) — جلسة فرع آخر مرفوضة.
     """
     assert_document_branch(session, branch, label="جلسة الجرد")
+    # قفل الصف قبل فحص الحالة: اعتماد متزامن يمر أولًا فتُرفض هذه.
+    locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
+    session.status = locked.status
     if session.status != StockCountSession.Status.COUNTING:
         raise ValueError("لا يمكن إرسال جلسة ليست في حالة العدّ للمراجعة.")
     if session.lines.filter(counted_quantity__isnull=True).exists():
@@ -4663,6 +4736,10 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
 def cancel_count_session(session: StockCountSession, *, created_by=None, branch=None) -> StockCountSession:
     """إلغاء جلسة في المسودة/العدّ/المراجعة — بلا أي أثر مخزني."""
     assert_document_branch(session, branch, label="جلسة الجرد")
+    # قفل الصف: إلغاء متزامن مع اعتماد كان يكتب CANCELLED فوق APPROVED
+    # بعد ترحيل تسوية الجرد.
+    locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
+    session.status = locked.status
     if session.status not in (
         StockCountSession.Status.DRAFT,
         StockCountSession.Status.COUNTING,

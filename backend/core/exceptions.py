@@ -7,9 +7,24 @@ DRF لا يحوّل `django.core.exceptions.ValidationError` إلى رد 400 —
 """
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models.deletion import ProtectedError
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
+
+
+def _protected_message(exc):
+    """رسالة عربية لمستند مرتبط بمستندات تمنع حذفه (PROTECT)."""
+    related = getattr(exc, "protected_objects", None) or []
+    names = []
+    for obj in related:
+        label = str(obj)
+        if label and label not in names:
+            names.append(label)
+    if names:
+        sample = "، ".join(names[:3])
+        return f"لا يمكن الحذف — هذا السجل مرتبط بمستندات أخرى: {sample}."
+    return "لا يمكن الحذف — هذا السجل مرتبط بمستندات أخرى تمنعه."
 
 
 def erp_exception_handler(exc, context):
@@ -30,6 +45,10 @@ def erp_exception_handler(exc, context):
             },
             status=409,
         )
+    if isinstance(exc, ProtectedError):
+        # حذف سجل محمي بـPROTECT: طلب غير صالح (400) برسالة مفهومة،
+        # لا خطأ خادم 500.
+        return Response({"detail": _protected_message(exc)}, status=400)
     if isinstance(exc, DjangoValidationError):
         if hasattr(exc, "message_dict"):
             detail = exc.message_dict

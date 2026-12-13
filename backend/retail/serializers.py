@@ -4,7 +4,7 @@ from django.db import transaction
 from django.db.models import F, Sum
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.serializers import CompanyScopedRelatedFieldsMixin, NonNegativeLineMixin
 
 from core.permissions import default_branch_for_create
 from core.validation import line_tax_rate_error
@@ -51,13 +51,22 @@ from .services import apply_sales_invoice_adjustments, compute_invoice_totals, s
 from django.utils import timezone
 
 
-def _price_from_list(company, customer, price_list, product, on_date):
+def _price_from_list(company, customer, price_list, product, on_date, quantity=None):
     """سعر بند من قائمة الأسعار (صريحة → قائمة العميل → الافتراضية)،
-    وإلا سعر بيع المنتج — السعر الصريح في البند يلغيها دائمًا."""
+    وإلا سعر بيع المنتج — السعر الصريح في البند يلغيها دائمًا.
+
+    quantity: كمية البند — بها تُطبَّق شريحة الكمية الصحيحة، لا شريحة 1
+    (فاتورة/أمر بكمية 10 كان يأخذ سعر شريحة الوحدة)."""
     from price_lists.services import resolve_price
 
     price = resolve_price(
-        company=company, kind="SALE", product=product, price_list=price_list, partner=customer, on_date=on_date
+        company=company,
+        kind="SALE",
+        product=product,
+        price_list=price_list,
+        partner=customer,
+        on_date=on_date,
+        quantity=quantity if quantity is not None else Decimal("1"),
     )
     return price if price is not None else product.sale_price
 
@@ -293,7 +302,8 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
-    unit_price = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
+    # السعر اختياري: يُحلّ من قائمة الأسعار (شريحة الكمية) إن لم ترسله الواجهة.
+    unit_price = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"), required=False)
     # alias للواجهة: تقبل "price" كبديل لـ unit_price
     price = serializers.DecimalField(
         max_digits=14, decimal_places=2, min_value=Decimal("0"), write_only=True, required=False
@@ -704,7 +714,9 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             sent = line.get("unit_price")
             if sent is None:
                 continue
-            catalog = _price_from_list(company, customer, price_list, line["product"], invoice_date)
+            catalog = _price_from_list(
+                company, customer, price_list, line["product"], invoice_date, quantity=line.get("quantity")
+            )
             if Decimal(str(sent)) != Decimal(str(catalog or 0)):
                 differs = True
                 break
@@ -775,8 +787,16 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                     invoice=invoice,
                     product=product,
                     quantity=line_data["quantity"],
-                    unit_price=line_data.get("unit_price")
-                    or _price_from_list(company, invoice.customer, invoice.price_list, product, invoice.invoice_date),
+                    unit_price=line_data["unit_price"]
+                    if line_data.get("unit_price") is not None
+                    else _price_from_list(
+                        company,
+                        invoice.customer,
+                        invoice.price_list,
+                        product,
+                        invoice.invoice_date,
+                        quantity=line_data["quantity"],
+                    ),
                     description=line_data.get("description", ""),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     tax_code=line_data.get("tax_code"),
@@ -875,9 +895,15 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                         invoice=instance,
                         product=product,
                         quantity=line_data["quantity"],
-                        unit_price=line_data.get("unit_price")
-                        or _price_from_list(
-                            instance.company, instance.customer, instance.price_list, product, instance.invoice_date
+                        unit_price=line_data["unit_price"]
+                        if line_data.get("unit_price") is not None
+                        else _price_from_list(
+                            instance.company,
+                            instance.customer,
+                            instance.price_list,
+                            product,
+                            instance.invoice_date,
+                            quantity=line_data["quantity"],
                         ),
                         description=line_data.get("description", ""),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
@@ -918,7 +944,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
 # ---------------------------------------------------------------------------
 
 
-class SalesQuotationLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesQuotationLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -934,6 +960,8 @@ class SalesQuotationLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "line_total",
         ]
         read_only_fields = ["line_total"]
+        # السعر قد يأتي من قائمة الأسعار (شريحة الكمية) لا من الواجهة.
+        extra_kwargs = {"unit_price": {"required": False}}
 
 
 class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -995,9 +1023,15 @@ class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
                     quotation=quotation,
                     product=product,
                     quantity=line_data["quantity"],
-                    unit_price=line_data.get("unit_price")
-                    or _price_from_list(
-                        company, quotation.customer, quotation.price_list, product, quotation.quotation_date
+                    unit_price=line_data["unit_price"]
+                    if line_data.get("unit_price") is not None
+                    else _price_from_list(
+                        company,
+                        quotation.customer,
+                        quotation.price_list,
+                        product,
+                        quotation.quotation_date,
+                        quantity=line_data["quantity"],
                     ),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
@@ -1026,9 +1060,15 @@ class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
                         quotation=instance,
                         product=product,
                         quantity=line_data["quantity"],
-                        unit_price=line_data.get("unit_price")
-                        or _price_from_list(
-                            instance.company, instance.customer, instance.price_list, product, instance.quotation_date
+                        unit_price=line_data["unit_price"]
+                        if line_data.get("unit_price") is not None
+                        else _price_from_list(
+                            instance.company,
+                            instance.customer,
+                            instance.price_list,
+                            product,
+                            instance.quotation_date,
+                            quantity=line_data["quantity"],
                         ),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
                         discount_amount=line_data.get("discount_amount") or Decimal("0"),
@@ -1038,7 +1078,7 @@ class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
         return instance
 
 
-class SalesOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -1064,6 +1104,8 @@ class SalesOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "delivered_cost",
             "delivered_invoiced_quantity",
         ]
+        # السعر قد يأتي من قائمة الأسعار (شريحة الكمية) لا من الواجهة.
+        extra_kwargs = {"unit_price": {"required": False}}
 
 
 class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -1129,8 +1171,16 @@ class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin,
                     order=order,
                     product=product,
                     quantity=line_data["quantity"],
-                    unit_price=line_data.get("unit_price")
-                    or _price_from_list(company, order.customer, order.price_list, product, order.order_date),
+                    unit_price=line_data["unit_price"]
+                    if line_data.get("unit_price") is not None
+                    else _price_from_list(
+                        company,
+                        order.customer,
+                        order.price_list,
+                        product,
+                        order.order_date,
+                        quantity=line_data["quantity"],
+                    ),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
                 )
@@ -1150,6 +1200,15 @@ class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin,
         if instance.lines.filter(delivered_quantity__gt=0).exists():
             raise serializers.ValidationError("الأمر سُلّم منه جزء — لا يمكن تعديل بنوده بعد التسليم.")
         lines_data = validated_data.pop("lines", None)
+        # أمر بدأت فوترته: إعادة إنشاء البنود تصفّر invoiced_quantity فتُفوتر
+        # الكمية نفسها مرتين. تُمنع تعديلات البنود بعد أي فوترة (ولو جزئية).
+        if lines_data is not None:
+            if not lines_data:
+                raise serializers.ValidationError({"lines": "الأمر يحتاج بندًا واحدًا على الأقل."})
+            if instance.lines.filter(invoiced_quantity__gt=0).exists():
+                raise serializers.ValidationError(
+                    {"lines": "الأمر بدأت فوترته — لا يمكن تعديل بنوده؛ ألغِ الفاتورة أولًا."}
+                )
         with transaction.atomic():
             for attr, value in validated_data.items():
                 setattr(instance, attr, value)
@@ -1161,9 +1220,15 @@ class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin,
                         order=instance,
                         product=product,
                         quantity=line_data["quantity"],
-                        unit_price=line_data.get("unit_price")
-                        or _price_from_list(
-                            instance.company, instance.customer, instance.price_list, product, instance.order_date
+                        unit_price=line_data["unit_price"]
+                        if line_data.get("unit_price") is not None
+                        else _price_from_list(
+                            instance.company,
+                            instance.customer,
+                            instance.price_list,
+                            product,
+                            instance.order_date,
+                            quantity=line_data["quantity"],
                         ),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
                         discount_amount=line_data.get("discount_amount") or Decimal("0"),
@@ -1296,10 +1361,48 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
         message = "فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه."
         if branch is not None and invoice is not None and invoice.branch_id != branch.pk:
             raise serializers.ValidationError({"branch": message})
+        # العميل طرف المرتجع: مرتجع على فاتورة عميل آخر يخصم ذمة من لم يبع له
+        # أحد ويردّ مبلغًا لغيره — يُرفض قبل أي حفظ.
+        customer = attrs.get("customer", getattr(self.instance, "customer", None))
+        if invoice is not None and customer is not None and invoice.customer_id != customer.pk:
+            raise serializers.ValidationError(
+                {"customer": "عميل المرتجع لا يطابق عميل الفاتورة الأصلية — يُردّ المرتجع على عميل البيع نفسه."}
+            )
+        invoiced_products = {}
+        if invoice is not None:
+            for invoice_line in invoice.lines.all():
+                invoiced_products[invoice_line.product_id] = invoiced_products.get(
+                    invoice_line.product_id, Decimal("0")
+                ) + Decimal(str(invoice_line.quantity))
         for line in attrs.get("lines", []):
             invoice_line = line.get("invoice_line")
             if branch is not None and invoice_line is not None and invoice_line.invoice.branch_id != branch.pk:
                 raise serializers.ValidationError({"branch": message})
+            if invoice_line is not None and invoice is not None and invoice_line.invoice_id != invoice.pk:
+                raise serializers.ValidationError({"lines": "بند الفاتورة الأصلي لا ينتمي لفاتورة هذا المرتجع."})
+            if invoice_line is not None and line.get("product") is not None:
+                if invoice_line.product_id != line["product"].pk:
+                    raise serializers.ValidationError(
+                        {"lines": "بند الفاتورة الأصلي لا يخص منتج البند — لا يمكن ردّ منتج آخر على الفاتورة."}
+                    )
+            elif invoice is not None and line.get("product") is not None:
+                # بند غير مرتبط ببند فاتورة: منتجه يجب أن يكون قد بِيع فعلًا
+                # على هذه الفاتورة، وإلا عاد للمخزون ما لم يخرج منها.
+                product = line["product"]
+                if product.pk not in invoiced_products:
+                    raise serializers.ValidationError(
+                        {"lines": f"المنتج {product.name} ليس في الفاتورة الأصلية — لا يمكن ردّه عليها."}
+                    )
+                quantity = Decimal(str(line.get("quantity") or 0))
+                if quantity > invoiced_products[product.pk]:
+                    raise serializers.ValidationError(
+                        {
+                            "lines": (
+                                f"كمية المرتجع من {product.name} ({quantity}) تتجاوز الكمية المباعة "
+                                f"({invoiced_products[product.pk]})."
+                            )
+                        }
+                    )
         return attrs
 
     def update(self, instance, validated_data):
@@ -1328,8 +1431,9 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
                     product=product,
                     invoice_line=invoice_line,
                     quantity=line_data["quantity"],
-                    unit_price=line_data.get("unit_price")
-                    or (invoice_line.unit_price if invoice_line else product.sale_price),
+                    unit_price=line_data["unit_price"]
+                    if line_data.get("unit_price") is not None
+                    else (invoice_line.unit_price if invoice_line else product.sale_price),
                     tax_rate=line_data.get(
                         "tax_rate",
                         invoice_line.tax_rate if invoice_line else product.tax_rate,
@@ -1701,7 +1805,19 @@ class PosSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
 
     def validate(self, attrs):
         # الفرع يُملأ من فرع المستخدم عند الإنشاء، وفرع آخر مرفوض.
-        return default_branch_for_create(self, attrs)
+        attrs = default_branch_for_create(self, attrs)
+        # درج الوردية: رصيد افتتاح غير سالب، وخزينة نقدية تتبع فرع الوردية.
+        opening = attrs.get("opening_balance")
+        if opening is not None and Decimal(str(opening)) < 0:
+            raise serializers.ValidationError({"opening_balance": "رصيد افتتاح الدرج لا يكون سالبًا."})
+        treasury = attrs.get("treasury_account")
+        branch = attrs.get("branch")
+        if treasury is not None:
+            if branch is not None and treasury.branch_id is not None and treasury.branch_id != branch.pk:
+                raise serializers.ValidationError({"treasury_account": "حساب خزينة الوردية يجب أن يتبع فرعها."})
+            if getattr(treasury, "kind", None) != "CASH":
+                raise serializers.ValidationError({"treasury_account": "درج نقطة البيع حساب نقدي — لا بنك ولا محفظة."})
+        return attrs
 
 
 # ---------------------------------------------------------------------------

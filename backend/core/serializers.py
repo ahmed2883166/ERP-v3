@@ -20,6 +20,30 @@ class DisplayNumberMixin:
         return fields
 
 
+class NonNegativeLineMixin:
+    """بنود المستندات: لا كمية ولا سعر ولا ضريبة ولا خصم سالب.
+
+    القيم السالبة كانت تمر إلى الخدمة فتنهار (أمر بيع) أو تُعتمد بإجمالي
+    سالب (أمر شراء/RFQ) — والرفض هنا 400 برسالة عربية واضحة.
+    """
+
+    NON_NEGATIVE_FIELDS = ("quantity", "unit_price", "unit_cost", "tax_rate", "discount_amount")
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        from decimal import Decimal as _Decimal
+
+        for field in self.NON_NEGATIVE_FIELDS:
+            if field not in self.fields:
+                continue
+            value = attrs.get(field, getattr(self.instance, field, None))
+            if value is None:
+                continue
+            if _Decimal(str(value)) < 0:
+                raise serializers.ValidationError({field: "القيمة لا تكون سالبة."})
+        return attrs
+
+
 class CompanyScopedRelatedFieldsMixin:
     """يضيّق كل حقل مرجعي إلى موديل يحمل company إلى شركة الطلب.
 

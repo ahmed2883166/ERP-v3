@@ -8,6 +8,7 @@ import {
   costCentersApi,
   fmtMoney,
   type Account,
+  type AccountingPeriod,
   type CostCenter,
   type Journal,
 } from "../api";
@@ -69,6 +70,15 @@ export default function JournalsPage() {
   const [busyId, setBusyId] = useState<number | null>(null);
 
   const [entryDate, setEntryDate] = useState(today());
+  // الفترة المقفلة تظهر قبل محاولة الترحيل: الخادم يرفض القيد، لكن
+  // المستخدم يجب أن يعرف السبب من الشاشة لا من رسالة خطأ بعد الحفظ.
+  const periods = useLoad<AccountingPeriod[]>(
+    () => apiGet<AccountingPeriod[]>(`/core/periods/?company=${companyId}`),
+    [companyId],
+  );
+  const closedPeriod = (periods.data ?? []).find(
+    (p) => p.is_closed && p.start_date <= entryDate && entryDate <= p.end_date,
+  );
   const [description, setDescription] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([
     { account: "", debit: 0, credit: 0 },
@@ -206,6 +216,13 @@ export default function JournalsPage() {
                 <span>التاريخ *</span>
                 <DateInput value={entryDate} onChange={(v) => setEntryDate(v)} required />
               </label>
+              {closedPeriod && (
+                <div className="error-box" role="status" style={{ gridColumn: "1 / -1" }}>
+                  الفترة «{closedPeriod.name}» مقفلة (
+                  {fmtDateDMY(closedPeriod.start_date)} — {fmtDateDMY(closedPeriod.end_date)}) — لا يمكن الترحيل
+                  بتاريخ داخلها. أعد فتح الفترة من صفحة السنوات المالية إن كان القفل غير مقصود.
+                </div>
+              )}
               <label className="field">
                 <span>البيان</span>
                 <input
@@ -311,7 +328,7 @@ export default function JournalsPage() {
               <button
                 className="btn btn-primary"
                 type="submit"
-                disabled={saving || !balanced || !hasAmount}
+                disabled={saving || !balanced || !hasAmount || Boolean(closedPeriod)}
               >
                 {saving ? "جارٍ الحفظ…" : "حفظ القيد"}
               </button>

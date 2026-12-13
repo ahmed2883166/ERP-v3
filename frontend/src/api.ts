@@ -447,6 +447,15 @@ export interface FiscalYear {
   closing_entry_number?: string | null;
 }
 
+export interface AccountingPeriod {
+  id: number;
+  fiscal_year: number;
+  name: string;
+  start_date: string;
+  end_date: string;
+  is_closed: boolean;
+}
+
 export interface ClosingBlockerItem {
   label: string;
   date: string;

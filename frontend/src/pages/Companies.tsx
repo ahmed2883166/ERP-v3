@@ -28,6 +28,25 @@ const COUNTRIES = [
   { code: "SA", label: "السعودية" },
 ];
 
+const COUNTRY_LABELS: Record<string, string> = Object.fromEntries(
+  COUNTRIES.map((c) => [c.code, c.label]),
+);
+const CURRENCY_LABELS: Record<string, string> = Object.fromEntries(
+  CURRENCIES.map((c) => [c.code, c.label.replace(/\s*\([A-Z]{3}\)$/, "")]),
+);
+
+/** اسم البلد بالعربية بدل الكود — «مصر» لا «EG». */
+function countryLabel(code?: string | null): string {
+  if (!code) return "—";
+  return COUNTRY_LABELS[code] ?? code;
+}
+
+/** اسم العملة بالعربية بدل الكود — «جنيه مصري» لا «EGP». */
+function currencyLabel(code?: string | null): string {
+  if (!code) return "—";
+  return CURRENCY_LABELS[code] ?? code;
+}
+
 /**
  * نموذج «إضافة شركة جديدة» — يطلب من الخادم الإعداد الكامل في معاملة
  * واحدة (شركة + فرع رئيسي + سنة مالية + دليل حسابات + موديولات + مدير)،
@@ -233,9 +252,7 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
                   checked={selected.includes(a.code)}
                   onChange={() => toggleActivity(a.code)}
                 />
-                <span>
-                  {a.name_ar} <span className="muted">({a.name_en})</span>
-                </span>
+                <span>{a.name_ar}</span>
               </label>
             ))}
           </div>
@@ -316,6 +333,17 @@ export default function CompaniesPage() {
   };
   const loading = companies.loading || branches.loading;
   const error = companies.error ?? branches.error;
+  // قاعدة العرض: عمود كل خلاياه فارغة لا يُعرض، فلا يمتلئ الجدول بشرطات.
+  const hasAny = (values: (string | null | undefined)[]) =>
+    values.some((v) => (v ?? "").trim() !== "");
+  const companyRows = companies.data ?? [];
+  const branchRows = branches.data ?? [];
+  const showCompanyTax = hasAny(companyRows.map((c) => c.tax_number));
+  const showCompanyPhone = hasAny(companyRows.map((c) => c.phone));
+  const showCompanyEmail = hasAny(companyRows.map((c) => c.email));
+  const showCompanyAddress = hasAny(companyRows.map((c) => c.address));
+  const showBranchPhone = hasAny(branchRows.map((b) => b.phone));
+  const showBranchAddress = hasAny(branchRows.map((b) => b.address));
 
   return (
     <div>
@@ -331,13 +359,15 @@ export default function CompaniesPage() {
               {created ? (
                 <>
                   <CreatedSummary result={created} />
-                  <button
-                    type="button"
-                    className="btn btn-outline-secondary"
-                    onClick={() => setCreated(null)}
-                  >
-                    إضافة شركة أخرى
-                  </button>
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      onClick={() => setCreated(null)}
+                    >
+                      إضافة شركة أخرى
+                    </button>
+                  </div>
                 </>
               ) : showNewCompany ? (
                 <NewCompanyForm
@@ -353,13 +383,15 @@ export default function CompaniesPage() {
                     إضافة شركة تنشئها كاملة في خطوة واحدة: فرع رئيسي، سنة مالية وفتراتها، دليل
                     حسابات، موديولات النواة والأنشطة، مدير الشركة وأدواره.
                   </p>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => setShowNewCompany(true)}
-                  >
-                    + شركة جديدة
-                  </button>
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => setShowNewCompany(true)}
+                    >
+                      + شركة جديدة
+                    </button>
+                  </div>
                 </>
               )}
             </Card>
@@ -371,18 +403,26 @@ export default function CompaniesPage() {
               <div className="table-wrap">
                 <table className="table">
                   <thead>
-                    <tr><th>الشركة</th><th>الرقم الضريبي</th><th>الهاتف</th><th>البريد</th><th>العملة</th><th>الدولة</th><th>العنوان</th></tr>
+                    <tr>
+                      <th>الشركة</th>
+                      {showCompanyTax ? <th>الرقم الضريبي</th> : null}
+                      {showCompanyPhone ? <th>الهاتف</th> : null}
+                      {showCompanyEmail ? <th>البريد</th> : null}
+                      <th>العملة</th>
+                      <th>الدولة</th>
+                      {showCompanyAddress ? <th>العنوان</th> : null}
+                    </tr>
                   </thead>
                   <tbody>
-                    {(companies.data ?? []).map((c) => (
+                    {companyRows.map((c) => (
                       <tr key={c.id}>
                         <td>{c.name}{c.id === companyId ? " (الحالية)" : ""}</td>
-                        <td>{c.tax_number || "—"}</td>
-                        <td>{c.phone || "—"}</td>
-                        <td>{c.email || "—"}</td>
-                        <td>{c.currency_code || "—"}</td>
-                        <td>{c.country || "—"}</td>
-                        <td>{c.address || "—"}</td>
+                        {showCompanyTax ? <td>{c.tax_number || "—"}</td> : null}
+                        {showCompanyPhone ? <td>{c.phone || "—"}</td> : null}
+                        {showCompanyEmail ? <td>{c.email || "—"}</td> : null}
+                        <td>{currencyLabel(c.currency_code)}</td>
+                        <td>{countryLabel(c.country)}</td>
+                        {showCompanyAddress ? <td>{c.address || "—"}</td> : null}
                       </tr>
                     ))}
                   </tbody>
@@ -427,10 +467,15 @@ export default function CompaniesPage() {
               <div className="table-wrap">
                 <table className="table">
                   <thead>
-                    <tr><th>الفرع</th><th>النوع</th><th>الهاتف</th><th>العنوان</th></tr>
+                    <tr>
+                      <th>الفرع</th>
+                      <th>النوع</th>
+                      {showBranchPhone ? <th>الهاتف</th> : null}
+                      {showBranchAddress ? <th>العنوان</th> : null}
+                    </tr>
                   </thead>
                   <tbody>
-                    {(branches.data ?? []).map((b) => (
+                    {branchRows.map((b) => (
                       <tr key={b.id}>
                         <td>{b.name}</td>
                         <td>
@@ -438,8 +483,8 @@ export default function CompaniesPage() {
                             {b.is_main ? "رئيسي" : "فرع"}
                           </StatusBadge>
                         </td>
-                        <td>{b.phone || "—"}</td>
-                        <td>{b.address || "—"}</td>
+                        {showBranchPhone ? <td>{b.phone || "—"}</td> : null}
+                        {showBranchAddress ? <td>{b.address || "—"}</td> : null}
                       </tr>
                     ))}
                   </tbody>

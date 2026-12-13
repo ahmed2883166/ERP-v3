@@ -76,6 +76,29 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
   });
 });
 
+describe("جدول الشركات والفروع", () => {
+  it("يعرض الدولة والعملة بالعربي ويخفي الأعمدة الفارغة", async () => {
+    authState.user = { ...authState.user, is_superuser: false };
+    mockedGet.mockImplementation((path: string) => {
+      if (path.startsWith("/core/companies/eligible-managers")) return Promise.resolve([]);
+      if (path.startsWith("/core/companies")) return Promise.resolve([company]);
+      if (path.startsWith("/core/branches"))
+        return Promise.resolve([{ id: 3, name: "الفرع الرئيسي", is_main: true }]);
+      return Promise.resolve([]);
+    });
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("مصر")).toBeTruthy());
+    expect(screen.getByText("جنيه مصري")).toBeTruthy();
+    expect(screen.queryByText("EGP")).toBeNull();
+    // عمود الهاتف كله فارغ في الجدولين → لا رأس عمود له
+    expect(screen.queryByText("الهاتف")).toBeNull();
+  });
+});
+
 describe("شاشة إضافة شركة جديدة", () => {
   it("زر الإضافة للمشرف العام وحده", async () => {
     authState.user = { ...authState.user, is_superuser: false };
@@ -125,6 +148,27 @@ describe("شاشة إضافة شركة جديدة", () => {
     await waitFor(() => expect(screen.getByText(/بإعدادها الكامل/)).toBeTruthy());
     expect(screen.getByText(/دليل الحسابات: 54 حسابًا/)).toBeTruthy();
     expect(screen.getByText(/المدير: mgr/)).toBeTruthy();
+  });
+
+  it("أسماء الأنشطة عربية بلا إنجليزي", async () => {
+    authState.user = { ...authState.user, is_superuser: true };
+    mockedGet.mockImplementation((path: string) => {
+      if (path.startsWith("/core/companies/eligible-managers")) return Promise.resolve([]);
+      if (path.startsWith("/core/companies")) return Promise.resolve([company]);
+      if (path.startsWith("/modules/activities"))
+        return Promise.resolve([
+          { code: "retail", name_ar: "تجارة وتجزئة", name_en: "Retail & Trade" },
+        ]);
+      return Promise.resolve([]);
+    });
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText("+ شركة جديدة"));
+    await waitFor(() => expect(screen.getByText("تجارة وتجزئة")).toBeTruthy());
+    expect(screen.queryByText(/Retail/)).toBeNull();
   });
 
   it("يعرض رسالة الخادم عند رفض الإنشاء", async () => {

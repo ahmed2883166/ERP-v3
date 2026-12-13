@@ -20,6 +20,7 @@ def erp_exception_handler(exc, context):
         "negative_treasury_confirmation_required",
         "budget_overrun_confirmation_required",
         "insurance_below_basic_confirmation_required",
+        "deduction_on_payroll_payable_confirmation_required",
     ):
         return Response(
             {

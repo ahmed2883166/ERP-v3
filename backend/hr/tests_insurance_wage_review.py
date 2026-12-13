@@ -140,3 +140,51 @@ class InsuranceWageReviewTests(TestCase):
         self.assertTrue(
             AuditLog.objects.filter(company=self.company, details__event="insurance_wage_settings_changed").exists()
         )
+
+
+class DeductionComponentAccountGuardTests(TestCase):
+    """بند استقطاع مربوط بحساب مستحقات المرتبات: تحذير ومنع بلا تأكيد."""
+
+    def setUp(self):
+        from accounting.services import get_account, seed_default_chart
+        from hr.services import seed_default_components, seed_default_ruleset
+
+        self.company = create_company_with_setup(name="شركة خصم")
+        activate_core_modules(self.company)
+        seed_default_chart(self.company)
+        roles = seed_default_roles(self.company)
+        branch = self.company.branches.filter(is_main=True).first()
+        self.user = User.objects.create_user(
+            username="hr2", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=branch,
+        )
+        assign_role(self.user, roles["admin"], self.company, branch)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        seed_default_ruleset(self.company)
+        seed_default_components(self.company)
+        self.advance = get_account(self.company, "1150")
+        self.payable = get_account(self.company, "2200")
+
+    def _create(self, payable, confirm=False):
+        body = {
+            "code": "DED-T", "name_ar": "قسط سلفة", "kind": "deduction", "method": "fixed",
+            "default_value": "500", "payable_account": payable.pk,
+        }
+        extra = {"HTTP_X_CONFIRM_DEDUCTION_ON_PAYROLL_PAYABLE": "true"} if confirm else {}
+        return self.client.post("/api/hr/payroll-components/", body, format="json", **extra)
+
+    def test_deduction_on_payroll_payable_needs_confirmation(self):
+        resp = self._create(self.payable)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "deduction_on_payroll_payable_confirmation_required")
+        from hr.models import PayrollComponent
+
+        self.assertFalse(PayrollComponent.objects.filter(company=self.company, code="DED-T").exists())
+
+    def test_deduction_on_payroll_payable_saved_with_confirmation(self):
+        resp = self._create(self.payable, confirm=True)
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_deduction_on_advance_account_saved_without_confirmation(self):
+        resp = self._create(self.advance)
+        self.assertEqual(resp.status_code, 201, resp.content)

@@ -8,6 +8,8 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
+PAYROLL_PAYABLE_CODE = "2200"
+
 from .models import (
     AttendanceRecord,
     Department,
@@ -331,7 +333,34 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             errors["payable_account"] = "اربط البند بحساب محاسبي (حساب التزام) من دليل الحسابات."
         if errors:
             raise serializers.ValidationError(errors)
+        # بند استقطاع مربوط بحساب مستحقات المرتبات: القسط يُضاف للصافي
+        # ويُصرف مع المرتب، فلا يُخصم من الموظف شيئًا (السلفة تُصرف مرتين).
+        if (
+            kind == PayrollComponent.Kind.DEDUCTION
+            and payable is not None
+            and getattr(payable, "code", "") == PAYROLL_PAYABLE_CODE
+            and not self._deduction_confirmed()
+        ):
+            from .exceptions import DeductionOnPayrollPayableConfirmationRequired
+
+            raise DeductionOnPayrollPayableConfirmationRequired(
+                f"بند الاستقطاع «{attrs.get('name_ar', getattr(instance, 'name_ar', ''))}» مربوط بحساب "
+                f"مستحقات المرتبات ({PAYROLL_PAYABLE_CODE}). بهذا الربط لا يُخصم القسط من الموظف: "
+                "يُضاف إلى الصافي ويُصرف مع المرتب. اربطه بحساب السلفة/المستحق الصحيح، "
+                "أو أكّد إن كان هذا مقصودًا.",
+                warnings=[{"field": "payable_account", "code": PAYROLL_PAYABLE_CODE, "kind": "deduction"}],
+            )
         return attrs
+
+    def _deduction_confirmed(self):
+        request = self.context.get("request")
+        if request is None:
+            return False
+        header = (request.headers.get("X-Confirm-Deduction-On-Payroll-Payable") or "").strip().lower()
+        if header in ("1", "true", "yes"):
+            return True
+        flag = request.data.get("confirm_deduction_on_payroll_payable") if hasattr(request, "data") else None
+        return str(flag).strip().lower() in ("1", "true", "yes")
 
 
 class EmployeeComponentSerializer(ValidatedModelSerializer):

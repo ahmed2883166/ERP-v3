@@ -8,6 +8,7 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import default_branch_for_create, write_branch_from_request
+from core.validation import line_tax_rate_error
 
 from .models import (
     BranchPurchasePolicy,
@@ -226,6 +227,17 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
                 data["tax_rate"] = str(code.rate)
         return super().to_internal_value(data)
 
+    def validate(self, attrs):
+        """نسبة ضريبة البند: لا سالبة وبسقف 100% — وقت الحفظ لا عند الترحيل.
+
+        نسبة سالبة كانت تُقبل وتُرحّل الإجمالي ناقصًا، فيسقط سطر الضريبة
+        من القيد ويُرفض الترحيل بـ«قيد غير متوازن» برسالة لا تشير للسبب.
+        """
+        error = line_tax_rate_error(attrs.get("tax_rate"))
+        if error:
+            raise serializers.ValidationError({"tax_rate": error})
+        return attrs
+
 
 def _line_duplicate_signature(line):
     """مفتاح تكرار بند فاتورة الشراء.
@@ -249,7 +261,9 @@ def _line_duplicate_signature(line):
 
 class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     number = serializers.SerializerMethodField()
-    lines = PurchaseInvoiceLineSerializer(many=True)
+    lines = PurchaseInvoiceLineSerializer(
+        many=True, allow_empty=False, error_messages={"empty": "فاتورة الشراء تحتاج بندًا واحدًا على الأقل."}
+    )
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)

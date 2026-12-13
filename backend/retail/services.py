@@ -25,6 +25,7 @@ from core.models import Branch
 from core.permissions import assert_document_branch
 from core.numbering import assign_number, assert_not_before_last_numbered, display_number
 from core.services import assert_not_self_approval, next_number
+from core.validation import MAX_LINE_TAX_RATE
 
 from .costing import (
     _NO_WAREHOUSE,
@@ -2022,6 +2023,8 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         discount_amount = _decimal(item.get("discount_amount") or "0", "خصم البند")
         if unit_price < 0 or tax_rate < 0 or discount_amount < 0:
             raise ValueError("السعر والضريبة والخصم لا يمكن أن تكون سالبة.")
+        if tax_rate > MAX_LINE_TAX_RATE:
+            raise ValueError("نسبة الضريبة لا تتجاوز 100%.")
         gross = (quantity * unit_price).quantize(CENT, rounding=ROUND_HALF_UP)
         if discount_amount > gross:
             raise ValueError("خصم البند أكبر من قيمته.")

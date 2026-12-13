@@ -106,6 +106,7 @@ from .services import (
     submit_count_session,
     submit_sales_invoice,
     z_report,
+    return_sales_invoice_to_draft,
 )
 from django.utils import timezone
 
@@ -573,6 +574,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         "submit": ("retail", "edit"),
         "approve": ("retail", "approve"),
         "reject": ("retail", "approve"),
+        "return_to_draft": ("retail", "approve"),
         "pending_approval": ("retail", "approve"),
         "history": RETAIL_READ,
         "receipt": RETAIL_READ,
@@ -641,6 +643,20 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         invoice = self.get_object()
         try:
             approve_sales_invoice(invoice, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=["post"], url_path="return-to-draft")
+    def return_to_draft(self, request, pk=None):
+        """إرجاع فاتورة معتمدة لم تُرحَّل إلى مسودة (سبب إلزامي)."""
+        invoice = self.get_object()
+        try:
+            return_sales_invoice_to_draft(
+                invoice,
+                user=request.user,
+                reason=request.data.get("reason", ""),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)

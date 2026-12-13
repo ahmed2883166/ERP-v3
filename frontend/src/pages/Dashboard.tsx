@@ -82,12 +82,11 @@ function AlertsCard({ companyId }: { companyId: number }) {
   if (alerts.loading) return null;
   if (alerts.error || !alerts.data) return null;
   const top = alerts.data.alerts.slice(0, 3);
+  // صفر تنبيهات = مفيش بطاقة أصلًا؛ ممنوع مستطيل أبيض فاضي
+  if (alerts.data.total === 0) return null;
   return (
     <Card title={`التنبيهات (${alerts.data.total})`}>
-      {alerts.data.total === 0 ? (
-        <p className="muted">لا تنبيهات مفتوحة — كل الالتزامات مسددة أو غير مستحقة بعد.</p>
-      ) : (
-        <>
+      <>
           <p className="muted">
             عاجل: {alerts.data.counts.danger} — تحذير:{" "}
             {alerts.data.counts.warning} — معلومة:{" "}
@@ -104,8 +103,7 @@ function AlertsCard({ companyId }: { companyId: number }) {
           <Link className="btn btn-sm btn-outline-secondary" to="/alerts">
             فتح مركز التنبيهات
           </Link>
-        </>
-      )}
+      </>
     </Card>
   );
 }
@@ -185,6 +183,7 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
         <div className="dash-chart-scroll">
           <svg
             viewBox={`0 0 ${W} ${H}`}
+            direction="ltr"
             style={{ width: "100%", height: "auto", display: "block" }}
             role="img"
             aria-label="الإيراد مقابل المصروفات في آخر 6 أشهر"
@@ -599,7 +598,7 @@ export default function DashboardPage() {
           </div>
 
           {/* تنبيهات المخزون المنخفض */}
-          {data.active.retail && (
+          {data.active.retail && data.lowStock !== null && data.lowStock.length > 0 && (
             <Card title="تنبيهات المخزون المنخفض">
               <p className="dash-card-sub">أصناف وصلت إلى حد إعادة الطلب أو دونه</p>
               {data.lowStock === null ? (

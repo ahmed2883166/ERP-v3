@@ -1122,6 +1122,11 @@ def post_partial_depreciation(asset: Asset, up_to_date, user=None, component=Non
     )
 
 
+# نطاق معقول لسنة تشغيل الإهلاك — يمنع ترحيل أقساط لسنة 0 أو 9999.
+DEPRECIATION_MIN_YEAR = 1900
+DEPRECIATION_MAX_YEAR = 2100
+
+
 @transaction.atomic
 def run_monthly_depreciation(company, year, month, user=None, branch=None):
     """تشغيل الإهلاك الشهري لكل أصول الشركة النشطة المقتناة.
@@ -1130,6 +1135,10 @@ def run_monthly_depreciation(company, year, month, user=None, branch=None):
     إهلاك لكل وحدة بتاريخ آخر يوم في الشهر. إعادة التشغيل للشهر نفسه
     آمنة: الوحدات المرحّلة تُتخطّى، والأصول المقتناة حديثًا تُلحق فقط.
     """
+    if not (DEPRECIATION_MIN_YEAR <= year <= DEPRECIATION_MAX_YEAR):
+        raise ValueError(
+            f"السنة يجب أن تكون بين {DEPRECIATION_MIN_YEAR} و {DEPRECIATION_MAX_YEAR}."
+        )
     if not (1 <= month <= 12):
         raise ValueError("الشهر يجب أن يكون بين 1 و 12.")
     month_end = date(year, month, calendar.monthrange(year, month)[1])

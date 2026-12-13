@@ -31,6 +31,7 @@ import {
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -39,6 +40,7 @@ const STATUS_OPTIONS = [
 ];
 
 export default function SalesReturnsPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
@@ -298,6 +300,7 @@ export default function SalesReturnsPage() {
                       <th>الإجمالي</th>
                       <th>الحالة</th>
                       {showActions && <th>إجراءات</th>}
+                      <th>سجل</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -340,6 +343,15 @@ export default function SalesReturnsPage() {
                             )}
                           </td>
                         )}
+                        <td>
+<button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}
+                      >
+                        سجل
+                      </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -348,6 +360,16 @@ export default function SalesReturnsPage() {
             )}
           </Card>
         </>
+      )}
+      {historyDoc && (
+        <Card title={`سجل مرتجع البيع رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/retail/returns/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+              إغلاق
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

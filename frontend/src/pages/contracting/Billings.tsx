@@ -22,6 +22,7 @@ import {
   useContractingLookups,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 
 interface BillingLineDraft {
   boq_item: string;
@@ -684,6 +685,7 @@ export default function BillingsPage() {
             </div>
           )}
 
+          <DocumentHistoryPanel endpoint={`/contracting/billings/${selected.id}/history/`} title="سجل المستخلص" />
           <div className="form-actions">
             {selected.status === "DRAFT" && canPost && (
               <button

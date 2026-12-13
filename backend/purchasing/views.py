@@ -6,6 +6,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from audit.history import DocumentHistoryMixin
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.numbering import display_number
@@ -67,7 +68,10 @@ from .services import (
 )
 
 
-class PurchaseOrderViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class PurchaseOrderViewSet(
+    PurchaseAuditMixin, DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    history_resource_type = "purchase_order"
     audit_resource_type = "purchase_order"
     audit_fields = PURCHASE_ORDER_AUDIT_FIELDS
     queryset = PurchaseOrder.objects.select_related("supplier", "branch").prefetch_related("lines")
@@ -77,6 +81,7 @@ class PurchaseOrderViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedM
     permission_map = {
         "list": ("purchasing", "view"),
         "retrieve": ("purchasing", "view"),
+        "history": ("purchasing", "view"),
         "create": ("purchasing", "create"),
         "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
@@ -128,7 +133,10 @@ class PurchaseOrderViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedM
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class PurchaseInvoiceViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class PurchaseInvoiceViewSet(
+    PurchaseAuditMixin, DocumentHistoryMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
+):
+    history_resource_type = "purchase_invoice"
     audit_resource_type = "purchase_invoice"
     audit_fields = PURCHASE_INVOICE_AUDIT_FIELDS
     queryset = PurchaseInvoice.objects.select_related("supplier", "branch", "journal_entry").prefetch_related("lines")
@@ -138,6 +146,7 @@ class PurchaseInvoiceViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScope
     permission_map = {
         "list": ("purchasing", "view"),
         "retrieve": ("purchasing", "view"),
+        "history": ("purchasing", "view"),
         "create": ("purchasing", "create"),
         "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
@@ -192,7 +201,10 @@ class PurchaseInvoiceViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScope
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class PurchaseReturnViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class PurchaseReturnViewSet(
+    PurchaseAuditMixin, DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    history_resource_type = "purchase_return"
     audit_resource_type = "purchase_return"
     audit_fields = PURCHASE_RETURN_AUDIT_FIELDS
     queryset = PurchaseReturn.objects.select_related("supplier", "branch", "journal_entry").prefetch_related("lines")
@@ -202,6 +214,7 @@ class PurchaseReturnViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScoped
     permission_map = {
         "list": ("purchasing", "view"),
         "retrieve": ("purchasing", "view"),
+        "history": ("purchasing", "view"),
         "create": ("purchasing", "create"),
         "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
@@ -243,7 +256,8 @@ class PurchaseReturnViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScoped
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "supplier_payment"
     queryset = SupplierPayment.objects.select_related("supplier", "branch", "treasury_account").all()
     serializer_class = SupplierPaymentSerializer
     filter_backends = [SearchFilter]
@@ -251,6 +265,7 @@ class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     permission_map = {
         "list": ("purchasing", "view"),
         "retrieve": ("purchasing", "view"),
+        "history": ("purchasing", "view"),
         "create": ("purchasing", "post"),
         "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),

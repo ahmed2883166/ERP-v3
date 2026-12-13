@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from accounting.services import effective_journal_lines, get_account, seed_default_chart
+from accounting.services import effective_journal_lines, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee

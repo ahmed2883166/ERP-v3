@@ -26,6 +26,7 @@ import {
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -34,6 +35,7 @@ const STATUS_OPTIONS = [
 ];
 
 export default function PurchaseReturnsPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("purchasing:create");
@@ -281,6 +283,7 @@ export default function PurchaseReturnsPage() {
                       <th>الإجمالي</th>
                       <th>رقم القيد</th>
                       <th>طباعة</th>
+                      <th>سجل</th>
                       {showActions && <th>إجراءات</th>}
                     </tr>
                   </thead>
@@ -300,6 +303,7 @@ export default function PurchaseReturnsPage() {
                             id={r.id}
                           />
                         </td>
+                        <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button></td>
                         {showActions && (
                           <td className="row-actions">
                             {canPost && r.status === "DRAFT" && (
@@ -334,6 +338,16 @@ export default function PurchaseReturnsPage() {
             )}
           </Card>
         </>
+      )}
+      {historyDoc && (
+        <Card title={`سجل مرتجع الشراء رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/purchasing/returns/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+              إغلاق
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

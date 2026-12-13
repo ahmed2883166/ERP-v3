@@ -34,6 +34,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { DateInput } from "../components/DateInput";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 
 // إذن استلام مرحّل يمكن ربط الفاتورة به (بلا استلام مخزون ثانٍ).
 interface GoodsReceiptOption {
@@ -64,6 +65,7 @@ const STATUS_OPTIONS = [
 ];
 
 export default function PurchaseInvoicesPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("purchasing:create");
@@ -475,6 +477,7 @@ export default function PurchaseInvoicesPage() {
                     <th>الإجمالي</th>
                     <th>الحالة</th>
                     {showActions && <th>إجراءات</th>}
+                    <th>سجل</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -562,6 +565,15 @@ export default function PurchaseInvoicesPage() {
                           </button>
                         </td>
                       )}
+                      <td>
+<button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        onClick={() => setHistoryDoc(historyDoc?.id === inv.id ? null : inv)}
+                      >
+                        سجل
+                      </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -583,6 +595,16 @@ export default function PurchaseInvoicesPage() {
               className="btn btn-outline-secondary"
               onClick={() => setAttachInvoice(null)}
             >
+              إغلاق
+            </button>
+          </div>
+        </Card>
+      )}
+      {historyDoc && (
+        <Card title={`سجل فاتورة الشراء رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/purchasing/invoices/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
               إغلاق
             </button>
           </div>

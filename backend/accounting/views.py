@@ -8,6 +8,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.history import DocumentHistoryMixin
 from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
@@ -101,7 +102,8 @@ class AccountingSettingsView(APIView):
         return Response(serializer.data)
 
 
-class JournalEntryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "journal_entry"
     queryset = JournalEntry.objects.select_related("company", "currency").prefetch_related("lines__account")
     serializer_class = JournalEntrySerializer
     filter_backends = [SearchFilter]
@@ -110,6 +112,7 @@ class JournalEntryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     permission_map = {
         "list": ("accounting", "view"),
         "retrieve": ("accounting", "view"),
+        "history": ("accounting", "view"),
         "create": ("accounting", "post"),
         "reverse": ("accounting", "reverse"),
     }

@@ -18,6 +18,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 
 interface DraftLine {
   account: string;
@@ -52,6 +53,7 @@ const STATUS_OPTIONS = [
 ];
 
 export default function JournalsPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   // Backend: creating a journal requires accounting:post.
@@ -354,7 +356,7 @@ export default function JournalsPage() {
                       <th>البيان</th>
                       <th>الحالة</th>
                       <th>البنود</th>
-                      {canReverse && <th>إجراءات</th>}
+                      <th>إجراءات</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -362,7 +364,7 @@ export default function JournalsPage() {
                       <tr key={j.id}>
                         <td>{j.number ?? j.id}</td>
                         <td>{fmtDateDMY(j.entry_date)}</td>
-                        <td style={{ whiteSpace: "nowrap" }}>
+                        <td>
                           {j.description ?? "—"}
                           {j.currency_code &&
                             Number(j.exchange_rate ?? 1) !== 1 && (
@@ -391,7 +393,6 @@ export default function JournalsPage() {
                               <div
                                 key={i}
                                 className="small"
-                                style={{ whiteSpace: "nowrap" }}
                               >
                                 {isDebit ? "مدين" : "دائن"} {amount} —{" "}
                                 {l.account_name ?? l.account}
@@ -405,9 +406,9 @@ export default function JournalsPage() {
                             );
                           })}
                         </td>
-                        {canReverse && (
-                          <td>
-                            {JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
+                        <td className="row-actions">
+                          {canReverse &&
+                            (JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
                               j.source_type ?? "",
                             ) ? (
                               <button
@@ -421,9 +422,15 @@ export default function JournalsPage() {
                               <span className="muted small">
                                 من شاشة المستند
                               </span>
-                            )}
-                          </td>
-                        )}
+                            ))}
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-secondary"
+                            onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                          >
+                            سجل
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -432,6 +439,16 @@ export default function JournalsPage() {
             )}
           </Card>
         </>
+      )}
+      {historyDoc && (
+        <Card title={`سجل القيد رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/accounting/journals/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+              إغلاق
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

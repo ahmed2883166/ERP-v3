@@ -11,6 +11,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 
+from audit.history import DocumentHistoryMixin
 from audit.mixins import AuditLogMixin
 from audit.services import audit_values
 from core.permissions import (
@@ -447,7 +448,10 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
         return Response(self.get_serializer(certificate).data)
 
 
-class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class ProgressBillingViewSet(
+    DocumentHistoryMixin, AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    history_resource_type = "progress_billing"
     audit_resource_type = "progress_billing"
     audit_fields = BILLING_AUDIT_FIELDS
     audit_label_field = "number"
@@ -461,6 +465,7 @@ class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, Company
     permission_map = {
         "list": C_READ,
         "retrieve": C_READ,
+        "history": C_READ,
         "create": ("contracting", "create"),
         "update": ("contracting", "edit"),
         "partial_update": ("contracting", "edit"),

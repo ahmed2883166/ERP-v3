@@ -61,6 +61,28 @@ RESOURCE_LABELS = {
     "role": "دور",
     "user_role": "إسناد دور",
     "company": "شركة",
+    # موارد الموارد البشرية — لكل مستند CRUD سجل حياة.
+    "department": "إدارة",
+    "job_grade": "درجة وظيفية",
+    "job_position": "مسمى وظيفي",
+    "employee_contract": "عقد عمل",
+    "payroll_component": "مكون مرتب",
+    "employee_component": "مكون مرتب لموظف",
+    "tax_table_version": "إصدار جدول ضريبة",
+    "payroll_rule_set": "قواعد مرتبات",
+    "employee_bonus": "مكافأة موظف",
+    "employee_disciplinary": "جزاء موظف",
+    "recruitment_request": "طلب توظيف",
+    "recruitment_candidate": "مرشح توظيف",
+    "recruitment_interview": "مقابلة توظيف",
+    "salary_increase_decision": "قرار زيادة رواتب",
+    "eos_settlement": "تسوية نهاية خدمة",
+    "bonus_run": "دورة مكافآت",
+    "bonus_line": "سطر مكافأة",
+    "employee_family_member": "فرد أسرة موظف",
+    "employee_insurance_event": "حدث تأميني",
+    "employee_benefit": "مزايا موظف",
+    "employee_loan": "سلفة موظف",
 }
 
 

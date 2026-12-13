@@ -4,6 +4,7 @@ import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee 
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 
 // قرارات زيادة الراتب الجماعية (فجوة HR 6).
 
@@ -21,6 +22,7 @@ const STATUS: Record<string, string> = {
 const SCOPE: Record<string, string> = { all: "الكل", department: "إدارة", list: "قائمة" };
 
 export default function SalaryIncreasesPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
@@ -135,11 +137,11 @@ export default function SalaryIncreasesPage() {
         </div>
         {decisions.loading ? <Loading /> : decisions.error ? <ErrorBox message={decisions.error} /> : (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>العنوان</th><th>الزيادة</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <thead><tr><th>العنوان</th><th>الزيادة</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th><th>سجل</th></tr></thead>
             <tbody>
               {(decisions.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                  <td colSpan={7} className="muted">لا توجد بيانات بعد.</td>
                 </tr>
               )}
               {(decisions.data ?? []).map((d) => (
@@ -165,6 +167,9 @@ export default function SalaryIncreasesPage() {
                       </div>
                     )}
                   </td>
+                  <td>
+                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === d.id ? null : d)}>سجل</button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -172,6 +177,16 @@ export default function SalaryIncreasesPage() {
         )}
       </Card>
         </>
+      )}
+      {historyDoc && (
+        <Card title={`سجل قرار الزيادة رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/hr/salary-increase-decisions/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+              إغلاق
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

@@ -16,8 +16,10 @@ import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 
 export default function CustomerReceiptsPage() {
+  const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
@@ -301,7 +303,7 @@ export default function CustomerReceiptsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة</th>
+                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة</th><th>سجل</th>
                 </tr>
               </thead>
               <tbody>
@@ -321,6 +323,7 @@ export default function CustomerReceiptsPage() {
                     </td>
                     <td>{r.notes ?? "—"}</td>
                     <td><PrintDocumentButton docType="customer_receipt" id={r.id} /></td>
+                    <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -329,6 +332,16 @@ export default function CustomerReceiptsPage() {
         )}
       </Card>
         </>
+      )}
+      {historyDoc && (
+        <Card title={`سجل إيصال القبض رقم ${historyDoc.number ?? historyDoc.id}`}>
+          <DocumentHistoryPanel endpoint={`/retail/customer-receipts/${historyDoc.id}/history/`} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+              إغلاق
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

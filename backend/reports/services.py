@@ -1118,7 +1118,9 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
         if insurance_due > 0:
             claim = getattr(invoice, "insurance_claim", None)
             name = (claim.insurance_company if claim and claim.insurance_company else "") or (
-                invoice.visit.patient.insurance_company if invoice.visit.patient and invoice.visit.patient.insurance_company else "تأمين"
+                invoice.visit.patient.insurance_company
+                if invoice.visit.patient and invoice.visit.patient.insurance_company
+                else "تأمين"
             )
             insurers.setdefault(
                 name,

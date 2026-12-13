@@ -737,6 +737,15 @@ def submit_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pro
     return billing
 
 
+@transaction.atomic
+@audited(
+    action="cancel",
+    resource_type="progress_billing",
+    document=ProgressBilling,
+    source="billing_id",
+    fields=BILLING_AUDIT_FIELDS,
+    label_field="number",
+)
 def cancel_billing(billing_id, *, company, actor=None, branch_scope=None) -> ProgressBilling:
     """إلغاء مستخلص مسودة أو مقدَّم (بلا قيد مرحّل) — مسار نجاة قبل الاعتماد.
 

@@ -219,7 +219,7 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
     فتطابق المجاميع أرقام vat_preview تمامًا.
     """
     from purchasing.models import PurchaseInvoice, PurchaseReturn
-    from reports.services import _contracting_tax_totals, _posted_tax_totals
+    from reports.services import _contracting_tax_totals, _medical_tax_totals, _posted_tax_totals
     from retail.models import SalesInvoice, SalesReturn
 
     output = _code_breakdown(
@@ -252,6 +252,25 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
         )
         output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + contracting["subtotal"]))
         output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + contracting["tax"]))
+    # فواتير الزيارات الطبية: ضريبتها ترحّل على 2100 كغيرها، وكانت
+    # خارج الإقرار — فتبقى الإقرار صفرًا و 2100 يحمل الضريبة وحدها.
+    medical = _medical_tax_totals(company, period_start, period_end)
+    if medical["count"]:
+        output["rows"].append(
+            {
+                "tax_code_id": None,
+                "code": None,
+                "name": "فواتير زيارات طبية",
+                "category": None,
+                "rate": None,
+                "is_recoverable": None,
+                "base": str(_to_cents(medical["subtotal"])),
+                "tax": str(_to_cents(medical["tax"])),
+                "invoices": medical["count"],
+            }
+        )
+        output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + medical["subtotal"]))
+        output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + medical["tax"]))
     output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
     input_tax = purch_split["recoverable"] - purch_ret_split["recoverable"]
     input_nonrec = purch_split["non_recoverable"] - purch_ret_split["non_recoverable"]
@@ -305,22 +324,40 @@ def compute_wht(subtotal: Decimal, wht_rate: Decimal) -> Decimal:
 
 
 def withholding_tax_report(company: Company, date_from, date_to, branch=None) -> dict:
-    """تقرير خصم المنبع: لكل مورّد ولكل عميل، من الفواتير المرحّلة.
+    """تقرير خصم المنبع: لكل مورّد ولكل عميل، من الفواتير والمرتجعات المرحّلة.
+
+    المرتجع يعكس حصة خصم المنبع في الدفتر (مرتجع شراء: مدين 2130،
+    مرتجع بيع: دائن 1140)، فلو تجاهله التقرير صار المستحق في التقرير
+    أكبر من رصيد الحساب في الدفتر بالفرق نفسه. التقرير هنا مرآة الدفتر:
+    فواتير − مرتجعات، بالمبلغ المخزّن في كل منهما.
 
     `branch` نطاق الفرع: مستخدم محدود بفرع لا يقرأ فواتير فروع أخرى
     (الصفوف القديمة بلا فرع تظهر في كل الفروع، قاعدة المشروع).
     """
     from django.db.models import Q
 
-    from purchasing.models import PurchaseInvoice
-    from retail.models import SalesInvoice
+    from purchasing.models import PurchaseInvoice, PurchaseReturn
+    from retail.models import SalesInvoice, SalesReturn
 
     branch_q = Q(branch=branch) | Q(branch__isnull=True) if branch is not None else Q()
 
-    def _per_supplier():
+    def _rows(bucket):
         rows = []
         total_base = Decimal("0")
         total_wht = Decimal("0")
+        for row in bucket.values():
+            if row["count"] == 0 and row["wht"] == 0:
+                continue
+            base = _to_cents(row["base"])
+            wht = _to_cents(row["wht"])
+            total_base += base
+            total_wht += wht
+            rows.append({**row["identity"], "invoices": row["count"], "base": str(base), "wht_amount": str(wht)})
+        rows.sort(key=lambda r: r.get("supplier_name") or r.get("customer_name") or "")
+        return rows, total_base, total_wht
+
+    def _per_supplier():
+        bucket = {}
         for row in (
             PurchaseInvoice.objects.filter(
                 branch_q,
@@ -336,27 +373,50 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
                 base=dj_models.Sum("subtotal"),
                 wht=dj_models.Sum("wht_amount"),
             )
-            .order_by("supplier__name")
         ):
-            base = row["base"] or Decimal("0")
-            wht = row["wht"] or Decimal("0")
-            total_base += base
-            total_wht += wht
-            rows.append(
+            b = bucket.setdefault(
+                row["supplier__id"],
                 {
-                    "supplier_id": row["supplier__id"],
-                    "supplier_name": row["supplier__name"],
-                    "invoices": row["count"],
-                    "base": str(_to_cents(base)),
-                    "wht_amount": str(_to_cents(wht)),
-                }
+                    "identity": {"supplier_id": row["supplier__id"], "supplier_name": row["supplier__name"]},
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
             )
-        return rows, total_base, total_wht
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
+        # مرتجعات الشراء: حصة خصم المنبع بنسبة الفاتورة الأصلية على
+        # صافي المرتجع — نفس معادلة قيد المرتجع (مدين 2130).
+        returns = PurchaseReturn.objects.filter(
+            branch_q,
+            company=company,
+            status=PurchaseReturn.Status.POSTED,
+            return_date__gte=date_from,
+            return_date__lte=date_to,
+            purchase_invoice__wht_rate__gt=0,
+        ).values("supplier__id", "supplier__name", "subtotal", "purchase_invoice__wht_rate")
+        for row in returns:
+            rate = row["purchase_invoice__wht_rate"] or Decimal("0")
+            wht = _to_cents((row["subtotal"] or Decimal("0")) * rate / Decimal("100"))
+            if wht == 0:
+                continue
+            b = bucket.setdefault(
+                row["supplier__id"],
+                {
+                    "identity": {"supplier_id": row["supplier__id"], "supplier_name": row["supplier__name"]},
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] -= 1
+            b["base"] -= row["subtotal"] or Decimal("0")
+            b["wht"] -= wht
+        return _rows(bucket)
 
     def _per_customer():
-        rows = []
-        total_base = Decimal("0")
-        total_wht = Decimal("0")
+        bucket = {}
         for row in (
             SalesInvoice.objects.filter(
                 branch_q,
@@ -375,22 +435,53 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
                 base=dj_models.Sum(dj_models.F("subtotal") - dj_models.F("discount_total")),
                 wht=dj_models.Sum("wht_amount"),
             )
-            .order_by("customer__name")
         ):
-            base = row["base"] or Decimal("0")
-            wht = row["wht"] or Decimal("0")
-            total_base += base
-            total_wht += wht
-            rows.append(
+            b = bucket.setdefault(
+                row["customer__id"],
                 {
-                    "customer_id": row["customer__id"],
-                    "customer_name": row["customer__name"],
-                    "invoices": row["count"],
-                    "base": str(_to_cents(base)),
-                    "wht_amount": str(_to_cents(wht)),
-                }
+                    "identity": {"customer_id": row["customer__id"], "customer_name": row["customer__name"]},
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
             )
-        return rows, total_base, total_wht
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
+        # مرتجعات البيع: تعكس حصة الخصم دائنًا على 1140 بنفس المعادلة.
+        returns = SalesReturn.objects.filter(
+            branch_q,
+            company=company,
+            status=SalesReturn.Status.POSTED,
+            return_date__gte=date_from,
+            return_date__lte=date_to,
+            sales_invoice__wht_rate__gt=0,
+        ).values(
+            "customer__id",
+            "customer__name",
+            "subtotal",
+            "discount_total",
+            "sales_invoice__wht_rate",
+        )
+        for row in returns:
+            rate = row["sales_invoice__wht_rate"] or Decimal("0")
+            net = (row["subtotal"] or Decimal("0")) - (row["discount_total"] or Decimal("0"))
+            wht = _to_cents(net * rate / Decimal("100"))
+            if wht == 0:
+                continue
+            b = bucket.setdefault(
+                row["customer__id"],
+                {
+                    "identity": {"customer_id": row["customer__id"], "customer_name": row["customer__name"]},
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] -= 1
+            b["base"] -= net
+            b["wht"] -= wht
+        return _rows(bucket)
 
     sup_rows, sup_base, sup_wht = _per_supplier()
     cus_rows, cus_base, cus_wht = _per_customer()
@@ -398,9 +489,10 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
         "company": company.id,
         "date_from": str(date_from),
         "date_to": str(date_to),
-        "note_ar": "خصم المنبع من الفواتير المرحّلة فقط؛ يُحسب على الصافي "
-        "قبل الضريبة. المورّد: خصمناه من المستحق له. العميل: "
-        "خصمه منا في فاتورة آجلة.",
+        "note_ar": "خصم المنبع من الفواتير والمرتجعات المرحّلة (فواتير − مرتجعات): "
+        "يُحسب على الصافي قبل الضريبة، والمرتجع يعكس حصته من الخصم كما في "
+        "الدفتر (2130 للمورّد و1140 للعميل). المورّد: خصمناه من المستحق له. "
+        "العميل: خصمه منا في فاتورة آجلة.",
         "suppliers": sup_rows,
         "customers": cus_rows,
         "totals": {
@@ -574,6 +666,62 @@ def refresh_vat_return(vat_return: VatReturn) -> VatReturn:
     return vat_return
 
 
+def _post_manual_adjustment(vat_return: VatReturn, user=None):
+    """ترحيل التسوية اليدوية للإقرار على 2100 مقابل 5990 — مرة واحدة.
+
+    إشارة التسوية كما في net_payable: موجب = مستحق علينا أكثر، فمدين
+    2100 / دائن 5990؛ وسالب = تخفيض المستحق، فمدين 5990 / دائن 2100.
+    قيد بلا مصدر مستند آخر يُوسم vat_adjustment (مصدر نظامي معفى
+    من حظر الترحيل داخل فترة إقرار مقدَّم، كقيد التسوية).
+    """
+    adjustment = _to_cents(Decimal(vat_return.adjustment or 0))
+    if adjustment == 0:
+        return None
+    from accounting.models import JournalEntry
+    from accounting.services import get_or_create_account, post_journal
+
+    if JournalEntry.objects.filter(
+        company=vat_return.company, source_type="vat_adjustment", source_id=str(vat_return.pk)
+    ).exists():
+        return None
+    tax_account = get_account(vat_return.company, "2100")
+    difference_account = get_or_create_account(vat_return.company, "5990")
+    # 2100 حساب صافٍ: مدين بضريبة المدخلات القابلة للاسترداد ودائن
+    # بضريبة المخرجات، وصافي الإقرار = دائن − مدين + التسوية. فالتسوية
+    # الموجبة (مستحق أكثر علينا) تُضاف إلى الجانب الدائن: دائن 2100 /
+    # مدين 5990 — وبها يصير رصيد 2100 مساويًا لصافي الإقرار فيُقفل
+    # بالتسوية بلا بقية.
+    if adjustment > 0:
+        lines = [
+            {"account": difference_account, "debit": adjustment, "credit": Decimal("0")},
+            {"account": tax_account, "debit": Decimal("0"), "credit": adjustment},
+        ]
+    else:
+        lines = [
+            {"account": tax_account, "debit": -adjustment, "credit": Decimal("0")},
+            {"account": difference_account, "debit": Decimal("0"), "credit": -adjustment},
+        ]
+    entry = post_journal(
+        company=vat_return.company,
+        entry_date=vat_return.period_end,
+        description=f"تسوية يدوية إقرار القيمة المضافة {vat_return.period_key}",
+        lines=lines,
+        source_type="vat_adjustment",
+        source_id=str(vat_return.pk),
+        created_by=user,
+    )
+    log_action(
+        user=user,
+        company=vat_return.company,
+        action="post",
+        resource_type="vat_return",
+        object_id=vat_return.pk,
+        label=vat_return.period_key,
+        details={"event": "manual_adjustment", "amount": str(adjustment), "entry": entry.number},
+    )
+    return entry
+
+
 @transaction.atomic
 def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     """تقديم الإقرار: ينشئ سجل تقديم في التقويم الضريبي (فيوقف تنبيه
@@ -647,6 +795,11 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
         "input_tax": vat_return.input_tax,
         "net_payable": vat_return.net_payable,
     }
+    # التسوية اليدوية قيد صريح لا مجرد رقم على الإقرار: بلا ترحيلها
+    # يبقى رصيد 2100 في الدفتر على ضريبة الفواتير وحدها، فتُدفع/تُسترد
+    # تسوية الإقرار كاملة عليه ويبقى فيه فرق دائم بقيمة التسوية.
+    # تُرحّل هنا (لحظة التقديم) لأن التسوية لا تُعدّل بعد التقديم.
+    _post_manual_adjustment(vat_return, user)
     difference = {k: _to_cents(submitted_figures[k] - preview_figures[k]) for k in submitted_figures}
     if vat_return.adjustment_reason:
         diff_reason = vat_return.adjustment_reason
@@ -728,6 +881,9 @@ def settle_vat_return(
     # صرف المستحق (PAYMENT): مدين 2100 / دائن الخزينة. استرداد الرصيد
     # الدائن (RECEIPT): مدين الخزينة / دائن 2100 — نفس سطري القيد
     # القديمين، لكن عبر الخزينة فتُطبَّق ضوابطها كلها.
+    # رصيد 2100 هنا يساوي الصافي بما فيه التسوية اليدوية، لأن التسوية
+    # تُرحّل قيدًا صريحًا على 2100 عند التقديم (submit) — فالتسوية
+    # تُقفل الحساب ولا تُبقي فيه بقية.
     txn = post_treasury_transaction(
         company=vat_return.company,
         treasury_account=treasury_account,

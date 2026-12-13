@@ -222,7 +222,8 @@ function New-ErpClientPackage {
     Say "كتابة ملفات التشغيل ..."
     $systemDir = Join-Path $OutDir "system"
     Set-Content -LiteralPath (Join-Path $OutDir "تشغيل البرنامج.cmd") -Value (Get-ClientEntryCmdText) -Encoding ASCII
-    foreach ($name in @("Admrail-Common.ps1", "Admrail-Postgres.ps1", "Admrail-Server.ps1", "Admrail-Client.ps1")) {
+    Set-Content -LiteralPath (Join-Path $OutDir "Client-Toolkit.cmd") -Value (Get-ClientToolkitCmdText) -Encoding ASCII
+    foreach ($name in @("Admrail-Common.ps1", "Admrail-Postgres.ps1", "Admrail-Server.ps1", "Admrail-Client.ps1", "Admrail-ClientToolkit.ps1")) {
         $source = Join-Path $toolkitLib $name
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw ("ملف الأداة ناقص: " + $source) }
         $libTarget = Join-Path $systemDir "lib"
@@ -304,4 +305,15 @@ function New-ErpClientPackage {
         Customer  = $Customer
         License   = ($LicenseFile -and (Test-Path -LiteralPath $LicenseFile -PathType Leaf))
     }
+}
+
+function Get-ClientToolkitCmdText {
+    return @'
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+title Admrail ERP v3 - Client
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0system\lib\Admrail-ClientToolkit.ps1" %*
+if errorlevel 1 pause
+'@
 }

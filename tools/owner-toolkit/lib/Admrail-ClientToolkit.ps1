@@ -97,7 +97,7 @@ function Show-LanPanel {
         "added" { Write-Line "  تم فتح المنفذ. جرّب العنوان من جهاز آخر على الشبكة." "Green" }
         "denied" { Write-Line "  لم تُمنح الصلاحية، فالمنفذ ما زال مقفولًا. شغّل الأداة بصلاحية مدير ثم اختر 4." "Red" }
         default { Write-Line "  فشل فتح المنفذ. الأمر الذي يمكن تشغيله يدويًا بصلاحية مدير:" "Red"
-            Write-Line ("  netsh advfirewall firewall add rule name=\"ERP-v3 (TCP " + $port + ")\" dir=in action=allow protocol=TCP localport=" + $port + " profile=private,domain") "DarkGray" }
+            Write-Line ("  netsh advfirewall firewall add rule name=`"ERP-v3 (TCP " + $port + ")`" dir=in action=allow protocol=TCP localport=" + $port + " profile=private,domain") "DarkGray" }
     }
 }
 

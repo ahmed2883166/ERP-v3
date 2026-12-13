@@ -245,6 +245,16 @@ export default function LandedCostsPage() {
                 >
                   +
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label="حذف السطر"
+                  title="حذف السطر"
+                  disabled={setCostLines.length === 1}
+                  onClick={() => setCostLines((p) => p.filter((_, idx) => idx !== i))}
+                >
+                  ×
+                </button>
               </div>
             ))}
             <ErrorBox message={formError} />

@@ -354,10 +354,18 @@ export default function SupplierPaymentsPage() {
                 )}
               </>
             )}
-            <label className="form-check">
-              <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />{" "}
-              حفظ كمسودة بلا صرف — لطلب الاعتماد المالي قبل الترحيل
-            </label>
+            <div className="form-check">
+              <input
+                id="payment-save-draft"
+                className="form-check-input"
+                type="checkbox"
+                checked={draft}
+                onChange={(e) => setDraft(e.target.checked)}
+              />
+              <label className="form-check-label" htmlFor="payment-save-draft">
+                حفظ كمسودة بلا صرف — لطلب الاعتماد المالي قبل الترحيل
+              </label>
+            </div>
             <ErrorBox message={formError} />
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={saving || exceeds}>

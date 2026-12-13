@@ -526,6 +526,7 @@ export function MedicalReceivablesAgingPage() {
     <ReportShell
       title="أعمار ذمم المرضى والتأمين"
       subtitle="حصة المريض (1100) وحصة شركات التأمين (1120) حسب عمر الفاتورة"
+      exportUrl={`/reports/medical-receivables-aging/?company=${companyId}&as_of=${applied}`}
       filters={
         <div className="form-grid">
           <label className="field">
@@ -556,14 +557,14 @@ export function MedicalReceivablesAgingPage() {
                 </tr>
               </thead>
               <tbody>
-                <MoneyRowText label="غير مستحقة بعد" value={rep.data.buckets.current} />
-                <MoneyRowText label="1 – 30 يومًا" value={rep.data.buckets["1_30"]} />
-                <MoneyRowText label="31 – 60 يومًا" value={rep.data.buckets["31_60"]} />
-                <MoneyRowText label="61 – 90 يومًا" value={rep.data.buckets["61_90"]} />
-                <MoneyRowText label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
-                <MoneyRowText label="الإجمالي" value={rep.data.total} bold />
-                <MoneyRowText label="منها: المرضى" value={rep.data.patient_total} />
-                <MoneyRowText label="منها: شركات التأمين" value={rep.data.insurance_total} />
+                <MoneyRow label="غير مستحقة بعد" value={Number(rep.data.buckets.current)} />
+                <MoneyRow label="1 – 30 يومًا" value={Number(rep.data.buckets["1_30"])} />
+                <MoneyRow label="31 – 60 يومًا" value={Number(rep.data.buckets["31_60"])} />
+                <MoneyRow label="61 – 90 يومًا" value={Number(rep.data.buckets["61_90"])} />
+                <MoneyRow label="أكثر من 90 يومًا" value={Number(rep.data.buckets.over_90)} />
+                <MoneyRow label="الإجمالي" value={Number(rep.data.total)} bold />
+                <MoneyRow label="منها: المرضى" value={Number(rep.data.patient_total)} />
+                <MoneyRow label="منها: شركات التأمين" value={Number(rep.data.insurance_total)} />
               </tbody>
             </table>
           </div>

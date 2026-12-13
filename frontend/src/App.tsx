@@ -63,7 +63,7 @@ const StockReportPage = lazy(() => import("./pages/Reports").then((m) => ({ defa
 const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
 const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
 const MedicalReceivablesAgingPage = lazy(() =>
-  import("./pages/reports").then((m) => ({ default: m.MedicalReceivablesAgingPage })),
+  import("./pages/Reports").then((m) => ({ default: m.MedicalReceivablesAgingPage })),
 );
 const BalanceSheetComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.BalanceSheetComparisonPage })));
 const CashFlowPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowPage })));

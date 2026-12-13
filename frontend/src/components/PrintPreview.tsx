@@ -39,7 +39,14 @@ export type PrintDocType =
   | "general_ledger"
   | "partner_statement"
   | "ar_aging"
-  | "ap_aging";
+  | "ap_aging"
+  | "cash_flow"
+  | "sales_tax"
+  | "payroll_tax"
+  | "social_insurance"
+  | "ratios"
+  | "analytical_expenses"
+  | "purchase_analytics";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -58,6 +65,13 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   payslip: "قسيمة راتب",
   trial_balance: "ميزان المراجعة",
   vat_return: "إقرار ضريبة القيمة المضافة",
+  cash_flow: "قائمة التدفقات النقدية",
+  sales_tax: "تقرير ضريبة المبيعات والمشتريات",
+  payroll_tax: "تقرير ضريبة كسب العمل",
+  social_insurance: "تقرير التأمينات الاجتماعية",
+  ratios: "النسب المالية التحليلية",
+  analytical_expenses: "تحليل المصروفات",
+  purchase_analytics: "تحليلات المشتريات",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
   general_ledger: "دفتر الأستاذ العام",

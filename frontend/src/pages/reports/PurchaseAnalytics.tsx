@@ -12,9 +12,11 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
+import { ReportPrint } from "../../components/ReportPrint";
+import { fmtPeriodArLong } from "../../datesAr";
+import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 
-import { fmtDateDMY } from "../../dates";
 type Tab = "supplier" | "product" | "variance" | "ontime" | "top";
 
 const TABS: { key: Tab; label: string; path: string }[] = [
@@ -42,12 +44,39 @@ export default function PurchaseAnalyticsPage() {
     dateTo,
   ]);
 
+  // ورقة واحدة بثلاثة أقسام: تُجلب الأقسام الثلاثة عند الطباعة فقط.
+  const [printData, setPrintData] = useState<{
+    supplier: PurchaseAnalytics;
+    product: PurchaseAnalytics;
+    ontime: PurchaseAnalytics;
+  } | null>(null);
+  const [printing, setPrinting] = useState(false);
+  const openPrint = async () => {
+    setPrinting(true);
+    try {
+      const query = `company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`;
+      const [supplier, product, ontime] = await Promise.all([
+        apiGet<PurchaseAnalytics>(`/reports/purchase-by-supplier/?${query}`),
+        apiGet<PurchaseAnalytics>(`/reports/purchase-by-product/?${query}`),
+        apiGet<PurchaseAnalytics>(`/reports/purchase-on-time-delivery/?${query}`),
+      ]);
+      setPrintData({ supplier, product, ontime });
+    } finally {
+      setPrinting(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
         title="تحليلات المشتريات"
         subtitle="مشتريات الفترة حسب المورّد والمنتج، تباين الأسعار عن آخر سعر شراء، والالتزام بمواعيد التوريد"
       />
+      <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => void openPrint()} disabled={printing}>
+          {printing ? "جارٍ التجهيز…" : "طباعة التقرير"}
+        </button>
+      </div>
       <Card title="الفترة">
         <div className="form-grid">
           <label className="field">
@@ -92,9 +121,59 @@ export default function PurchaseAnalyticsPage() {
           <SummaryTable data={data.data} tab={tab} />
         )}
       </Card>
+
+      {printData && (
+        <ReportPrint
+          docType="purchase_analytics"
+          title="تحليلات المشتريات"
+          period={fmtPeriodArLong(printData.supplier.date_from, printData.supplier.date_to)}
+          paper="a4-landscape"
+          sections={[
+            {
+              title: "المشتريات حسب المورّد",
+              columns: ["المورّد", "عدد الفواتير", "الإجمالي"],
+              rows: printData.supplier.rows.map((r) => [
+                r.supplier_name ?? "—",
+                r.invoice_count ?? "—",
+                fmtMoney(r.total),
+              ]),
+              totalRow: ["الإجمالي", "", fmtMoney(Number(printData.supplier.grand_total ?? 0))],
+              numericFrom: 1,
+            },
+            {
+              title: "المشتريات حسب المنتج",
+              columns: ["المنتج", "التصنيف", "الكمية", "الإجمالي"],
+              rows: printData.product.rows.map((r) => [
+                r.product_name ?? "—",
+                r.category ?? "—",
+                r.quantity ?? "—",
+                fmtMoney(r.total),
+              ]),
+              totalRow: ["الإجمالي", "", "", fmtMoney(Number(printData.product.grand_total ?? 0))],
+              numericFrom: 2,
+            },
+            {
+              title: "الالتزام بمواعيد الاستلام",
+              columns: ["الأمر", "التاريخ", "المورّد", "أول استلام", "المدة (يوم)", "الحالة"],
+              rows: printData.ontime.rows.map((r) => [
+                r.order_number ?? "—",
+                fmtDateDMY(r.order_date),
+                r.supplier_name ?? "—",
+                fmtDateDMY(r.first_receipt_date),
+                r.days_to_receive ?? "—",
+                r.on_time ? "في الموعد" : "متأخر",
+              ]),
+              numericFrom: 4,
+            },
+          ]}
+          note={`عدد الأوامر المستلمة: ${printData.ontime.order_count ?? 0} — في الموعد: ${printData.ontime.on_time_count ?? 0} — متأخرة: ${printData.ontime.late_count ?? 0} — متوسط مدة الاستلام: ${printData.ontime.avg_days_to_receive ?? "—"} يوم`}
+          onClose={() => setPrintData(null)}
+        />
+      )}
     </div>
   );
 }
+
 
 function SummaryTable({ data, tab }: { data?: PurchaseAnalytics | null; tab: Tab }) {
   const rows = data?.rows ?? [];

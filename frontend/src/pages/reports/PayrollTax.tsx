@@ -11,6 +11,8 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportPrint } from "../../components/ReportPrint";
+import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
@@ -62,6 +64,7 @@ export function PayrollTaxPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [dateFrom, setDateFrom] = useState(monthStart());
+  const [showPrint, setShowPrint] = useState(false);
   const [dateTo, setDateTo] = useState(today());
   const [applied, setApplied] = useState({ from: monthStart(), to: today() });
   const rep = useLoad(async () => {
@@ -113,6 +116,12 @@ export function PayrollTaxPage() {
         </div>
       </Card>
       <Card title="النتيجة">
+          <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+            <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+              طباعة التقرير
+            </button>
+          </div>
+
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
@@ -140,6 +149,11 @@ export function PayrollTaxPage() {
                 {report.tax_table.valid_from}
               </p>
             )}
+            <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+              <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+                طباعة التقرير
+              </button>
+            </div>
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -196,6 +210,30 @@ export function PayrollTaxPage() {
           </>
         )}
       </Card>
+      {showPrint && report && (
+        <ReportPrint
+          docType="payroll_tax"
+          title="تقرير ضريبة كسب العمل"
+          period={fmtPeriodArLong(report.date_from, report.date_to)}
+          note={report.note_ar}
+          sections={[
+            {
+              columns: ["الموظف", "الدورة", "إجمالي الاستحقاقات", "الوعاء الضريبي", "الضريبة", "صافي المستحق"],
+              rows: report.rows.map((r) => [
+                `${r.employee_code} — ${r.employee_name}`,
+                `${r.period_start} ← ${r.period_end}`,
+                fmtMoney(r.gross),
+                r.taxable_base == null ? "—" : fmtMoney(r.taxable_base),
+                fmtMoney(r.tax),
+                fmtMoney(r.net_pay),
+              ]),
+              totalRow: ["الإجمالي", `${report.totals.employee_count} موظف`, fmtMoney(report.totals.gross), fmtMoney(report.totals.taxable_base), fmtMoney(report.totals.tax), fmtMoney(report.totals.net_pay)],
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+
     </div>
   );
 }

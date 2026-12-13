@@ -2087,6 +2087,16 @@ textarea:focus {
     page-break-inside: avoid;
     break-inside: avoid;
   }
+  /* الترويسة تلتف بدل قصّ تاريخ الإعداد حين يطول عنوان التقرير. */
+  .print-area .print-head {
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.4rem 1rem;
+  }
+  .print-area .print-date {
+    white-space: nowrap;
+    margin-inline-start: auto;
+  }
   /* هوامش الورقة أقل حتى يبقى التوقيع مع الجدول والمجاميع في صفحة واحدة. */
   .print-area {
     padding: 6mm !important;

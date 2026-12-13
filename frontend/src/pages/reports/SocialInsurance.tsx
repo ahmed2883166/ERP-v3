@@ -9,6 +9,8 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportPrint } from "../../components/ReportPrint";
+import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
@@ -52,6 +54,7 @@ export function SocialInsurancePage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [dateFrom, setDateFrom] = useState(monthStart());
+  const [showPrint, setShowPrint] = useState(false);
   const [dateTo, setDateTo] = useState(today());
   const [applied, setApplied] = useState({ from: monthStart(), to: today() });
   const rep = useLoad(async () => {
@@ -103,6 +106,12 @@ export function SocialInsurancePage() {
         </div>
       </Card>
       <Card title="النتيجة">
+          <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+            <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+              طباعة التقرير
+            </button>
+          </div>
+
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
@@ -114,6 +123,11 @@ export function SocialInsurancePage() {
         ) : (
           <>
             <p className="muted">{report.system_name_ar}</p>
+            <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+              <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+                طباعة التقرير
+              </button>
+            </div>
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -174,6 +188,30 @@ export function SocialInsurancePage() {
           </>
         )}
       </Card>
+      {showPrint && report && (
+        <ReportPrint
+          docType="social_insurance"
+          title="تقرير التأمينات الاجتماعية"
+          period={fmtPeriodArLong(report.date_from, report.date_to)}
+          note={report.note_ar}
+          sections={[
+            {
+              columns: ["الموظف", "الفترة", "الأجر التأميني", "الأجر الخاضع", "حصة الموظف", "حصة صاحب العمل"],
+              rows: report.rows.map((r) => [
+                `${r.employee_code} — ${r.employee_name}`,
+                `${r.period_start} ← ${r.period_end}`,
+                r.insurance_wage == null ? "—" : fmtMoney(r.insurance_wage),
+                r.insurance_base == null ? "—" : fmtMoney(r.insurance_base),
+                fmtMoney(r.employee_share),
+                fmtMoney(r.employer_share),
+              ]),
+              totalRow: ["الإجمالي", `${report.totals.employee_count} موظف`, "", "", fmtMoney(report.totals.employee_share), fmtMoney(report.totals.employer_share)],
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+
     </div>
   );
 }

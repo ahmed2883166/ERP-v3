@@ -11,6 +11,8 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportPrint } from "../../components/ReportPrint";
+import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
@@ -59,6 +61,7 @@ export function SalesTaxPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [dateFrom, setDateFrom] = useState(monthStart());
+  const [showPrint, setShowPrint] = useState(false);
   const [dateTo, setDateTo] = useState(today());
   const [applied, setApplied] = useState({ from: monthStart(), to: today() });
   const rep = useLoad(async () => {
@@ -133,6 +136,11 @@ export function SalesTaxPage() {
                 صافي الضريبة المستحقة: {fmtMoney(report.net_payable)}
               </div>
             )}
+            <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+              <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+                طباعة التقرير
+              </button>
+            </div>
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -233,6 +241,37 @@ export function SalesTaxPage() {
           </div>
         )}
       </Card>
+      {showPrint && report && (
+        <ReportPrint
+          docType="sales_tax"
+          title="تقرير ضريبة المبيعات والمشتريات"
+          period={fmtPeriodArLong(report.date_from, report.date_to)}
+          note={report.note_ar}
+          sections={[
+            {
+              columns: ["البند", "العدد", "قبل الضريبة", "الضريبة"],
+              rows: [
+                ["فواتير البيع", report.output.sales_invoices, fmtMoney(report.output.sales_subtotal), fmtMoney(report.output.sales_tax)],
+                ["مردودات البيع", report.output.sales_returns, "", fmtMoney(report.output.sales_returns_tax)],
+                ["صافي ضريبة المخرجات", "", "", fmtMoney(report.output.net_output_tax)],
+                ["فواتير الشراء", report.input.purchase_invoices, fmtMoney(report.input.purchase_subtotal), fmtMoney(report.input.purchase_tax)],
+                ["مردودات الشراء", report.input.purchase_returns, "", fmtMoney(report.input.purchase_returns_tax)],
+                ["صافي ضريبة المدخلات", "", "", fmtMoney(report.input.net_input_tax)],
+              ],
+              totalRow: [report.net_is_credit ? "رصيد دائن يُسترد" : "الصافي المستحق للمصلحة", "", "", fmtMoney(report.net_payable)],
+            },
+            ...(report.monthly.length
+              ? [{
+                  title: "التوزيع الشهري",
+                  columns: ["الشهر", "ضريبة المخرجات", "ضريبة المدخلات", "الصافي"],
+                  rows: report.monthly.map((m) => [m.month, fmtMoney(m.output_tax), fmtMoney(m.input_tax), fmtMoney(m.net)]),
+                }]
+              : []),
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+
     </div>
   );
 }

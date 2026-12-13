@@ -255,7 +255,7 @@ export default function TransfersPage() {
                 />
               </label>
             </div>
-            <button type="submit" disabled={saving} style={{ marginTop: 12 }}>
+            <button type="submit" className="btn btn-primary" disabled={saving} style={{ marginTop: 12 }}>
               {saving ? "جارٍ الحفظ…" : "إنشاء النقل (مفتوح)"}
             </button>
             <Link className="btn btn-outline-secondary" to="/assets/movements">رجوع للسجل</Link>

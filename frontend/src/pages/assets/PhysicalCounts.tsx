@@ -233,7 +233,7 @@ export default function PhysicalCountsPage() {
                 />
               </label>
             </div>
-            <button type="submit" disabled={saving} style={{ marginTop: 12 }}>
+            <button type="submit" className="btn btn-primary" disabled={saving} style={{ marginTop: 12 }}>
               {saving ? "جارٍ الإنشاء…" : "إنشاء الجرد (مسودة)"}
             </button>
           </form>

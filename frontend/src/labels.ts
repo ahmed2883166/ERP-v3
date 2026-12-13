@@ -13,7 +13,9 @@ export type LabelMap = Record<string, string>;
 /** يعيد التسمية العربية للقيمة، أو القيمة نفسها إن لم تكن في الخريطة. */
 export function labelOf(map: LabelMap, value: string | null | undefined, fallback = "—"): string {
   if (value === null || value === undefined || value === "") return fallback;
-  return map[value] ?? String(value);
+  // قيمة غير معروفة: «—» بدل طبع القيمة الإنجليزية الخام في الواجهة
+  // (معيار الجداول §5). من يحتاج القيمة الخام يمرّر fallback صريحًا.
+  return map[value] ?? fallback;
 }
 
 /** رقم المستند للعرض: الرقم الفعلي، وللمسودة «مسودة #<المعرّف>».

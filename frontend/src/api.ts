@@ -589,6 +589,24 @@ export interface TreasuryAccount {
   currency?: number | null;
 }
 
+/**
+ * صف مطابقة الخزينة مع الدليل (GET /treasury/accounts/reconciliation/):
+ * رصيد تشغيلي مجمّع لكل حساب دليل + رصيد الدليل + الفرق بينهما.
+ * الفرق يأتي محسوبًا من الخادم (treasury_reconciliation) ولا تحسبه الواجهة.
+ */
+export interface TreasuryReconRow {
+  treasury_account: number;
+  treasury_accounts: number[];
+  name: string;
+  branch_id: number | null;
+  gl_account_code: string;
+  opening_balance: string;
+  current_balance: string;
+  gl_balance: string;
+  difference: string;
+  reconciled: boolean;
+}
+
 export interface ReconciliationBookItem {
   entry_id: number;
   number: string;

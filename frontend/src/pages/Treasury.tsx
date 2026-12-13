@@ -7,6 +7,7 @@ import {
   fmtMoney,
   type Account,
   type TreasuryAccount,
+  type TreasuryReconRow,
   type TreasuryTransfer,
   type TreasuryTx,
 } from "../api";
@@ -17,6 +18,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { fmtDateDMY, fmtDateTimeDMY, todayISO } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
+import { TreasuryReconciliation } from "../components/TreasuryReconciliation";
 
 function today(): string {
   return todayISO();
@@ -90,6 +92,14 @@ export default function TreasuryPage() {
     () => apiGet<TreasuryAccount[]>(accountsQuery()),
     [companyId, debouncedAccSearch],
   );
+  // مطابقة الخزينة مع الدليل: الفرق يأتي محسوبًا من الخادم ولا يُعاد حسابه هنا.
+  const reconciliation = useLoad<TreasuryReconRow[]>(
+    () =>
+      apiGet<TreasuryReconRow[]>(
+        `/treasury/accounts/reconciliation/?company=${companyId}`,
+      ),
+    [companyId],
+  );
   const transactions = useLoad<TreasuryTx[]>(
     () => apiGet<TreasuryTx[]>(txQuery()),
     [companyId, debouncedTxSearch, txStatus, txDateFrom, txDateTo],
@@ -139,6 +149,14 @@ export default function TreasuryPage() {
     transactions.setData(fresh);
   };
 
+  const refreshRecon = async () => {
+    reconciliation.setData(
+      await apiGet<TreasuryReconRow[]>(
+        `/treasury/accounts/reconciliation/?company=${companyId}`,
+      ),
+    );
+  };
+
   const refreshTransfers = async () => {
     transfers.setData(
       await apiGet<TreasuryTransfer[]>(
@@ -172,6 +190,7 @@ export default function TreasuryPage() {
       // بعد التحويل نرجع لقائمة التحويلات.
       navigate("/treasury/transfers");
       await refreshAccounts();
+      await refreshRecon();
       // الشاشات منفصلة: بعد إضافة الحساب نرجع لقائمة الحسابات.
       navigate("/treasury");
     } catch (err) {
@@ -191,6 +210,7 @@ export default function TreasuryPage() {
       await apiPost<TreasuryTransfer>(`/treasury/transfers/${id}/reverse/`, {});
       await refreshTransfers();
       await refreshAccounts();
+      await refreshRecon();
     } catch (err) {
       setTrError(err instanceof Error ? err.message : "تعذّر عكس التحويل");
     }
@@ -240,6 +260,7 @@ export default function TreasuryPage() {
       setTxCounterpart("");
       await refreshTx();
       await refreshAccounts();
+      await refreshRecon();
       // بعد تسجيل الحركة نرجع لسجل الحركات.
       navigate("/treasury/movements");
     } catch (err) {
@@ -280,6 +301,13 @@ export default function TreasuryPage() {
         <Link className="btn btn-outline-secondary" to="/treasury/movements">الحركات</Link>
         <Link className="btn btn-outline-secondary" to="/treasury/transfers">التحويلات</Link>
       </div>
+      {isAccounts && (
+      <TreasuryReconciliation
+        rows={reconciliation.data ?? []}
+        loading={reconciliation.loading}
+        error={reconciliation.error}
+      />
+      )}
       {isAccounts && (
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>

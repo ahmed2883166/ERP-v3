@@ -60,7 +60,7 @@ class CompanyCreateWithSetupTests(TestCase):
         self.assertEqual(fiscal_year.periods.count(), 12)
 
         # دليل الحسابات
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 57)
+        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 58)
 
         # موديولات النواة + النشاط المختار
         active = set(
@@ -90,7 +90,7 @@ class CompanyCreateWithSetupTests(TestCase):
         self.assertEqual(resp.data["manager"]["username"], "newadmin")
         self.assertTrue(resp.data["manager"]["created"])
         self.assertEqual(resp.data["fiscal_year"]["periods"], 12)
-        self.assertEqual(resp.data["accounts"], 57)
+        self.assertEqual(resp.data["accounts"], 58)
         self.assertIn("retail", resp.data["modules"])
 
         # التدقيق: سطر إنشاء الشركة + سطور البنية

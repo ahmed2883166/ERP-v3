@@ -20,6 +20,48 @@ import { TREASURY_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { TreasuryReconciliation } from "../components/TreasuryReconciliation";
 
+type FxDoc = {
+  id: number;
+  treasury_account: number;
+  treasury_account_name: string;
+  kind: string;
+  kind_display: string;
+  currency: number;
+  currency_code: string;
+  amount_fc: string;
+  exchange_rate: string;
+  base_amount: string;
+  transaction_date: string;
+  description: string;
+  status: string;
+  status_display: string;
+};
+
+type FxPreview = {
+  base_amount: string;
+  amount_fc: string;
+  exchange_rate: string;
+  currency_code: string;
+  balance_before: string;
+  balance_after: string;
+  negative_warning: boolean;
+};
+
+type FxUnrealized = {
+  as_of: string;
+  rows: {
+    treasury_account: string;
+    currency: string;
+    fc_balance: string;
+    book_value: string;
+    rate: string;
+    revalued: string;
+    difference: string;
+  }[];
+  total_difference: string;
+  journal_entry_id?: number;
+};
+
 function today(): string {
   return todayISO();
 }
@@ -43,6 +85,8 @@ export default function TreasuryPage() {
   const isNewTx = Boolean(useMatch("/treasury/movements/new"));
   const isTransfers = Boolean(useMatch("/treasury/transfers"));
   const isNewTransfer = Boolean(useMatch("/treasury/transfers/new"));
+  const isFx = Boolean(useMatch("/treasury/fx"));
+  const isNewFx = Boolean(useMatch("/treasury/fx/new"));
   const navigate = useNavigate();
   const [accError, setAccError] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
@@ -69,6 +113,23 @@ export default function TreasuryPage() {
   const [trDate, setTrDate] = useState(today());
   const [trDesc, setTrDesc] = useState("");
   const [trError, setTrError] = useState<string | null>(null);
+  // حركات العملات الأجنبية: مسودة بمعاينة ← ترحيل صريح ← عكس.
+  const [fxAccount, setFxAccount] = useState("");
+  const [fxKind, setFxKind] = useState("RECEIPT");
+  const [fxCurrency, setFxCurrency] = useState("");
+  const [fxAmountFc, setFxAmountFc] = useState("");
+  const [fxRate, setFxRate] = useState("");
+  const [fxDate, setFxDate] = useState(today());
+  const [fxDesc, setFxDesc] = useState("");
+  const [fxCounterpart, setFxCounterpart] = useState("");
+  const [fxError, setFxError] = useState<string | null>(null);
+  const [savingFx, setSavingFx] = useState(false);
+  const [fxPreview, setFxPreview] = useState<FxPreview | null>(null);
+  const [previewingFx, setPreviewingFx] = useState(false);
+  const [unrealized, setUnrealized] = useState<FxUnrealized | null>(null);
+  const [unrealizedDate, setUnrealizedDate] = useState(today());
+  const [unrealizedError, setUnrealizedError] = useState<string | null>(null);
+  const [postingUnrealized, setPostingUnrealized] = useState(false);
   const [savingTr, setSavingTr] = useState(false);
 
   // فلاتر القوائم (بحث + حالة + نطاق تاريخ) — تُرسل للسيرفر مع كل تحميل.
@@ -117,6 +178,10 @@ export default function TreasuryPage() {
       apiGet<TreasuryTransfer[]>(`/treasury/transfers/?company=${companyId}`),
     [companyId],
   );
+  const fxDocs = useLoad<FxDoc[]>(
+    () => apiGet<FxDoc[]>(`/treasury/fx-transactions/?company=${companyId}`),
+    [companyId],
+  );
   const glAccounts = useLoad<Account[]>(
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
@@ -151,6 +216,11 @@ export default function TreasuryPage() {
   const refreshAccounts = async () => {
     const fresh = await apiGet<TreasuryAccount[]>(accountsQuery());
     accounts.setData(fresh);
+  };
+  const refreshFx = async () => {
+    fxDocs.setData(
+      await apiGet<FxDoc[]>(`/treasury/fx-transactions/?company=${companyId}`),
+    );
   };
   const refreshTx = async () => {
     const fresh = await apiGet<TreasuryTx[]>(txQuery());
@@ -286,6 +356,116 @@ export default function TreasuryPage() {
     }
   };
 
+
+  const previewFx = async () => {
+    setFxError(null);
+    if (!companyId) return;
+    setPreviewingFx(true);
+    try {
+      const result = await apiPost<FxPreview>("/treasury/fx-transactions/preview/", {
+        company: companyId,
+        treasury_account: Number(fxAccount),
+        kind: fxKind,
+        currency: Number(fxCurrency),
+        amount_fc: Number(fxAmountFc),
+        exchange_rate: Number(fxRate),
+        transaction_date: fxDate,
+      });
+      setFxPreview(result);
+    } catch (err) {
+      setFxPreview(null);
+      setFxError(err instanceof Error ? err.message : "تعذّرت المعاينة");
+    } finally {
+      setPreviewingFx(false);
+    }
+  };
+
+  const submitFx = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!fxAccount) return setFxError("اختر حساب الخزينة.");
+    if (!fxCurrency) return setFxError("اختر العملة.");
+    if (!(Number(fxAmountFc) > 0)) return setFxError("أدخل مبلغًا أكبر من صفر.");
+    if (!(Number(fxRate) > 0)) return setFxError("أدخل سعر صرف أكبر من صفر.");
+    if (!fxCounterpart) return setFxError("اختر الحساب المقابل.");
+    setFxError(null);
+    setSavingFx(true);
+    try {
+      await apiPost<FxDoc>("/treasury/fx-transactions/", {
+        company: companyId,
+        treasury_account: Number(fxAccount),
+        kind: fxKind,
+        currency: Number(fxCurrency),
+        amount_fc: Number(fxAmountFc),
+        exchange_rate: Number(fxRate),
+        transaction_date: fxDate,
+        description: fxDesc,
+        counterpart_account: Number(fxCounterpart),
+      });
+      setFxAmountFc("");
+      setFxDesc("");
+      setFxPreview(null);
+      await refreshFx();
+      navigate("/treasury/fx");
+    } catch (err) {
+      setFxError(err instanceof Error ? err.message : "تعذّر حفظ المسودة");
+    } finally {
+      setSavingFx(false);
+    }
+  };
+
+  const postFxDoc = async (id: number) => {
+    setFxError(null);
+    try {
+      await apiPost<FxDoc>(`/treasury/fx-transactions/${id}/post/`, {});
+      await refreshFx();
+      await refreshAccounts();
+    } catch (err) {
+      setFxError(err instanceof Error ? err.message : "تعذّر الترحيل");
+    }
+  };
+
+  const reverseFxDoc = async (id: number) => {
+    setFxError(null);
+    try {
+      await apiPost<FxDoc>(`/treasury/fx-transactions/${id}/reverse/`, {});
+      await refreshFx();
+      await refreshAccounts();
+    } catch (err) {
+      setFxError(err instanceof Error ? err.message : "تعذّر العكس");
+    }
+  };
+
+  const loadUnrealized = async () => {
+    setUnrealizedError(null);
+    try {
+      const result = await apiGet<FxUnrealized>(
+        `/treasury/fx-transactions/unrealized/?company=${companyId}&as_of=${unrealizedDate}`,
+      );
+      setUnrealized(result);
+    } catch (err) {
+      setUnrealized(null);
+      setUnrealizedError(err instanceof Error ? err.message : "تعذّر حساب الفروق");
+    }
+  };
+
+  const postUnrealizedFx = async () => {
+    setUnrealizedError(null);
+    setPostingUnrealized(true);
+    try {
+      const result = await apiPost<FxUnrealized>(
+        "/treasury/fx-transactions/post-unrealized/",
+        { company: companyId, as_of: unrealizedDate },
+      );
+      setUnrealized(result);
+      await refreshAccounts();
+    } catch (err) {
+      setUnrealizedError(err instanceof Error ? err.message : "تعذّر ترحيل الفروق");
+    } finally {
+      setPostingUnrealized(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -296,6 +476,10 @@ export default function TreasuryPage() {
               ? "حركة خزينة جديدة"
               : isNewTransfer
                 ? "تحويل جديد بين الحسابات"
+                : isNewFx
+                  ? "حركة عملة أجنبية جديدة"
+                : isFx
+                  ? "حركات الخزينة بالعملات الأجنبية"
                 : isMovements
                   ? "حركات الخزينة"
                   : isTransfers
@@ -303,7 +487,7 @@ export default function TreasuryPage() {
                     : "حسابات الخزينة والبنوك"
         }
         subtitle={
-          isNewAccount || isNewTx || isNewTransfer
+          isNewAccount || isNewTx || isNewTransfer || isNewFx
             ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
             : isMovements
               ? "سجل القبض والصرف على حسابات الخزينة والبنوك"
@@ -316,6 +500,7 @@ export default function TreasuryPage() {
         <Link className="btn btn-outline-secondary" to="/treasury">الحسابات</Link>
         <Link className="btn btn-outline-secondary" to="/treasury/movements">الحركات</Link>
         <Link className="btn btn-outline-secondary" to="/treasury/transfers">التحويلات</Link>
+        <Link className="btn btn-outline-secondary" to="/treasury/fx">عملات أجنبية</Link>
       </div>
       {isAccounts && (
       <TreasuryReconciliation
@@ -777,6 +962,215 @@ export default function TreasuryPage() {
         )}
       </Card>
         </>
+      )}
+
+      {isFx && (
+        <>
+          <Card title="حركات العملات الأجنبية">
+            <div style={{ marginBottom: "0.75rem" }}>
+              <Link className="btn btn-primary" to="/treasury/fx/new">+ حركة بعملة أجنبية</Link>
+            </div>
+            {fxDocs.loading ? (
+              <Loading />
+            ) : fxDocs.error ? (
+              <ErrorBox message={fxDocs.error} />
+            ) : (fxDocs.data ?? []).length === 0 ? (
+              <p className="muted">لا توجد حركات بعملات أجنبية بعد.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>التاريخ</th>
+                      <th>الحساب</th>
+                      <th>النوع</th>
+                      <th>المبلغ الأجنبي</th>
+                      <th>سعر الصرف</th>
+                      <th>المبلغ الأساسي</th>
+                      <th>الحالة</th>
+                      <th>إجراء</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(fxDocs.data ?? []).map((d) => (
+                      <tr key={d.id}>
+                        <td className="nowrap">{fmtDateDMY(d.transaction_date)}</td>
+                        <td>{d.treasury_account_name}</td>
+                        <td>{d.kind_display}</td>
+                        <td className="nowrap">{d.amount_fc} {d.currency_code}</td>
+                        <td className="nowrap">{d.exchange_rate}</td>
+                        <td className="nowrap">{fmtMoney(d.base_amount)}</td>
+                        <td>{d.status_display}</td>
+                        <td className="nowrap">
+                          {canPostTx && d.status === "DRAFT" && (
+                            <button className="btn btn-primary" type="button" onClick={() => postFxDoc(d.id)}>
+                              ترحيل
+                            </button>
+                          )}
+                          {canReverse && d.status === "POSTED" && (
+                            <button className="btn btn-danger" type="button" onClick={() => reverseFxDoc(d.id)}>
+                              عكس
+                            </button>
+                          )}
+                          {d.status !== "DRAFT" && d.status !== "POSTED" && "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <ErrorBox message={fxError} />
+          </Card>
+          <Card title="فروق العملة غير المحققة">
+            <p className="muted">
+              تقييم أرصدة الخزينة بالعملات الأجنبية بسعر الإقفال حتى تاريخ. الفرق يُرحَّل إلى حساب
+              منفصل (4720/5720) ولا يمسّ فروق العملة المحققة.
+            </p>
+            <div className="form-actions" style={{ justifyContent: "flex-start", alignItems: "end" }}>
+              <label className="field">
+                <span>تاريخ التقييم</span>
+                <DateInput value={unrealizedDate} onChange={setUnrealizedDate} />
+              </label>
+              <button className="btn btn-outline-secondary" type="button" onClick={loadUnrealized}>
+                احتساب الفروق
+              </button>
+              {canPostTx && unrealized && Number(unrealized.total_difference) !== 0 && (
+                <button className="btn btn-primary" type="button" onClick={postUnrealizedFx} disabled={postingUnrealized}>
+                  {postingUnrealized ? "جارٍ الترحيل…" : "ترحيل الفرق"}
+                </button>
+              )}
+            </div>
+            <ErrorBox message={unrealizedError} />
+            {unrealized && (
+              <>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>الحساب</th>
+                        <th>العملة</th>
+                        <th>الرصيد الأجنبي</th>
+                        <th>القيمة الدفترية</th>
+                        <th>سعر الإقفال</th>
+                        <th>القيمة المعدّلة</th>
+                        <th>الفرق</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {unrealized.rows.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="muted">لا أرصدة بعملات أجنبية حتى هذا التاريخ.</td>
+                        </tr>
+                      ) : (
+                        unrealized.rows.map((r) => (
+                          <tr key={r.treasury_account + r.currency}>
+                            <td>{r.treasury_account}</td>
+                            <td>{r.currency}</td>
+                            <td className="nowrap">{r.fc_balance}</td>
+                            <td className="nowrap">{fmtMoney(r.book_value)}</td>
+                            <td className="nowrap">{r.rate}</td>
+                            <td className="nowrap">{fmtMoney(r.revalued)}</td>
+                            <td className="nowrap">{fmtMoney(r.difference)}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <th colSpan={6}>الإجمالي</th>
+                        <th className="nowrap">{fmtMoney(unrealized.total_difference)}</th>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+                {unrealized.journal_entry_id && (
+                  <p className="muted">رُحّل الفرق بقيد رقم {unrealized.journal_entry_id}.</p>
+                )}
+              </>
+            )}
+          </Card>
+        </>
+      )}
+
+      {isNewFx && canPostTx && (
+        <Card title="بيانات الحركة بالعملة الأجنبية">
+          <div style={{ marginBottom: "0.75rem" }}>
+            <Link className="btn btn-outline-secondary" to="/treasury/fx">← رجوع للقائمة</Link>
+          </div>
+          <form className="form-col" onSubmit={submitFx}>
+            <div className="form-grid">
+              <label className="field">
+                <span>حساب الخزينة</span>
+                <select value={fxAccount} onChange={(e) => setFxAccount(e.target.value)} required>
+                  <option value="">— اختر —</option>
+                  {(accounts.data ?? []).map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>النوع</span>
+                <select value={fxKind} onChange={(e) => setFxKind(e.target.value)}>
+                  <option value="RECEIPT">قبض</option>
+                  <option value="PAYMENT">صرف</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>العملة</span>
+                <select value={fxCurrency} onChange={(e) => setFxCurrency(e.target.value)} required>
+                  <option value="">— اختر —</option>
+                  {(currencies.data?.currencies ?? []).map((c) => (
+                    <option key={c.id} value={c.id}>{c.code} — {c.name_ar}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>المبلغ بالعملة الأجنبية</span>
+                <input type="number" step="0.01" min="0.01" value={fxAmountFc} onChange={(e) => setFxAmountFc(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>سعر الصرف</span>
+                <input type="number" step="0.000001" min="0.000001" value={fxRate} onChange={(e) => setFxRate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>التاريخ</span>
+                <DateInput value={fxDate} onChange={setFxDate} />
+              </label>
+              <label className="field">
+                <span>الحساب المقابل</span>
+                <select value={fxCounterpart} onChange={(e) => setFxCounterpart(e.target.value)} required>
+                  <option value="">— اختر —</option>
+                  {(glAccounts.data ?? []).map((a) => (
+                    <option key={a.id} value={a.id}>{a.code} — {a.name_ar}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>البيان</span>
+                <input value={fxDesc} onChange={(e) => setFxDesc(e.target.value)} />
+              </label>
+            </div>
+            <div className="form-actions">
+              <button className="btn btn-outline-secondary" type="button" onClick={previewFx} disabled={previewingFx}>
+                {previewingFx ? "جارٍ الحساب…" : "معاينة المبلغ الأساسي"}
+              </button>
+              <button className="btn btn-primary" type="submit" disabled={savingFx}>
+                {savingFx ? "جارٍ الحفظ…" : "حفظ كمسودة"}
+              </button>
+              <Link className="btn btn-outline-secondary" to="/treasury/fx">رجوع للقائمة</Link>
+            </div>
+            {fxPreview && (
+              <p className="muted">
+                المبلغ الأساسي: <strong>{fmtMoney(fxPreview.base_amount)}</strong> — الرصيد قبل:{" "}
+                {fmtMoney(fxPreview.balance_before)} — بعد: {fmtMoney(fxPreview.balance_after)}
+                {fxPreview.negative_warning ? " (الرصيد سيصبح سالبًا — يحتاج تأكيدًا عند الترحيل)" : ""}
+              </p>
+            )}
+            <ErrorBox message={fxError} />
+            <p className="muted">الحفظ ينشئ مسودة فقط؛ لا حركة ولا قيد قبل الترحيل من القائمة.</p>
+          </form>
+        </Card>
       )}
     </div>
   );

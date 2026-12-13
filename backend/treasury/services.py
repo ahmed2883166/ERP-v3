@@ -9,6 +9,7 @@ from accounting.models import JournalEntry
 from accounting.services import (
     NegativeTreasuryConfirmationRequired,
     get_account,
+    get_or_create_account,
     post_journal,
     reverse_journal,
 )
@@ -872,3 +873,256 @@ def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -
         "count": len(rows),
         "rows": rows,
     }
+
+
+# ---------------------------------------------------------------------------
+# حركات الخزينة بالعملات الأجنبية: مسودة بمعاينة ← ترحيل صريح ← عكس،
+# وفروق عملة غير محققة في حساب منفصل (4720/5720).
+# ---------------------------------------------------------------------------
+
+FX_GAIN_UNREALIZED = "4720"
+FX_LOSS_UNREALIZED = "5720"
+
+
+def compute_fx_base(amount_fc, exchange_rate):
+    """المبلغ الأساسي = الأجنبي × سعر الصرف، مقرّبًا للقرش."""
+    amount_fc = _money(amount_fc)
+    rate = _money(exchange_rate)
+    if amount_fc <= 0:
+        raise ValueError("المبلغ بالعملة الأجنبية يجب أن يكون أكبر من صفر.")
+    if rate <= 0:
+        raise ValueError("سعر الصرف يجب أن يكون أكبر من صفر.")
+    base = (amount_fc * rate).quantize(Decimal("0.01"))
+    if base <= 0:
+        raise ValueError("المبلغ الأساسي المحسوب صفر — راجع المبلغ وسعر الصرف.")
+    return amount_fc, rate, base
+
+
+def preview_treasury_fx(
+    *,
+    company,
+    treasury_account,
+    kind,
+    currency,
+    amount_fc,
+    exchange_rate,
+    transaction_date=None,
+):
+    """معاينة بلا كتابة: المبلغ الأساسي وأثر الرصيد قبل الترحيل."""
+    amount_fc, rate, base = compute_fx_base(amount_fc, exchange_rate)
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    balance_before = treasury_account.current_balance
+    balance_after = balance_before + base if kind == TreasuryTransaction.Kind.RECEIPT else balance_before - base
+    return {
+        "base_amount": str(base),
+        "amount_fc": str(amount_fc),
+        "exchange_rate": str(rate),
+        "currency_code": currency.code,
+        "kind": kind,
+        "transaction_date": str(transaction_date or timezone.localdate()),
+        "balance_before": str(balance_before),
+        "balance_after": str(balance_after),
+        "negative_warning": balance_after < 0,
+    }
+
+
+@transaction.atomic
+def create_treasury_fx(
+    *,
+    company,
+    treasury_account,
+    kind,
+    currency,
+    amount_fc,
+    exchange_rate,
+    transaction_date,
+    description="",
+    counterpart_account,
+    created_by=None,
+):
+    """ينشئ مسودة حركة بعملة أجنبية — لا حركة خزينة ولا قيد قبل الترحيل."""
+    from .models import TreasuryFxTransaction
+
+    amount_fc, rate, base = compute_fx_base(amount_fc, exchange_rate)
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    if counterpart_account.company_id != company.pk:
+        raise ValueError("الحساب المقابل لا ينتمي إلى هذه الشركة.")
+    if kind not in (TreasuryTransaction.Kind.RECEIPT, TreasuryTransaction.Kind.PAYMENT):
+        raise ValueError("نوع الحركة غير صحيح.")
+    transaction_date = _require_date(transaction_date, "تاريخ الحركة")
+    return TreasuryFxTransaction.objects.create(
+        company=company,
+        treasury_account=treasury_account,
+        kind=kind,
+        currency=currency,
+        amount_fc=amount_fc,
+        exchange_rate=rate,
+        base_amount=base,
+        transaction_date=transaction_date,
+        description=description,
+        counterpart_account=counterpart_account,
+        created_by=created_by,
+    )
+
+
+@transaction.atomic
+def post_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
+    """ترحيل مسودة بعملة أجنبية: حركة خزينة بالمبلغ الأساسي وقيدها."""
+    from .models import TreasuryFxTransaction
+
+    doc = (
+        TreasuryFxTransaction.objects.select_for_update().select_related("treasury_account", "currency").get(pk=doc.pk)
+    )
+    if doc.status != TreasuryFxTransaction.Status.DRAFT:
+        raise ValueError("لا يُرحَّل إلا مستند مسودة.")
+    txn = post_treasury_transaction(
+        company=doc.company,
+        treasury_account=doc.treasury_account,
+        kind=doc.kind,
+        amount=doc.base_amount,
+        transaction_date=doc.transaction_date,
+        description=doc.description
+        or f"{doc.get_kind_display()} {doc.amount_fc} {doc.currency.code} بسعر {doc.exchange_rate}",
+        counterpart_account=doc.counterpart_account,
+        created_by=created_by or doc.created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=doc.treasury_account.branch,
+        journal_source_type="treasury_fx",
+        journal_source_id=str(doc.pk),
+    )
+    doc.treasury_transaction = txn
+    doc.status = TreasuryFxTransaction.Status.POSTED
+    doc.save(update_fields=["treasury_transaction", "status"])
+    return doc
+
+
+@transaction.atomic
+def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
+    """عكس مستند مرحّل: حركة معاكسة بالمبلغ الأساسي نفسه."""
+    from .models import TreasuryFxTransaction
+
+    doc = TreasuryFxTransaction.objects.select_for_update().select_related("treasury_account").get(pk=doc.pk)
+    if doc.status != TreasuryFxTransaction.Status.POSTED:
+        raise ValueError("لا يُعكس إلا مستند مرحّل.")
+    opposite = (
+        TreasuryTransaction.Kind.PAYMENT
+        if doc.kind == TreasuryTransaction.Kind.RECEIPT
+        else TreasuryTransaction.Kind.RECEIPT
+    )
+    txn = post_treasury_transaction(
+        company=doc.company,
+        treasury_account=doc.treasury_account,
+        kind=opposite,
+        amount=doc.base_amount,
+        transaction_date=timezone.localdate(),
+        description=f"عكس {doc.get_kind_display()} بعملة أجنبية — {doc.description}"[:500],
+        counterpart_account=doc.counterpart_account,
+        created_by=created_by or doc.created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=doc.treasury_account.branch,
+        journal_source_type="treasury_fx",
+        journal_source_id=str(doc.pk),
+    )
+    doc.reversal_transaction = txn
+    doc.status = TreasuryFxTransaction.Status.REVERSED
+    doc.save(update_fields=["reversal_transaction", "status"])
+    return doc
+
+
+def unrealized_fx_summary(company, as_of, rate_by_currency=None):
+    """فروق العملة غير المحققة لأرصدة الخزائن بالعملات الأجنبية.
+
+    لكل حساب خزينة بعملة غير عملة الشركة: الرصيد الأجنبي من المستندات
+    المرحّلة غير المعكوسة، والقيمة الدفترية الأساسية، والقيمة بسعر
+    الإقفال — والفرق بينهما هو غير المحقق.
+    """
+    from currency.models import ExchangeRate
+    from .models import TreasuryFxTransaction
+
+    as_of = _require_date(as_of, "تاريخ التقييم")
+    base_currency_id = company.currency_id
+    rows = []
+    total = Decimal("0")
+    for account in TreasuryAccount.objects.filter(company=company).select_related("currency"):
+        if not account.currency_id or account.currency_id == base_currency_id:
+            continue
+        docs = TreasuryFxTransaction.objects.filter(
+            company=company,
+            treasury_account=account,
+            status=TreasuryFxTransaction.Status.POSTED,
+            transaction_date__lte=as_of,
+        )
+        fc_balance = Decimal("0")
+        book_value = Decimal("0")
+        for doc in docs:
+            sign = Decimal("1") if doc.kind == TreasuryTransaction.Kind.RECEIPT else Decimal("-1")
+            fc_balance += sign * doc.amount_fc
+            book_value += sign * doc.base_amount
+        if fc_balance == 0:
+            continue
+        rate = None
+        if rate_by_currency and account.currency_id in rate_by_currency:
+            rate = _money(rate_by_currency[account.currency_id])
+        else:
+            latest = (
+                ExchangeRate.objects.filter(company=company, currency=account.currency, rate_date__lte=as_of)
+                .order_by("-rate_date")
+                .first()
+            )
+            rate = latest.rate if latest else None
+        if rate is None:
+            raise ValueError(f"لا سعر صرف للعملة {account.currency.code} بتاريخ {as_of}.")
+        revalued = (fc_balance * rate).quantize(Decimal("0.01"))
+        difference = (revalued - book_value).quantize(Decimal("0.01"))
+        rows.append(
+            {
+                "treasury_account_id": account.pk,
+                "treasury_account": account.name,
+                "currency": account.currency.code,
+                "fc_balance": str(fc_balance),
+                "book_value": str(book_value),
+                "rate": str(rate),
+                "revalued": str(revalued),
+                "difference": str(difference),
+            }
+        )
+        total += difference
+    return {"as_of": str(as_of), "rows": rows, "total_difference": str(total.quantize(Decimal("0.01")))}
+
+
+@transaction.atomic
+def post_unrealized_fx(company, as_of, *, user=None, branch=None):
+    """يرحّل فرق العملة غير المحقق: تعديل قيمة حساب الخزينة مقابل 4720/5720."""
+    summary = unrealized_fx_summary(company, as_of)
+    total = Decimal(summary["total_difference"])
+    if total == 0 or not summary["rows"]:
+        return summary
+    gain_account = get_or_create_account(company, FX_GAIN_UNREALIZED) if total > 0 else None
+    loss_account = get_or_create_account(company, FX_LOSS_UNREALIZED) if total < 0 else None
+    lines = []
+    for row in summary["rows"]:
+        difference = Decimal(row["difference"])
+        if difference == 0:
+            continue
+        account = TreasuryAccount.objects.select_related("account").get(pk=row["treasury_account_id"])
+        if difference > 0:
+            lines.append({"account": account.account, "debit": difference, "credit": Decimal("0")})
+        else:
+            lines.append({"account": account.account, "debit": Decimal("0"), "credit": -difference})
+    if total > 0:
+        lines.append({"account": gain_account, "debit": Decimal("0"), "credit": total})
+    else:
+        lines.append({"account": loss_account, "debit": -total, "credit": Decimal("0")})
+    entry = post_journal(
+        company=company,
+        entry_date=as_of,
+        description="فروق عملة غير محققة على أرصدة الخزينة",
+        lines=lines,
+        source_type="fx_revaluation",
+        created_by=user,
+        branch=branch,
+    )
+    summary["journal_entry_id"] = entry.pk
+    return summary

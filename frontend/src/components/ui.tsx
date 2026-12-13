@@ -474,7 +474,6 @@ export function CrudPage({
             <table className="table">
               <thead>
                 <tr>
-                  <th>#</th>
                   {fields.map((f) => (
                     <th key={f.key}>{f.label}</th>
                   ))}
@@ -483,7 +482,6 @@ export function CrudPage({
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.id}>
-                    <td>{r.id}</td>
                     {fields.map((f) => (
                       <td key={f.key}>{displayValue(r, f, optionsMap)}</td>
                     ))}

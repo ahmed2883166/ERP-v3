@@ -55,6 +55,8 @@ export default function StockPage() {
     const p = (products.data ?? []).find((x) => x.id === productId);
     return p?.reorder_level != null ? Number(p.reorder_level) : null;
   };
+  // حد إعادة الطلب بيظهر بس لو متحدد فعلاً لصنف واحد على الأقل (مش عمود أصفار)
+  const hasReorder = (stock.data ?? []).some((r) => (reorderOf(r.product) ?? 0) > 0);
 
   // عمود المخزن يظهر فقط لو صف واحد على الأقل مرتبط بمخزن فعلي
   const showWarehouse = (stock.data ?? []).some((r) => !!r.warehouse_name);
@@ -92,6 +94,7 @@ export default function StockPage() {
               ))}
             </select>
           </label>
+          {hasReorder && (
           <label className="field">
             <span>منخفض فقط</span>
             <input
@@ -100,6 +103,7 @@ export default function StockPage() {
               onChange={(e) => setLowOnly(e.target.checked)}
             />
           </label>
+          )}
         </div>
       </Card>
       <Card title="أرصدة المخزون">
@@ -126,7 +130,7 @@ export default function StockPage() {
                   {showWarehouse && <th>المخزن</th>}
                   <th>كمية المخزن</th>
                   <th>إجمالي الفرع</th>
-                  <th>حد إعادة الطلب</th>
+                  {hasReorder && <th>حد إعادة الطلب</th>}
                   <th>الحالة</th>
                 </tr>
               </thead>
@@ -145,7 +149,7 @@ export default function StockPage() {
                       )}
                       <td>{r.quantity}</td>
                       <td>{r.branch_quantity ?? r.quantity}</td>
-                      <td>{rl != null ? rl : "—"}</td>
+                      {hasReorder && <td>{rl != null && rl > 0 ? rl : "—"}</td>}
                       <td>
                         <StockStatusBadge
                           quantity={Number(r.branch_quantity ?? r.quantity)}

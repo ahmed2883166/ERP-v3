@@ -439,9 +439,16 @@ textarea:focus,
   margin-bottom: 1rem;
 }
 .filter-bar .field {
+  /* التسمية جنب الحقل في نفس السطر — مفيش لبس بين التسمية وحقلها */
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
   min-width: 150px;
   /* الحقول تتقاسم السطر بالتساوي بدل ما واحد ياخد عرضه الكامل ويلبّس الباقي */
   flex: 1 1 11rem;
+}
+.filter-bar .field > span {
+  white-space: nowrap;
 }
 .filter-bar .form-actions {
   margin-inline-start: auto;
@@ -805,4 +812,10 @@ textarea:focus,
 /* في شريط الفلاتر: عرض ثابت بدل التمدد على عرض الشاشة. */
 .date-input.date-input-compact {
   width: 9.5rem;
+}
+
+/* رسالة «اختر ثم اعرض» في منتصف منطقة النتيجة بدل جدول فاضي ساكت */
+.empty-hint {
+  text-align: center;
+  padding: 2rem 1rem;
 }

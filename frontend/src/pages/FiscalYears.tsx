@@ -124,7 +124,7 @@ export default function FiscalYearsPage() {
       </div>
       <ErrorBox message={actionError} />
       {actionMsg && <p style={{ color: "var(--success)" }}>{actionMsg}</p>}
-      <Card title="السنوات المالية">
+      <Card>
         {years.loading ? (
           <Loading />
         ) : years.error ? (

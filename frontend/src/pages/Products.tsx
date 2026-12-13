@@ -214,7 +214,6 @@ export default function ProductsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>#</th>
                   <th>الاسم</th>
                   <th>الباركود</th>
                   <th>سعر البيع</th>
@@ -227,7 +226,6 @@ export default function ProductsPage() {
               <tbody>
                 {(products.data ?? []).map((p) => (
                   <tr key={p.id}>
-                    <td>{p.id}</td>
                     <td>{p.name}</td>
                     <td>{p.barcode || "—"}</td>
                     <td>{fmtMoney(p.sale_price)}</td>

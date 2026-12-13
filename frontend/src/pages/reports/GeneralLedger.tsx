@@ -210,7 +210,9 @@ export function GeneralLedgerPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !report ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <p className="muted empty-hint">
+            اختر الحساب والفترة ثم اضغط «عرض».
+          </p>
         ) : (
           <>
             <div className="kpi-row">

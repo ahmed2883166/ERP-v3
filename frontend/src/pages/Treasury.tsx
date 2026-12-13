@@ -281,7 +281,7 @@ export default function TreasuryPage() {
         <Link className="btn btn-outline-secondary" to="/treasury/transfers">التحويلات</Link>
       </div>
       {isAccounts && (
-      <Card title="حسابات الخزينة والبنوك">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/treasury/accounts/new">+ حساب جديد</Link>
         </div>
@@ -303,7 +303,6 @@ export default function TreasuryPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>#</th>
                   <th>الاسم</th>
                   <th>النوع</th>
                   <th>العملة</th>
@@ -313,7 +312,6 @@ export default function TreasuryPage() {
               <tbody>
                 {(accounts.data ?? []).map((a) => (
                   <tr key={a.id}>
-                    <td>{a.id}</td>
                     <td>{a.name}</td>
                     <td>{labelOf(TREASURY_KIND_AR, a.kind)}</td>
                     <td>
@@ -552,7 +550,7 @@ export default function TreasuryPage() {
 
 
       {isTransfers && (
-        <Card title="تحويلات الخزينة">
+        <Card>
           <div style={{ marginBottom: "0.75rem" }}>
             <Link className="btn btn-primary" to="/treasury/transfers/new">+ تحويل جديد</Link>
           </div>
@@ -564,7 +562,6 @@ export default function TreasuryPage() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>#</th>
                     <th>التاريخ</th>
                     <th>من</th>
                     <th>إلى</th>
@@ -576,7 +573,6 @@ export default function TreasuryPage() {
                 <tbody>
                   {(transfers.data ?? []).map((t) => (
                     <tr key={t.id}>
-                      <td>{t.id}</td>
                       <td>{fmtDateDMY(t.transfer_date)}</td>
                       <td>{t.from_account_name ?? t.from_account}</td>
                       <td>{t.to_account_name ?? t.to_account}</td>
@@ -604,7 +600,7 @@ export default function TreasuryPage() {
 
       {isMovements && (
         <>
-      <Card title="سجل الحركات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/treasury/movements/new">+ حركة جديدة</Link>
         </div>
@@ -642,7 +638,6 @@ export default function TreasuryPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>#</th>
                   <th>التاريخ</th>
                   <th>النوع</th>
                   <th>المبلغ</th>
@@ -652,7 +647,6 @@ export default function TreasuryPage() {
               <tbody>
                 {(transactions.data ?? []).map((t) => (
                   <tr key={t.id}>
-                    <td>{t.id}</td>
                     <td>{fmtDateDMY(t.transaction_date)}</td>
                     <td>
                       {t.kind === "RECEIPT"

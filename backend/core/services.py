@@ -154,6 +154,159 @@ def create_company_with_setup(
     return company
 
 
+@transaction.atomic
+def create_company_with_full_setup(
+    *,
+    name,
+    currency_code="EGP",
+    country="EG",
+    tax_number="",
+    phone="",
+    email="",
+    address="",
+    activities=None,
+    prevent_self_approval=True,
+    manager=None,
+    manager_data=None,
+    actor=None,
+):
+    """إنشاء شركة كاملة من داخل البرنامج — في معاملة واحدة أو لا شيء.
+
+    مسار الإعداد الأولي يبني الشركة بكل بنيتها لكنه مسموح مرة واحدة في
+    عمر التركيب. هذه الخدمة تعيد البناء نفسه لشركة إضافية: شركة + فرع
+    رئيسي + سنة مالية وفتراتها + دليل حسابات + موديولات النواة والأنشطة
+    + أكواد الضريبة ونسب خصم المنبع + بذرة الموارد البشرية + مدير الشركة
+    (مستخدم قائم يُربط أو مستخدم جديد) + الأدوار الافتراضية وإسناد دور
+    المدير.
+
+    أي خطوة تفشل تُرجع كل ما سبقها (المعاملة): لا شركة يتيمة بلا دليل
+    حسابات ولا مدير — وهو العيب نفسه الذي مُنع في CompanyViewSet.
+
+    manager: مستخدم قائم (بلا شركة) يُربط مديرًا.
+    manager_data: بيانات مستخدم جديد (username, password, …).
+    أحدهما فقط، ويُتحقق من ذلك قبل أي إنشاء.
+    """
+    from accounting.services import seed_default_chart
+    from audit.services import log_action
+    from hr.services import seed_company_hr_defaults
+    from modules.services import activate_activity, activate_core_modules
+    from permissions.services import assign_role, seed_default_roles
+    from tax.services import seed_tax_codes, seed_wht_rates
+
+    from .models import User
+
+    if (manager is None) == (manager_data is None):
+        raise ValueError("حدد مدير الشركة: مستخدمًا قائمًا أو بيانات مستخدم جديد — لا الاثنين ولا دونهما.")
+
+    activities = list(dict.fromkeys(activities or []))
+    company = create_company_with_setup(
+        name=name,
+        currency_code=currency_code,
+        country=country,
+        tax_number=tax_number,
+        phone=phone,
+        email=email,
+        address=address,
+        activities=activities,
+        prevent_self_approval=prevent_self_approval,
+    )
+    branch = company.branches.filter(is_main=True).first()
+
+    # دليل الحسابات قبل الموديولات: موديولات الأنشطة تفترض وجود الدليل.
+    seed_default_chart(company)
+    activate_core_modules(company)
+    for activity in activities:
+        activate_activity(company, activity)
+    # بذر الضرائب والمرتبات هنا بدل ترك الشاشات فارغة حتى أول فتح: الشركة
+    # تبدأ بأكوادها القياسية ونسب خصم المنبع وقواعد المرتبات جاهزة.
+    seed_tax_codes(company)
+    seed_wht_rates(company)
+
+    if manager is not None:
+        user = manager
+        user.company = company
+        user.branch = branch
+        user.role = User.Role.ADMIN
+        user.is_staff = True
+        user.save(update_fields=["company", "branch", "role", "is_staff"])
+        manager_created = False
+    else:
+        data = dict(manager_data)
+        user = User.objects.create_user(
+            username=data["username"],
+            password=data["password"],
+            first_name=data.get("first_name") or "",
+            last_name=data.get("last_name") or "",
+            email=data.get("email") or "",
+            role=User.Role.ADMIN,
+            company=company,
+            branch=branch,
+            is_staff=True,
+            is_superuser=False,
+        )
+        manager_created = True
+
+    roles = seed_default_roles(company)
+    assignment = assign_role(user, roles["admin"], company, branch)
+    seed_company_hr_defaults(company)
+
+    # تدقيق: كل قطعة أُنشئت هنا لها سطرها بفاعل معروف. سطر إنشاء الشركة
+    # نفسه يُسجَّل من الواجهة (company_create) كما في المسار القديم.
+    actor = actor or user
+    if branch is not None:
+        log_action(
+            user=actor,
+            company=company,
+            action="create",
+            resource_type="branch",
+            object_id=branch.pk,
+            branch=branch,
+            label=branch.name,
+            details={"event": "company_setup_main_branch", "company_id": company.pk},
+        )
+    log_action(
+        user=actor,
+        company=company,
+        action="create" if manager_created else "update",
+        resource_type="user",
+        object_id=user.pk,
+        branch=branch,
+        label=user.username,
+        details={
+            "event": "company_setup_manager_created" if manager_created else "company_setup_manager_linked",
+            "company_id": company.pk,
+            "branch_id": branch.pk if branch else None,
+            "activities": activities,
+        },
+    )
+    log_action(
+        user=actor,
+        company=company,
+        action="create",
+        resource_type="user_role",
+        object_id=assignment.pk,
+        branch=branch,
+        label=f"{user.username} — {roles['admin'].name_ar}",
+        details={
+            "snapshot": {
+                "user_id": user.pk,
+                "username": user.username,
+                "role_id": roles["admin"].pk,
+                "role_code": roles["admin"].code,
+                "company_id": company.pk,
+                "branch_id": branch.pk if branch else None,
+            }
+        },
+    )
+    return {
+        "company": company,
+        "branch": branch,
+        "manager": user,
+        "manager_created": manager_created,
+        "roles": roles,
+    }
+
+
 def _posted_entries_in_range(company_id, start_date, end_date):
     """قيود اليومية المرحّلة داخل مدى تاريخي (استيراد مؤجل لتفادي الدورة)."""
     from accounting.models import JournalEntry

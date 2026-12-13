@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 const authState = { user: { id: 1, username: "admin", role: "admin", company: 1, is_superuser: false } };
@@ -10,6 +10,7 @@ vi.mock("../../api", async (importOriginal) => {
     ...original,
     apiGet: vi.fn(),
     apiPatch: vi.fn(),
+    apiPost: vi.fn(),
   };
 });
 vi.mock("../../auth", () => ({
@@ -24,7 +25,7 @@ vi.mock("../../auth", () => ({
   }),
 }));
 
-import { apiGet, apiPatch } from "../../api";
+import { apiGet, apiPatch, apiPost } from "../../api";
 import CompaniesPage from "../Companies";
 
 const company = {
@@ -44,7 +45,9 @@ const mockedGet = vi.mocked(apiGet);
 beforeEach(() => {
   mockedGet.mockReset();
   vi.mocked(apiPatch).mockReset();
+  vi.mocked(apiPost).mockReset();
   mockedGet.mockImplementation((path: string) => {
+    if (path.startsWith("/core/companies/eligible-managers")) return Promise.resolve([]);
     if (path.startsWith("/core/companies")) return Promise.resolve([company]);
     return Promise.resolve([]);
   });
@@ -70,5 +73,76 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByRole("checkbox")).toBeTruthy());
+  });
+});
+
+describe("شاشة إضافة شركة جديدة", () => {
+  it("زر الإضافة للمشرف العام وحده", async () => {
+    authState.user = { ...authState.user, is_superuser: false };
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("الشركات والفروع")).toBeTruthy());
+    expect(screen.queryByText("+ شركة جديدة")).toBeNull();
+  });
+
+  it("المشرف العام يفتح النموذج ويرسل الإعداد الكامل للخادم", async () => {
+    authState.user = { ...authState.user, is_superuser: true };
+    vi.mocked(apiPost).mockResolvedValue({
+      company: { id: 2, name: "شركة ثانية", currency_code: "EGP", country: "EG" },
+      branch: { id: 9, name: "الفرع الرئيسي", is_main: true },
+      manager: { id: 7, username: "mgr", created: true },
+      fiscal_year: { id: 4, name: "2026", periods: 12 },
+      accounts: 54,
+      modules: ["core", "retail"],
+      warnings: [],
+    });
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText("+ شركة جديدة"));
+
+    const nameInput = await screen.findByLabelText("اسم الشركة *");
+    fireEvent.change(nameInput, { target: { value: "شركة ثانية" } });
+    fireEvent.change(screen.getByLabelText("اسم المستخدم *"), { target: { value: "mgr" } });
+    fireEvent.change(screen.getByLabelText("كلمة المرور *"), { target: { value: "Pass-1234-x" } });
+    fireEvent.click(screen.getByText("إنشاء الشركة كاملة"));
+
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1));
+    const [path, body] = vi.mocked(apiPost).mock.calls[0];
+    expect(path).toBe("/core/companies/create-with-setup/");
+    expect(body).toMatchObject({
+      name: "شركة ثانية",
+      currency_code: "EGP",
+      country: "EG",
+      manager_data: { username: "mgr", password: "Pass-1234-x" },
+    });
+
+    await waitFor(() => expect(screen.getByText(/بإعدادها الكامل/)).toBeTruthy());
+    expect(screen.getByText(/دليل الحسابات: 54 حسابًا/)).toBeTruthy();
+    expect(screen.getByText(/المدير: mgr/)).toBeTruthy();
+  });
+
+  it("يعرض رسالة الخادم عند رفض الإنشاء", async () => {
+    authState.user = { ...authState.user, is_superuser: true };
+    vi.mocked(apiPost).mockRejectedValue(new Error("توجد شركة بهذا الاسم بالفعل"));
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText("+ شركة جديدة"));
+    fireEvent.change(await screen.findByLabelText("اسم الشركة *"), {
+      target: { value: "شركة الاختبار" },
+    });
+    fireEvent.change(screen.getByLabelText("اسم المستخدم *"), { target: { value: "mgr2" } });
+    fireEvent.change(screen.getByLabelText("كلمة المرور *"), { target: { value: "Pass-1234-x" } });
+    fireEvent.click(screen.getByText("إنشاء الشركة كاملة"));
+
+    await waitFor(() => expect(screen.getByText("توجد شركة بهذا الاسم بالفعل")).toBeTruthy());
   });
 });

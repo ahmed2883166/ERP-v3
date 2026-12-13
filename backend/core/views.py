@@ -51,7 +51,12 @@ from .serializers import (
 )
 from audit.services import audit_changes, audit_snapshot, log_action
 
-from .services import build_periods, create_company_with_setup, fiscal_year_delete_blockers
+from .services import (
+    build_periods,
+    create_company_with_full_setup,
+    create_company_with_setup,
+    fiscal_year_delete_blockers,
+)
 from .session_auth import (
     MODE_SESSION,
     auth_mode_for,
@@ -478,6 +483,19 @@ class SetupView(APIView):
         return Response(payload, status=status.HTTP_201_CREATED)
 
 
+# صلاحية إنشاء شركة جديدة — نقطة الفحص الوحيدة في المسار كله.
+#
+# قرار أحمد (١٣/١٢/٢٠٢٦): المشرف العام وحده، كما كانت القاعدة بعد إغلاق
+# ثغرة الشركات اليتيمة. لو فُتحت لمدير شركة لاحقًا فتُضاف صلاحية مخصصة
+# هنا وحده، ولا يتفرّع الشرط في المسارات.
+COMPANY_CREATE_DENIED = "إنشاء شركة جديدة متاح للمشرف العام وحده."
+
+
+def can_create_company(user):
+    """هل يحق لهذا المستخدم إنشاء شركة جديدة؟ (المشرف العام وحده حاليًا.)"""
+    return bool(user is not None and user.is_authenticated and user.is_superuser)
+
+
 class CompanyViewSet(viewsets.ModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = Company.objects.all()
@@ -486,6 +504,8 @@ class CompanyViewSet(viewsets.ModelViewSet):
         "list": ("core", "view"),
         "retrieve": ("core", "view"),
         "create": ("core", "manage"),
+        "create_with_setup": ("core", "manage"),
+        "eligible_managers": ("core", "manage"),
         "update": ("core", "manage"),
         "partial_update": ("core", "manage"),
         "destroy": ("core", "manage"),
@@ -501,8 +521,8 @@ class CompanyViewSet(viewsets.ModelViewSet):
         نفسه (قائمته محدودة بشركته) ولا يستفيد منها أحد. الشركة الكاملة
         (دليل حسابات + فرع رئيسي + مدير) تُنشأ من مسار الإعداد الأولي.
         """
-        if not self.request.user.is_superuser:
-            raise PermissionDenied("إنشاء شركة جديدة متاح للمشرف العام وحده.")
+        if not can_create_company(self.request.user):
+            raise PermissionDenied(COMPANY_CREATE_DENIED)
         company = serializer.save()
         _log_admin_change(
             self.request,
@@ -520,6 +540,236 @@ class CompanyViewSet(viewsets.ModelViewSet):
                     "tax_number": company.tax_number,
                 },
             },
+        )
+
+    # حدود التحقق من مدخلات إنشاء الشركة.
+    # العملات: القياسية الست أو عملة معرّفة في القاعدة — لا كود حر يُنشئ
+    # عملة وهمية بصمت.
+    STANDARD_CURRENCIES = ("EGP", "USD", "SAR", "AED", "KWD", "EUR")
+    # طول الرقم الضريبي الرسمي: مصر 9 أرقام، السعودية 15 رقمًا (ضريبة القيمة المضافة).
+    TAX_NUMBER_LENGTHS = {"EG": 9, "SA": 15}
+
+    def _validate_company_setup(self, data):
+        """يتحقق من حمولة إنشاء الشركة، ويعيد (المدخلات النظيفة، الأخطاء).
+
+        كل رفض برسالة عربية تسمّي الحقل والقيمة الصحيحة، فلا يُنشأ شيء
+        على مدخلات ناقصة ثم يُكتشف الخلل بعد الإنشاء.
+        """
+        errors = {}
+        cleaned = {}
+
+        name = str(data.get("name") or "").strip()
+        if not name:
+            errors["name"] = "اسم الشركة مطلوب."
+        elif len(name) > 255:
+            errors["name"] = "اسم الشركة أطول من 255 حرفًا."
+        elif Company.objects.filter(name__iexact=name).exists():
+            errors["name"] = "توجد شركة بهذا الاسم بالفعل — الاسم المكرر يخلط بين الشركتين."
+        else:
+            cleaned["name"] = name
+
+        country = str(data.get("country") or Company.Country.EGYPT).strip().upper()
+        if country not in self.TAX_NUMBER_LENGTHS:
+            errors["country"] = "بلد غير مدعوم — مصر أو السعودية فقط."
+        else:
+            cleaned["country"] = country
+
+        currency_code = str(data.get("currency_code") or "EGP").strip().upper()
+        known_currencies = set(self.STANDARD_CURRENCIES) | set(Currency.objects.values_list("code", flat=True))
+        if currency_code not in known_currencies:
+            errors["currency_code"] = "عملة غير معروفة — اختر عملة من القائمة."
+        else:
+            cleaned["currency_code"] = currency_code
+
+        tax_number = str(data.get("tax_number") or "").strip()
+        if tax_number:
+            digits = tax_number.replace("-", "").replace(" ", "")
+            expected = self.TAX_NUMBER_LENGTHS.get(cleaned.get("country") or country)
+            if not digits.isdigit():
+                errors["tax_number"] = "الرقم الضريبي أرقام فقط."
+            elif expected is not None and len(digits) != expected:
+                errors["tax_number"] = f"الرقم الضريبي في هذا البلد {expected} أرقام."
+            else:
+                cleaned["tax_number"] = digits
+        else:
+            cleaned["tax_number"] = ""
+
+        email = str(data.get("email") or "").strip()
+        if email and "@" not in email:
+            errors["email"] = "بريد إلكتروني غير صالح."
+        else:
+            cleaned["email"] = email
+
+        cleaned["phone"] = str(data.get("phone") or "").strip()
+        cleaned["address"] = str(data.get("address") or "").strip()
+
+        prevent_self_approval = data.get("prevent_self_approval", True)
+        if not isinstance(prevent_self_approval, bool):
+            errors["prevent_self_approval"] = "إعداد منع اعتماد المنشئ لمستنده يجب أن يكون true أو false."
+        else:
+            cleaned["prevent_self_approval"] = prevent_self_approval
+
+        from modules.services import VALID_ACTIVITIES
+
+        raw_activities = data.get("activities") or []
+        if not isinstance(raw_activities, list):
+            errors["activities"] = "قائمة الأنشطة غير صالحة."
+        else:
+            unknown = [str(a) for a in raw_activities if a not in VALID_ACTIVITIES]
+            if unknown:
+                errors["activities"] = "أنشطة غير معروفة: " + "، ".join(unknown)
+            else:
+                cleaned["activities"] = list(dict.fromkeys(raw_activities))
+
+        manager_spec = data.get("manager") or {}
+        manager_data = data.get("manager_data") or {}
+        if not manager_spec and not manager_data:
+            errors["manager"] = "حدد مدير الشركة — مستخدمًا موجودًا أو حسابًا جديدًا."
+        elif manager_spec and manager_data:
+            errors["manager"] = "اختر مديرًا موجودًا أو مديرًا جديدًا — لا الاثنين."
+        elif manager_spec:
+            user = None
+            user_id = manager_spec.get("user_id")
+            username = str(manager_spec.get("username") or "").strip()
+            if user_id not in (None, ""):
+                try:
+                    user = User.objects.filter(pk=int(user_id)).first()
+                except (TypeError, ValueError):
+                    user = None
+            elif username:
+                user = User.objects.filter(username=username).first()
+            if user is None:
+                errors["manager"] = "المستخدم المختار غير موجود."
+            elif user.is_superuser:
+                errors["manager"] = "لا يُربط حساب المشرف العام مديرًا لشركة."
+            elif not user.is_active:
+                errors["manager"] = "حساب المستخدم المختار موقوف."
+            elif user.company_id is not None:
+                errors["manager"] = "المستخدم مرتبط بشركة أخرى — اختر مستخدمًا بلا شركة أو أنشئ مديرًا جديدًا."
+            else:
+                cleaned["manager"] = user
+        else:
+            username = str(manager_data.get("username") or "").strip()
+            password = str(manager_data.get("password") or "")
+            if not username:
+                errors["manager_username"] = "اسم مستخدم المدير مطلوب."
+            elif User.objects.filter(username=username).exists():
+                errors["manager_username"] = "اسم المستخدم موجود بالفعل."
+            else:
+                refusal = password_refusal(password, user=User(username=username))
+                if refusal:
+                    errors["manager_password"] = refusal
+                else:
+                    cleaned["manager_data"] = {
+                        "username": username,
+                        "password": password,
+                        "first_name": str(manager_data.get("first_name") or "").strip(),
+                        "last_name": str(manager_data.get("last_name") or "").strip(),
+                        "email": str(manager_data.get("email") or "").strip(),
+                    }
+        return cleaned, errors
+
+    @action(detail=False, methods=["get"], url_path="eligible-managers")
+    def eligible_managers(self, request):
+        """مستخدمون بلا شركة يصلح ربطهم مديرًا لشركة جديدة.
+
+        الحارس نفسه: المشرف العام وحده — مدير شركة لا يحتاج قائمة حسابات
+        الشركات الأخرى ولا يجوز أن يراها.
+        """
+        if not can_create_company(request.user):
+            raise PermissionDenied(COMPANY_CREATE_DENIED)
+        users = (
+            User.objects.filter(company__isnull=True, is_active=True, is_superuser=False)
+            .order_by("username")
+            .values("id", "username", "first_name", "last_name", "email")
+        )
+        return Response(list(users))
+
+    @action(detail=False, methods=["post"], url_path="create-with-setup")
+    def create_with_setup(self, request):
+        """إنشاء شركة كاملة (إعداد كامل) من داخل البرنامج.
+
+        POST /api/core/companies/create-with-setup/
+        {
+          "name": "...", "currency_code": "EGP", "country": "EG",
+          "tax_number": "", "phone": "", "email": "", "address": "",
+          "activities": ["retail"], "prevent_self_approval": true,
+          "manager": {"user_id": 5}              // مستخدم قائم بلا شركة
+          // أو "manager_data": {"username": "...", "password": "..."}
+        }
+
+        عكس POST /core/companies/ الذي يُنشئ صف شركة وحده: هنا تُبنى الشركة
+        بكل بنيتها في معاملة واحدة (فرع رئيسي، سنة مالية وفتراتها، دليل
+        حسابات، موديولات النواة والأنشطة، أكواد الضريبة، بذرة المرتبات،
+        مدير الشركة والأدوار). فشل أي خطوة يرجّع الكل — لا صف شركة يتيم.
+        """
+        if not can_create_company(request.user):
+            raise PermissionDenied(COMPANY_CREATE_DENIED)
+        data = request.data if hasattr(request.data, "get") else {}
+        cleaned, errors = self._validate_company_setup(data)
+        if errors:
+            return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+
+        result = create_company_with_full_setup(actor=request.user, **cleaned)
+        company = result["company"]
+        branch = result["branch"]
+        manager = result["manager"]
+        _log_admin_change(
+            request,
+            action="create",
+            resource_type="company",
+            instance=company,
+            label=company.name,
+            details={
+                "event": "company_create",
+                "source": "create_with_setup",
+                "snapshot": {
+                    "id": company.pk,
+                    "name": company.name,
+                    "currency_id": company.currency_id,
+                    "country": company.country,
+                    "tax_number": company.tax_number,
+                    "activities": company.activities,
+                },
+                "manager_id": manager.pk,
+                "manager_created": result["manager_created"],
+            },
+        )
+
+        from accounting.models import ChartOfAccount
+        from modules.services import get_active_modules
+
+        fiscal_year = company.fiscal_years.order_by("-start_date").first()
+        warnings = []
+        if company.prevent_self_approval:
+            warnings.append(
+                "الشركة تمنع اعتماد من أنشأ المستند بنفسه — أنشئ مستخدمًا ثانيًا بصلاحية "
+                "الاعتماد قبل أول اعتماد، أو أوقف «منع اعتماد المنشئ لمستنده» من صفحة "
+                "الشركات والفروع إن كان المحاسب واحدًا."
+            )
+        return Response(
+            {
+                "company": CompanySerializer(company).data,
+                "branch": {"id": branch.pk, "name": branch.name, "is_main": True} if branch else None,
+                "manager": {
+                    "id": manager.pk,
+                    "username": manager.username,
+                    "created": result["manager_created"],
+                },
+                "fiscal_year": (
+                    {
+                        "id": fiscal_year.pk,
+                        "name": fiscal_year.name,
+                        "periods": fiscal_year.periods.count(),
+                    }
+                    if fiscal_year
+                    else None
+                ),
+                "accounts": ChartOfAccount.objects.filter(company=company).count(),
+                "modules": [module.code for module in get_active_modules(company)],
+                "warnings": warnings,
+            },
+            status=status.HTTP_201_CREATED,
         )
 
     def get_queryset(self):

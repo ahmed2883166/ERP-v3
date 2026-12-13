@@ -390,6 +390,26 @@ export interface Activity {
   name_en: string;
 }
 
+/** رد إنشاء شركة كاملة (إعداد كامل) من شاشة «إضافة شركة جديدة». */
+export interface CompanySetupResult {
+  company: Company;
+  branch: { id: number; name: string; is_main: boolean } | null;
+  manager: { id: number; username: string; created: boolean };
+  fiscal_year: { id: number; name: string; periods: number } | null;
+  accounts: number;
+  modules: string[];
+  warnings: string[];
+}
+
+/** مستخدم بلا شركة يصلح ربطه مديرًا لشركة جديدة. */
+export interface EligibleManager {
+  id: number;
+  username: string;
+  first_name?: string;
+  last_name?: string;
+  email?: string;
+}
+
 export interface ModuleInfo {
   code: string;
   name_ar: string;

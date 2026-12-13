@@ -75,6 +75,8 @@ function New-ClientEnvironment {
     $origin = "http://127.0.0.1:" + $port
     $values = [ordered]@{
         DEBUG                          = "false"
+        # بوابة الترخيص مقفولة بقرار المالك حتى مرحلة الترخيص (الكود موجود).
+        LICENSE_ENFORCEMENT            = "off"
         SECRET_KEY                     = $secretKey
         FIELD_ENCRYPTION_KEY           = $fieldKey
         BACKUP_ENCRYPTION_KEY          = $backupKey

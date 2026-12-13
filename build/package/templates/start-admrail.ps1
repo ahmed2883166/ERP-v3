@@ -139,11 +139,17 @@ if (-not $env:DATABASE_URL) {
     Stop-WithError 'DATABASE_URL غير مضبوط في .env.' 'مثال: postgresql://erp:كلمةالسر@127.0.0.1:5432/erp_v3'
 }
 
-# 1) الترخيص أول شيء: لا قاعدة بيانات ولا خادم قبل ترخيص سليم.
-Write-Step 'فحص الترخيص...'
-& $exe license_check
-if ($LASTEXITCODE -ne 0) {
-    Stop-WithError 'الترخيص غير صالح — البرنامج لن يعمل.' 'ضع ملف license.json السليم في مجلد license، أو راجع المورّد لتجديد الترخيص.'
+# 1) الترخيص أول شيء: لا قاعدة بيانات ولا خادم قبل ترخيص سليم — إلا أن تكون
+# البوابة مقفولة بقرار المالك (LICENSE_ENFORCEMENT=off في .env). الفحص لم يُحذف:
+# تغيير القيمة إلى on يعيده كما هو وقت مرحلة الترخيص.
+if ("$env:LICENSE_ENFORCEMENT".ToLower() -eq 'off') {
+    Write-Step 'فحص الترخيص متوقف (LICENSE_ENFORCEMENT=off).'
+} else {
+    Write-Step 'فحص الترخيص...'
+    & $exe license_check
+    if ($LASTEXITCODE -ne 0) {
+        Stop-WithError 'الترخيص غير صالح — البرنامج لن يعمل.' 'ضع ملف license.json السليم في مجلد license، أو راجع المورّد لتجديد الترخيص.'
+    }
 }
 
 # 2) قاعدة البيانات: كل تشغيل يطبّق أي ترحيل جديد، فالتحديث لا يحتاج خطوة يدوية.

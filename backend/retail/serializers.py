@@ -289,6 +289,61 @@ class StockMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         read_only_fields = ["company"]
 
 
+def merge_duplicate_invoice_lines(lines, *, label="فاتورة البيع"):
+    """دمج بنود الصنف نفسه بدل انفجار قيد قاعدة البيانات بخطأ خادم.
+
+    القيد الفريد (فاتورة، منتج) — و(فاتورة، منتج، تشغيلة) للمتتبع —
+    يمنع بندين لنفس الصنف. إدخال الصنف مرتين في الشاشة كان يصل إلى
+    القيد فيرتفع IntegrityError كخطأ 500 يوقف العمل. القاعدة هنا:
+    البنود المتطابقة (نفس السعر والضريبة والكود والخصم والوصف
+    والتشغيلة) تُجمع كميتها وخصمها وسيريالاتها، والبنود المختلفة
+    تُرفض برسالة واضحة تطلب توحيدها — لا دمج صامت يغيّر ما أُدخل.
+    """
+    merged, order = {}, []
+    for line in lines:
+        product = line.get("product")
+        key = (getattr(product, "pk", None), getattr(line.get("batch"), "pk", None))
+        signature = (
+            Decimal(str(line.get("unit_price") or 0)),
+            Decimal(str(line.get("tax_rate") or 0)),
+            getattr(line.get("tax_code"), "pk", None),
+            (line.get("description") or "").strip(),
+            Decimal(str(line.get("discount_amount") or 0)),
+        )
+        entry = merged.get(key)
+        if entry is None:
+            merged[key] = {
+                "line": dict(line),
+                "signature": signature,
+                "serials": list(line.get("serial_numbers") or []),
+            }
+            order.append(key)
+            continue
+        if entry["signature"] != signature:
+            name = getattr(product, "name", "") or "الصنف"
+            raise serializers.ValidationError(
+                {
+                    "lines": (
+                        f"الصنف «{name}» مكرر في أكثر من بند بسعر أو ضريبة أو خصم أو وصف مختلف — "
+                        "اجمع الكميات في بند واحد، أو وحّد السعر والضريبة والخصم والوصف بين البنود."
+                    )
+                }
+            )
+        entry["line"]["quantity"] = Decimal(str(entry["line"]["quantity"])) + Decimal(str(line.get("quantity") or 0))
+        entry["line"]["discount_amount"] = Decimal(str(entry["line"].get("discount_amount") or 0)) + Decimal(
+            str(line.get("discount_amount") or 0)
+        )
+        entry["serials"] += list(line.get("serial_numbers") or [])
+    out = []
+    for key in order:
+        entry = merged[key]
+        line = entry["line"]
+        if entry["serials"]:
+            line["serial_numbers"] = entry["serials"]
+        out.append(line)
+    return out
+
+
 class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
@@ -685,6 +740,8 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                     raise serializers.ValidationError({"adjustments": "مبلغ البند غير صالح — أدخل رقمًا."})
                 if amount < 0:
                     raise serializers.ValidationError({"adjustments": "مبلغ البند لا يكون سالبًا."})
+        if attrs.get("lines"):
+            attrs["lines"] = merge_duplicate_invoice_lines(attrs["lines"])
         return attrs
 
     def _assert_price_change_allowed(self, lines_data, *, company, customer, price_list, invoice_date):

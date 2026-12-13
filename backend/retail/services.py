@@ -2032,6 +2032,25 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         seen.add(product.pk)
     if set(overrides) - seen:
         raise ValueError("تعديل سعر لصنف ليس في السلة.")
+    # الصنف نفسه مرتين في السلة: السعر والضريبة يأتيان من الكتالوج نفسه
+    # دائمًا، فالبندان متطابقان ويُجمعان في بند واحد. بلا الدمج كان
+    # القيد الفريد (فاتورة، منتج) يرفع IntegrityError كخطأ خادم 500.
+    merged, order = {}, []
+    for product, quantity, unit_price, tax_rate, discount_amount in resolved:
+        existing = merged.get(product.pk)
+        if existing is None:
+            merged[product.pk] = (product, quantity, unit_price, tax_rate, discount_amount)
+            order.append(product.pk)
+        else:
+            first = existing
+            merged[product.pk] = (
+                first[0],
+                first[1] + quantity,
+                first[2],
+                first[3],
+                first[4] + discount_amount,
+            )
+    resolved = [merged[pk] for pk in order]
     return resolved, used_overrides
 
 
@@ -2506,9 +2525,22 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         source_id=sales_return.number,
         kind=StockMovement.Kind.SALES_RETURN,
     )
+    # المرتجع يردّ بيعًا بعينه: عميل المرتجع هو عميل الفاتورة الأصلية،
+    # وسعر البند لا يعلو سعر البيع (ردّ أكثر مما حُصّل يخصم من 1100 ما لم
+    # يُحصّل أصلًا فيبقى الحساب دائنًا بلا تفسير). كلاهما يُفحص قبل أي
+    # مخزون أو قيد أو خزينة.
+    if sales_return.sales_invoice_id is not None:
+        invoice_customer_id = locked_invoices[sales_return.sales_invoice_id].customer_id
+        if invoice_customer_id != sales_return.customer_id:
+            raise ValueError("عميل المرتجع لا يطابق عميل الفاتورة الأصلية — المرتجع يُردّ لعميل البيع نفسه.")
     for line in lines:
         if line.invoice_line_id:
             invoice_line = locked_invoice_lines.get(line.invoice_line_id) or line.invoice_line
+            if invoice_line.invoice_id and line.unit_price > invoice_line.unit_price:
+                raise ValueError(
+                    f"سعر مرتجع {line.product.name} ({line.unit_price}) أعلى من سعر البيع في الفاتورة "
+                    f"({invoice_line.unit_price}) — المرتجع يُردّ بسعر البيع نفسه."
+                )
             returned_so_far = SalesReturnLine.objects.filter(
                 invoice_line=line.invoice_line,
                 sales_return__status=SalesReturn.Status.POSTED,

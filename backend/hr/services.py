@@ -2300,11 +2300,13 @@ def leave_balance(employee, year=None, as_of_date=None):
     year = year or timezone.localdate().year
     period_start = date(year, 1, 1)
     period_end = date(year, 12, 31)
-    if as_of_date is None:
-        as_of_date = min(period_end, timezone.localdate()) if year == timezone.localdate().year else period_end
-    elif isinstance(as_of_date, str):
+    # الافتراضي: رصيد السنة كاملة — الطلب المعتمد لشهر قادم محجوز من الرصيد
+    # فورًا، وإلا ظهر رصيد وهمي وأمكن اعتماد إجازة أكبر من الاستحقاق.
+    # ``as_of_date`` يُمرَّر صراحةً فقط عندما يُطلب رصيد حتى تاريخ معين.
+    if isinstance(as_of_date, str):
         as_of_date = date.fromisoformat(as_of_date)
-    period_end = min(period_end, as_of_date)
+    if as_of_date is not None:
+        period_end = min(period_end, as_of_date)
     policy = leave_policy_for(employee.company)
     result = {}
     for kind, entitlement in (
@@ -2321,7 +2323,9 @@ def leave_balance(employee, year=None, as_of_date=None):
         result[kind] = {
             "entitlement": str(entitlement),
             "used": str(used_days),
-            "remaining": str(max(Decimal("0"), entitlement - used_days)),
+            # قد يكون سالبًا: الموظف استهلك أكثر من استحقاقه، والتقرير
+            # يجب أن يُظهر العجز لا أن يخفيه بصفر.
+            "remaining": str(entitlement - used_days),
         }
     return {"employee": employee.pk, "year": year, "balances": result}
 

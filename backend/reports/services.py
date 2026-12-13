@@ -2820,6 +2820,33 @@ def _contracting_tax_totals(company, date_from, date_to, branch=None):
     }
 
 
+def _medical_tax_totals(company, date_from, date_to, branch=None):
+    """ضريبة فواتير الزيارات الطبية المرحّلة — مخرجات.
+
+    الفاتورة ترحّل ضريبتها على 2100 كغيرها من فواتير المبيعات، وكانت
+    خارج الإقرار (لا مصدر آخر يقرأها) فيبقى رصيد 2100 أكبر من صافي
+    الإقرار بالمبلغ نفسه. الأساس = الإجمالي − الضريبة المخزَّنة.
+    """
+    from medical.models import VisitInvoice
+
+    docs = VisitInvoice.objects.filter(
+        company=company,
+        status=VisitInvoice.Status.POSTED,
+        invoice_date__gte=date_from,
+        invoice_date__lte=date_to,
+    ).filter(journal_entry__status="POSTED")
+    if branch is not None:
+        docs = docs.filter(branch=branch)
+    agg = docs.aggregate(count=Count("id"), total=Sum("total_amount"), tax=Sum("tax_total"))
+    total = agg["total"] or Decimal("0")
+    tax = agg["tax"] or Decimal("0")
+    return {
+        "count": agg["count"] or 0,
+        "subtotal": (total - tax).quantize(CENT, rounding=ROUND_HALF_UP),
+        "tax": tax.quantize(CENT, rounding=ROUND_HALF_UP),
+    }
+
+
 def _sales_tax_monthly(company, date_from, date_to, branch=None):
     """ضريبة المخرجات/المدخلات شهريًا — المرتجع يُحسب في شهر تاريخه.
 
@@ -2849,6 +2876,22 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
 
     add(SalesInvoice, "invoice_date", 1, "output_tax")
     add(SalesReturn, "return_date", -1, "output_tax")
+    # فواتير الزيارات الطبية: ضريبتها على 2100 كفواتير المبيعات تمامًا،
+    # فتظهر في شهرها بلا حاجة لمصدر آخر.
+    from medical.models import VisitInvoice as _MVI
+
+    medical_docs = _MVI.objects.filter(
+        company=company,
+        status=_MVI.Status.POSTED,
+        invoice_date__gte=date_from,
+        invoice_date__lte=date_to,
+    ).filter(journal_entry__status="POSTED")
+    if branch is not None:
+        medical_docs = medical_docs.filter(branch=branch)
+    for row in medical_docs.values("invoice_date").annotate(tax=Sum("tax_total")).order_by("invoice_date"):
+        month = row["invoice_date"].strftime("%Y-%m")
+        bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+        bucket["output_tax"] += row["tax"] or Decimal("0")
     from contracting.models import ProgressBilling
 
     billings = ProgressBilling.objects.filter(
@@ -2927,7 +2970,8 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     purch = _purchase_tax_split(PurchaseInvoice, company, date_from, date_to, "invoice_date", branch=branch)
     purch_ret = _purchase_tax_split(PurchaseReturn, company, date_from, date_to, "return_date", branch=branch)
     contracting = _contracting_tax_totals(company, date_from, date_to, branch=branch)
-    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"]
+    medical = _medical_tax_totals(company, date_from, date_to, branch=branch)
+    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"]
     input_tax = purch["recoverable"] - purch_ret["recoverable"]
     net = output_tax - input_tax
     return {
@@ -2948,6 +2992,9 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "contracting_billings": contracting["count"],
             "contracting_subtotal": _money(contracting["subtotal"]),
             "contracting_tax": _money(contracting["tax"]),
+            "medical_invoices": medical["count"],
+            "medical_subtotal": _money(medical["subtotal"]),
+            "medical_tax": _money(medical["tax"]),
             "net_output_tax": _money(output_tax),
         },
         "input": {

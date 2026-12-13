@@ -48,7 +48,9 @@ EFFECTIVE_STATUSES = (JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED)
 # قيود نظامية تاريخها داخل فترة إقرار مقدَّم بطبيعتها ولا تغيّر
 # أرقام الإقرار: تسويته نفسها، الإقفال، السنة المالية، الافتتاحي،
 # وإعادة التقييم. ما عداها يُمنع داخل فترة مقدَّمة (انظر post_journal).
-FILED_PERIOD_EXEMPT_SOURCES = frozenset({"vat_settlement", "closing", "fiscal_year", "opening_entry", "revaluation"})
+FILED_PERIOD_EXEMPT_SOURCES = frozenset(
+    {"vat_settlement", "vat_adjustment", "closing", "fiscal_year", "opening_entry", "revaluation"}
+)
 
 
 # مصادر يجوز عكسها من شاشة القيود لأن لا مستند تشغيليًا خلفها
@@ -301,6 +303,10 @@ _KNOWN_ACCOUNTS = {
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
     "5700": ("شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),
+    # فروق التسوية اليدوية في إقرار القيمة المضافة: التسوية ليست
+    # قيدًا في الدفاتر، فحساب 2100 يُقفل بالمبلغ الدفتري فقط والفرق
+    # اليدوي يُرحّل هنا بدل أن يبقى بقية دائمة في 2100.
+    "5990": ("فروقات تسوية ضريبية", ChartOfAccount.Kind.EXPENSE),
     "5790": ("فروقات جرد النقدية (عجز/زيادة)", ChartOfAccount.Kind.EXPENSE),
     "1150": ("سلف الموظفين", ChartOfAccount.Kind.ASSET),
     # حصة التأمينات التي يتحملها الموظف في شهر بلا أجر (أو في أيام لم

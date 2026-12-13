@@ -623,6 +623,17 @@ class CompanyViewSet(viewsets.ModelViewSet):
 
         manager_spec = data.get("manager") or {}
         manager_data = data.get("manager_data") or {}
+        shape_error = False
+        if not isinstance(manager_spec, dict):
+            errors["manager"] = "بيانات المدير غير صالحة."
+            manager_spec = {}
+            shape_error = True
+        if not isinstance(manager_data, dict):
+            errors["manager_data"] = "بيانات المدير الجديد غير صالحة."
+            manager_data = {}
+            shape_error = True
+        if shape_error:
+            return cleaned, errors
         if not manager_spec and not manager_data:
             errors["manager"] = "حدد مدير الشركة — مستخدمًا موجودًا أو حسابًا جديدًا."
         elif manager_spec and manager_data:

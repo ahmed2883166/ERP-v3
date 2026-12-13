@@ -723,6 +723,7 @@ export interface Cheque {
   reversal_entry_number?: string | null;
   notes?: string;
   cleared_at?: string | null;
+  deposit_date?: string | null;
   bounced_at?: string | null;
   created_at?: string;
 }

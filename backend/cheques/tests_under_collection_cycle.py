@@ -1,0 +1,237 @@
+"""دورة «مودع للتحصيل» — الحالة بين الانتظار والتحصيل.
+
+شيك وارد: تسجيل (PENDING) → إيداع في البنك (UNDER_COLLECTION، بلا قيد)
+→ تحصيل (CLEARED بالقيد المعتاد) أو ارتداد (BOUNCED بلا عكس لأن شيئًا
+لم يُرحَّل بعد) أو سحب/إلغاء (CANCELLED).
+
+الشرط في كل خطوة: الدفتر (1010/1100) والذمة وتقرير الأعمار متساويين،
+والشيك المودع لا يُحتسب معلّقًا ولا محصّلًا.
+"""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.services import effective_journal_lines, get_account
+from cheques.models import Cheque
+from cheques.services import (
+    bounce_cheque,
+    cancel_cheque,
+    clear_cheque,
+    create_cheque,
+    deposit_cheque,
+    due_cheques,
+    refresh_due_cheques,
+)
+from partners.services import create_customer_with_opening
+from reports.services import ar_aging
+from retail.costing import receive_stock
+from retail.models import Product, SalesInvoice, SalesInvoiceLine
+from retail.services import customer_outstanding, post_sales_invoice
+from retail.tests import make_company
+from treasury.models import TreasuryAccount
+
+
+class UnderCollectionCycleTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل إيداع", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف",
+            sku="UC-1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="AVG",
+            tax_rate=Decimal("0"),
+        )
+        self.bank = TreasuryAccount.objects.create(
+            company=self.company,
+            name="البنك الأهلي",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+            branch=self.branch,
+        )
+        self.today = datetime.date.today()
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("50"),
+            source_type="test",
+            source_id="uc",
+        )
+        self.invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            number="INV-UC",
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.APPROVED,
+        )
+        SalesInvoiceLine.objects.create(
+            invoice=self.invoice,
+            product=self.product,
+            quantity=Decimal("3"),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        post_sales_invoice(self.invoice, created_by=self.user)
+
+    # -- أدوات ---------------------------------------------------------------
+    def _gl(self, code):
+        lines = effective_journal_lines(self.company).filter(account=get_account(self.company, code))
+        return sum((line.debit - line.credit for line in lines), Decimal("0")).quantize(Decimal("0.01"))
+
+    def _ar_report(self):
+        return Decimal(str(ar_aging(self.company, self.today)["net_total"])).quantize(Decimal("0.01"))
+
+    def _cheque(self, due_in_days=30, number="UC-1", issue_days_ago=0):
+        return create_cheque(
+            company=self.company,
+            kind=Cheque.Kind.RECEIVED,
+            cheque_number=number,
+            bank_name="بنك مصر",
+            amount=Decimal("300"),
+            issue_date=self.today - datetime.timedelta(days=issue_days_ago),
+            due_date=self.today + datetime.timedelta(days=due_in_days),
+            customer=self.customer,
+            related_invoice_id=self.invoice.pk,
+            treasury_account=self.bank,
+            branch=self.branch,
+            created_by=self.user,
+        )
+
+    def _assert_books(self, bank, receivable):
+        self.assertEqual(self._gl("1010"), bank)
+        self.assertEqual(self._gl("1100"), receivable)
+        self.assertEqual(customer_outstanding(self.company, self.customer), receivable)
+        self.assertEqual(self._ar_report(), self._gl("1100"))
+
+    # -- الانتقالات -----------------------------------------------------------
+    def test_deposit_moves_status_without_any_ledger_effect(self):
+        cheque = self._cheque()
+        deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.UNDER_COLLECTION)
+        self.assertEqual(cheque.deposit_date, self.today)
+        self.assertIsNone(cheque.journal_entry)
+        self.assertIsNone(cheque.cleared_at)
+        # لا نقد ولا ذمة تحرّكت.
+        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+
+    def test_deposited_cheque_is_neither_pending_nor_collected(self):
+        # شيك استحق أمس (إصدار قبل أسبوع) ومودع اليوم.
+        cheque = self._cheque(due_in_days=-1, number="UC-2", issue_days_ago=7)
+        deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        # تحديث الاستحقاق لا يخرج الشيك المودع من حالته.
+        refresh_due_cheques(self.company)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.UNDER_COLLECTION)
+        buckets = due_cheques(self.company)
+        self.assertIn(cheque.pk, list(buckets["under_collection"].values_list("pk", flat=True)))
+        self.assertNotIn(cheque.pk, list(buckets["due_today"].values_list("pk", flat=True)))
+        self.assertNotIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
+        self.assertNotIn(cheque.pk, list(buckets["due_soon"].values_list("pk", flat=True)))
+        # متأخر متابعةً رغم إيداعه: المال لم يدخل بعد.
+        self.assertTrue(cheque.is_overdue)
+
+    def test_collect_after_deposit_posts_the_usual_entry(self):
+        cheque = self._cheque()
+        deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        clear_cheque(
+            cheque,
+            user=self.user,
+            treasury_account=self.bank,
+            allocations=[{"invoice": self.invoice.pk, "amount": "300"}],
+        )
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        self._assert_books(Decimal("300.00"), Decimal("0.00"))
+
+    def test_bounce_after_deposit_reverses_nothing(self):
+        cheque = self._cheque()
+        deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        bounce_cheque(cheque, user=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
+        # لم يُرحَّل شيء في الإيداع، فلا قيد عكس ولا أثر على الأرصدة.
+        self.assertIsNone(cheque.journal_entry)
+        self.assertIsNone(cheque.reversal_entry)
+        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+
+    def test_withdraw_deposited_cheque_by_cancel(self):
+        cheque = self._cheque()
+        deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        cancel_cheque(cheque, user=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
+        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+
+    # -- الحراسة --------------------------------------------------------------
+    def test_cannot_deposit_a_cleared_cheque(self):
+        cheque = self._cheque()
+        clear_cheque(
+            cheque,
+            user=self.user,
+            treasury_account=self.bank,
+            allocations=[{"invoice": self.invoice.pk, "amount": "300"}],
+        )
+        with self.assertRaisesMessage(ValueError, "لا يمكن إيداع"):
+            deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+
+    def test_deposit_date_cannot_be_future_or_before_issue(self):
+        cheque = self._cheque()
+        with self.assertRaisesMessage(ValueError, "في المستقبل"):
+            deposit_cheque(
+                cheque,
+                user=self.user,
+                deposit_date=self.today + datetime.timedelta(days=1),
+            )
+        with self.assertRaisesMessage(ValueError, "يسبق تاريخ إصدار الشيك"):
+            deposit_cheque(
+                cheque,
+                user=self.user,
+                deposit_date=self.today - datetime.timedelta(days=1),
+            )
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.PENDING)
+
+    def test_cannot_collect_before_the_deposit_date(self):
+        cheque = self._cheque()
+        deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        with self.assertRaisesMessage(ValueError, "يسبق تاريخ إيداع الشيك"):
+            clear_cheque(
+                cheque,
+                user=self.user,
+                treasury_account=self.bank,
+                clear_date=self.today - datetime.timedelta(days=1),
+                allocations=[{"invoice": self.invoice.pk, "amount": "300"}],
+            )
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.UNDER_COLLECTION)
+        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+
+    # -- الواجهة --------------------------------------------------------------
+    def test_api_deposit_endpoint_returns_under_collection(self):
+        cheque = self._cheque()
+        client = APIClient()
+        client.force_authenticate(self.user)
+        response = client.post(
+            f"/api/cheques/cheques/{cheque.pk}/deposit/",
+            {"deposit_date": str(self.today)},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, getattr(response, "data", None))
+        self.assertEqual(response.data["status"], Cheque.Status.UNDER_COLLECTION)
+        self.assertEqual(response.data["status_display"], "مودع للتحصيل")
+        self.assertEqual(response.data["deposit_date"], str(self.today))
+        self.assertIsNone(response.data["journal_entry"])
+        self._assert_books(Decimal("0.00"), Decimal("300.00"))

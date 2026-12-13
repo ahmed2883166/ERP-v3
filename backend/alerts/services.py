@@ -283,7 +283,12 @@ def collect_alerts(company, branch=None, today=None):
 
     # 3) شيكات مستحقة خلال 7 أيام أو متأخرة — في نطاق الفرع النشط.
     #    الشيكات القديمة بلا فرع تبقى ظاهرة في كل الفروع كبقية المستندات.
-    cheques = Cheque.objects.filter(company=company, status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+    # المودع للتحصيل داخل أيضًا: خرج من الدرج ولم يدخل النقد، فتأخره
+    # يستحق تنبيهًا لا أن يختفي من التنبيهات بمجرد إيداعه.
+    cheques = Cheque.objects.filter(
+        company=company,
+        status__in=(Cheque.Status.PENDING, Cheque.Status.UNDER_COLLECTION, Cheque.Status.DUE),
+    )
     if branch is not None:
         cheques = cheques.filter(Q(branch=branch) | Q(branch__isnull=True))
     for ch in cheques:

@@ -232,6 +232,7 @@ export function StockStatusBadge({
 /** شارة حالة الشيك: بانتظار رمادي، مستحق كهرماني، مصفّى أخضر، مرتد/ملغى أحمر. */
 export const CHEQUE_STATUS_BADGE: Record<string, { label: string; tone: BadgeTone }> = {
   PENDING: { label: "بانتظار الاستحقاق", tone: "grey" },
+  UNDER_COLLECTION: { label: "مودع للتحصيل", tone: "blue" },
   DUE: { label: "مستحق", tone: "amber" },
   CLEARED: { label: "مصفّى", tone: "green" },
   BOUNCED: { label: "مرتد", tone: "red" },

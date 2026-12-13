@@ -21,6 +21,9 @@ class Cheque(models.Model):
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "بانتظار الاستحقاق"
+        # الشيك المودع في البنك قبل التحصيل: خرج من يد المحاسب ولم يدخل
+        # النقد بعد. حالة بين الانتظار والتحصيل بلا أي أثر محاسبي.
+        UNDER_COLLECTION = "UNDER_COLLECTION", "مودع للتحصيل"
         DUE = "DUE", "مستحق"
         CLEARED = "CLEARED", "مصفّى"
         BOUNCED = "BOUNCED", "مرتد"
@@ -125,6 +128,9 @@ class Cheque(models.Model):
     )
     notes = models.TextField("ملاحظات", blank=True)
     cleared_at = models.DateTimeField("وقت التحصيل/الصرف", null=True, blank=True)
+    # تاريخ إيداع الشيك في البنك للتحصيل — تاريخ عمل لا يرحّل شيئًا،
+    # ويُثبت متى خرج الشيك من الدرج.
+    deposit_date = models.DateField("تاريخ الإيداع", null=True, blank=True)
     bounced_at = models.DateTimeField("وقت الارتداد", null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -154,4 +160,7 @@ class Cheque(models.Model):
     @property
     def is_overdue(self):
 
-        return self.status in (self.Status.PENDING, self.Status.DUE) and self.due_date < timezone.localdate()
+        return (
+            self.status in (self.Status.PENDING, self.Status.UNDER_COLLECTION, self.Status.DUE)
+            and self.due_date < timezone.localdate()
+        )

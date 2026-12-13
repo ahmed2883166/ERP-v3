@@ -3132,6 +3132,8 @@ def create_customer_receipt(
             counterpart_lines.append(
                 {"account": get_or_create_account(company, "5710"), "debit": losses, "credit": Decimal("0")}
             )
+    # سند القبض مستند إصدار: تاريخه لا يسبق آخر سند مُرقَّم.
+    assert_not_before_last_numbered(company, CustomerReceipt, "receipt_date", receipt_date, label="سند القبض")
     number = _next_number(company, "receipt_counter", "RCPT")
     txn = post_treasury_transaction(
         company=company,

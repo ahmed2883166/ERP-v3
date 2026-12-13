@@ -403,7 +403,7 @@ export default function RegisterPage() {
         ) : assets.error ? (
           <ErrorBox message={assets.error} />
         ) : (assets.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أصول بعد — أنشئ أول أصل من النموذج أعلاه.</p>
+          <p className="muted">لا توجد أصول بعد — اضغط «+ أصل جديد» لإنشاء أول أصل.</p>
         ) : (
           <div className="table-wrap">
             <table className="table">

@@ -279,7 +279,7 @@ export default function TransfersPage() {
           </select>
         </label>
         {(list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد نقلات بعد.</p>
+          <p className="muted">لا توجد نقلات بعد — اضغط «+ نقل جديد» لتسجيل أول نقل أصل.</p>
         ) : (
         <div className="table-wrap">
         <table className="table">

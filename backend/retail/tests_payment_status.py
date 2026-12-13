@@ -153,7 +153,8 @@ class SalesPaymentStatusTests(TestCase):
         self.assertEqual(Decimal(data["remaining_amount"]), Decimal("150"))
         self._receipt(self.customer, "150")
         data = self._status(inv)
-        self.assertEqual(data["payment_status"], "paid")
+        # مرتجع بعد السداد: الحالة تفرّقها عن «مسدد» بلا أثر للمرتجع.
+        self.assertEqual(data["payment_status"], "paid_with_return")
 
     def test_full_cash_return_marks_returned(self):
         inv = self._create_invoice(payment_method="CASH")
@@ -176,7 +177,9 @@ class SalesPaymentStatusTests(TestCase):
     def test_reversed_invoice_payment_status(self):
         inv = self._create_invoice()
         self._post(inv)
-        resp = self.client.post(f"/api/retail/invoices/{inv}/reverse/", {}, format="json")
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv}/reverse/", {"reason": "إلغاء بالاتفاق مع العميل"}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         data = self._status(inv)
         self.assertEqual(data["payment_status"], "reversed")

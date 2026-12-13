@@ -2193,7 +2193,38 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
 
     allocations = list(allocations or [])
     if not allocations:
-        return []
+        # تخصيص تلقائي FIFO: سند الدفعة بلا تخصيص صريح كان يُرحَّل بلا ربط
+        # بأي فاتورة، فيظهر عمود «الفواتير المسددة» «—» وتبقى الفاتورة
+        # غير مسددة في نظر المستخدم رغم أن المبلغ = إجماليها. التوزيع هنا
+        # على أقدم الفواتير المرحّلة غير المسددة — نفس ترتيب أعمار الذمم.
+        auto = []
+        left = Decimal(str(amount))
+        for invoice in (
+            PurchaseInvoice.objects.filter(
+                company=company,
+                supplier=supplier,
+                branch=branch,
+                status=PurchaseInvoice.Status.POSTED,
+            )
+            .filter(effective_linked_journal_q("journal_entry"))
+            .order_by("invoice_date", "id")
+        ):
+            if left <= 0:
+                break
+            try:
+                remaining = purchase_invoice_remaining_for_allocation(company, invoice)
+            except ValueError:
+                continue
+            if remaining <= 0:
+                continue
+            take = min(remaining, left)
+            auto.append({"invoice": invoice.pk, "amount": take})
+            left -= take
+        # لا نُخصّص جزئيًا: دفعة أكبر من المستحق تبقى غير مخصَّصة (سلفة)
+        # كما كانت، ودفعة تساوي فاتورة أو فواتير بعينها تُخصَّص بالكامل.
+        allocations = auto if auto and left == 0 else []
+        if not allocations:
+            return []
     total = Decimal("0")
     seen = set()
     checked = []

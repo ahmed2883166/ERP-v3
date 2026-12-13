@@ -75,6 +75,8 @@ class Customer(models.Model):
         verbose_name="شرط السداد",
         related_name="customers",
     )
+    # مهلة سداد خاصة بالعميل بالأيام: تسبق شرط السداد والافتراضي العام.
+    payment_terms_days = models.PositiveIntegerField("مهلة السداد (أيام)", null=True, blank=True)
     price_list = models.ForeignKey(
         "price_lists.PriceList",
         on_delete=models.SET_NULL,
@@ -130,6 +132,8 @@ class Supplier(models.Model):
         verbose_name="شرط السداد",
         related_name="suppliers",
     )
+    # مهلة سداد خاصة بالمورّد بالأيام: تسبق شرط السداد والافتراضي العام.
+    payment_terms_days = models.PositiveIntegerField("مهلة السداد (أيام)", null=True, blank=True)
     price_list = models.ForeignKey(
         "price_lists.PriceList",
         on_delete=models.SET_NULL,

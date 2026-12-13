@@ -542,6 +542,8 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     excess_amount = serializers.SerializerMethodField()
+    # المرتجع المرحّل على الفاتورة — سطر صريح في التفاصيل.
+    returned_amount = serializers.SerializerMethodField()
     # حالة الفاتورة الإلكترونية (اختيارية) — فارغة إن لا سجل ربط.
     einvoice_status = serializers.SerializerMethodField()
 
@@ -593,6 +595,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             "paid_amount",
             "remaining_amount",
             "excess_amount",
+            "returned_amount",
             "einvoice_status",
             "price_list",
         ]
@@ -619,6 +622,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             "paid_amount",
             "remaining_amount",
             "excess_amount",
+            "returned_amount",
         ]
 
     def get_adjustments_detail(self, obj):
@@ -638,6 +642,9 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
 
     def get_excess_amount(self, obj):
         return str(self._payment(obj).get("excess_amount", Decimal("0")))
+
+    def get_returned_amount(self, obj):
+        return str(self._payment(obj).get("returned_amount", Decimal("0")))
 
     def get_einvoice_status(self, obj):
         record = getattr(obj, "einvoice_record", None)
@@ -769,7 +776,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             invoice_date=validated_data["invoice_date"],
         )
         # تاريخ الاستحقاق من شرط سداد العميل إن لم يُرسل صراحةً.
-        if "due_date" not in validated_data:
+        if not validated_data.get("due_date"):
             from partners.services import due_date_for
 
             validated_data["due_date"] = due_date_for(validated_data.get("customer"), validated_data["invoice_date"])

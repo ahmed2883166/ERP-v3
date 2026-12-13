@@ -201,6 +201,7 @@ export function DocumentStatusBadge({ status }: { status?: string | null }) {
 
 export const PAYMENT_STATUS_BADGE: Record<string, { label: string; tone: BadgeTone }> = {
   paid: { label: "مسدد", tone: "green" },
+  paid_with_return: { label: "مسدد — عليه مرتجع", tone: "amber" },
   partial: { label: "مسدد جزئيًا", tone: "amber" },
   unpaid: { label: "غير مسدد", tone: "red" },
   returned: { label: "مرتجعة", tone: "grey" },

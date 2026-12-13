@@ -65,8 +65,10 @@ class PaymentTermsTests(TestCase):
         self.assertEqual(due_date_for(customer, self.today), self.today + datetime.timedelta(days=30))
 
     def test_due_date_without_term_uses_company_default(self):
+        # مهلة الشركة الافتراضية 30 يومًا (قرار 11 ديسمبر: فاتورة آجلة
+        # كانت تستحق في يومها لأن الافتراضي «نقدي»).
         customer = create_customer_with_opening(company=self.company, name="عميل")
-        self.assertEqual(due_date_for(customer, self.today), self.today)
+        self.assertEqual(due_date_for(customer, self.today), self.today + datetime.timedelta(days=30))
 
     def test_due_date_no_partner_is_invoice_date(self):
         self.assertEqual(due_date_for(None, self.today), self.today)

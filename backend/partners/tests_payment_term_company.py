@@ -75,6 +75,7 @@ class PaymentTermCompanyTests(TestCase):
         # أيامه التسعين، بل الافتراضي نقدي (0 يوم).
         customer = Customer.objects.create(company=self.company, name="عميل", payment_term=self.foreign_term)
         today = datetime.date.today()
-        self.assertEqual(due_date_for(customer, today), today)
+        # الشرط الأجنبي يُهمَل، فيُطبَّق الافتراضي: مهلة الشركة 30 يومًا.
+        self.assertEqual(due_date_for(customer, today), today + datetime.timedelta(days=30))
         own = Customer.objects.create(company=self.company, name="عميل آخر", payment_term=self.own_term)
         self.assertEqual(due_date_for(own, today), today + datetime.timedelta(days=30))

@@ -191,7 +191,7 @@ class InvoiceApprovalTests(TestCase):
         submit_and_approve_invoice(self.client, inv_id, self.approver)
         self.client.force_authenticate(user=self.user)
         self._post(inv_id)
-        self.client.post(f"/api/retail/invoices/{inv_id}/reverse/", {}, format="json")
+        self.client.post(f"/api/retail/invoices/{inv_id}/reverse/", {"reason": "إلغاء بعد الاعتماد"}, format="json")
         resp = self.client.get(f"/api/retail/invoices/{inv_id}/history/", format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         actions = [row["action"] for row in resp.data]

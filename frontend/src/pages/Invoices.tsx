@@ -417,6 +417,34 @@ export default function InvoicesPage() {
     invoices.setData(fresh);
   };
 
+  // العكس كان يمرّ بضغطة واحدة بلا سبب: قرار خطير يمسّ القيود والمخزون.
+  const reverseWithReason = async (inv: Invoice) => {
+    const reason = window.prompt(
+      `سبب عكس الفاتورة ${inv.number ?? inv.id}؟ يُسجَّل في سجل التدقيق.`,
+      "",
+    );
+    if (reason === null) return;
+    if (!reason.trim()) {
+      setRowError("عكس الفاتورة يحتاج سببًا مكتوبًا.");
+      return;
+    }
+    const ok = window.confirm(
+      `عكس الفاتورة ${inv.number ?? inv.id} بمبلغ ${fmtMoney(inv.total)}؟ ` +
+        "سيُعكس القيد ويُعاد المخزون، ولا يمكن التراجع.",
+    );
+    if (!ok) return;
+    setBusyId(inv.id);
+    setRowError(null);
+    try {
+      await apiPost(`/retail/invoices/${inv.id}/reverse/`, { reason: reason.trim() });
+      await refresh();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر عكس الفاتورة");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const act = async (
     inv: Invoice,
     action: "post" | "reverse" | "submit" | "approve",
@@ -963,7 +991,9 @@ export default function InvoicesPage() {
                                 inv.status ??
                                 "—"}
                             </span>
-                            <PaymentStatusBadge status={inv.payment_status} />
+                            {inv.status !== "REVERSED" && (
+                              <PaymentStatusBadge status={inv.payment_status} />
+                            )}
                           </td>
                           {showActions && (
                             <td className="row-actions">
@@ -1004,7 +1034,7 @@ export default function InvoicesPage() {
                                 <button
                                   className="btn btn-sm btn-outline-danger"
                                   disabled={busyId === inv.id}
-                                  onClick={() => void act(inv, "reverse")}
+                                  onClick={() => void reverseWithReason(inv)}
                                 >
                                   عكس
                                 </button>
@@ -1113,9 +1143,12 @@ export default function InvoicesPage() {
                                             "—"}
                                         </td>
                                         <td>{line.quantity}</td>
-                                        <td>{fmtMoney(line.price)}</td>
+                                        <td>{fmtMoney(line.unit_price ?? line.price ?? 0)}</td>
                                         <td>
-                                          {fmtMoney(line.quantity * line.price)}
+                                          {fmtMoney(
+                                            line.quantity *
+                                              (line.unit_price ?? line.price ?? 0),
+                                          )}
                                         </td>
                                       </tr>
                                     ))}
@@ -1148,6 +1181,38 @@ export default function InvoicesPage() {
                                       </button>
                                     </div>
                                   )}
+                                {Number(inv.returned_amount ?? 0) > 0 && (
+                                  <table className="table table--compact" style={{ maxWidth: "22rem" }}>
+                                    <tbody>
+                                      <tr>
+                                        <td>إجمالي الفاتورة</td>
+                                        <td>{fmtMoney(inv.total)}</td>
+                                      </tr>
+                                      <tr>
+                                        <td>مرتجع من الفاتورة</td>
+                                        <td className="text-danger">{fmtMoney(inv.returned_amount ?? 0)}</td>
+                                      </tr>
+                                      <tr>
+                                        <td>المدفوع على الفاتورة</td>
+                                        <td>{fmtMoney(inv.paid_amount ?? 0)}</td>
+                                      </tr>
+                                      <tr>
+                                        <td>
+                                          <strong>المستحق الصافي</strong>
+                                        </td>
+                                        <td>
+                                          <strong>{fmtMoney(inv.remaining_amount ?? 0)}</strong>
+                                        </td>
+                                      </tr>
+                                      {Number(inv.excess_amount ?? 0) > 0 && (
+                                        <tr>
+                                          <td>رصيد دائن للعميل (دُفع فوق المستحق بعد المرتجع)</td>
+                                          <td>{fmtMoney(inv.excess_amount ?? 0)}</td>
+                                        </tr>
+                                      )}
+                                    </tbody>
+                                  </table>
+                                )}
                                 <h4 className="sub-title">سجل الفاتورة</h4>
                                 {(historyById[inv.id] ?? []).length === 0 ? (
                                   <p className="muted">

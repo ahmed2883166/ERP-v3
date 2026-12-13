@@ -646,6 +646,7 @@ def customer_outstanding(company, customer) -> Decimal:
 # ---------------------------------------------------------------------------
 
 PAYMENT_STATUS_PAID = "paid"
+PAYMENT_STATUS_PAID_WITH_RETURN = "paid_with_return"
 PAYMENT_STATUS_PARTIAL = "partial"
 PAYMENT_STATUS_UNPAID = "unpaid"
 PAYMENT_STATUS_REVERSED = "reversed"
@@ -981,6 +982,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     "paid_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
                     "excess_amount": Decimal("0"),
+                    "returned_amount": Decimal("0"),
                 }
             elif inv.status != SalesInvoice.Status.POSTED:
                 result[inv.pk] = {
@@ -988,6 +990,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     "paid_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
                     "excess_amount": Decimal("0"),
+                    "returned_amount": Decimal("0"),
                 }
             else:
                 owed, paid, excess = allocated.get(inv.pk, (inv.total, Decimal("0"), Decimal("0")))
@@ -997,7 +1000,13 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 elif paid <= 0:
                     status = PAYMENT_STATUS_UNPAID
                 elif paid >= owed:
-                    status = PAYMENT_STATUS_PAID
+                    # فاتورة مسددة عليها مرتجع: «مسدد» وحدها تخفي المرتجع
+                    # عن المراجع، فيظهر إجمالي الفاتورة بلا أثر للرد.
+                    status = (
+                        PAYMENT_STATUS_PAID_WITH_RETURN
+                        if returns.get(inv.pk, Decimal("0")) > 0
+                        else PAYMENT_STATUS_PAID
+                    )
                 else:
                     status = PAYMENT_STATUS_PARTIAL
                 result[inv.pk] = {
@@ -1005,6 +1014,9 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
                     "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
                     "excess_amount": excess.quantize(CENT, rounding=ROUND_HALF_UP),
+                    # المرتجع المرحّل على هذه الفاتورة: يُعرض سطرًا صريحًا
+                    # في التفاصيل، فإجمالي الفاتورة وحده يخفي الرد.
+                    "returned_amount": returns.get(inv.pk, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
                 }
     return result
 
@@ -1026,6 +1038,7 @@ def sales_invoice_payment_for(context, invoice):
             "paid_amount": Decimal("0"),
             "remaining_amount": Decimal("0"),
             "excess_amount": Decimal("0"),
+            "returned_amount": Decimal("0"),
         },
     )
 
@@ -1805,7 +1818,7 @@ def _invoice_returns_policy(invoice: SalesInvoice):
 
 
 @transaction.atomic
-def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
+def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") -> SalesInvoice:
     """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد.
 
     الجزء المسلَّم مسبقًا بإذن تسليم لا يُعاد للمخزون (البضاعة عند
@@ -1935,7 +1948,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"total": str(invoice.total)},
+        details={"total": str(invoice.total), "reason": (reason or "")[:500]},
     )
     return invoice
 
@@ -3194,8 +3207,48 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
     from currency.services import settled_invoice_fx
 
     allocations = list(allocations or [])
+    # جزء الإيصال الذي سدّد رصيد العميل الافتتاحي لا يُخصَّص على فاتورة،
+    # فيُستثنى من شرط «مجموع التخصيصات = مبلغ الإيصال».
+    covered_by_opening = Decimal("0")
     if not allocations:
-        return []
+        # تخصيص تلقائي FIFO على أقدم الفواتير المرحّلة المفتوحة: الإيصال
+        # بلا تخصيص كان يُوزَّع FIFO للعرض فقط، فيظهر عمود «الفواتير
+        # المسددة» «—» ولا يوجد سجل تخصيص يمكن الرجوع إليه عند العكس.
+        auto = []
+        left = Decimal(str(amount))
+        # الرصيد الافتتاحي أقدم دين على العميل ويُستهلك أولًا (نفس قاعدة
+        # sales_invoice_payment_map وخريطة الأعمار). بلا هذا الخصم كان
+        # الإيصال كله يُخصَّص على الفواتير فتظهر الفاتورة مسددة أكثر من
+        # الواقع ويبقى الرصيد الافتتاحي بلا سداد.
+        opening = customer.opening_balance or Decimal("0")
+        if opening > 0:
+            covered_by_opening = min(left, opening)
+            left -= covered_by_opening
+        for invoice in (
+            SalesInvoice.objects.filter(
+                company=company,
+                customer_id=customer.pk,
+                branch=branch,
+                payment_method=SalesInvoice.PaymentMethod.CREDIT,
+                status=SalesInvoice.Status.POSTED,
+            )
+            .filter(effective_linked_journal_q("journal_entry"))
+            .order_by("invoice_date", "id")
+        ):
+            if left <= 0:
+                break
+            try:
+                remaining = invoice_remaining_for_allocation(company, invoice)
+            except ValueError:
+                continue
+            if remaining <= 0:
+                continue
+            take = min(remaining, left)
+            auto.append({"invoice": invoice.pk, "amount": take})
+            left -= take
+        allocations = auto if auto and left == 0 else []
+        if not allocations:
+            return []
     total = Decimal("0")
     seen = set()
     checked = []
@@ -3231,7 +3284,7 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
             raise ValueError(f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
         total += alloc_amount
         checked.append((invoice, alloc_amount, fx))
-    if total != Decimal(str(amount)):
+    if total != Decimal(str(amount)) - covered_by_opening:
         raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الإيصال ({amount}).")
     return checked
 

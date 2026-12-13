@@ -39,6 +39,8 @@ function PartnerSection({
   const [discountPercent, setDiscountPercent] = useState("");
   const [discountFixed, setDiscountFixed] = useState("");
   const [paymentTerm, setPaymentTerm] = useState("");
+  // مهلة السداد بالأيام على مستوى الشريك: تسبق شرط السداد وإعداد الشركة.
+  const [termsDays, setTermsDays] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -77,6 +79,7 @@ function PartnerSection({
     setDiscountPercent("");
     setDiscountFixed("");
     setPaymentTerm("");
+    setTermsDays("");
     setEditingId(null);
     setNewOpeningBalance("");
     setAdjustReason("");
@@ -94,6 +97,7 @@ function PartnerSection({
     setDiscountPercent(p.discount_percent != null ? String(p.discount_percent) : "");
     setDiscountFixed(p.discount_fixed != null ? String(p.discount_fixed) : "");
     setPaymentTerm(p.payment_term ? String(p.payment_term) : "");
+    setTermsDays(p.payment_terms_days != null ? String(p.payment_terms_days) : "");
     setFormError(null);
     setNewOpeningBalance("");
     setAdjustReason("");
@@ -164,6 +168,7 @@ function PartnerSection({
         credit_limit: isCustomer ? (creditLimit ? Number(creditLimit) : 0) : undefined,
         discount_percent: isCustomer ? (discountPercent ? Number(discountPercent) : 0) : undefined,
         discount_fixed: isCustomer ? (discountFixed ? Number(discountFixed) : 0) : undefined,
+        payment_terms_days: termsDays === "" ? null : Number(termsDays),
       };
       // الرصيد الافتتاحي لا يُرسل عند التعديل: المفتاح يُحذف تمامًا بدل
       // إرسال undefined (اختبار الشاشة يتحقق من غياب المفتاح).
@@ -230,6 +235,18 @@ function PartnerSection({
               </option>
             ))}
           </select>
+        </label>
+        <label className="field">
+          <span>مهلة السداد (أيام) — تتخطى شرط السداد</span>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            value={termsDays}
+            onChange={(e) => setTermsDays(e.target.value)}
+            placeholder="اتركه فارغًا لاستخدام إعداد الشركة"
+            title="تاريخ استحقاق الفاتورة = تاريخ الفاتورة + هذه المهلة. تُستخدم قبل شرط السداد وقبل مهلة الشركة الافتراضية."
+          />
         </label>
         {isCustomer && (
           <>

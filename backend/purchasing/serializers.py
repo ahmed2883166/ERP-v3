@@ -398,7 +398,7 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
         # تاريخ الاستحقاق من شرط سداد المورّد إن لم يُرسل صراحةً.
-        if "due_date" not in validated_data:
+        if not validated_data.get("due_date"):
             from partners.services import due_date_for
 
             validated_data["due_date"] = due_date_for(

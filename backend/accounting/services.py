@@ -1034,6 +1034,100 @@ def post_journal(
 
 
 @transaction.atomic
+def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
+    """يرجّع المستندات المرتبطة بالقيد إلى الحالة التي يقولها الدليل.
+
+    العكس يحرّك الأرصدة دائمًا، فالمستند المرتبط بقيد معكوس يجب أن يتحرك
+    معه في المعاملة نفسها، وإلا رجع الدليل وبقي المستند على حاله: إيصال
+    معكوس والذمة محصَّلة، أو شيك مرتد والبنك فيه فلوسه، أو إقرار مقفول
+    على تسوية معكوسة. المستندات هنا: إيصال تحصيل عميل، دفعة مورّد،
+    الشيك (تحصيل/صرف)، وتسوية إقرار القيمة المضافة.
+
+    applied=True: أثر القيد الأصلي كان قائمًا وعُكس الآن ← المستند يصبح
+    معكوسًا/مرتدًا ومرتبطًا بقيد العكس. applied=False: المُعكَس كان قيد
+    العكس نفسه ← المستند يعود قائمًا، والقيد الأصلي يعود POSTED حتى
+    تعود تقارير الذمم والأعمار تحسب تخصيصاته (effective_linked_journal_q
+    يقرأ حالة القيد لا حالة المستند).
+
+    قيد يدوي بلا مستند لا يُلمس: لا يُغيَّر عنوان حالته، فلا تتبدّل دلالة
+    «معكوس» في اليومية لقيود لا مستند لها.
+    """
+    from cheques.models import Cheque
+    from purchasing.models import SupplierPayment
+    from retail.models import CustomerReceipt
+    from tax.models import VatReturn
+
+    linked = False
+    receipt = CustomerReceipt.objects.select_for_update().filter(treasury_transaction__journal_entry=root).first()
+    if receipt is not None:
+        linked = True
+        receipt.status = CustomerReceipt.Status.REVERSED if applied else CustomerReceipt.Status.POSTED
+        receipt.reversal_entry = reversal_entry if applied else None
+        receipt.save(update_fields=["status", "reversal_entry"])
+        log_action(
+            user=user,
+            company=root.company,
+            action="reverse",
+            resource_type="customer_receipt",
+            object_id=receipt.pk,
+            branch=getattr(receipt, "branch", None),
+            label=receipt.number,
+            details={"journal_reversal": reversal_entry.number, "reversed": applied},
+        )
+    payment = SupplierPayment.objects.select_for_update().filter(treasury_transaction__journal_entry=root).first()
+    if payment is not None:
+        linked = True
+        payment.status = SupplierPayment.Status.REVERSED if applied else SupplierPayment.Status.POSTED
+        payment.reversal_entry = reversal_entry if applied else None
+        payment.save(update_fields=["status", "reversal_entry"])
+        log_action(
+            user=user,
+            company=root.company,
+            action="reverse",
+            resource_type="supplier_payment",
+            object_id=payment.pk,
+            branch=getattr(payment, "branch", None),
+            label=payment.number,
+            details={"journal_reversal": reversal_entry.number, "reversed": applied},
+        )
+    cheque = Cheque.objects.select_for_update().filter(journal_entry=root).first()
+    if cheque is not None:
+        linked = True
+        cheque.status = Cheque.Status.BOUNCED if applied else Cheque.Status.CLEARED
+        cheque.reversal_entry = reversal_entry if applied else None
+        cheque.bounced_at = timezone.now() if applied else None
+        cheque.save(update_fields=["status", "reversal_entry", "bounced_at"])
+        log_action(
+            user=user,
+            company=root.company,
+            action="reverse",
+            resource_type="cheque",
+            object_id=cheque.pk,
+            branch=getattr(cheque, "branch", None),
+            label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+            details={"journal_reversal": reversal_entry.number, "reversed": applied},
+        )
+    vat_return = VatReturn.objects.select_for_update().filter(settlement_entry=root).first()
+    if vat_return is not None:
+        linked = True
+        # التسوية قائمة ما دام أثر قيدها قائمًا: العكس يلغيها فيصير
+        # الإقرار قابلًا للتسوية من جديد، وعكس العكس يعيدها.
+        vat_return.settlement_entry = None if applied else root
+        vat_return.save(update_fields=["settlement_entry"])
+        log_action(
+            user=user,
+            company=root.company,
+            action="reverse",
+            resource_type="vat_return",
+            object_id=vat_return.pk,
+            label=vat_return.period_key,
+            details={"journal_reversal": reversal_entry.number, "settled": not applied},
+        )
+    if linked:
+        root.status = JournalEntry.Status.REVERSED if applied else JournalEntry.Status.POSTED
+        root.save(update_fields=["status"])
+
+
 def reverse_journal(
     entry: JournalEntry,
     *,
@@ -1311,6 +1405,9 @@ def reverse_journal(
         else:
             locked.current_balance += txn.amount if applied else -txn.amount
         locked.save(update_fields=["current_balance"])
+    # المستندات المرتبطة (إيصال، دفعة، شيك، تسوية إقرار) تتحرك مع القيد
+    # في المعاملة نفسها — عكس ناقص يترك الدفاتر متناقضة مع المستندات.
+    _sync_documents_with_reversal(root, applied=depth % 2 == 0, reversal_entry=new_entry, user=created_by)
     log_action(
         user=created_by,
         company=entry.company,

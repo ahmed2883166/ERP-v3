@@ -15,12 +15,14 @@ from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
     branch_from_request,
+    branch_read_scope,
     can_view_all_branches,
     company_from_request,
     fill_branch,
 )
 from permissions.services import user_has_permission
 from reports.exporting import export_response
+from reports.invoice_export import invoice_export_response
 
 from .models import (
     Category,
@@ -591,6 +593,19 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         if customer:
             qs = qs.filter(customer_id=customer)
         return qs
+
+    def list(self, request, *args, **kwargs):
+        # تصدير القائمة بفلاترها (?export=xlsx|csv) قبل أي ترقيم صفحات.
+        exported = invoice_export_response(
+            request,
+            self.filter_queryset(self.get_queryset()),
+            "sales",
+            company=self.get_company(),
+            branch=branch_read_scope(request),
+        )
+        if exported is not None:
+            return exported
+        return super().list(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         company = self.get_company()

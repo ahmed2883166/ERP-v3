@@ -36,5 +36,7 @@ export function fmtPeriodArLong(
   from: string | null | undefined,
   to: string | null | undefined,
 ): string {
-  return `${fmtDateArLong(from)} ← ${fmtDateArLong(to)}`;
+  // «من … إلى …» بدل سهم «←»: السهم مع الأرقام العربية يُعكس بصريًا
+  // فيُقرأ المدى من الآخر للأول على الورق المطبوع.
+  return `من ${fmtDateArLong(from)} إلى ${fmtDateArLong(to)}`;
 }

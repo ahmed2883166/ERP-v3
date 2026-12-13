@@ -13,10 +13,12 @@ from core.numbering import display_number
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
+    branch_read_scope,
     can_view_all_branches,
     fill_branch,
     scope_branch_read,
 )
+from reports.invoice_export import invoice_export_response
 
 from .audit_trail import (
     GOODS_RECEIPT_AUDIT_FIELDS,
@@ -163,6 +165,19 @@ class PurchaseInvoiceViewSet(
         if supplier:
             qs = qs.filter(supplier_id=supplier)
         return qs
+
+    def list(self, request, *args, **kwargs):
+        # تصدير القائمة بفلاترها (?export=xlsx|csv) قبل أي ترقيم صفحات.
+        exported = invoice_export_response(
+            request,
+            self.filter_queryset(self.get_queryset()),
+            "purchase",
+            company=self.get_company(),
+            branch=branch_read_scope(request),
+        )
+        if exported is not None:
+            return exported
+        return super().list(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         fill_branch(serializer, self)

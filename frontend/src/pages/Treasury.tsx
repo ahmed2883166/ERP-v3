@@ -362,7 +362,7 @@ export default function TreasuryPage() {
                       {(currencies.data?.currencies ?? []).find(
                         (c) => c.id === a.currency,
                       )?.code ??
-                        currencies.data?.base_currency.code ??
+                        currencies.data?.base_currency?.code ??
                         "—"}
                     </td>
                     <td>{fmtMoney(a.current_balance)}</td>
@@ -439,10 +439,10 @@ export default function TreasuryPage() {
                 onChange={(e) => setAccCurrency(e.target.value)}
               >
                 <option value="">
-                  — عملة الشركة ({currencies.data?.base_currency.code ?? "…"}) —
+                  — عملة الشركة ({currencies.data?.base_currency?.code ?? "…"}) —
                 </option>
                 {(currencies.data?.currencies ?? [])
-                  .filter((c) => c.id !== currencies.data?.base_currency.id)
+                  .filter((c) => c.id !== currencies.data?.base_currency?.id)
                   .map((c) => (
                     <option key={c.id} value={String(c.id)}>
                       {c.code} — {c.name_ar}

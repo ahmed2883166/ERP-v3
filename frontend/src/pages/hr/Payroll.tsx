@@ -224,7 +224,13 @@ export default function PayrollPage() {
               <tbody>
                 {(cycles.data ?? []).map((c) => (
                   <tr key={c.id} className={selectedId === c.id ? "row-selected" : undefined}>
-                    <td>{c.period_start} — {c.period_end}</td>
+                    <td>
+                      {/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
+                          لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}
+                      <span className="nowrap">{fmtDateDMY(c.period_start)}</span>
+                      {" — "}
+                      <span className="nowrap">{fmtDateDMY(c.period_end)}</span>
+                    </td>
                     <td className="nowrap">{fmtDateDMY(c.payment_date)}</td>
                     <td>{c.status_display ?? STATUS_LABELS[c.status] ?? c.status}</td>
                     <td>

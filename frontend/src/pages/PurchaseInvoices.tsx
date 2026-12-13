@@ -21,7 +21,8 @@ import {
 } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { AttachmentsCard } from "../components/Attachments";
-import { PrintPreview } from "../components/PrintPreview";
+import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
+import { ReportExport } from "../components/ReportExport";
 import { fmtDateDMY } from "../dates";
 import {
   draftLineError,
@@ -80,9 +81,25 @@ export default function PurchaseInvoicesPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [printInvoice, setPrintInvoice] = useState<PurchaseInvoice | null>(
-    null,
-  );
+  // ورقة فاتورة الشراء تُبنى في الخادم مثل فاتورة البيع (ترويسة الفرع،
+  // رمز QR، المبلغ بالحروف) — لا نسخة محلية ناقصة منها.
+  const [printSheet, setPrintSheet] = useState<PrintDocument | null>(null);
+  const [printError, setPrintError] = useState<string | null>(null);
+  const openPrintSheet = async (inv: PurchaseInvoice) => {
+    setPrintError(null);
+    try {
+      const query = companyId ? `?company=${companyId}` : "";
+      setPrintSheet(
+        await apiGet<PrintDocument>(
+          `/printing/documents/purchase_invoice/${inv.id}/${query}`,
+        ),
+      );
+    } catch (err) {
+      setPrintError(
+        err instanceof Error ? err.message : "تعذّر تجهيز ورقة المستند",
+      );
+    }
+  };
   const [attachInvoice, setAttachInvoice] = useState<PurchaseInvoice | null>(
     null,
   );
@@ -460,6 +477,13 @@ export default function PurchaseInvoicesPage() {
               setDateTo("");
             }}
           />
+          {/* تصدير القائمة بنفس الفلاتر (من الخادم: أرقام حقيقية وملف عربي). */}
+          <div className="row-actions no-print" style={{ marginBottom: "0.5rem" }}>
+            <ReportExport
+              path="/purchasing/invoices/"
+              query={listUrl().split("?")[1] ?? ""}
+            />
+          </div>
           {invoices.loading ? (
             <Loading />
           ) : invoices.error ? (
@@ -483,7 +507,7 @@ export default function PurchaseInvoicesPage() {
                 <tbody>
                   {(invoices.data ?? []).map((inv) => (
                     <tr key={inv.id}>
-                      <td>{inv.number ?? inv.id}</td>
+                      <td className="nowrap">{inv.number ?? inv.id}</td>
                       <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
                       <td>{inv.supplier_name ?? "—"}</td>
                       <td className="num">
@@ -549,7 +573,7 @@ export default function PurchaseInvoicesPage() {
                           )}
                           <button
                             className="btn btn-sm btn-outline-secondary"
-                            onClick={() => setPrintInvoice(inv)}
+                            onClick={() => void openPrintSheet(inv)}
                           >
                             طباعة
                           </button>
@@ -610,58 +634,14 @@ export default function PurchaseInvoicesPage() {
           </div>
         </Card>
       )}
-      {printInvoice && (
+      <ErrorBox message={printError} />
+      {printSheet && (
         <PrintPreview
           docType="purchase_invoice"
-          title={`فاتورة شراء رقم ${printInvoice.number ?? printInvoice.id}`}
-          companyName={
-            typeof user?.company === "object" ? user.company?.name : ""
-          }
-          meta={[
-            { label: "التاريخ", value: fmtDateDMY(printInvoice.invoice_date) },
-            { label: "المورد", value: printInvoice.supplier_name ?? "—" },
-            { label: "تاريخ الاستحقاق", value: fmtDateDMY(printInvoice.due_date) },
-            { label: "رقم القيد", value: printInvoice.journal_number ?? "—" },
-          ]}
-          totals={[
-            {
-              label: "الإجمالي الفرعي",
-              value: fmtMoney(printInvoice.subtotal ?? printInvoice.total ?? 0),
-            },
-            { label: "الضريبة", value: fmtMoney(printInvoice.tax_total ?? 0) },
-            {
-              label: "الإجمالي",
-              value: fmtMoney(printInvoice.total ?? 0),
-              strong: true,
-            },
-          ]}
-          onClose={() => setPrintInvoice(null)}
-        >
-          <table>
-            <thead>
-              <tr>
-                <th>المنتج</th>
-                <th>الكمية</th>
-                <th>تكلفة الوحدة</th>
-                <th>الإجمالي</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(printInvoice.lines ?? []).map((line, i) => (
-                <tr key={i}>
-                  <td>{line.product_name ?? line.product ?? "—"}</td>
-                  <td>{line.quantity}</td>
-                  <td>{fmtMoney(line.unit_cost)}</td>
-                  <td>
-                    {fmtMoney(
-                      line.line_total ?? line.quantity * line.unit_cost,
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </PrintPreview>
+          document={printSheet}
+          title={printSheet.title}
+          onClose={() => setPrintSheet(null)}
+        />
       )}
     </div>
   );

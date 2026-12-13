@@ -239,6 +239,7 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
                   </rect>
                   {m.revenue > 0 && (
                     <text
+                      className="dash-chart-value"
                       x={revX + barW / 2}
                       y={PAD_T + plotH - revH - 7}
                       fontSize={11}

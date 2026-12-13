@@ -312,7 +312,7 @@ function PartnerSection({
               {(list.data ?? []).map((p) => (
                 <tr key={p.id}>
                   <td>{p.name}</td>
-                  <td>{p.phone ?? "—"}</td>
+                  <td className="nowrap" dir="ltr">{p.phone ?? "—"}</td>
                   <td>{fmtMoney(p.opening_balance ?? 0)}</td>
                   <td>{termName(p.payment_term)}</td>
                   {isCustomer && (

@@ -6,6 +6,7 @@ import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { PrintPreview } from "../components/PrintPreview";
+import { ReportExport } from "../components/ReportExport";
 import { fmtDateArLong, fmtPeriodArLong } from "../datesAr";
 import { todayISO } from "../dates";
 
@@ -178,6 +179,11 @@ export default function TrialBalancePage() {
             >
               طباعة الميزان
             </button>
+            {/* نفس مسار الشاشة: التصدير من الخادم بنفس الفلاتر والنطاق. */}
+            <ReportExport
+              path="/accounting/trial-balance/"
+              query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
+            />
           </div>
           <div className="table-wrap">
             <table className="table">

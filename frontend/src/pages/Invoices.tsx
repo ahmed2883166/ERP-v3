@@ -30,6 +30,7 @@ import {
 } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
+import { ReportExport } from "../components/ReportExport";
 import {
   AdjustmentItemsCard,
   AdjustmentSelection,
@@ -519,11 +520,11 @@ export default function InvoicesPage() {
                   onChange={(e) => setCurrency(e.target.value)}
                 >
                   <option value="">
-                    — عملة الشركة ({currencies.data?.base_currency.code ?? "…"})
+                    — عملة الشركة ({currencies.data?.base_currency?.code ?? "…"})
                     —
                   </option>
                   {(currencies.data?.currencies ?? [])
-                    .filter((c) => c.id !== currencies.data?.base_currency.id)
+                    .filter((c) => c.id !== currencies.data?.base_currency?.id)
                     .map((c) => (
                       <option key={c.id} value={String(c.id)}>
                         {c.code} — {c.name_ar}
@@ -817,7 +818,15 @@ export default function InvoicesPage() {
               }}
             />
 
-            {invoices.loading ? (
+            {/* تصدير القائمة بنفس الفلاتر (من الخادم: أرقام حقيقية وملف عربي). */}
+          <div className="row-actions no-print" style={{ marginBottom: "0.5rem" }}>
+            <ReportExport
+              path="/retail/invoices/"
+              query={listUrl().split("?")[1] ?? ""}
+              disabled={pendingOnly}
+            />
+          </div>
+          {invoices.loading ? (
               <Loading />
             ) : invoices.error ? (
               <ErrorBox message={invoices.error} />
@@ -840,7 +849,7 @@ export default function InvoicesPage() {
                     {(invoices.data ?? []).map((inv) => (
                       <Fragment key={inv.id}>
                         <tr>
-                          <td>{inv.number ?? inv.id}</td>
+                          <td className="nowrap">{inv.number ?? inv.id}</td>
                           <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
                           <td>{inv.customer_name ?? "—"}</td>
                           <td className="num">{fmtMoney(inv.total)}</td>

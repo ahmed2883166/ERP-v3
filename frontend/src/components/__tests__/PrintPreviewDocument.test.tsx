@@ -91,8 +91,11 @@ describe("ورقة المستند في معاينة الطباعة", () => {
       <PrintPreview docType="sales_quotation" document={sheet} title={sheet.title} onClose={vi.fn()} />,
     );
     await waitFor(() => expect(container.querySelector(".print-logo")).not.toBeNull());
-    expect(screen.getByText(/الرقم الضريبي: 123-456-789/)).toBeTruthy();
-    expect(screen.getByText(/ت: 040-333-2211/)).toBeTruthy();
+    // الرقم يُعزل كوحدة LTR داخل <bdi> حتى لا تُعكس شرطاته في الورق العربي.
+    expect(screen.getByText(/الرقم الضريبي:/)).toBeTruthy();
+    expect(screen.getByText("123-456-789").getAttribute("dir")).toBe("ltr");
+    expect(screen.getByText(/ت:/)).toBeTruthy();
+    expect(screen.getByText("040-333-2211").getAttribute("dir")).toBe("ltr");
     expect(screen.getByText("info@example.com")).toBeTruthy();
     expect(screen.getByText("طنطا")).toBeTruthy();
   });

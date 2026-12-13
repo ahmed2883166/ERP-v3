@@ -473,7 +473,10 @@ export const STATUS_AR: Record<string, string> = {
 
 export function statusAr(s?: string | null): string {
   if (!s) return "—";
-  return STATUS_AR[s] ?? s;
+  // الخادم يرسل الحالة بحروف صغيرة (approved) والمفاتيح هنا كبيرة
+  // (APPROVED)، فالمطابقة الحرفية كانت تُسقط الترجمة ويظهر النص الإنجليزي
+  // في عمود الحالة. التوحيد هنا يغطي كل الشاشات التي تستخدم statusAr.
+  return STATUS_AR[String(s).toUpperCase()] ?? s;
 }
 
 /** قائمة منسدلة لقوائم الأسعار (بيع/شراء) — تُستخدم في نماذج الفواتير والأوامر. */

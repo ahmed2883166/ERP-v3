@@ -225,7 +225,12 @@ export default function PurchaseOrdersPage() {
                 </tr>
               </thead>
               <tbody>
-                {(orders.data ?? []).map((o) => (
+                {(orders.data ?? []).map((o) => {
+                  // الخادم يرسل الحالة بحروف صغيرة (draft/approved)؛ المقارنة
+                  // الحرفية القديمة كانت تُخفي زرّي «اعتماد/إلغاء» فيبقى عمود
+                  // الإجراءات فارغًا. التوحيد هنا يعيد الأزرار لعملها.
+                  const status = String(o.status ?? "").toUpperCase();
+                  return (
                   <tr key={o.id}>
                     <td>{o.number ?? o.id}</td>
                     <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
@@ -237,12 +242,12 @@ export default function PurchaseOrdersPage() {
                     <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === o.id ? null : o)}>سجل</button></td>
                     {canApprove && (
                       <td className="row-actions">
-                        {o.status === "DRAFT" && (
+                        {status === "DRAFT" && (
                           <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "approve", o.number)}>
                             اعتماد
                           </button>
                         )}
-                        {(o.status === "DRAFT" || o.status === "APPROVED") && (
+                        {(status === "DRAFT" || status === "APPROVED") && (
                           <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>
                             إلغاء
                           </button>
@@ -250,7 +255,8 @@ export default function PurchaseOrdersPage() {
                       </td>
                     )}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

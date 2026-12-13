@@ -170,6 +170,27 @@ table.table,
   }
 }
 
+/* ---------- جداول كثيرة الأعمدة (٩+): أعمدة أضيق حتى تدخل في ١٢٨٠ ----------
+   تُستخدم حين يكون عدد الأعمدة كبيرًا (سلف الموظفين، مهمات العمل،
+   تسويات نهاية الخدمة) فتبقى آخر الأعمدة ظاهرة بلا تمرير أفقي. */
+@media (max-width: 1400px) {
+  .table.dense thead th {
+    min-width: 3.8rem;
+    width: 3.8rem;
+    padding: 0.45rem 0.3rem;
+    font-size: 0.72rem;
+  }
+  .table.dense tbody td,
+  .table.dense tfoot td {
+    padding-inline: 0.22rem;
+    font-size: 0.82rem;
+  }
+  .table.dense .btn-sm {
+    padding: 0.15rem 0.35rem;
+    font-size: 0.75rem;
+  }
+}
+
 /* ---------- الشاشات الضيقة: نفس القواعد، التمرير يكفي ---------- */
 @media (max-width: 900px) {
   .table thead th {
@@ -179,6 +200,14 @@ table.table,
   .table tfoot td {
     max-width: 18rem;
   }
+}
+
+/* ---------- خلية لا تتجزأ: تواريخ وأرقام مركّبة ----------
+   بلا هذا تتكسر السنة على سطرين في الأعمدة الضيقة (01/11/2026 ← 01/11/202 ثم 6). */
+.table td.nowrap,
+.table th.nowrap,
+.table .nowrap {
+  white-space: nowrap;
 }
 
 /* ---------- الروابط داخل الجداول (اسم الحساب يفتح دفتر الأستاذ) ---------- */

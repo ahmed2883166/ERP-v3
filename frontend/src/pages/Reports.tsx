@@ -135,6 +135,9 @@ export function IncomeStatementPage() {
               <MoneyRow label="مجمل الربح" value={rep.data.gross_profit} bold />
               <MoneyRow label="فروق التكلفة المعيارية" value={rep.data.standard_cost_variance} />
               <MoneyRow label="فروق المخزون" value={rep.data.stock_difference} />
+              {/* الخادم يخصم تكاليف المشاريع من صافي الربح؛ بلا هذا الصف
+                  كانت صفوف الشاشة لا تجمع إلى الصافي المعروض. */}
+              <MoneyRow label="تكاليف المشاريع" value={rep.data.project_costs} />
               <MoneyRow label="مصروفات أخرى" value={rep.data.other_expenses} />
               <MoneyRow label="صافي الربح" value={rep.data.net_income} bold />
             </tbody>

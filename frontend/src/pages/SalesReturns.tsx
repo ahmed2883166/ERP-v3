@@ -166,6 +166,15 @@ export default function SalesReturnsPage() {
           </Link>
         </div>
       )}
+      {/* المسار موجود (/retail/returns/new) لكن لم يكن له زر في القائمة،
+          فالوصول إليه كان بكتابة الرابط فقط. */}
+      {!isNew && canCreate && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/retail/returns/new">
+            + مرتجع جديد
+          </Link>
+        </div>
+      )}
       {isNew && canCreate && (
         <Card title="بيانات المرتجع">
           <form className="form-col" onSubmit={submit}>

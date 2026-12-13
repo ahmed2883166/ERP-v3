@@ -23,7 +23,9 @@
   background: var(--surface);
   /* في RTL يبدأ التمرير من اليمين */
   direction: rtl;
-  scrollbar-gutter: stable;
+  /* بلا scrollbar-gutter: مع RTL يحجز فراغًا يمين الحاوية فيبدأ التمرير
+     على ‎-15px، فيُقتطع طرف العمود الأول (الكود) من أول عرض. */
+  scrollbar-gutter: auto;
 }
 
 /* ---------- الجدول نفسه ---------- */
@@ -54,8 +56,11 @@ table.table,
   vertical-align: bottom;
   padding: 0.55rem 0.7rem;
   border-bottom: 1px solid var(--border-strong, var(--border));
-  /* العرض الأدنى لكل عمود: 7rem */
+  /* العرض الأدنى لكل عمود: 7rem.
+     min-width لا تُطبَّق على خلايا الجدول في تخطيط auto، فيُضبط width
+     كعرض مفضّل أدنى وإلا انضغط العمود وتلاصق نصه. */
   min-width: 7rem;
+  width: 7rem;
   /* العنوان يلتف على سطرين بحد أقصى بدل أن يتراكب أو يُقطع */
   white-space: normal;
   overflow-wrap: anywhere;

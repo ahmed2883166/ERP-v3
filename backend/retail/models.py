@@ -69,6 +69,16 @@ class Product(models.Model):
         "سعر البيع", **MONEY, default=Decimal("0"), validators=[MinValueValidator(Decimal("0"))]
     )
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # الكود الضريبي للصنف: مصدر النسبة. النسبة المخزنة تبقى عمود الحساب
+    # (تقارير/قيود) وتُملأ من الكود عند الحفظ، فلا نسب حرة بلا مرجع.
+    tax_code = models.ForeignKey(
+        "tax.TaxCode",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الكود الضريبي",
+        related_name="products",
+    )
     # طريقة تقييم المخزون (جرد مستمر): فارغة = طريقة الشركة الافتراضية.
     cost_method = models.CharField(
         "طريقة التقييم",

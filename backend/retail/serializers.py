@@ -108,6 +108,7 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "purchase_price",
             "sale_price",
             "tax_rate",
+            "tax_code",
             "cost_method",
             "standard_cost",
             "reorder_level",
@@ -116,6 +117,27 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "tracking_mode",
         ]
         read_only_fields = ["company"]
+
+    def to_internal_value(self, data):
+        data = dict(data) if hasattr(data, "keys") else data
+        # اختيار كود ضريبي يملأ نسبة الصنف من الكود إن لم تُرسل نسبة صريحة.
+        if data.get("tax_code") and "tax_rate" not in data:
+            from tax.models import TaxCode
+
+            try:
+                code = TaxCode.objects.get(pk=data["tax_code"])
+            except (TaxCode.DoesNotExist, ValueError, TypeError):
+                pass  # يرفضه تحقق الحقل نفسه برسالة واضحة.
+            else:
+                data["tax_rate"] = str(code.rate)
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        code = attrs.get("tax_code")
+        company = attrs.get("company") or (self.instance.company if self.instance else None)
+        if code is not None and company is not None and code.company_id != company.pk:
+            raise serializers.ValidationError({"tax_code": "الكود الضريبي لا يخص هذه الشركة."})
+        return attrs
 
     def validate_tax_rate(self, value):
         # نسبة الصنف هي الافتراضي الذي يورثه كل بند فاتورة، فسالبها أو

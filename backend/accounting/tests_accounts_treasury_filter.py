@@ -3,7 +3,6 @@
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.models import ChartOfAccount
 from accounting.services import TREASURY_ACCOUNT_CODES
 from retail.tests import make_company
 

@@ -168,6 +168,13 @@ export default function InvoicesPage() {
   );
   // أرصدة الفرع لكل صنف — تحذير فوري وقت كتابة السطر بدل انتظار
   // رفض الترحيل بعد إدخال الفاتورة كلها. التحذير لا يمنع الحفظ.
+  // إعداد الشركة: هل فاتورة البيع تحتاج إرسال/اعتماد قبل الترحيل؟
+  // الافتراضي في الخادم: لا (مسودة ← ترحيل)، والشركة تفتح الرقابة بإعدادها.
+  const companySettings = useLoad<{ sales_invoice_approval_required?: boolean }>(
+    () => apiGet(`/core/companies/${companyId}/`),
+    [companyId],
+  );
+  const approvalRequired = companySettings.data?.sales_invoice_approval_required === true;
   const stockRows = useLoad<{ product: number; quantity: string | number }[]>(
     () => apiGet<{ product: number; quantity: string | number }[]>(`/retail/stock/?company=${companyId}`),
     [companyId],
@@ -914,8 +921,8 @@ export default function InvoicesPage() {
                           </td>
                           {showActions && (
                             <td className="row-actions">
-                              {(inv.status === "DRAFT" ||
-                                inv.status === "REJECTED") &&
+                              {approvalRequired &&
+                                (inv.status === "DRAFT" || inv.status === "REJECTED") &&
                                 canEdit && (
                                   <button
                                     className="btn btn-sm btn-outline-secondary"
@@ -925,7 +932,8 @@ export default function InvoicesPage() {
                                     إرسال للاعتماد
                                   </button>
                                 )}
-                              {inv.status === "PENDING_APPROVAL" &&
+                              {approvalRequired &&
+                                inv.status === "PENDING_APPROVAL" &&
                                 canApprove && (
                                   <button
                                     className="btn btn-sm btn-outline-secondary"
@@ -935,7 +943,9 @@ export default function InvoicesPage() {
                                     اعتماد
                                   </button>
                                 )}
-                              {inv.status === "APPROVED" && canPost && (
+                              {(inv.status === "APPROVED" ||
+                                (inv.status === "DRAFT" && !approvalRequired)) &&
+                                canPost && (
                                 <button
                                   className="btn btn-sm btn-outline-secondary"
                                   disabled={busyId === inv.id}

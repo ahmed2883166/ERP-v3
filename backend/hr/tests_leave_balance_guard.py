@@ -22,7 +22,11 @@ class LeaveBalanceGuardTests(TestCase):
         branch = self.company.branches.filter(is_main=True).first()
         self.branch = branch
         self.user = User.objects.create_user(
-            username="hrlb", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=branch,
+            username="hrlb",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=branch,
         )
         assign_role(self.user, roles["admin"], self.company, branch)
         self.client = APIClient()

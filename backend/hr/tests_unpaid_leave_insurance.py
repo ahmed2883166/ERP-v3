@@ -7,10 +7,10 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalLine
-from accounting.services import get_account, seed_default_chart
+from accounting.services import seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
-from hr.models import Employee, PayrollComponent, PayrollResult
+from hr.models import Employee, PayrollResult
 from hr.services import assign_default_components, seed_company_hr_defaults
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
@@ -28,16 +28,26 @@ class UnpaidLeaveInsuranceTests(TestCase):
         branch = self.company.branches.filter(is_main=True).first()
         self.branch = branch
         self.user = User.objects.create_user(
-            username="hr4", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=branch,
+            username="hr4",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=branch,
         )
         assign_role(self.user, roles["admin"], self.company, branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         seed_company_hr_defaults(self.company)
         self.employee = Employee.objects.create(
-            company=self.company, code="U1", full_name_ar="موظف بلا أجر", branch=branch,
-            hire_date=datetime.date(2025, 1, 1), basic_salary=Decimal("10000"),
-            insurance_wage=Decimal("10000"), is_insured=True, currency=self.company.currency,
+            company=self.company,
+            code="U1",
+            full_name_ar="موظف بلا أجر",
+            branch=branch,
+            hire_date=datetime.date(2025, 1, 1),
+            basic_salary=Decimal("10000"),
+            insurance_wage=Decimal("10000"),
+            is_insured=True,
+            currency=self.company.currency,
         )
         assign_default_components(self.employee)
 

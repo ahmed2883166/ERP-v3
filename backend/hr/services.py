@@ -571,7 +571,6 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             or employee.employment_status == Employee.EmploymentStatus.UNPAID_LEAVE
         )
         unpaid_leave_dates = approved_unpaid_dates | attendance_unpaid_dates
-        unpaid_leave_active = bool(unpaid_leave_dates) or static_unpaid_leave
         unpaid_leave_employee = static_unpaid_leave or (
             calendar_days > 0 and Decimal(len(unpaid_leave_dates)) >= calendar_days
         )
@@ -881,9 +880,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 employer_share = max(Decimal("0"), employer_share - total_employer_share)
                 insurance_receivable = total_employee_share + total_employer_share
             else:
-                ratio = (
-                    min(Decimal("1"), payable_days / base_payable_days) if base_payable_days else Decimal("1")
-                )
+                ratio = min(Decimal("1"), payable_days / base_payable_days) if base_payable_days else Decimal("1")
                 borne = money(total_employer_share * ratio)
                 insurance_receivable = total_employer_share - borne
                 if insurance_receivable > 0:
@@ -894,7 +891,13 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                             snapshot["full_employer_share"] = str(total_employer_share)
                             snapshot["borne_days_ratio"] = str(ratio)
                             lines[index] = (
-                                line[0], line[1], line[2], line[3], borne, line[5], snapshot,
+                                line[0],
+                                line[1],
+                                line[2],
+                                line[3],
+                                borne,
+                                line[5],
+                                snapshot,
                             )
                     employer_share = max(Decimal("0"), employer_share - (total_employer_share - borne))
             if insurance_receivable > 0:

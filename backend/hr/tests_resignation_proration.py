@@ -25,7 +25,11 @@ class MidMonthResignationTests(TestCase):
         branch = self.company.branches.filter(is_main=True).first()
         self.branch = branch
         self.user = User.objects.create_user(
-            username="hr3", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=branch,
+            username="hr3",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=branch,
         )
         assign_role(self.user, roles["admin"], self.company, branch)
         self.client = APIClient()
@@ -36,24 +40,42 @@ class MidMonthResignationTests(TestCase):
         seed_default_ruleset(self.company)
         seed_default_components(self.company)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, branch=branch, name="الصندوق", kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"), current_balance=Decimal("100000"),
+            company=self.company,
+            branch=branch,
+            name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            current_balance=Decimal("100000"),
         )
         self.employee = Employee.objects.create(
-            company=self.company, code="R1", full_name_ar="مستقيل", branch=branch,
-            hire_date=datetime.date(2023, 1, 1), basic_salary=Decimal("10000"),
-            insurance_wage=Decimal("10000"), is_insured=True, currency=self.company.currency,
-            termination_date=datetime.date(2027, 5, 15), status=Employee.Status.RESIGNED,
+            company=self.company,
+            code="R1",
+            full_name_ar="مستقيل",
+            branch=branch,
+            hire_date=datetime.date(2023, 1, 1),
+            basic_salary=Decimal("10000"),
+            insurance_wage=Decimal("10000"),
+            is_insured=True,
+            currency=self.company.currency,
+            termination_date=datetime.date(2027, 5, 15),
+            status=Employee.Status.RESIGNED,
         )
         allowance = PayrollComponent.objects.create(
-            company=self.company, code="HRA-T", name_ar="بدل سكن", kind=PayrollComponent.Kind.EARNING,
-            method=PayrollComponent.Method.FIXED, default_value=Decimal("2000"),
-            expense_account=get_account(self.company, "6200"), payable_account=get_account(self.company, "2200"),
+            company=self.company,
+            code="HRA-T",
+            name_ar="بدل سكن",
+            kind=PayrollComponent.Kind.EARNING,
+            method=PayrollComponent.Method.FIXED,
+            default_value=Decimal("2000"),
+            expense_account=get_account(self.company, "6200"),
+            payable_account=get_account(self.company, "2200"),
         )
         from hr.models import EmployeeComponent
 
         EmployeeComponent.objects.create(
-            employee=self.employee, component=allowance, value=Decimal("2000"),
+            employee=self.employee,
+            component=allowance,
+            value=Decimal("2000"),
             effective_from=datetime.date(2027, 1, 1),
         )
 
@@ -79,8 +101,11 @@ class MidMonthResignationTests(TestCase):
         resp = self.client.post(
             "/api/hr/eos-settlements/",
             {
-                "employee": self.employee.pk, "termination_date": "2027-05-15", "reason": "resignation",
-                "unused_leave_days": "10", "expense_account": get_account(self.company, "6200").pk,
+                "employee": self.employee.pk,
+                "termination_date": "2027-05-15",
+                "reason": "resignation",
+                "unused_leave_days": "10",
+                "expense_account": get_account(self.company, "6200").pk,
             },
             format="json",
         )

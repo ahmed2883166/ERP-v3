@@ -32,6 +32,12 @@ MODULE_META = {
         },
         {"key": "billings", "label_ar": "المستخلصات", "path": "/contracting/billings", "icon": "billing"},
         {
+            "key": "billing-adjustments",
+            "label_ar": "بنود إضافات وخصومات",
+            "path": "/contracting/billings/adjustments",
+            "icon": "billing",
+        },
+        {
             "key": "material-issues",
             "label_ar": "صرفيات المواد",
             "path": "/contracting/material-issues",

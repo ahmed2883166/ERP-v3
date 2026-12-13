@@ -114,6 +114,7 @@ const RolesPage = lazy(() => import("./pages/Roles"));
 const UsersPage = lazy(() => import("./pages/Users"));
 const EmailLogPage = lazy(() => import("./pages/notifications/EmailLog"));
 const BillingsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BillingsPage })));
+const BillingAdjustmentsPage = lazy(() => import("./pages/contracting/BillingAdjustments"));
 const BoqPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BoqPage })));
 const ContractingContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ContractsPage })));
 const CostReportPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CostReportPage })));
@@ -861,6 +862,7 @@ export default function App() {
                   <Route path="/contracting/sub-contracts/new" element={<SubContractsPage />} />
                   <Route path="/contracting/sub-payments" element={<SubPaymentsPage />} />
                   <Route path="/contracting/sub-payments/new" element={<SubPaymentsPage />} />
+                  <Route path="/contracting/billings/adjustments" element={<BillingAdjustmentsPage />} />
                   <Route path="/contracting/billings" element={<BillingsPage />} />
                   <Route path="/contracting/billings/new" element={<BillingsPage />} />
                   <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />

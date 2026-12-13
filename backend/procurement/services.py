@@ -728,6 +728,21 @@ def customer_refunded_total(receipt) -> Decimal:
     ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _payable_released_by_return(purchase_return) -> Decimal:
+    """ما أخرجه المرتجع من حساب المورّد (2000): الإجمالي ناقص حصة خصم المنبع.
+
+    قيد المرتجع يخفّض 2000 بالصافي بعد عكس حصة الخصم على 2130، فاسترداد
+    الإجمالي كان يقبض من المورّد خصمًا لم يُدفع له أصلًا ويُبقي 2000 مدينًا.
+    """
+    total = Decimal(str(purchase_return.total))
+    invoice = purchase_return.purchase_invoice
+    rate = Decimal(str(getattr(invoice, "wht_rate", 0) or 0)) if invoice is not None else Decimal("0")
+    wht = Decimal("0")
+    if rate > 0:
+        wht = (Decimal(str(purchase_return.subtotal)) * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+    return (total - wht).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def supplier_refunded_total(purchase_return) -> Decimal:
     """مجموع استردادات مرتجع مورّد مرحّلة."""
     return sum(
@@ -869,11 +884,21 @@ def post_supplier_refund(ref, user=None):
     amount = Decimal(str(ref.amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
-    remaining = (ref.purchase_return.total - supplier_refunded_total(ref.purchase_return)).quantize(
+    # سقف الاسترداد شيئان معًا:
+    #  1) ما أخرجه المرتجع فعلاً من المستحق (2000) — لا إجمالي المرتجع:
+    #     مرتجع فاتورة عليها خصم منبع يخفّض المستحق بالصافي بعد الخصم
+    #     (جزء الخصم يُعكس على 2130)، فاسترداد الإجمالي كان يقبض من المورّد
+    #     خصمًا لم يُدفع له أصلاً.
+    released = _payable_released_by_return(ref.purchase_return)
+    released_remaining = (released - supplier_refunded_total(ref.purchase_return)).quantize(
         CENT, rounding=ROUND_HALF_UP
     )
+    remaining = released_remaining
     if amount > remaining:
-        raise ValueError(f"المبلغ ({amount}) يتجاوز المتبقي من المرتجع {ref.purchase_return.number} ({remaining}).")
+        raise ValueError(
+            f"المبلغ ({amount}) يتجاوز المتبقي من المرتجع {ref.purchase_return.number} ({remaining}) — "
+            "المسترد لا يزيد على ما أخرجه المرتجع من حساب المورّد ولا على رصيده المدين القائم."
+        )
     expected_kind = "CASH" if ref.method == SupplierRefund.Method.CASH else "BANK"
     if ref.treasury_account.kind != expected_kind:
         raise ValueError(

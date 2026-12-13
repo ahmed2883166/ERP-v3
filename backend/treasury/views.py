@@ -14,16 +14,29 @@ from django.db.models import Q
 
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
 
-from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
-from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
+from core.confirmations import negative_treasury_confirmed
+
+from .models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction, TreasuryTransfer
+from .serializers import (
+    TreasuryAccountSerializer,
+    TreasuryFxTransactionSerializer,
+    TreasuryTransactionSerializer,
+    TreasuryTransferSerializer,
+)
 from .services import (
     TreasuryLinkError,
     _require_date,
     create_treasury_transfer_draft,
     post_existing_treasury_transfer,
     post_treasury_opening,
+    post_treasury_fx,
     post_treasury_transaction,
     post_treasury_transfer,
+    post_unrealized_fx,
+    preview_treasury_fx,
+    create_treasury_fx,
+    reverse_treasury_fx,
+    unrealized_fx_summary,
     reverse_treasury_transfer,
     treasury_reconciliation,
     weekly_negative_treasury_report,
@@ -227,8 +240,26 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
+        "reverse": ("treasury", "reverse"),
         "negative_weekly": ("treasury", "view"),
     }
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس حركة خزينة مرحّلة — قيد عكسي يعيد الرصيد كما كان."""
+        txn = self.get_object()
+        from treasury.services import reverse_treasury_transaction
+
+        try:
+            reverse_treasury_transaction(
+                txn,
+                created_by=request.user,
+                confirm_negative_treasury=negative_treasury_confirmed(),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        txn.refresh_from_db()
+        return Response(self.get_serializer(txn).data)
 
     @action(detail=False, methods=["get"], url_path="negative-weekly")
     def negative_weekly(self, request):
@@ -313,8 +344,8 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
-        "post": ("treasury", "post"),
         "reverse": ("treasury", "reverse"),
+        "post": ("treasury", "post"),
     }
 
     def get_queryset(self):
@@ -413,3 +444,153 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(TreasuryTransferSerializer(transfer).data)
+
+
+class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """حركات الخزينة بالعملات الأجنبية: مسودة ← معاينة ← ترحيل صريح ← عكس."""
+
+    queryset = TreasuryFxTransaction.objects.select_related("treasury_account", "currency", "counterpart_account")
+    serializer_class = TreasuryFxTransactionSerializer
+    branch_field = "treasury_account__branch"
+    filter_backends = [SearchFilter]
+    search_fields = ["description", "treasury_account__name", "currency__code"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": ("treasury", "view"),
+        "retrieve": ("treasury", "view"),
+        "create": ("treasury", "post"),
+        "preview": ("treasury", "view"),
+        "post": ("treasury", "post"),
+        "reverse": ("treasury", "reverse"),
+        "unrealized": ("treasury", "view"),
+        "post_unrealized": ("treasury", "post"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(CompanyScopedMixin.get_queryset(self))
+        qs = filter_by_status(qs, self.request, "status")
+        qs = filter_by_date_range(qs, self.request, "transaction_date")
+        return qs
+
+    def _account(self, company, raw):
+        if raw in (None, ""):
+            return None
+        try:
+            return TreasuryAccount.objects.get(pk=raw, company=company)
+        except (TreasuryAccount.DoesNotExist, ValueError, TypeError):
+            raise ValueError("حساب الخزينة غير موجود.")
+
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        data = request.data
+        try:
+            account = self._account(company, data.get("treasury_account"))
+            if account is None:
+                raise ValueError("حساب الخزينة مطلوب.")
+            from core.models import Currency
+
+            try:
+                currency = Currency.objects.get(pk=data.get("currency"))
+            except (Currency.DoesNotExist, ValueError, TypeError):
+                raise ValueError("العملة غير موجودة.")
+            try:
+                counterpart = ChartOfAccount.objects.get(pk=data.get("counterpart_account"), company=company)
+            except (ChartOfAccount.DoesNotExist, ValueError, TypeError):
+                raise ValueError("الحساب المقابل غير موجود.")
+            doc = create_treasury_fx(
+                company=company,
+                treasury_account=account,
+                kind=data.get("kind"),
+                currency=currency,
+                amount_fc=data.get("amount_fc"),
+                exchange_rate=data.get("exchange_rate"),
+                transaction_date=data.get("transaction_date"),
+                description=data.get("description") or "",
+                counterpart_account=counterpart,
+                created_by=request.user,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(TreasuryFxTransactionSerializer(doc).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["post"])
+    def preview(self, request):
+        """معاينة بلا كتابة: المبلغ الأساسي وأثر الرصيد."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        data = request.data
+        try:
+            account = self._account(company, data.get("treasury_account"))
+            if account is None:
+                raise ValueError("حساب الخزينة مطلوب.")
+            from core.models import Currency
+
+            try:
+                currency = Currency.objects.get(pk=data.get("currency"))
+            except (Currency.DoesNotExist, ValueError, TypeError):
+                raise ValueError("العملة غير موجودة.")
+            result = preview_treasury_fx(
+                company=company,
+                treasury_account=account,
+                kind=data.get("kind") or TreasuryTransaction.Kind.RECEIPT,
+                currency=currency,
+                amount_fc=data.get("amount_fc"),
+                exchange_rate=data.get("exchange_rate"),
+                transaction_date=data.get("transaction_date"),
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(result)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        doc = self.get_object()
+        try:
+            doc = post_treasury_fx(
+                doc,
+                created_by=request.user,
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(TreasuryFxTransactionSerializer(doc).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        doc = self.get_object()
+        try:
+            doc = reverse_treasury_fx(
+                doc,
+                created_by=request.user,
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(TreasuryFxTransactionSerializer(doc).data)
+
+    @action(detail=False, methods=["get"])
+    def unrealized(self, request):
+        """فروق العملة غير المحققة على أرصدة الخزينة حتى تاريخ — بلا ترحيل."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        as_of = request.query_params.get("as_of") or request.query_params.get("date")
+        try:
+            return Response(unrealized_fx_summary(company, as_of))
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=["post"], url_path="post-unrealized")
+    def post_unrealized(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        as_of = request.data.get("as_of") or request.data.get("date")
+        try:
+            result = post_unrealized_fx(company, as_of, user=request.user, branch=self.get_active_branch())
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(result, status=status.HTTP_201_CREATED)

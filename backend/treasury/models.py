@@ -92,15 +92,35 @@ class TreasuryAccount(models.Model):
 
     def save(self, *args, **kwargs):
         update_fields = kwargs.get("update_fields")
-        if self.pk and (update_fields is None or "account" in update_fields):
+        watched = ("account", "kind", "currency")
+        if self.pk and (update_fields is None or any(field in update_fields for field in watched)):
             old = TreasuryAccount.objects.filter(pk=self.pk).select_related("account").first()
-            if old is not None and old.account_id != self.account_id and old.has_account_movements():
-                raise ValidationError(
-                    {
-                        "account": "لا يمكن تغيير حساب الدليل المرتبط بالخزينة بعد وجود حركات أو رصيد عليه؛ "
-                        "أنشئ حساب خزينة جديدًا وحوّل الرصيد إليه."
-                    }
-                )
+            if old is not None and old.has_account_movements():
+                if old.account_id != self.account_id:
+                    raise ValidationError(
+                        {
+                            "account": "لا يمكن تغيير حساب الدليل المرتبط بالخزينة بعد وجود حركات أو رصيد عليه؛ "
+                            "أنشئ حساب خزينة جديدًا وحوّل الرصيد إليه."
+                        }
+                    )
+                # نوع الخزينة يحدد تصنيف التدفقات النقدية (نقدية/بنك) ويُفحص
+                # عند الاسترداد وطرق السداد؛ وعملتها أساس إعادة التقييم.
+                # تغييرهما بعد الحركات يعيد كتابة التاريخ: حركات صندوق
+                # تصبح «بنكية» بأثر رجعي، ورصيد بعملة يُقيَّم بعملة أخرى.
+                if old.kind != self.kind:
+                    raise ValidationError(
+                        {
+                            "kind": "لا يمكن تغيير نوع حساب الخزينة (نقدية/بنك) بعد وجود حركات أو رصيد عليه؛ "
+                            "أنشئ حساب خزينة جديدًا بالنوع الصحيح وحوّل الرصيد إليه."
+                        }
+                    )
+                if old.currency_id != self.currency_id:
+                    raise ValidationError(
+                        {
+                            "currency": "لا يمكن تغيير عملة حساب الخزينة بعد وجود حركات أو رصيد عليه؛ "
+                            "أنشئ حسابًا بالعملة الصحيحة وحوّل الرصيد إليه."
+                        }
+                    )
         super().save(*args, **kwargs)
 
 
@@ -159,6 +179,85 @@ class TreasuryTransaction(models.Model):
 
     def __str__(self):
         return f"{self.get_kind_display()} {self.amount} — {self.treasury_account.name}"
+
+
+class TreasuryFxTransaction(models.Model):
+    """حركة خزينة بعملة أجنبية: مبلغ أجنبي وسعر صرف يُحسب به المبلغ الأساسي.
+
+    تُنشأ مسودة أولًا (معاينة)، ثم تُرحَّل بتشغيل صريح فتُنشأ حركة خزينة
+    عادية بالمبلغ الأساسي — فلا مسار تقييم ثانٍ ولا رصيد بلا قيد.
+    العكس يُنشئ حركة معاكسة ويبقي المستند للأثر.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="treasury_fx_transactions",
+    )
+    treasury_account = models.ForeignKey(
+        TreasuryAccount,
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="fx_transactions",
+    )
+    kind = models.CharField("النوع", max_length=16, choices=TreasuryTransaction.Kind.choices)
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        verbose_name="العملة",
+        related_name="treasury_fx_transactions",
+    )
+    amount_fc = models.DecimalField("المبلغ بالعملة الأجنبية", max_digits=15, decimal_places=2)
+    exchange_rate = models.DecimalField("سعر الصرف", max_digits=18, decimal_places=6)
+    base_amount = models.DecimalField("المبلغ الأساسي", max_digits=15, decimal_places=2)
+    transaction_date = models.DateField("التاريخ")
+    description = models.CharField("البيان", max_length=500, blank=True)
+    counterpart_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="الحساب المقابل",
+        related_name="treasury_fx_transactions",
+    )
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    treasury_transaction = models.OneToOneField(
+        TreasuryTransaction,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="fx_source",
+        verbose_name="حركة الخزينة",
+    )
+    reversal_transaction = models.OneToOneField(
+        TreasuryTransaction,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="fx_reversal",
+        verbose_name="حركة العكس",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "حركة خزينة بعملة أجنبية"
+        verbose_name_plural = "حركات الخزينة بالعملات الأجنبية"
+        ordering = ["-transaction_date", "-id"]
+        indexes = [models.Index(fields=["company", "status", "transaction_date"])]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} {self.amount_fc} {self.currency.code} — {self.treasury_account.name}"
 
 
 class TreasuryTransfer(models.Model):

@@ -102,8 +102,8 @@ class InvoiceFxRevaluationTests(TestCase):
         # 1100 مدين 500، 2000 دائن 2000، 4710 دائن 500، 5710 مدين 2000.
         self.assertEqual(gl(self.company, "1100"), Decimal("500"))
         self.assertEqual(gl(self.company, "2000"), Decimal("-2000"))
-        self.assertEqual(gl(self.company, "4710"), Decimal("-500"))
-        self.assertEqual(gl(self.company, "5710"), Decimal("2000"))
+        self.assertEqual(gl(self.company, "4720"), Decimal("-500"))
+        self.assertEqual(gl(self.company, "5720"), Decimal("2000"))
         sales_row = next(r for r in rows if r.invoice_kind == "SALES")
         self.assertEqual(sales_row.cumulative_difference, Decimal("500"))
         # إعادة التشغيل بالسعر نفسه: لا صفوف ولا قيود جديدة.

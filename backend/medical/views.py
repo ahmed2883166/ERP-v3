@@ -266,6 +266,27 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         if new_branch is not None and new_branch.pk != instance.branch_id:
             if VisitInvoice.objects.filter(visit=instance).exists():
                 raise DRFValidationError("لا يمكن تغيير فرع زيارة لها فاتورة — اعكس الفاتورة أولًا.")
+        # زيارة نُفِّذ فيها عمل طبي (روشتة أو فحص بنتيجة): تغيير المريض أو
+        # الطبيب أو التاريخ ينسخ عملًا نُفِّذ لشخص في زيارة شخص آخر، ويُصدر
+        # فاتورة على من لم يُخدم. التصحيح: إلغاء الزيارة وعمل زيارة جديدة.
+        executed = []
+        if hasattr(instance, "prescription"):
+            executed.append("روشتة")
+        if instance.lab_orders.exclude(status=LabOrder.Status.CANCELLED).exists():
+            executed.append("فحص")
+        if executed:
+            changed = [
+                field
+                for field in ("patient", "doctor", "visit_date", "branch")
+                if field in serializer.validated_data
+                and getattr(serializer.validated_data[field], "pk", serializer.validated_data[field])
+                != getattr(instance, f"{field}_id", getattr(instance, field))
+            ]
+            if changed:
+                raise DRFValidationError(
+                    "لا يمكن تغيير المريض أو الطبيب أو التاريخ أو الفرع بعد تنفيذ عمل طبي على الزيارة "
+                    f"({' و'.join(executed)}) — ألغِ الزيارة واعمل زيارة جديدة."
+                )
         serializer.save()
 
     def perform_destroy(self, instance):

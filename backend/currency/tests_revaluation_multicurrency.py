@@ -92,7 +92,7 @@ class MultiCurrencyRevaluationTests(TestCase):
         self.assertIsNotNone(entry)
         lines = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
         self.assertEqual(lines["1010"], (Decimal("1000.00"), Decimal("0")))
-        self.assertEqual(lines["4710"], (Decimal("0"), Decimal("1000.00")))
+        self.assertEqual(lines["4720"], (Decimal("0"), Decimal("1000.00")))
         # البنك المجمع = 1,000 جنيه + 5,000 دولار + 2,500 يورو.
         self.assertEqual(self._bank_base(), Decimal("8500.00"))
 

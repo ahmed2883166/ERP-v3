@@ -186,7 +186,7 @@ class RevaluationTests(TestCase):
         self.assertEqual(entry.source_type, "fx_revaluation")
         lines = {l.account.code: (l.debit, l.credit) for l in entry.lines.all()}
         self.assertEqual(lines["1010"], (Decimal("150.00"), Decimal("0")))
-        self.assertEqual(lines["4710"], (Decimal("0"), Decimal("150.00")))
+        self.assertEqual(lines["4720"], (Decimal("0"), Decimal("150.00")))
         # إعادة التشغيل بالسعر نفسه: لا فرق ولا قيد جديد.
         entry2, preview2 = revalue_currency(self.company, self.usd, as_of, user=self.user)
         self.assertIsNone(entry2)

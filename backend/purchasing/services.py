@@ -2420,6 +2420,24 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
     )
+    # الجزء غير المحقق الذي خرج مع هذه الدفعة يُنقل إلى المحقق: الرصيد
+    # المسدد خرج من الميزانية، فلا يجوز أن يبقى فرقه في 4720/5720.
+    _settled_unrealized = Decimal("0")
+    for _inv, _alloc_amount, fx in checked_allocations:
+        if fx and fx.get("carrying_settled") is not None and fx.get("settled_original_base") is not None:
+            # التزام: زيادة القيمة الدفترية عن الأصل خسارة.
+            _settled_unrealized -= fx["carrying_settled"] - fx["settled_original_base"]
+    if _settled_unrealized != 0:
+        from currency.services import reclassify_settled_unrealized_fx
+
+        reclassify_settled_unrealized_fx(
+            company=payment.company,
+            unrealized=_settled_unrealized,
+            entry_date=payment.payment_date,
+            user=user,
+            branch=payment.branch,
+            label=f"دفعة {payment.number}",
+        )
     for alloc, (_invoice, _alloc_amount, fx) in zip(payment.allocations.all(), checked_allocations, strict=True):
         alloc.amount_fc = fx["fc_settled"] if fx else alloc.amount_fc
         alloc.settled_base = fx["settled_original_base"] if fx else None

@@ -4,7 +4,7 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import company_from_request
 
-from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
+from .models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction, TreasuryTransfer
 from .services import TreasuryLinkError, validate_treasury_account_links, validate_treasury_account_relink
 
 
@@ -118,3 +118,42 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "created_at",
         ]
         read_only_fields = ["company", "status", "journal_entry", "reversal_entry", "created_at"]
+
+
+class TreasuryFxTransactionSerializer(serializers.ModelSerializer):
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    currency_code = serializers.CharField(source="currency.code", read_only=True)
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    counterpart_account_name = serializers.CharField(source="counterpart_account.name_ar", read_only=True)
+
+    class Meta:
+        model = TreasuryFxTransaction
+        fields = [
+            "id",
+            "company",
+            "treasury_account",
+            "treasury_account_name",
+            "kind",
+            "kind_display",
+            "currency",
+            "currency_code",
+            "amount_fc",
+            "exchange_rate",
+            "base_amount",
+            "transaction_date",
+            "description",
+            "counterpart_account",
+            "counterpart_account_name",
+            "status",
+            "status_display",
+            "treasury_transaction",
+            "reversal_transaction",
+        ]
+        read_only_fields = [
+            "company",
+            "base_amount",
+            "status",
+            "treasury_transaction",
+            "reversal_transaction",
+        ]

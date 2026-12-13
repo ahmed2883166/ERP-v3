@@ -838,6 +838,8 @@ export default function App() {
                   <Route path="/treasury/movements/new" element={<TreasuryPage />} />
                   <Route path="/treasury/accounts" element={<TreasuryPage />} />
                   <Route path="/treasury/accounts/new" element={<TreasuryPage />} />
+                  <Route path="/treasury/fx" element={<TreasuryPage />} />
+                  <Route path="/treasury/fx/new" element={<TreasuryPage />} />
                   <Route path="/custody" element={<CustodyPage />} />
                   <Route path="/custody/new" element={<CustodyPage />} />
                   <Route path="/accruals" element={<AccrualsPage />} />

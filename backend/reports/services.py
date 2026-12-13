@@ -1015,6 +1015,154 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     }
 
 
+def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
+    """أعمار ذمم المرضى وشركات التأمين — فاتورة الزيارة المرحّلة.
+
+    كانت ذمم القطاع الطبي غير ظاهرة في أي تقرير متابعة: الفاتورة ترحّل
+    حصة المريض على 1100 وحصة التأمين على 1120، وتقرير أعمار العملاء
+    يقرأ فواتير البيع وحدها. النتيجة: عيادة عليها أرصدة عند المرضى
+    وشركات التأمين ولا تقرير يُظهرها.
+
+    المستحق لكل فاتورة (بنفس شكل أعمار الذمم، والمجاميع تطابق الدفاتر):
+      المريض  = حصة المريض − تحصيلات المريض المرحّلة
+      التأمين = حصة التأمين − تحصيلات التأمين المرحّلة
+    التحصيل من التأمين يُقاس على المبلغ المعتمَد من المطالبة، وأي فرق
+    شطب يُقيَّد على حساب مستقل فلا يبقى في 1120.
+    """
+    from medical.models import VisitInvoice, VisitPayment
+
+    invoices = list(
+        VisitInvoice.objects.filter(
+            company=company,
+            status=VisitInvoice.Status.POSTED,
+            invoice_date__lte=as_of_date,
+            journal_entry__status=JournalEntry.Status.POSTED,
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .select_related("visit__patient", "insurance_claim")
+        .order_by("invoice_date", "id")
+    )
+    if not invoices:
+        empty = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
+        return {
+            "company": company.id,
+            "as_of": str(as_of_date),
+            "buckets": {k: _money(v) for k, v in empty.items()},
+            "total": "0.00",
+            "patient_total": "0.00",
+            "insurance_total": "0.00",
+            "overdue": "0.00",
+            "patients": [],
+            "insurers": [],
+        }
+
+    paid = {"PATIENT": {}, "INSURANCE": {}}
+    for row in (
+        VisitPayment.objects.filter(
+            invoice__in=invoices,
+            status=VisitPayment.Status.POSTED,
+        )
+        .values("invoice_id", "kind")
+        .annotate(total=Sum("amount"))
+    ):
+        paid.setdefault(row["kind"], {})[row["invoice_id"]] = row["total"] or Decimal("0")
+
+    buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
+    patient_buckets = {key: Decimal("0") for key in buckets}
+    insurance_buckets = {key: Decimal("0") for key in buckets}
+    overdue = Decimal("0")
+    patients = {}
+    insurers = {}
+
+    def _bucket(age_days):
+        if age_days <= 0:
+            return "current"
+        if age_days <= 30:
+            return "1_30"
+        if age_days <= 60:
+            return "31_60"
+        if age_days <= 90:
+            return "61_90"
+        return "over_90"
+
+    for invoice in invoices:
+        age = (as_of_date - invoice.invoice_date).days
+        bucket = _bucket(age)
+        patient_due = (invoice.patient_share or Decimal("0")) - paid["PATIENT"].get(invoice.pk, Decimal("0"))
+        insurance_due = (invoice.insurance_share or Decimal("0")) - paid["INSURANCE"].get(invoice.pk, Decimal("0"))
+        if patient_due > 0:
+            patients.setdefault(
+                invoice.visit.patient_id,
+                {
+                    "partner_id": invoice.visit.patient_id,
+                    "partner_name": invoice.visit.patient.name if invoice.visit.patient else "",
+                    "current": Decimal("0"),
+                    "1_30": Decimal("0"),
+                    "31_60": Decimal("0"),
+                    "61_90": Decimal("0"),
+                    "over_90": Decimal("0"),
+                    "total": Decimal("0"),
+                    "overdue": Decimal("0"),
+                },
+            )
+            patients[invoice.visit.patient_id][bucket] += patient_due
+            patients[invoice.visit.patient_id]["total"] += patient_due
+            patient_buckets[bucket] += patient_due
+            buckets[bucket] += patient_due
+            if age > 0:
+                patients[invoice.visit.patient_id]["overdue"] += patient_due
+                overdue += patient_due
+        if insurance_due > 0:
+            claim = getattr(invoice, "insurance_claim", None)
+            name = (claim.insurance_company if claim and claim.insurance_company else "") or (
+                invoice.visit.patient.insurance_company if invoice.visit.patient and invoice.visit.patient.insurance_company else "تأمين"
+            )
+            insurers.setdefault(
+                name,
+                {
+                    "partner_id": name,
+                    "partner_name": name,
+                    "current": Decimal("0"),
+                    "1_30": Decimal("0"),
+                    "31_60": Decimal("0"),
+                    "61_90": Decimal("0"),
+                    "over_90": Decimal("0"),
+                    "total": Decimal("0"),
+                    "overdue": Decimal("0"),
+                },
+            )
+            insurers[name][bucket] += insurance_due
+            insurers[name]["total"] += insurance_due
+            insurance_buckets[bucket] += insurance_due
+            buckets[bucket] += insurance_due
+            if age > 0:
+                insurers[name]["overdue"] += insurance_due
+                overdue += insurance_due
+
+    def _rows(mapping):
+        return [
+            {
+                **{key: _money(value) for key, value in row.items() if isinstance(value, Decimal)},
+                "partner_id": row["partner_id"],
+                "partner_name": row["partner_name"],
+            }
+            for row in sorted(mapping.values(), key=lambda r: -r["total"])
+        ]
+
+    total = sum(buckets.values(), Decimal("0"))
+    return {
+        "company": company.id,
+        "as_of": str(as_of_date),
+        "buckets": {k: _money(v) for k, v in buckets.items()},
+        "total": _money(total),
+        "patient_total": _money(sum(patient_buckets.values(), Decimal("0"))),
+        "insurance_total": _money(sum(insurance_buckets.values(), Decimal("0"))),
+        "overdue": _money(overdue),
+        "patients": _rows(patients),
+        "insurers": _rows(insurers),
+    }
+
+
 def ap_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين.
 

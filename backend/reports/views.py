@@ -229,6 +229,20 @@ class ArAgingView(_ReportView):
         return self._respond(request, "ar-aging", payload)
 
 
+class MedicalReceivablesAgingView(_ReportView):
+    """أعمار ذمم المرضى وشركات التأمين — مكمّل لأعمار ذمم العملاء."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.medical_receivables_aging(company, as_of, branch=self._branch(request))
+        return self._respond(request, "medical-receivables-aging", payload)
+
+
 class ApAgingView(_ReportView):
     """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين."""
 

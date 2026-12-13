@@ -18,6 +18,12 @@ MODULE_META = {
         {"key": "ar-aging", "label_ar": "أعمار الذمم المدينة", "path": "/reports/ar-aging", "icon": "clock"},
         {"key": "ap-aging", "label_ar": "أعمار الذمم الدائنة", "path": "/reports/ap-aging", "icon": "clock"},
         {
+            "key": "medical-receivables-aging",
+            "label_ar": "أعمار ذمم المرضى والتأمين",
+            "path": "/reports/medical-receivables-aging",
+            "icon": "clock",
+        },
+        {
             "key": "sales-by-product",
             "label_ar": "المبيعات حسب المنتج",
             "path": "/reports/sales-by-product",

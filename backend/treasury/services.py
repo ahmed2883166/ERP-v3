@@ -927,6 +927,25 @@ def preview_treasury_fx(
     }
 
 
+def _log_treasury_fx(doc, user, action):
+    """حركة خزينة بعملة أجنبية: المبلغ الأجنبي وسعره والمبلغ الأساسي."""
+    log_action(
+        user=user,
+        company=doc.company,
+        action=action,
+        resource_type="treasury_fx",
+        object_id=doc.pk,
+        label=f"{doc.treasury_account.name} — {doc.amount_fc} {doc.currency.code}",
+        details={
+            "amount_fc": str(doc.amount_fc),
+            "exchange_rate": str(doc.exchange_rate),
+            "base_amount": str(doc.base_amount),
+            "kind": doc.kind,
+            "status": doc.status,
+        },
+    )
+
+
 @transaction.atomic
 def create_treasury_fx(
     *,
@@ -952,7 +971,7 @@ def create_treasury_fx(
     if kind not in (TreasuryTransaction.Kind.RECEIPT, TreasuryTransaction.Kind.PAYMENT):
         raise ValueError("نوع الحركة غير صحيح.")
     transaction_date = _require_date(transaction_date, "تاريخ الحركة")
-    return TreasuryFxTransaction.objects.create(
+    doc = TreasuryFxTransaction.objects.create(
         company=company,
         treasury_account=treasury_account,
         kind=kind,
@@ -965,6 +984,8 @@ def create_treasury_fx(
         counterpart_account=counterpart_account,
         created_by=created_by,
     )
+    _log_treasury_fx(doc, created_by, "create")
+    return doc
 
 
 @transaction.atomic
@@ -995,6 +1016,7 @@ def post_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
     doc.treasury_transaction = txn
     doc.status = TreasuryFxTransaction.Status.POSTED
     doc.save(update_fields=["treasury_transaction", "status"])
+    _log_treasury_fx(doc, created_by or doc.created_by, "post")
     return doc
 
 
@@ -1028,6 +1050,7 @@ def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None)
     doc.reversal_transaction = txn
     doc.status = TreasuryFxTransaction.Status.REVERSED
     doc.save(update_fields=["reversal_transaction", "status"])
+    _log_treasury_fx(doc, created_by or doc.created_by, "reverse")
     return doc
 
 
@@ -1125,4 +1148,13 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
         branch=branch,
     )
     summary["journal_entry_id"] = entry.pk
+    log_action(
+        user=user,
+        company=company,
+        action="post",
+        resource_type="treasury_fx_revaluation",
+        object_id=entry.pk,
+        label=f"فروق عملة غير محققة حتى {as_of}",
+        details={"total_difference": summary["total_difference"], "as_of": str(as_of)},
+    )
     return summary

@@ -197,7 +197,7 @@ export default function InsuranceClaimsPage() {
             </table>
           </div>
         )}
-        {(list.data ?? []).length === 0 && <p className="muted">لا توجد مطالبات بعد.</p>}
+        {(list.data ?? []).length === 0 && <p className="muted">لا توجد مطالبات بعد — اضغط «+ مطالبة جديدة» لتسجيل أول حادث ومطالبة.</p>}
       </Card>
         </>
       )}

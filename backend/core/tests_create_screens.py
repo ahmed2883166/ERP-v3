@@ -137,3 +137,92 @@ class CreateScreensAcceptCompanyEchoTests(TestCase):
         )
         self.assertEqual(r.status_code, 400)
         self.assertIn("company_id", r.data)
+
+
+class OptionalTextFieldsAcceptNullTests(TestCase):
+    """الحقول النصية الاختيارية تقبل null و"" من شاشات الإضافة.
+
+    شاشة العميل ترسل `email: email || null`، والبريد اختياري فيها؛
+    كان الخادم يرفض null برسالة «email: لا يمكن لهذا الحقل أن يكون
+    فارغاً null» فيتوقف حفظ العميل كله. القاعدة الآن: أي حقل نصي
+    اختياري في الموديل (blank=True) يقبل null و""، ويُحوَّل null إلى ""
+    عند الحفظ. الحقول المطلوبة تبقى مرفوضة.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def test_customer_create_with_null_optional_fields(self):
+        r = self.client.post(
+            "/api/partners/customers/",
+            {
+                "company": self.company.pk,
+                "name": "عميل بلا بيانات اتصال",
+                "phone": None,
+                "email": None,
+                "address": None,
+                "tax_number": None,
+            },
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.data)
+        customer = Customer.objects.get(name="عميل بلا بيانات اتصال")
+        self.assertEqual(customer.email, "")
+        self.assertEqual(customer.phone, "")
+        self.assertEqual(customer.address, "")
+        self.assertEqual(customer.tax_number, "")
+
+    def test_supplier_create_with_null_optional_fields(self):
+        r = self.client.post(
+            "/api/partners/suppliers/",
+            {
+                "company": self.company.pk,
+                "name": "مورد بلا بيانات اتصال",
+                "phone": None,
+                "email": None,
+                "address": None,
+                "tax_number": None,
+            },
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Supplier.objects.get(name="مورد بلا بيانات اتصال").email, "")
+
+    def test_customer_email_empty_string_accepted(self):
+        r = self.client.post(
+            "/api/partners/customers/",
+            {"company": self.company.pk, "name": "عميل ببريد فارغ", "email": ""},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.data)
+
+    def test_customer_email_update_to_null_clears_it(self):
+        customer = Customer.objects.create(company=self.company, name="عميل", email="old@example.com")
+        r = self.client.patch(
+            f"/api/partners/customers/{customer.pk}/",
+            {"email": None},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 200, r.data)
+        customer.refresh_from_db()
+        self.assertEqual(customer.email, "")
+
+    def test_invalid_email_still_rejected(self):
+        r = self.client.post(
+            "/api/partners/customers/",
+            {"company": self.company.pk, "name": "عميل", "email": "not-an-email"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("email", r.data)
+
+    def test_required_name_still_rejected_when_null(self):
+        r = self.client.post(
+            "/api/partners/customers/",
+            {"company": self.company.pk, "name": None},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("name", r.data)

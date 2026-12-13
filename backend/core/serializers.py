@@ -44,7 +44,56 @@ class NonNegativeLineMixin:
         return attrs
 
 
-class CompanyScopedRelatedFieldsMixin:
+class OptionalTextFieldsMixin:
+    """الحقول النصية الاختيارية تقبل null و"" من الواجهة.
+
+    كل شاشات الإضافة ترسل الحقل الفارغ `null` (email: email || null)،
+    وDRF يبني الحقل من الموديل `required=False` بلا `allow_null` لأن
+    العمود `blank=True, null=False` — فيرفض null برسالة «لا يمكن لهذا
+    الحقل أن يكون فارغاً null» ويوقف حفظ العميل كله ولو كان البريد
+    اختياريًا في الشاشة.
+
+    هنا كل حقل نصي غير مطلوب يقبل `null`، ويُحوَّل `None` إلى `""` قبل
+    الحفظ إن كان العمود لا يقبل NULL (وإلا انفجر الحفظ بـIntegrityError)،
+    ويقبل `""` إن كان العمود `blank=True`. الحقول المطلوبة في الموديل
+    (`blank=False`) لا تُفتح: null عليها يبقى مرفوضًا كما هو.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._null_to_blank = set()
+        model = getattr(getattr(self, "Meta", None), "model", None)
+        for name, field in self.fields.items():
+            if field.read_only or field.required or not isinstance(field, serializers.CharField):
+                continue
+            model_field = None
+            source = getattr(field, "source", None)
+            if model is not None and source and source != "*":
+                try:
+                    model_field = model._meta.get_field(source)
+                except Exception:
+                    model_field = None
+            if model_field is not None and not getattr(model_field, "blank", False):
+                # عمود إلزامي في الموديل لكن الحقل غير مطلوب في المسلسل
+                # (له قيمة افتراضية): لا نفتح عليه "" — null فقط إن كان
+                # العمود نفسه يقبل NULL.
+                if getattr(model_field, "null", False):
+                    field.allow_null = True
+                continue
+            field.allow_null = True
+            field.allow_blank = True
+            if model_field is not None and not getattr(model_field, "null", False):
+                self._null_to_blank.add(name)
+
+    def to_internal_value(self, data):
+        attrs = super().to_internal_value(data)
+        for name in getattr(self, "_null_to_blank", ()):
+            if attrs.get(name, serializers.empty) is None:
+                attrs[name] = ""
+        return attrs
+
+
+class CompanyScopedRelatedFieldsMixin(OptionalTextFieldsMixin):
     """يضيّق كل حقل مرجعي إلى موديل يحمل company إلى شركة الطلب.
 
     حدود الشركة (بند 11 + ملحقا 119 حقلًا و76 زوجًا): بلا هذا

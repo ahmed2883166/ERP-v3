@@ -90,6 +90,16 @@ class RoleWriteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
         actor = _actor_of(self)
         role = self.instance
         company = getattr(role, "company", None) or self._company()
+        # كود الدور فريد داخل الشركة (unique_together على النموذج). بلا فحص
+        # صريح هنا يصل التكرار إلى قاعدة البيانات فيرمي IntegrityError
+        # ويصير 500 بدل رسالة 400 واضحة.
+        duplicate_code = attrs.get("code")
+        if company is not None and duplicate_code:
+            duplicates = Role.objects.filter(company=company, code=duplicate_code)
+            if role is not None and role.pk is not None:
+                duplicates = duplicates.exclude(pk=role.pk)
+            if duplicates.exists():
+                raise serializers.ValidationError({"code": "كود الدور مستخدم بالفعل في الشركة — اختر كودًا آخر."})
         codes = attrs.get("permission_codes", None)
         if codes is None and role is not None:
             codes = role_permission_codes(role)

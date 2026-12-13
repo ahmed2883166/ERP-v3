@@ -269,6 +269,10 @@ export const insuranceClaimsApi = {
     apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/collect/`, body),
   reject: (id: number) =>
     apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/reject/`, {}),
+  dispute: (id: number) =>
+    apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/dispute/`, {}),
+  settle: (id: number, body: unknown) =>
+    apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/settle/`, body),
   reverseApproval: (id: number) =>
     apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/reverse-approval/`, {}),
   reverseCollection: (id: number, collection: number) =>

@@ -4,11 +4,13 @@
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounting.services import get_account, seed_default_chart
 from core.models import Branch, User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
 from permissions.models import Permission, Role, RolePermission
 from permissions.services import assign_role, seed_default_roles
+from treasury.models import TreasuryAccount
 
 MENU_URL = "/api/restaurant/menu-items/"
 ORDERS_URL = "/api/restaurant/orders/"
@@ -16,6 +18,7 @@ ORDERS_URL = "/api/restaurant/orders/"
 
 def _setup():
     company = create_company_with_setup(name="شركة المطعم ٢")
+    seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "restaurant")
     roles = seed_default_roles(company)
@@ -24,6 +27,13 @@ def _setup():
         username="rst_admin", password="x", role=User.Role.ADMIN, company=company, branch=branch
     )
     assign_role(admin, roles["admin"], company, branch)
+    TreasuryAccount.objects.create(
+        company=company,
+        name="خزينة المطعم",
+        kind=TreasuryAccount.Kind.CASH,
+        account=get_account(company, "1000"),
+        branch=branch,
+    )
     return company, branch, admin
 
 

@@ -3966,6 +3966,99 @@ def reject_insurance_claim(claim, user=None, branch=None) -> AssetInsuranceClaim
 
 
 @transaction.atomic
+def dispute_insurance_claim(claim, *, user=None, branch=None) -> AssetInsuranceClaim:
+    """فتح منازعة على مطالبة مرفوضة — بلا قيد (لم يُثبت استحقاق بعد)."""
+    claim = AssetInsuranceClaim.objects.select_for_update().select_related("asset").get(pk=claim.pk)
+    _assert_branch_scope(claim.asset.branch, branch, "مطالبة التأمين")
+    if claim.status != AssetInsuranceClaim.Status.REJECTED:
+        raise ValueError("لا تُنازَع إلا مطالبة مرفوضة.")
+    claim.status = AssetInsuranceClaim.Status.DISPUTED
+    claim.save(update_fields=["status", "updated_at"])
+    log_action(
+        user=user,
+        company=claim.asset.company,
+        action="dispute",
+        resource_type="asset_insurance_claim",
+        object_id=claim.pk,
+        label=f"منازعة مطالبة تأمين — {claim.asset.code}",
+        details={"claimed_amount": str(claim.claimed_amount)},
+    )
+    return claim
+
+
+@transaction.atomic
+def settle_insurance_claim(claim, *, settlement_amount, settlement_date, user=None, branch=None) -> AssetInsuranceClaim:
+    """تسوية مطالبة منازع فيها بمبلغ متفق عليه — بديل الاعتماد لا إضافة عليه.
+
+    القيد نفس قيد الاعتماد (مدين 1420 / دائن 4220) مرة واحدة بالمبلغ
+    المتفق عليه: تسوية كاملة إن ساوى المبلغ المطالب به، وجزئية إن قلّ.
+    بعدها يُحصَّل المبلغ كأي تعويض معتمد.
+    """
+    claim = (
+        AssetInsuranceClaim.objects.select_for_update()
+        .select_related("asset", "asset__company", "asset__branch")
+        .get(pk=claim.pk)
+    )
+    _assert_branch_scope(claim.asset.branch, branch, "مطالبة التأمين")
+    if claim.status != AssetInsuranceClaim.Status.DISPUTED:
+        raise ValueError("لا تُسوَّى إلا مطالبة منازع فيها.")
+    assert_not_self_approval(claim.asset.company_id, claim.created_by_id, user)
+    amount = _q(settlement_amount)
+    if amount <= 0:
+        raise ValueError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
+    if amount > claim.claimed_amount:
+        raise ValueError("مبلغ التسوية لا يتجاوز المبلغ المطالب به.")
+    settlement_date = _as_date(settlement_date, "تاريخ التسوية")
+    if settlement_date < claim.incident_date:
+        raise ValueError("تاريخ التسوية يسبق تاريخ الحادث.")
+    asset = claim.asset
+    receivable = get_or_create_account(asset.company, ACCT_INSURANCE_RECEIVABLE)
+    compensation = get_or_create_account(asset.company, ACCT_INSURANCE_COMPENSATION)
+    entry = post_journal(
+        company=asset.company,
+        entry_date=settlement_date,
+        description=f"تسوية تعويض تأمين الأصل {asset.name_ar}",
+        lines=[
+            {"account": receivable, "debit": amount, "credit": ZERO},
+            {"account": compensation, "debit": ZERO, "credit": amount},
+        ],
+        source_type="asset_insurance_claim",
+        source_id=str(claim.pk),
+        created_by=user,
+        branch=asset.branch,
+    )
+    claim.approved_amount = amount
+    claim.approval_date = settlement_date
+    claim.entitlement_journal = entry
+    claim.approval_reversal_journal = None
+    claim.status = (
+        AssetInsuranceClaim.Status.SETTLED_FULL
+        if amount == _q(claim.claimed_amount)
+        else AssetInsuranceClaim.Status.SETTLED_PARTIAL
+    )
+    claim.save(
+        update_fields=[
+            "approved_amount",
+            "approval_date",
+            "entitlement_journal",
+            "approval_reversal_journal",
+            "status",
+            "updated_at",
+        ]
+    )
+    log_action(
+        user=user,
+        company=asset.company,
+        action="settle",
+        resource_type="asset_insurance_claim",
+        object_id=claim.pk,
+        label=f"{asset.code} — {asset.name_ar} (تسوية مطالبة تأمين)",
+        details={"settled": str(amount), "claimed": str(claim.claimed_amount)},
+    )
+    return claim
+
+
+@transaction.atomic
 def collect_insurance_claim(
     claim, *, amount, collection_date, treasury_account_id, user=None, branch=None
 ) -> AssetInsuranceCollection:
@@ -3983,8 +4076,10 @@ def collect_insurance_claim(
     if claim.status not in (
         AssetInsuranceClaim.Status.APPROVED,
         AssetInsuranceClaim.Status.PARTIALLY_COLLECTED,
+        AssetInsuranceClaim.Status.SETTLED_PARTIAL,
+        AssetInsuranceClaim.Status.SETTLED_FULL,
     ):
-        raise ValueError("لا يُحصَّل إلا تعويض معتمد لم يكتمل تحصيله.")
+        raise ValueError("لا يُحصَّل إلا تعويض معتمد أو مسوَّى لم يكتمل تحصيله.")
     amount = _q(amount)
     if amount <= 0:
         raise ValueError("مبلغ التحصيل يجب أن يكون أكبر من صفر.")

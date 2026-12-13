@@ -18,6 +18,7 @@ from core.permissions import (
 )
 
 from .models import MenuItem, RestaurantOrder
+from .services import RestaurantPostingError, post_restaurant_order
 from .serializers import MenuItemSerializer, RestaurantOrderSerializer
 
 READ = ("restaurant", "view")
@@ -122,6 +123,13 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             if requested["total_amount"] != order.total_amount:
                 raise ValidationError({"total_amount": "طلب مدفوع — لا يتغير إجماليه بعد الدفع."})
         super().perform_update(serializer)
+        # «مدفوع» ليس حالة عرض: يُنشأ قبض خزينة بقيده مرة واحدة.
+        if order.status == RestaurantOrder.Status.PAID:
+            try:
+                post_restaurant_order(order, user=self.request.user)
+            except RestaurantPostingError as exc:
+                # الطلب لا يصير «مدفوعًا» بلا قيد: الرسالة واضحة والطلب يعود لحالته.
+                raise ValidationError({"status": str(exc)}) from exc
         after = audit_values(order, ORDER_AUDIT_FIELDS)
         # كل تغيير يُسجَّل لا تغيير الحالة وحده: تغيير الطاولة أو المبلغ أو
         # الفرع بلا سطر تدقيق يفتح بابًا لتعديل صامت.

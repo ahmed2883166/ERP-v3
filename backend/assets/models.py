@@ -1388,6 +1388,11 @@ class AssetInsuranceClaim(models.Model):
         PARTIALLY_COLLECTED = "PARTIALLY_COLLECTED", "محصلة جزئيًا"
         COLLECTED = "COLLECTED", "محصلة بالكامل"
         REJECTED = "REJECTED", "مرفوضة"
+        # مسار المنازعة: مرفوضة ← منازع فيها ← تسوية جزئية/كاملة.
+        # التسوية بديل الاعتماد لا إضافة عليه (قيد استحقاق واحد فقط).
+        DISPUTED = "DISPUTED", "منازع فيها"
+        SETTLED_PARTIAL = "SETTLED_PARTIAL", "تسوية جزئية"
+        SETTLED_FULL = "SETTLED_FULL", "تسوية كاملة"
 
     asset = models.ForeignKey(
         Asset,

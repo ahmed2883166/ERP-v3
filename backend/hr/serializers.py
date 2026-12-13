@@ -8,8 +8,6 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-PAYROLL_PAYABLE_CODE = "2200"
-
 from .models import (
     AttendanceRecord,
     Department,
@@ -48,6 +46,9 @@ from .models import (
     TaxTable,
     TaxTableVersion,
 )
+
+# حساب مستحقات المرتبات — بند استقطاع مربوط به لا يُخصم من الموظف.
+PAYROLL_PAYABLE_CODE = "2200"
 
 
 def _frozen_value(value):

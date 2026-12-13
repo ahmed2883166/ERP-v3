@@ -124,10 +124,27 @@ function Invoke-SetupWizard {
         if (-not [string]::IsNullOrWhiteSpace($entered)) { $superMail = $entered.Trim() }
         $superPass = Read-PasswordFromConsole "كلمة سر حساب المدير"
     }
+    Write-Line ""
+    Write-Line "مجلد النسخ الاحتياطي" "White"
+    Write-Line "ممنوع يكون جوه مجلد البرنامج: لو البرنامج اتمسح أو اتعاد تنصيبه، النسخ هتضيع معاه."
+    $backupDir = ""
+    while (-not $backupDir) {
+        $entered = Read-Host ("مجلد النسخ [" + (Get-DefaultBackupDirectory) + "]")
+        if ([string]::IsNullOrWhiteSpace($entered)) { $entered = Get-DefaultBackupDirectory }
+        try {
+            $backupDir = Initialize-BackupDirectory -Path $entered
+        } catch {
+            Write-Line $_.Exception.Message "Red"
+        }
+    }
+    Write-Line ("مجلد النسخ: " + $backupDir)
+    $diskWarning = Get-BackupSameDiskWarning -Path $backupDir
+    if ($diskWarning) { Write-Line $diskWarning "Yellow" }
     $build = Read-Host "بناء الواجهة بعد الإعداد؟ (ن/ي) [ي]"
     $wantBuild = ($build -ne "ن" -and $build -ne "n" -and $build -ne "no")
     $confirm = Read-Host "اكتب موافق للمتابعة"
     if ($confirm -ne "موافق" -and $confirm -ne "yes" -and $confirm -ne "y") { Write-Line "أُلغي." "Yellow"; return }
+    $savedBackupDir = Set-BackupDirectory -Path $backupDir
     $result = Initialize-ErpInstallation -AdminPassword $adminPassword -DatabaseName $dbName -RoleName $roleName `
         -CreateSuperuser:$wantSuper -SuperuserName $superName -SuperuserEmail $superMail -SuperuserPassword $superPass `
         -BuildFrontend:$wantBuild -OnLine { param($l) Write-Line $l }
@@ -135,8 +152,10 @@ function Invoke-SetupWizard {
     Write-Line ""
     Write-Line ("تم الإعداد الأول. قاعدة البيانات: " + $result.Database) "Green"
     Write-Line ("ملف الإعداد: " + $result.EnvPath)
+    Write-Line ("مجلد النسخ الاحتياطي: " + $savedBackupDir)
     Write-Line "احفظ مفتاح النسخ الاحتياطي التالي في مكان آمن خارج الجهاز:" "Yellow"
     Write-Line $result.BackupKey "Yellow"
+    Write-Line "احفظه بره الجهاز. من غيره مفيش نسخة بتتفتح." "Yellow"
 }
 
 function Show-Databases {
@@ -180,8 +199,21 @@ function Restore-Backup {
     if ([string]::IsNullOrWhiteSpace($target)) { return }
     $active = ""
     try { $active = (Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL")).Database } catch { }
-    $restored = Restore-ErpBackup -File $file -TargetDatabase $target.Trim() -ActiveDatabase $active -OnLine { param($l) Write-Line $l }
+    # المفتاح: نجرب مفتاح .env الحالي، ولو مش بيفتح الملف نسأل عن المفتاح القديم
+    $keyInfo = $null
+    try {
+        $keyInfo = Resolve-BackupKeyForFile -File $file -ReadKey { param($prompt) Read-PasswordFromConsole $prompt } -OnLine { param($l) Write-Line $l }
+    } catch {
+        Write-Line $_.Exception.Message "Red"
+        return
+    }
+    $restored = Restore-ErpBackup -File $file -TargetDatabase $target.Trim() -ActiveDatabase $active -BackupKey $keyInfo.Key -OnLine { param($l) Write-Line $l }
     Write-Line ("تمت الاستعادة إلى: " + $restored) "Green"
+    if ($keyInfo.Source -eq "entered") {
+        Write-Line "تمت الاستعادة بالمفتاح الذي أدخلته (مش المفتاح الحالي في .env)." "Yellow"
+    } else {
+        Write-Line "تمت الاستعادة بالمفتاح الحالي الموجود في .env."
+    }
 }
 
 function Build-FrontendMenu {

@@ -20,7 +20,22 @@ function Get-ErpEnvironment {
         $envMap["FRONTEND_DIST"] = (Join-Path $appRoot "web")
         $envMap["ERP_STATIC_ROOT"] = (Join-Path $appRoot "static")
         $envMap["ERP_MEDIA_ROOT"] = (Join-Path $appRoot "data\media")
-        $envMap["BACKUP_DIR"] = (Join-Path $appRoot "backups")
+        # النسخ ممنوع تكون جوه مجلد البرنامج: نستخدم المجلد المحفوظ،
+        # وإلا الافتراضي على قرص النظام في مجلد مستقل.
+        $clientBackupDir = ""
+        if (Get-Command Get-BackupDirectory -ErrorAction SilentlyContinue) {
+            try { $clientBackupDir = Get-BackupDirectory } catch { $clientBackupDir = "" }
+        }
+        if ([string]::IsNullOrWhiteSpace($clientBackupDir)) {
+            $clientBase = $env:ProgramData
+            if ([string]::IsNullOrWhiteSpace($clientBase)) {
+                $clientDrive = $env:SystemDrive
+                if ([string]::IsNullOrWhiteSpace($clientDrive)) { $clientDrive = "C:" }
+                $clientBase = Join-Path $clientDrive "ProgramData"
+            }
+            $clientBackupDir = (Join-Path (Join-Path $clientBase "Admrail") "Backups")
+        }
+        $envMap["BACKUP_DIR"] = $clientBackupDir
     }
     $tools = Get-PgTools
     $pathParts = @()

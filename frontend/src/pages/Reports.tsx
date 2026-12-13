@@ -41,8 +41,8 @@ function ReportShell({
     <div>
       <PageHeader title={title} subtitle={subtitle} />
       <Card title="الفترة">
-        {filters}
-        <div className="form-actions">
+        <div className="form-grid-inline">
+          {filters}
           <ReportExport path={exportPath} query={exportQuery ?? ""} />
         </div>
       </Card>
@@ -70,7 +70,7 @@ function PeriodFilters({
   onApply: () => void;
 }) {
   return (
-    <div className="form-grid">
+    <div className="form-grid-inline">
       <label className="field">
         <span>من</span>
         <DateInput value={dateFrom} onChange={setDateFrom} />
@@ -159,7 +159,7 @@ export function BalanceSheetPage() {
       exportUrl={`/reports/balance-sheet/?company=${companyId}&as_of=${applied}`}
       subtitle="الأصول = الخصوم + حقوق الملكية"
       filters={
-        <div className="form-grid">
+        <div className="form-grid-inline">
           <label className="field">
             <span>في تاريخ</span>
             <DateInput value={asOf} onChange={setAsOf} />
@@ -336,7 +336,7 @@ export function ArAgingPage() {
       exportUrl={`/reports/ar-aging/?company=${companyId}&as_of=${applied}`}
       subtitle="مستحقات العملاء حسب عمر الفاتورة"
       filters={
-        <div className="form-grid">
+        <div className="form-grid-inline">
           <label className="field">
             <span>في تاريخ</span>
             <DateInput value={asOf} onChange={setAsOf} />
@@ -478,7 +478,7 @@ export function ApAgingPage() {
       exportUrl={`/reports/ap-aging/?company=${companyId}&as_of=${applied}`}
       subtitle="مستحقات الموردين حسب عمر الفاتورة — مرآة أعمار الذمم المدينة"
       filters={
-        <div className="form-grid">
+        <div className="form-grid-inline">
           <label className="field">
             <span>في تاريخ</span>
             <DateInput value={asOf} onChange={setAsOf} />
@@ -720,7 +720,7 @@ export function SalesByPeriodPage() {
       exportUrl={`/reports/sales-by-period/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}&group=${appliedGroup}`}
       subtitle="إجمالي المبيعات مجمّعة بالشهر أو باليوم"
       filters={
-        <div className="form-grid">
+        <div className="form-grid-inline">
           <label className="field">
             <span>من</span>
             <DateInput value={p.dateFrom} onChange={p.setDateFrom} />
@@ -798,7 +798,7 @@ export function StockReportPage() {
       exportUrl={`/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`}
       subtitle="قيمة المخزون حسب المنتج والفرع والمخزن"
       filters={
-        <div className="form-grid">
+        <div className="form-grid-inline">
           <label className="field">
             <span>الفرع</span>
             <select value={branch} onChange={(e) => setBranch(e.target.value)}>

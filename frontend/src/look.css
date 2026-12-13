@@ -440,6 +440,8 @@ textarea:focus,
 }
 .filter-bar .field {
   min-width: 150px;
+  /* الحقول تتقاسم السطر بالتساوي بدل ما واحد ياخد عرضه الكامل ويلبّس الباقي */
+  flex: 1 1 11rem;
 }
 .filter-bar .form-actions {
   margin-inline-start: auto;

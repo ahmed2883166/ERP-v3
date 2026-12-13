@@ -308,8 +308,8 @@ export default function PosPage() {
     try {
       await apiPost<PosSession>("/retail/pos-sessions/", {
         company: companyId,
-        branch: Number(sessBranch),
-        treasury_account: Number(sessTreasury),
+        branch: sessBranch ? Number(sessBranch) : null,
+        treasury_account: sessTreasury ? Number(sessTreasury) : null,
         opening_balance: Number(openingBalance) || 0,
       });
       sessions.setData(await apiGet<PosSession[]>(`/retail/pos-sessions/?company=${companyId}`));

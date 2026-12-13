@@ -60,6 +60,8 @@ export default function SalesReturnsPage() {
   const [returnDate, setReturnDate] = useState(today());
   const [salesInvoice, setSalesInvoice] = useState("");
   const [treasuryAccount, setTreasuryAccount] = useState("");
+  // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
+  const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const [search, setSearch] = useState("");
@@ -122,11 +124,12 @@ export default function SalesReturnsPage() {
     setSaving(true);
     try {
       await apiPost<SalesReturn>("/retail/returns/", {
-        branch: Number(branch),
-        customer: Number(customer),
+        branch: branch ? Number(branch) : null,
+        customer: customer ? Number(customer) : null,
         sales_invoice: salesInvoice ? Number(salesInvoice) : null,
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         return_date: returnDate,
+        notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           invoice_line: l.link ?? null,
@@ -138,6 +141,7 @@ export default function SalesReturnsPage() {
       });
       setLines([emptyPricedLine()]);
       setSalesInvoice("");
+      setNotes("");
       setTreasuryAccount("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
@@ -179,6 +183,10 @@ export default function SalesReturnsPage() {
         <Card title="بيانات المرتجع">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
+              <label className="field" style={{ gridColumn: "1 / -1" }}>
+                <span>ملاحظات</span>
+                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              </label>
               <label className="field">
                 <span>فاتورة البيع (اختياري — يعبئ البنود)</span>
                 <select

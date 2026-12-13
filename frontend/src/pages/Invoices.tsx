@@ -133,6 +133,8 @@ export default function InvoicesPage() {
   // والشاشة تُرفض لأن الخادم يطلب invoice_date).
   const [invoiceDate, setInvoiceDate] = useState(today());
   const [customer, setCustomer] = useState("");
+  // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
+  const [notes, setNotes] = useState("");
   const [branch, setBranch] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [treasuryAccount, setTreasuryAccount] = useState("");
@@ -337,6 +339,7 @@ export default function InvoicesPage() {
         // الخادم يرفض خصم المنبع على النقدي/البنكي؛ لا نرسله أصلًا.
         wht_rate: paymentMethod === "CREDIT" && whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
+        notes: notes.trim() || null,
         adjustments: adjustmentSelection.payload,
         lines: validLines.map((l) => ({
           product: Number(l.product),
@@ -355,6 +358,7 @@ export default function InvoicesPage() {
       setCurrency("");
       setWhtRate("");
       setInvoiceDate(today());
+      setNotes("");
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة الفواتير.
       navigate("/retail/invoices");
@@ -476,6 +480,10 @@ export default function InvoicesPage() {
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
+              <label className="field" style={{ gridColumn: "1 / -1" }}>
+                <span>ملاحظات</span>
+                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              </label>
               <label className="field">
                 <span>تاريخ الفاتورة</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />

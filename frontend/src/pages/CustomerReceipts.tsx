@@ -101,15 +101,15 @@ export default function CustomerReceiptsPage() {
     try {
       await apiPost<CustomerReceipt>("/retail/customer-receipts/", {
         company: companyId,
-        branch: Number(branch),
-        customer: Number(customer),
-        treasury_account: Number(treasuryAccount),
+        branch: branch ? Number(branch) : null,
+        customer: customer ? Number(customer) : null,
+        treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         receipt_date: receiptDate,
         amount: Number(amount),
         notes: notes || undefined,
         allocations_input: hasAllocations
           ? Object.entries(allocations).map(([invoice, amt]) => ({
-              invoice: Number(invoice),
+              invoice: invoice ? Number(invoice) : null,
               amount: amt,
             }))
           : undefined,

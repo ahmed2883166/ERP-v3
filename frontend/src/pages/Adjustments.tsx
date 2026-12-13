@@ -91,7 +91,7 @@ export default function AdjustmentsPage() {
     try {
       await apiPost<StockAdjustment>("/retail/adjustments/", {
         company: companyId,
-        branch: Number(branch),
+        branch: branch ? Number(branch) : null,
         adjustment_date: adjustmentDate,
         lines: valid.map((l) => ({
           product: Number(l.product),

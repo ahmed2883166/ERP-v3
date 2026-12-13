@@ -93,7 +93,7 @@ export default function StockCountsPage() {
     try {
       await apiPost<StockCountSession>("/retail/stock-counts/", {
         company: companyId,
-        branch: Number(branch),
+        branch: branch ? Number(branch) : null,
         count_date: countDate,
         notes: notes || undefined,
         products: valid.map((it) => ({

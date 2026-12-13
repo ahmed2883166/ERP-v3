@@ -102,8 +102,8 @@ export default function TransfersPage() {
     try {
       await apiPost<StockTransfer>("/retail/transfers/", {
         company: companyId,
-        from_branch: Number(fromBranch),
-        to_branch: Number(toBranch),
+        from_branch: fromBranch ? Number(fromBranch) : null,
+        to_branch: toBranch ? Number(toBranch) : null,
         transfer_date: transferDate,
         lines: valid.map((l) => ({ product: Number(l.product), quantity: l.quantity })),
       });

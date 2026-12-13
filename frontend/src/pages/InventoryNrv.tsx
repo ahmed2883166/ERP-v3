@@ -73,8 +73,8 @@ export function InventoryNrvPanel() {
     try {
       await apiPost<NrvAssessment>("/retail/nrv-assessments/", {
         company: companyId,
-        branch: Number(branch),
-        product: Number(product),
+        branch: branch ? Number(branch) : null,
+        product: product ? Number(product) : null,
         assessment_date: assessmentDate,
         nrv_per_unit: nrv,
         notes,

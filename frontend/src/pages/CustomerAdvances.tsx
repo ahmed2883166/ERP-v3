@@ -84,9 +84,9 @@ export default function CustomerAdvancesPage() {
     try {
       await apiPost<CustomerAdvance>("/retail/customer-advances/", {
         company: companyId,
-        branch: Number(branch),
-        customer: Number(customer),
-        treasury_account: Number(treasuryAccount),
+        branch: branch ? Number(branch) : null,
+        customer: customer ? Number(customer) : null,
+        treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         advance_date: advanceDate,
         amount: Number(amount),
         notes: notes || undefined,

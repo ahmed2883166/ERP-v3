@@ -149,6 +149,9 @@ class CustomerSerializer(
 class SupplierSerializer(
     _OpeningBalanceEchoMixin, _PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
+    # حقل إدخال فقط: تأكيد صريح عند تكرار اسم مورد موجود.
+    confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # الرصيد الافتتاحي يُضبط عند الإنشاء فقط؛ تعديله لاحقًا عبر
@@ -171,5 +174,41 @@ class SupplierSerializer(
             "payment_term",
             "is_active",
             "created_at",
+            "confirm_duplicate_name",
         ]
         read_only_fields = ["company", "created_at"]
+
+    def validate(self, attrs):
+        """تحذير (لا منع) عند تكرار اسم المورد — مع إمكانية التأكيد.
+
+        أسماء الموردين المتشابهة تُنتج موردين منفصلين بأرصدة منفصلة
+        فيلتبس الأمر عند الدفع أو الكشف. لا نمنع (قد يكونان موردين
+        مختلفين فعلًا) لكن نطلب تأكيدًا صريحًا: `confirm_duplicate_name`.
+        """
+        attrs = super().validate(attrs)
+        if self.instance is not None:
+            return attrs
+        company = self.context.get("company") or attrs.get("company")
+        if company is None:
+            request = self.context.get("request")
+            company = getattr(getattr(request, "user", None), "company", None)
+        name = str(attrs.get("name") or "").strip()
+        if not company or not name:
+            return attrs
+        raw = getattr(self, "initial_data", {}) or {}
+        confirmed = bool(attrs.pop("confirm_duplicate_name", False)) or str(
+            raw.get("confirm_duplicate_name", "")
+        ).lower() in ("1", "true", "yes")
+        if confirmed:
+            return attrs
+        duplicate = Supplier.objects.filter(company=company, name__iexact=name).first()
+        if duplicate is not None:
+            raise serializers.ValidationError(
+                {
+                    "name": (
+                        f"يوجد مورد بنفس الاسم بالفعل (#{duplicate.pk}). "
+                        "إن كان موردًا مختلفًا فأرسل confirm_duplicate_name=true للتأكيد."
+                    )
+                }
+            )
+        return attrs

@@ -492,6 +492,36 @@ class CompanyViewSet(viewsets.ModelViewSet):
         "logo": ("core", "manage"),
     }
 
+    def perform_create(self, serializer):
+        """إنشاء شركة: للمشرف العام وحده، ويُسجَّل في التدقيق.
+
+        مدير الشركة يملك core:manage لكنه يدير شركته لا غير. بلا هذا
+        الحارس كان يستطيع إنشاء صفوف شركات يتيمة: بلا فرع ولا مستخدم
+        ولا دليل حسابات، وبلا أي أثر في سجل التدقيق — صفوف لا يراها هو
+        نفسه (قائمته محدودة بشركته) ولا يستفيد منها أحد. الشركة الكاملة
+        (دليل حسابات + فرع رئيسي + مدير) تُنشأ من مسار الإعداد الأولي.
+        """
+        if not self.request.user.is_superuser:
+            raise PermissionDenied("إنشاء شركة جديدة متاح للمشرف العام وحده.")
+        company = serializer.save()
+        _log_admin_change(
+            self.request,
+            action="create",
+            resource_type="company",
+            instance=company,
+            label=company.name,
+            details={
+                "event": "company_create",
+                "snapshot": {
+                    "id": company.pk,
+                    "name": company.name,
+                    "currency_id": company.currency_id,
+                    "country": company.country,
+                    "tax_number": company.tax_number,
+                },
+            },
+        )
+
     def get_queryset(self):
         user = self.request.user
         if user.is_superuser:

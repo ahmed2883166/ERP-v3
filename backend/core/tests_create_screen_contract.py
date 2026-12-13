@@ -19,6 +19,16 @@ from pathlib import Path
 from django.conf import settings
 from django.test import SimpleTestCase
 
+from assets.serializers import AssetMovementSerializer
+from cheques.serializers import ChequeSerializer
+from contracting.serializers import (
+    BOQItemSerializer,
+    ContractSerializer,
+    ProgressBillingSerializer,
+    ProjectSerializer,
+    SubcontractorSerializer,
+)
+from logistics.serializers import ShipmentSerializer, TripSerializer, VehicleSerializer
 from partners.serializers import CustomerSerializer, SupplierSerializer
 from price_lists.serializers import PriceListSerializer
 from purchasing.serializers import (
@@ -34,6 +44,7 @@ from retail.serializers import (
     CustomerReceiptSerializer,
     DeliveryNoteSerializer,
     InventoryValuationAssessmentSerializer,
+    OpeningStockSerializer,
     ProductSerializer,
     SalesInvoiceSerializer,
     SalesOrderSerializer,
@@ -43,7 +54,9 @@ from retail.serializers import (
     StockCountSessionSerializer,
     StockTransferSerializer,
 )
-from treasury.serializers import TreasuryTransferSerializer
+from restaurant.serializers import MenuItemSerializer, RestaurantOrderSerializer
+from treasury.serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
+from warehouses.serializers import WarehouseTransferSerializer
 
 PAGES = Path(settings.BASE_DIR).parent / "frontend" / "src" / "pages"
 
@@ -161,13 +174,37 @@ def _call_keys(text, endpoint):
     return None
 
 
+def _method_keys(text, needle):
+    """أول كائن حمولة يُمرَّر إلى نداء باسم محدَّد (مثل warehousesApi.createTransfer)."""
+    for match in re.finditer(re.escape(needle) + r"\s*\(", text):
+        open_paren = match.end() - 1
+        close = _matching(text, open_paren, "(", ")")
+        body = text[open_paren + 1 : close]
+        brace = body.find("{")
+        if brace < 0:
+            continue
+        return _object_keys(text, open_paren + 1 + brace)
+    return None
+
+
 def payload_keys(page, locator):
-    """مفاتيح الحمولة التي ترسلها الشاشة: ثابت مسمّى أو نداء apiPost مباشرة."""
+    """مفاتيح الحمولة التي ترسلها الشاشة.
+
+    locator: ("const", اسم ثابت) أو ("apiPost", نقطة النهاية) أو ("call", اسم نداء).
+    """
     text = (PAGES / page).read_text(encoding="utf-8")
     kind, value = locator
-    return _const_keys(text, value) if kind == "const" else _call_keys(text, value)
+    if kind == "const":
+        return _const_keys(text, value)
+    if kind == "call":
+        return _method_keys(text, value)
+    return _call_keys(text, value)
 
 
+# ليست في القائمة: شاشة إنشاء صندوق النثرية (/petty_cash/funds/) — الـView
+# يقرأ الحمولة مباشرة (funding_date، branch) ولا يمرّ بالمسلسل، فعقدها في الـView
+# لا في المسلسل، ومقارنتها بالمسلسل تعطي إنذارًا كاذبًا.
+#
 # (ملف الشاشة، مكان الحمولة، المسلسل، حقول زائدة مشروعة)
 SCREENS = [
     ("Partners.tsx", ("const", "payload"), CustomerSerializer, frozenset()),
@@ -202,7 +239,60 @@ SCREENS = [
     ),
     ("StockCounts.tsx", ("apiPost", "/retail/stock-counts/"), StockCountSessionSerializer, frozenset()),
     ("RFQs.tsx", ("apiPost", "/purchasing/rfqs/"), SupplierRFQSerializer, frozenset()),
+    # ——— الدفعة الأولى: شاشات إنشاء بفورم حقيقي ———
+    ("OpeningStock.tsx", ("apiPost", "/retail/opening-stock/"), OpeningStockSerializer, frozenset()),
+    ("Treasury.tsx", ("apiPost", "/treasury/accounts/"), TreasuryAccountSerializer, frozenset()),
+    ("Treasury.tsx", ("apiPost", "/treasury/transactions/"), TreasuryTransactionSerializer, frozenset()),
+    ("cheques/Cheques.tsx", ("apiPost", "/cheques/cheques/"), ChequeSerializer, frozenset()),
+    (
+        "warehouses/Transfers.tsx",
+        ("call", "warehousesApi.createTransfer"),
+        WarehouseTransferSerializer,
+        frozenset(),
+    ),
+    ("assets/Transfers.tsx", ("call", "assetMovementsApi.create"), AssetMovementSerializer, frozenset()),
 ]
+
+
+# شاشات الإنشاء المبنية من قالب عام واحد (CrudPage في Stubs.tsx): نقطة النهاية ← المسلسل.
+STUB_SCREENS = {
+    "/logistics/vehicles/": VehicleSerializer,
+    "/logistics/shipments/": ShipmentSerializer,
+    "/logistics/trips/": TripSerializer,
+    "/contracting/projects/": ProjectSerializer,
+    "/contracting/contracts/": ContractSerializer,
+    "/contracting/boq-items/": BOQItemSerializer,
+    "/contracting/subcontractors/": SubcontractorSerializer,
+    "/contracting/billings/": ProgressBillingSerializer,
+    "/restaurant/menu-items/": MenuItemSerializer,
+    "/restaurant/orders/": RestaurantOrderSerializer,
+}
+
+
+class GenericCrudScreenContractTests(SimpleTestCase):
+    """القالب العام CrudPage: حقول الشاشة هي ما يرسله فعليًا مع company."""
+
+    def _stub_fields(self):
+        text = (PAGES / "Stubs.tsx").read_text(encoding="utf-8")
+        found = {}
+        for match in re.finditer(r'endpoint="([^"]+)"', text):
+            segment = text[match.end() : match.end() + 3000].split("]}")[0]
+            found[match.group(1)] = re.findall(r'key:\s*"([^"]+)"', segment)
+        return found
+
+    def test_generic_crud_screens_match_their_serializers(self):
+        fields_by_endpoint = self._stub_fields()
+        problems = []
+        for endpoint, serializer_class in STUB_SCREENS.items():
+            keys = fields_by_endpoint.get(endpoint)
+            self.assertIsNotNone(keys, f"لم أجد حقول الشاشة العامة لنقطة {endpoint} في Stubs.tsx.")
+            serializer = serializer_class()
+            required = {name for name, field in serializer.fields.items() if field.required}
+            missing = sorted(required - set(keys))
+            unknown = sorted(set(keys) - set(serializer.fields))
+            if missing or unknown:
+                problems.append(f"{endpoint} / {serializer_class.__name__}: مطلوب ناقص {missing} — مجهول {unknown}")
+        self.assertEqual(problems, [], "شاشات القالب العام لا تطابق مسلسلاتها:\n" + "\n".join(problems))
 
 
 class CreateScreenContractTests(SimpleTestCase):

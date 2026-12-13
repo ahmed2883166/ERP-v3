@@ -227,6 +227,9 @@ export default function ReportsPage() {
         </Card>
       )}
 
+      {(disposals.data ?? []).length === 0 && !disposals.loading && !disposals.error ? (
+        <p className="muted">سجل الاستبعادات: لا توجد استبعادات بعد.</p>
+      ) : (
       <Card title="سجل الاستبعادات">
         {disposals.loading ? (
           <Loading />
@@ -284,7 +287,11 @@ export default function ReportsPage() {
           </div>
         )}
       </Card>
+      )}
 
+      {(replacements.data ?? []).length === 0 && !replacements.loading && !replacements.error ? (
+        <p className="muted">سجل استبدالات المكونات: لا توجد استبدالات بعد.</p>
+      ) : (
       <Card title="سجل استبدالات المكونات">
         {replacementError && <ErrorBox message={replacementError} />}
         {replacements.loading ? (
@@ -345,6 +352,7 @@ export default function ReportsPage() {
           </div>
         )}
       </Card>
+      )}
     </div>
   );
 }

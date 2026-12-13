@@ -1024,14 +1024,13 @@ export default function RegisterPage() {
         </Card>
       )}
 
-      <AssetCountCard companyId={companyId ?? 0} canPost={canPost} />
         </>
       )}
     </div>
   );
 }
 
-function AssetCountCard({ companyId, canPost }: { companyId: number; canPost: boolean }) {
+export function AssetCountCard({ companyId, canPost }: { companyId: number; canPost: boolean }) {
   const [reloadKey, setReloadKey] = useState(0);
   const counts = useLoad(
     () => assetsApi.counts.list(companyId),

@@ -130,11 +130,6 @@ export default function LeavePage() {
         title={isNew ? "طلب إجازة جديد" : "الإجازات"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "طلبات إجازات الموظفين واعتمادها"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/leave">← رجوع للقائمة</Link>
-        </div>
-      )}
 
       {isNew && canCreate && (
         <Card title="بيانات الطلب">
@@ -187,7 +182,7 @@ export default function LeavePage() {
 
       {!isNew && (
         <>
-      <Card title="طلبات الإجازات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/leave/new">+ جديد</Link>
         </div>

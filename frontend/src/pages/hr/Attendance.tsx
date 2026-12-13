@@ -117,11 +117,6 @@ export default function AttendancePage() {
         title={isNew ? "تسجيل حضور جديد" : "الحضور"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "تسجيل حضور الموظفين ومتابعته حسب الفترة"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/attendance">← رجوع للقائمة</Link>
-        </div>
-      )}
       <p className="muted small">
         لا يمكن تعديل أو حذف الحضور بعد ترحيل أو صرف مرتبات الفترة — راجع
         خدمة التصحيح الموثق في تلك الحالة.
@@ -186,7 +181,7 @@ export default function AttendancePage() {
 
       {!isNew && (
         <>
-      <Card title="سجل الحضور">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/attendance/new">+ جديد</Link>
         </div>

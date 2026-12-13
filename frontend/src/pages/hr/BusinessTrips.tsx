@@ -79,11 +79,6 @@ export default function BusinessTripsPage() {
         title={isNew ? "مهمة جديدة" : "مهمات العمل"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "بدل يومي بعملة المهمة وسعر صرفها، سلفة من الخزينة على عهدة الموظف، ثم تسوية الفعلي ورد/صرف الفرق"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/business-trips">← رجوع للقائمة</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
       {isNew && canCreate && (
         <Card title="بيانات المهمة">
@@ -105,24 +100,25 @@ export default function BusinessTripsPage() {
               </select></label>
             <label className="field"><span>سعر الصرف (أساسي لكل وحدة) *</span><input type="number" step="0.000001" min="0" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} required /></label>
             <label className="field"><span>السلفة (بالعملة الأساسية)</span><input type="number" step="0.01" min="0" value={advance} onChange={(e) => setAdvance(e.target.value)} /></label>
-            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء المهمة</button></div>
-            <Link className="btn btn-outline-secondary" to="/hr/business-trips">رجوع للقائمة</Link>
+            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء المهمة</button><Link className="btn btn-outline-secondary" to="/hr/business-trips">رجوع للقائمة</Link></div>
           </form>
         </Card>
       )}
       {!isNew && (
         <>
-      <Card title="المهمات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/business-trips/new">+ جديد</Link>
         </div>
-        <label className="field">
-          <span>حساب الخزينة (للسلفة ورد/صرف الفرق)</span>
-          <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
-            <option value="">— اختر حساب الخزينة —</option>
-            {(treasury.data ?? []).map((t) => <option key={t.id} value={String(t.id)}>{t.name}</option>)}
-          </select>
-        </label>
+        <div className="form-grid" style={{ maxWidth: "24rem", marginBottom: "0.75rem" }}>
+          <label className="field">
+            <span>حساب الخزينة (للسلفة ورد/صرف الفرق)</span>
+            <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
+              <option value="">— اختر حساب الخزينة —</option>
+              {(treasury.data ?? []).map((t) => <option key={t.id} value={String(t.id)}>{t.name}</option>)}
+            </select>
+          </label>
+        </div>
         {trips.loading ? <Loading /> : trips.error ? <ErrorBox message={trips.error} /> : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>الموظف</th><th>الوجهة</th><th>الفترة</th><th>البدل المستحق</th><th>السلفة</th><th>الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>

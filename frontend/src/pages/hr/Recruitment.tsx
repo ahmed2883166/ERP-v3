@@ -112,11 +112,6 @@ export default function RecruitmentPage() {
         title={isNew ? "طلب توظيف جديد" : "التوظيف"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للطلبات تلقائيًا" : "طلبات التوظيف والمرشحون والمقابلات والعروض — قبول العرض يحوّل المرشح إلى موظف"}
       />
-      {isNew && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-outline-secondary" to="/hr/recruitment">← رجوع للطلبات</Link>
-        </div>
-      )}
       <ErrorBox message={error} />
       {isNew && canCreate && (
         <Card title="بيانات الطلب">
@@ -124,14 +119,16 @@ export default function RecruitmentPage() {
             <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
             <label className="field"><span>العدد المطلوب *</span><input type="number" min="1" value={headcount} onChange={(e) => setHeadcount(e.target.value)} required /></label>
             <label className="field"><span>المبرر</span><input value={justification} onChange={(e) => setJustification(e.target.value)} /></label>
-            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button></div>
-            <Link className="btn btn-outline-secondary" to="/hr/recruitment">رجوع للطلبات</Link>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button>
+              <Link className="btn btn-outline-secondary" to="/hr/recruitment">رجوع للطلبات</Link>
+            </div>
           </form>
         </Card>
       )}
       {!isNew && (
         <>
-      <Card title="طلبات التوظيف">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/hr/recruitment/new">+ طلب توظيف جديد</Link>
         </div>

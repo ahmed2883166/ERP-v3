@@ -20,6 +20,13 @@ export default function ProductsPage() {
   const [saving, setSaving] = useState(false);
 
   const [name, setName] = useState("");
+  // كود الصنف إلزامي في الخادم (فريد داخل الشركة) — الشاشة كانت لا
+  // ترسله فيرفض الحفظ.
+  const [sku, setSku] = useState("");
+  // الوحدة: افتراضي «قطعة» كما في الموديل.
+  const [unit, setUnit] = useState("قطعة");
+  // منتج خدمة: بلا مخزون ولا تكلفة بضاعة — يُفوتر كإيراد فقط.
+  const [isService, setIsService] = useState(false);
   const [barcode, setBarcode] = useState("");
   const [category, setCategory] = useState("");
   const [salePrice, setSalePrice] = useState("");
@@ -54,6 +61,9 @@ export default function ProductsPage() {
 
   const resetForm = () => {
     setName("");
+    setSku("");
+    setUnit("قطعة");
+    setIsService(false);
     setBarcode("");
     setCategory("");
     setSalePrice("");
@@ -66,6 +76,9 @@ export default function ProductsPage() {
   const startEdit = (p: Product) => {
     setEditingId(p.id);
     setName(p.name);
+    setSku(p.sku ?? "");
+    setUnit(p.unit || "قطعة");
+    setIsService(Boolean(p.is_service));
     setBarcode(p.barcode ?? "");
     setCategory(p.category ? String(p.category) : "");
     setSalePrice(String(p.sale_price));
@@ -99,12 +112,16 @@ export default function ProductsPage() {
       const payload = {
         company: companyId,
         name,
+        sku: sku.trim(),
+        unit: unit.trim() || "قطعة",
+        is_service: isService,
         barcode: barcode || null,
         category: category ? Number(category) : null,
         sale_price: Number(salePrice),
         purchase_price: purchasePrice ? Number(purchasePrice) : 0,
         tax_rate: taxRate ? Number(taxRate) : 0,
-        tracking_mode: trackingMode,
+        // منتج الخدمة لا مخزون له فلا وضع تتبع.
+        tracking_mode: isService ? "NONE" : trackingMode,
       };
       if (editingId) {
         await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
@@ -149,8 +166,27 @@ export default function ProductsPage() {
             <input value={name} onChange={(e) => setName(e.target.value)} required />
           </label>
           <label className="field">
+            <span>كود الصنف *</span>
+            <input value={sku} onChange={(e) => setSku(e.target.value)} required />
+          </label>
+          <label className="field">
+            <span>الوحدة</span>
+            <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="قطعة" />
+          </label>
+          <label className="field">
             <span>الباركود</span>
             <input value={barcode} onChange={(e) => setBarcode(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>نوع الصنف</span>
+            <span>
+              <input
+                type="checkbox"
+                checked={isService}
+                onChange={(e) => setIsService(e.target.checked)}
+              />{" "}
+              منتج خدمة (بلا مخزون)
+            </span>
           </label>
           <label className="field">
             <span>الفئة</span>
@@ -177,7 +213,11 @@ export default function ProductsPage() {
           </label>
           <label className="field">
             <span>تتبع المخزون</span>
-            <select value={trackingMode} onChange={(e) => setTrackingMode(e.target.value)}>
+            <select
+              value={isService ? "NONE" : trackingMode}
+              disabled={isService}
+              onChange={(e) => setTrackingMode(e.target.value)}
+            >
               <option value="NONE">بدون تتبع</option>
               <option value="BATCH">تشغيلة (رقم + صلاحية)</option>
               <option value="SERIAL">سيريال (وحدة بوحدة)</option>
@@ -223,6 +263,7 @@ export default function ProductsPage() {
               <thead>
                 <tr>
                   <th>الاسم</th>
+                  <th>كود الصنف</th>
                   {hasBarcode && <th>الباركود</th>}
                   <th>سعر البيع</th>
                   <th>سعر الشراء</th>
@@ -234,7 +275,11 @@ export default function ProductsPage() {
               <tbody>
                 {(products.data ?? []).map((p) => (
                   <tr key={p.id}>
-                    <td>{p.name}</td>
+                    <td>
+                      {p.name}
+                      {p.is_service ? <span className="badge">خدمة</span> : null}
+                    </td>
+                    <td>{p.sku || "—"}</td>
                     {hasBarcode && <td>{p.barcode || "—"}</td>}
                     <td className="num">{fmtMoney(p.sale_price)}</td>
                     <td className="num">{fmtMoney(p.purchase_price ?? 0)}</td>

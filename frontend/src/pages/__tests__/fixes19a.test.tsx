@@ -67,12 +67,17 @@ describe("fixes19a — المنتجات وميزان المراجعة", () => {
       </MemoryRouter>,
     );
     fireEvent.change(await screen.findByLabelText(/اسم المنتج/), { target: { value: "جديد" } });
+    // كود الصنف إلزامي (فريد داخل الشركة) — الشاشة ترسله مع الحفظ.
+    fireEvent.change(screen.getByLabelText(/كود الصنف/), { target: { value: "SKU-9" } });
     fireEvent.change(screen.getByLabelText(/سعر البيع/), { target: { value: "50" } });
     fireEvent.change(screen.getByLabelText(/سعر الشراء/), { target: { value: "30" } });
     fireEvent.click(screen.getByRole("button", { name: "حفظ المنتج" }));
     await waitFor(() => expect(apiPost).toHaveBeenCalled());
     const payload = vi.mocked(apiPost).mock.calls[0][1] as Record<string, unknown>;
     expect(payload.purchase_price).toBe(30);
+    expect(payload.sku).toBe("SKU-9");
+    expect(payload.unit).toBe("قطعة");
+    expect(payload.is_service).toBe(false);
     expect(payload).not.toHaveProperty("cost_price");
   });
 

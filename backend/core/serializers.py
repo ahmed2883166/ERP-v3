@@ -110,9 +110,16 @@ class CompanyScopedRelatedFieldsMixin:
         return fields
 
     def to_internal_value(self, data):
-        # حقول غير معروفة أو للقراءة فقط تُرفض صراحة بدل إسقاطها
-        # بصمت (21 حقلًا كانت تُستبدل + حقول مجهولة تُهمل): العميل
-        # الذي أرسل قيمة يجب أن يعلم أنها لن تُحفظ كما أرسلها.
+        # حقول غير معروفة تُرفض صراحة بدل إسقاطها بصمت: العميل الذي
+        # أرسل قيمة يجب أن يعلم أنها لن تُحفظ.
+        #
+        # حقول القراءة فقط: كل شاشات الإضافة تعيد إرسال `company` مع
+        # الحفظ، ورفضه كان يمنع إنشاء عميل أو مورد أو صنف أصلًا برسالة
+        # «company: هذا الحقل للقراءة فقط» — والقيمة المرسلة هي شركة
+        # الطلب نفسها. فتُقبل القيمة المطابقة (هي الشركة المحسوبة من
+        # الطلب، أو القيمة الحالية عند التعديل) وتُسقَط قبل التحقق،
+        # وأي قيمة مختلفة تبقى مرفوضة: لا يحدد عميل شركة غير شركته،
+        # ولا يستبدل حقلًا محسوبًا أو محميًا (دور، إقفال، افتراضي).
         if hasattr(data, "keys"):
             # حقول تأكيد الطلب (وسيط core.confirmations يقرأها من
             # الجسم نفسه) ليست حقول مستند — تُقبل وتُحذف هنا بدل
@@ -121,15 +128,65 @@ class CompanyScopedRelatedFieldsMixin:
             if meta & set(data.keys()):
                 data = {k: v for k, v in data.items() if k not in meta}
             errors = {}
+            echoed = set()
             for key in data.keys():
                 field = self.fields.get(key)
                 if field is None:
                     errors[key] = "حقل غير معروف."
                 elif field.read_only and key != "id":
-                    errors[key] = "هذا الحقل للقراءة فقط ولا يُقبل عند الإدخال."
+                    if self._read_only_echo(key, field, data.get(key)):
+                        echoed.add(key)
+                    else:
+                        errors[key] = "هذا الحقل للقراءة فقط ولا يُقبل عند الإدخال."
             if errors:
                 raise serializers.ValidationError(errors)
+            if echoed:
+                data = {k: v for k, v in data.items() if k not in echoed}
         return super().to_internal_value(data)
+
+    @staticmethod
+    def _same_value(sent, current):
+        """تساوٍ متسامح بين قيمة أرسلها العميل وقيمة الخادم."""
+        if sent is None or current is None:
+            return sent is None and current is None
+        if isinstance(sent, (list, tuple)) or isinstance(current, (list, tuple)):
+            sent_list = list(sent) if isinstance(sent, (list, tuple)) else [sent]
+            current_list = list(current) if isinstance(current, (list, tuple)) else [current]
+            if len(sent_list) != len(current_list):
+                return False
+            return all(CompanyScopedRelatedFieldsMixin._same_value(a, b) for a, b in zip(sent_list, current_list))
+        if sent == current:
+            return True
+        try:
+            from decimal import Decimal, InvalidOperation
+
+            return Decimal(str(sent).strip()) == Decimal(str(current).strip())
+        except (InvalidOperation, TypeError, ValueError):
+            return str(sent).strip() == str(current).strip()
+
+    def _read_only_echo(self, key, field, value):
+        """هل القيمة المرسلة لحقل للقراءة فقط هي القيمة نفسها؟
+
+        `company` تُقارن بالشركة المحسوبة من الطلب أو المستند؛ وغيرها
+        يُقارن بالقيمة الحالية عند التعديل. الحقل الفارغ (None أو "")
+        ليس محاولة كتابة، ويُقبل ويُسقَط.
+        """
+        if value is None or value == "":
+            return True
+        if key == "company":
+            company = self._company()
+            return company is not None and str(value).strip() == str(company.pk)
+        instance = getattr(self, "instance", None)
+        if instance is None:
+            return False
+        try:
+            if isinstance(field, serializers.SerializerMethodField):
+                current = field.to_representation(instance)
+            else:
+                current = field.get_attribute(instance)
+        except Exception:
+            return False
+        return self._same_value(value, current)
 
     def run_validation(self, data=serializers.empty):
         # run_validation لا validate: مسلسلات كثيرة تعرّف validate
@@ -232,19 +289,32 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             )
 
     def _validate_self_approval(self, attrs):
-        """تغيير «منع اعتماد المنشئ لمستنده» للمشرف العام وحده.
+        """«منع اعتماد المنشئ لمستنده»: يغيّره مدير الشركة لشركته، أو المشرف العام.
 
         الحارس في assert_not_self_approval يقرأ الإعداد من قاعدة البيانات
-        لحظة الاعتماد، فأي مسار يكتبه (واجهة الشركات) يصير طريقًا لتجاوز
-        فصل الأدوار: مدير الشركة يعطّل الإعداد ثم يعتمد مستنده بنفسه.
-        لذلك لا يكتب هذا الحقل غير المشرف العام؛ ومن لا يملك ذلك يُرفض
-        403 صريحًا بدل تجاهل صامت أو تعديل ناجح.
+        لحظة الاعتماد، فمن يكتبه يستطيع اعتماد مستنده بنفسه. لذلك يبقى
+        التغيير محصورًا في الشركة نفسها: الاستعلام محدود بشركة المستخدم،
+        والتغيير يُسجَّل في سجل التدقيق بالقيمة القديمة والجديدة والفاعل
+        (perform_update في core/views.py) — فإضعاف الضابط حادثة تُقرأ وحدها.
+
+        قرار أحمد (١٣/١٢/٢٠٢٦): مدير الشركة يغيّره لشركته. قبل ذلك كان
+        المشرف العام وحده يملكه، فشركة بمحاسب واحد لا تستطيع ترحيل أي
+        مستند (كل اعتماد يرفضه assert_not_self_approval) بلا تدخل مدير
+        النظام — وهو إعداد شركة لا إعداد نظام.
         """
         if "prevent_self_approval" not in attrs:
             return attrs
         request = self.context.get("request")
         user = getattr(request, "user", None)
         if user is not None and getattr(user, "is_superuser", False):
+            return attrs
+        if (
+            self.instance is not None
+            and user is not None
+            and getattr(user, "company_id", None) is not None
+            and user.company_id == self.instance.pk
+        ):
+            # مدير الشركة على شركته: مسموح، ويُسجَّل في التدقيق.
             return attrs
         new_value = bool(attrs["prevent_self_approval"])
         if self.instance is None:
@@ -254,10 +324,7 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             # التعديل: إرسال القيمة نفسها ليس تغييرًا فلا يُرفض.
             allowed = new_value == self.instance.prevent_self_approval
         if not allowed:
-            raise PermissionDenied(
-                "تغيير إعداد «منع اعتماد المنشئ لمستنده» متاح للمشرف العام وحده؛ "
-                "إن كان المحاسب واحدًا في الشركة فاطلب من مدير النظام تعطيله."
-            )
+            raise PermissionDenied("تغيير إعداد «منع اعتماد المنشئ لمستنده» متاح لمدير الشركة على شركته وللمشرف العام؛")
         return attrs
 
 

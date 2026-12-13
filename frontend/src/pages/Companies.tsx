@@ -11,6 +11,7 @@ import {
   type EligibleManager,
 } from "../api";
 import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 
 /** العملات المعروضة في نموذج الشركة — نفس قائمة الإعداد الأولي. */
@@ -307,6 +308,7 @@ function CreatedSummary({ result }: { result: CompanySetupResult }) {
 /** الشركات والفروع — عرض بسيط من واجهتي /core/companies/ و/core/branches/ الموجودتين. */
 export default function CompaniesPage() {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const companies = useLoad<Company[]>(() => apiGet<Company[]>("/core/companies/"), []);
   const branches = useLoad<Branch[]>(
@@ -432,7 +434,7 @@ export default function CompaniesPage() {
           </Card>
           {current ? (
             <Card title="إعدادات الاعتماد">
-              {user?.is_superuser ? (
+              {user?.is_superuser || hasPerm("core:manage") ? (
                 <>
                   <label>
                     <input
@@ -455,7 +457,7 @@ export default function CompaniesPage() {
                   منع اعتماد المنشئ لمستنده:{" "}
                   <strong>{current.prevent_self_approval ?? true ? "مفعّل" : "موقوف"}</strong>
                   {" — "}
-                  يغيّره المشرف العام للنظام وحده، ولو غيّره غيره يرفضه الخادم.
+                  يغيّره مدير الشركة لشركته من هذه الصفحة.
                 </p>
               )}
             </Card>

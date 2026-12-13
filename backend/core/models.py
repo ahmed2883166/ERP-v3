@@ -111,7 +111,9 @@ class Company(models.Model):
         "شهر مراجعة أجر التأمين (1-12)",
         null=True,
         blank=True,
-        default=7,
+        # يناير هو الشهر المعتاد لمراجعة أجر التأمين في مصر (مع بداية
+        # السنة المالية للتأمينات)، والشركة تقدر تغيّره من الإعدادات.
+        default=1,
         validators=[MinValueValidator(1), MaxValueValidator(12)],
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)

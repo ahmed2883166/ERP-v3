@@ -172,7 +172,7 @@ export default function SubcontractorsPage() {
 
       {!isNew && (
         <>
-      <Card title="قائمة مقاولي الباطن">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/subcontractors/new">+ مقاول باطن جديد</Link>
         </div>

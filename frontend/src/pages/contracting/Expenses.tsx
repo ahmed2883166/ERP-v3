@@ -171,7 +171,7 @@ export default function ExpensesPage() {
 
       {!isNew && (
         <>
-      <Card title="قائمة المصروفات المباشرة">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/expenses/new">+ مصروف جديد</Link>
         </div>
@@ -201,7 +201,7 @@ export default function ExpensesPage() {
                   <th>الرقم</th>
                   <th>المشروع</th>
                   <th>البيان</th>
-                  <th>المبلغ</th>
+                  <th className="num">المبلغ</th>
                   <th>التاريخ</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
@@ -213,7 +213,7 @@ export default function ExpensesPage() {
                     <td>{ex.number ?? "—"}</td>
                     <td>{ex.project_name ?? "—"}</td>
                     <td>{ex.description}</td>
-                    <td>{fmtMoney(ex.amount)}</td>
+                    <td className="num">{fmtMoney(ex.amount)}</td>
                     <td>{fmtDateDMY(ex.expense_date)}</td>
                     <td><StatusPill status={ex.status} labels={POSTED_STATUS_AR} /></td>
                     <td>

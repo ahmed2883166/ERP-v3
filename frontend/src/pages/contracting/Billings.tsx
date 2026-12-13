@@ -465,7 +465,7 @@ export default function BillingsPage() {
       {!isNew && (
         <>
       <AdjustmentItemsCard companyId={companyId} customers={customers.data ?? []} />
-      <Card title="قائمة المستخلصات">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/billings/new">+ مستخلص جديد</Link>
         </div>
@@ -494,11 +494,11 @@ export default function BillingsPage() {
                   <th>الرقم</th>
                   <th>المشروع</th>
                   <th>التاريخ</th>
-                  <th>الإجمالي</th>
-                  <th>المحجوز</th>
-                  <th>الصافي</th>
-                  <th>المحصَّل</th>
-                  <th>المستحق</th>
+                  <th className="num">الإجمالي</th>
+                  <th className="num">المحجوز</th>
+                  <th className="num">الصافي</th>
+                  <th className="num">المحصَّل</th>
+                  <th className="num">المستحق</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
                 </tr>
@@ -509,11 +509,11 @@ export default function BillingsPage() {
                     <td>{b.display_number ?? b.number}</td>
                     <td>{b.project_name ?? "—"}</td>
                     <td>{fmtDateDMY(b.billing_date)}</td>
-                    <td>{fmtMoney(b.amount)}</td>
-                    <td>{fmtMoney(b.retention_amount)}</td>
-                    <td>{fmtMoney(b.net_amount)}</td>
-                    <td>{fmtMoney(b.collected)}</td>
-                    <td>{fmtMoney(b.outstanding)}</td>
+                    <td className="num">{fmtMoney(b.amount)}</td>
+                    <td className="num">{fmtMoney(b.retention_amount)}</td>
+                    <td className="num">{fmtMoney(b.net_amount)}</td>
+                    <td className="num">{fmtMoney(b.collected)}</td>
+                    <td className="num">{fmtMoney(b.outstanding)}</td>
                     <td><StatusPill status={b.status} labels={BILLING_STATUS_AR} /></td>
                     <td>
                       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelected(b)}>
@@ -553,10 +553,10 @@ export default function BillingsPage() {
           <div className="table-wrap">
             <table className="table">
               <tbody>
-                <tr><th>الإجمالي المنفَّذ</th><td>{fmtMoney(selected.amount)}</td><th>المحجوز</th><td>{fmtMoney(selected.retention_amount)}</td></tr>
-                <tr><th>الصافي القابل للتحصيل</th><td>{fmtMoney(selected.net_amount)}</td><th>المحصَّل</th><td>{fmtMoney(selected.collected)}</td></tr>
-                <tr><th>المستحق المتبقي</th><td>{fmtMoney(selected.outstanding)}</td><th>المحجوز المتبقي</th><td>{fmtMoney(selected.retention_remaining)}</td></tr>
-                <tr><th>الضريبة</th><td>{fmtMoney(selected.tax_total)} ({Number(selected.tax_rate ?? 0)}%)</td><th>نسبة المحجوز</th><td>{Number(selected.retention_rate ?? 0)}%</td><th>الحالة</th><td><StatusPill status={selected.status} labels={BILLING_STATUS_AR} /></td></tr>
+                <tr><th className="num">الإجمالي المنفَّذ</th><td className="num">{fmtMoney(selected.amount)}</td><th className="num">المحجوز</th><td className="num">{fmtMoney(selected.retention_amount)}</td></tr>
+                <tr><th className="num">الصافي القابل للتحصيل</th><td className="num">{fmtMoney(selected.net_amount)}</td><th className="num">المحصَّل</th><td className="num">{fmtMoney(selected.collected)}</td></tr>
+                <tr><th className="num">المستحق المتبقي</th><td className="num">{fmtMoney(selected.outstanding)}</td><th>المحجوز المتبقي</th><td className="num">{fmtMoney(selected.retention_remaining)}</td></tr>
+                <tr><th>الضريبة</th><td className="num">{fmtMoney(selected.tax_total)} ({Number(selected.tax_rate ?? 0)}%)</td><th>نسبة المحجوز</th><td>{Number(selected.retention_rate ?? 0)}%</td><th>الحالة</th><td><StatusPill status={selected.status} labels={BILLING_STATUS_AR} /></td></tr>
               </tbody>
             </table>
           </div>
@@ -568,7 +568,7 @@ export default function BillingsPage() {
             <div className="table-wrap">
               <table className="table">
                 <thead>
-                  <tr><th>البند</th><th>البيان</th><th>الكمية المنفَّذة</th><th>سعر الوحدة</th><th>المبلغ</th></tr>
+                  <tr><th>البند</th><th>البيان</th><th>الكمية المنفَّذة</th><th className="num">سعر الوحدة</th><th className="num">المبلغ</th></tr>
                 </thead>
                 <tbody>
                   {(selected.lines ?? []).map((l, i) => (
@@ -576,8 +576,8 @@ export default function BillingsPage() {
                       <td>{l.boq_code ?? l.boq_item}</td>
                       <td>{l.boq_description ?? "—"}</td>
                       <td>{Number(l.executed_quantity ?? 0)}</td>
-                      <td>{fmtMoney(l.unit_price)}</td>
-                      <td>{fmtMoney(l.amount ?? Number(l.executed_quantity ?? 0) * Number(l.unit_price ?? 0))}</td>
+                      <td className="num">{fmtMoney(l.unit_price)}</td>
+                      <td className="num">{fmtMoney(l.amount ?? Number(l.executed_quantity ?? 0) * Number(l.unit_price ?? 0))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -654,14 +654,14 @@ export default function BillingsPage() {
             <div className="table-wrap">
               <table className="table">
                 <thead>
-                  <tr><th>الرقم</th><th>التاريخ</th><th>المبلغ</th><th>الحالة</th><th></th></tr>
+                  <tr><th>الرقم</th><th>التاريخ</th><th className="num">المبلغ</th><th>الحالة</th><th></th></tr>
                 </thead>
                 <tbody>
                   {(collections.data ?? []).map((c) => (
                     <tr key={c.id}>
                       <td>{c.display_number ?? c.number ?? "—"}</td>
                       <td>{fmtDateDMY(c.collection_date)}</td>
-                      <td>{fmtMoney(c.amount)}</td>
+                      <td className="num">{fmtMoney(c.amount)}</td>
                       <td><StatusPill status={c.status} labels={POSTED_STATUS_AR} /></td>
                       <td>
                         {canReverse && c.status === "POSTED" && (
@@ -686,13 +686,13 @@ export default function BillingsPage() {
             <div className="table-wrap">
               <table className="table">
                 <thead>
-                  <tr><th>التاريخ</th><th>المبلغ</th><th>الحالة</th><th></th></tr>
+                  <tr><th>التاريخ</th><th className="num">المبلغ</th><th>الحالة</th><th></th></tr>
                 </thead>
                 <tbody>
                   {(releases.data ?? []).map((r) => (
                     <tr key={r.id}>
                       <td>{fmtDateDMY(r.release_date)}</td>
-                      <td>{fmtMoney(r.amount)}</td>
+                      <td className="num">{fmtMoney(r.amount)}</td>
                       <td><StatusPill status={r.status} labels={POSTED_STATUS_AR} /></td>
                       <td>
                         {canReverse && r.status === "POSTED" && (
@@ -765,7 +765,7 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
         </select>
       </label>
       {items.length > 0 && (
-        <div className="table-wrap"><table className="table"><thead><tr><th>العميل</th><th>البند</th><th>النوع</th><th>القيمة</th><th>الحساب</th><th>ضريبة %</th><th>افتراضي</th><th>نشط</th><th></th></tr></thead><tbody>
+        <div className="table-wrap"><table className="table"><thead><tr><th>العميل</th><th>البند</th><th>النوع</th><th className="num">القيمة</th><th>الحساب</th><th>ضريبة %</th><th>افتراضي</th><th>نشط</th><th></th></tr></thead><tbody>
           {items.map((item) => (
             <tr key={item.id}>
               <td>{item.customer_name}</td><td>{item.name}</td>

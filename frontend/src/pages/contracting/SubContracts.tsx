@@ -368,7 +368,7 @@ export default function SubContractsPage() {
 
       {!isNew && (
         <>
-      <Card title="قائمة عقود مقاولي الباطن">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/sub-contracts/new">+ عقد مقاول باطن جديد</Link>
         </div>
@@ -398,8 +398,8 @@ export default function SubContractsPage() {
                   <th>العنوان</th>
                   <th>مقاول الباطن</th>
                   <th>المشروع</th>
-                  <th>القيمة</th>
-                  <th>المستحق المتبقي</th>
+                  <th className="num">القيمة</th>
+                  <th className="num">المستحق المتبقي</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
                 </tr>
@@ -411,8 +411,8 @@ export default function SubContractsPage() {
                     <td>{c.title}</td>
                     <td>{c.subcontractor_name ?? "—"}</td>
                     <td>{c.project_name ?? "—"}</td>
-                    <td>{fmtMoney(c.amount)}</td>
-                    <td>{fmtMoney(c.outstanding)}</td>
+                    <td className="num">{fmtMoney(c.amount)}</td>
+                    <td className="num">{fmtMoney(c.outstanding)}</td>
                     <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
                     <td>
                       {canEdit && (

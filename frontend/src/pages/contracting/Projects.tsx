@@ -205,7 +205,7 @@ export default function ProjectsPage() {
 
       {!isNew && (
         <>
-      <Card title="قائمة المشاريع">
+      <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/contracting/projects/new">+ مشروع جديد</Link>
         </div>
@@ -225,7 +225,7 @@ export default function ProjectsPage() {
                   <th>الموقع</th>
                   <th>البداية</th>
                   <th>النهاية</th>
-                  <th>الميزانية</th>
+                  <th className="num">الميزانية</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
                 </tr>
@@ -238,7 +238,7 @@ export default function ProjectsPage() {
                     <td>{p.location || "—"}</td>
                     <td>{fmtDateDMY(p.start_date)}</td>
                     <td>{fmtDateDMY(p.end_date)}</td>
-                    <td>{fmtMoney(p.budget)}</td>
+                    <td className="num">{fmtMoney(p.budget)}</td>
                     <td><StatusPill status={p.status} labels={PROJECT_STATUS_AR} /></td>
                     <td>
                       <Link className="btn btn-sm btn-outline-primary" to="/contracting/cost-report">

@@ -7,7 +7,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 
@@ -90,11 +90,6 @@ export function TrialBalanceComparisonPage() {
             />
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/trial-balance/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
-              disabled={!rep.data}
-            />
             <button
               className="btn btn-primary"
               type="button"
@@ -102,18 +97,16 @@ export function TrialBalanceComparisonPage() {
             >
               عرض
             </button>
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!rep.data}
-              onClick={() => setShowPrint(true)}
-            >
-              طباعة / PDF
-            </button>
           </div>
         </div>
       </Card>
       <Card title="الميزان">
+        <ReportToolbar
+          path="/reports/trial-balance/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
+          disabled={!rep.data}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (

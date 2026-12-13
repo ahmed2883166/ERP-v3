@@ -886,7 +886,7 @@ export function SalesByPeriodPage() {
             <DateInput value={p.dateTo} onChange={p.setDateTo} />
           </label>
           <label className="field">
-            <span>التجميع</span>
+            <span>تجميع كل</span>
             <select value={group} onChange={(e) => setGroup(e.target.value)}>
               <option value="month">شهري</option>
               <option value="day">يومي</option>

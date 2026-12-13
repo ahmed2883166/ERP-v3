@@ -54,6 +54,7 @@ export default function PurchaseReturnsPage() {
   const [branch, setBranch] = useState("");
   const [returnDate, setReturnDate] = useState(today());
   const [purchaseInvoice, setPurchaseInvoice] = useState("");
+  const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const [search, setSearch] = useState("");
@@ -122,6 +123,7 @@ export default function PurchaseReturnsPage() {
         supplier: supplier ? Number(supplier) : null,
         purchase_invoice: purchaseInvoice ? Number(purchaseInvoice) : null,
         return_date: returnDate,
+        notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           invoice_line: l.link ?? null,
@@ -132,6 +134,7 @@ export default function PurchaseReturnsPage() {
       });
       setLines([emptyPricedLine()]);
       setPurchaseInvoice("");
+      setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/purchasing/returns");
@@ -212,6 +215,10 @@ export default function PurchaseReturnsPage() {
                 <DateInput value={returnDate} onChange={(v) => setReturnDate(v)} required />
               </label>
             </div>
+            <label className="field">
+              <span>ملاحظات</span>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+            </label>
             <h3 className="sub-title">البنود</h3>
             <PricedLinesEditor
               lines={lines}

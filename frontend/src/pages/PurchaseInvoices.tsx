@@ -109,6 +109,8 @@ export default function PurchaseInvoicesPage() {
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
+  // تاريخ الاستحقاق: فارغ = يحدده الخادم من شروط دفع المورد.
+  const [dueDate, setDueDate] = useState("");
   const [purchaseOrder, setPurchaseOrder] = useState("");
   const [goodsReceipt, setGoodsReceipt] = useState("");
   const [grnLineToPoLine, setGrnLineToPoLine] = useState<
@@ -256,6 +258,7 @@ export default function PurchaseInvoicesPage() {
         purchase_order: purchaseOrder ? Number(purchaseOrder) : null,
         goods_receipt: goodsReceipt ? Number(goodsReceipt) : null,
         invoice_date: invoiceDate,
+        due_date: dueDate || null,
         currency: currency ? Number(currency) : null,
         wht_rate: whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
@@ -390,6 +393,11 @@ export default function PurchaseInvoicesPage() {
               <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
+              </label>
+              <label className="field">
+                <span>تاريخ الاستحقاق</span>
+                <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
+                <small className="muted">فارغ = يُحسب من شروط الدفع المسجلة.</small>
               </label>
               <label className="field">
                 <span>العملة</span>

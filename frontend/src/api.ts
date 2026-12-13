@@ -770,6 +770,8 @@ export interface Partner {
   name: string;
   phone?: string;
   email?: string;
+  tax_number?: string;
+  address?: string;
   opening_balance?: number;
   credit_limit?: number;
   discount_percent?: number | string;

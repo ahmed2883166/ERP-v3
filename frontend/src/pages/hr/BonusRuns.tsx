@@ -30,6 +30,7 @@ export default function BonusRunsPage() {
   const isNew = Boolean(useMatch("/hr/bonus-runs/new"));
   const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
+  const canEdit = hasPerm("hr:edit");
   const canApprove = hasPerm("hr:approve");
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -154,7 +155,7 @@ export default function BonusRunsPage() {
                           void run(() => apiPost(`/hr/bonus-runs/${r.id}/approve/`, {}));
                         }}>اعتماد</button>
                     )}{" "}
-                    {r.status === "approved" && canCreate && r.lines.some((l) => l.included_cycle && !l.included_at) && (
+                    {r.status === "approved" && canEdit && r.lines.some((l) => l.included_cycle && !l.included_at) && (
                       <button className="btn btn-sm" disabled={busy}
                         onClick={() => { if (window.confirm("فك قفل السطور المسحوبة في دورة مرتبات لم تُعتمد بعد؟")) void run(() => apiPost(`/hr/bonus-runs/${r.id}/release/`, {})); }}>
                         فك القفل

@@ -251,11 +251,16 @@ function TaxSettingsPage() {
     e.preventDefault();
     setTaxError(null);
     setTaxMsg(null);
+    const day = Number(dueDay);
+    if (!Number.isInteger(day) || day < 1 || day > 28) {
+      setTaxError("يوم الاستحقاق يجب أن يكون رقمًا من 1 إلى 28.");
+      return;
+    }
     setSaving(true);
     try {
       await apiPut<TaxFilingSetting>(
         `/alerts/tax-settings/save/?company=${companyId}`,
-        { frequency, due_day: Number(dueDay) },
+        { frequency, due_day: day },
       );
       setTaxMsg("تم حفظ إعدادات الإقرار الضريبي.");
       setReloadKey((k) => k + 1);

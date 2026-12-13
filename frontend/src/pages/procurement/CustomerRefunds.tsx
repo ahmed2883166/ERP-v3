@@ -117,6 +117,7 @@ export default function CustomerRefundsPage() {
   };
 
   const doPost = async (r: CustomerRefund) => {
+    if (!window.confirm(`ترحيل الاسترداد ${r.number}؟ سيُصرف من الخزينة للعميل بقيد محاسبي.`)) return;
     try {
       await customerRefundAction(r.id, "post");
       setNotice(`تم ترحيل الاسترداد ${r.number} — صُرف من الخزينة للعميل.`);

@@ -24,7 +24,9 @@ function suggestMapping(
   for (const field of entity.fields) {
     const hit = columns.find(
       (c) =>
-        norm(c.header).includes(norm(field.label_ar)) ||
+        // عمود بعنوان فارغ كان يطابق كل الحقول (includes("") صحيحة دائمًا)
+        // فيربط كل الحقول بعمود واحد. العمود بلا عنوان لا يُطابق تلقائيًا.
+        (!!norm(c.header) && norm(c.header).includes(norm(field.label_ar))) ||
         norm(field.label_ar).includes(norm(c.header)),
     );
     if (hit) mapping[field.key] = hit.index;

@@ -61,7 +61,7 @@ describe("DocumentHistoryPanel — سجل المستند", () => {
     render(<DocumentHistoryPanel endpoint="/hr/bonus-runs/5/history/" />);
 
     expect(
-      await screen.findByText("لا توجد أحداث مسجلة بعد."),
+      await screen.findByText("تعذّر تحميل السجل — أعد المحاولة لاحقًا."),
     ).toBeInTheDocument();
   });
 });

@@ -115,7 +115,8 @@ export default function PriceListsPage() {
       await apiPost(`/price_lists/price-lists/${list.id}/lines/`, {
         product: Number(lineProduct),
         price: Number(linePrice),
-        min_quantity: Number(lineMinQty) || 1,
+        // أقل كمية لا تكون سالبة ولا صفرًا: تُقيَّد بواحد.
+        min_quantity: Math.max(1, Number(lineMinQty) || 1),
         valid_from: lineValidFrom || null,
         valid_to: lineValidTo || null,
       });

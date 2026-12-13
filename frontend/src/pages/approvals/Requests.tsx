@@ -102,7 +102,15 @@ export function RequestsPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!companyId || !docType || !documentId || !reason.trim()) return;
+    if (!companyId) return;
+    if (!docType || !documentId) {
+      setFormError("اختر نوع المستند ورقمه قبل الإرسال.");
+      return;
+    }
+    if (!reason.trim()) {
+      setFormError("اكتب سبب طلب الاعتماد.");
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {

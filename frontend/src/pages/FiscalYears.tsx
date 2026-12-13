@@ -92,6 +92,7 @@ export default function FiscalYearsPage() {
   };
 
   const doReopen = async (year: FiscalYear) => {
+    if (!window.confirm(`إعادة فتح السنة ${year.name}؟ سيُعكس قيد الإقفال وتعود السنة مفتوحة للتعديل.`)) return;
     setBusy(true);
     setActionError(null);
     setActionMsg(null);

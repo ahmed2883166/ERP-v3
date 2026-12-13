@@ -80,6 +80,14 @@ export default function GoodsReceiptsPage() {
     () => apiGet<GoodsReceipt[]>(`/purchasing/goods-receipts/?company=${companyId}`),
     [companyId],
   );
+  const [receiptSearch, setReceiptSearch] = useState("");
+  const filteredReceipts = (receipts.data ?? []).filter((r) => {
+    const needle = receiptSearch.trim();
+    if (!needle) return true;
+    return [r.number, r.purchase_order_number, r.supplier_name]
+      .filter(Boolean)
+      .some((value) => String(value).includes(needle));
+  });
   const reload = async () => {
     receipts.setData(
       await apiGet<GoodsReceipt[]>(`/purchasing/goods-receipts/?company=${companyId}`),
@@ -118,6 +126,12 @@ export default function GoodsReceiptsPage() {
       const l = draftLines[i];
       if (!Number.isFinite(l.quantity) || l.quantity < 0) {
         return setFormError(`السطر ${i + 1}: أدخل كمية استلام صحيحة.`);
+      }
+      const remaining = l.ordered - l.already_received;
+      if (l.quantity > remaining) {
+        return setFormError(
+          `السطر ${i + 1}: الكمية المستلمة ${l.quantity} تتجاوز المتبقي من أمر الشراء (${remaining}).`,
+        );
       }
     }
     const valid = draftLines.filter((l) => l.quantity > 0);
@@ -291,13 +305,22 @@ export default function GoodsReceiptsPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/purchasing/goods-receipts/new">+ جديد</Link>
         </div>
+        <input
+          type="search"
+          value={receiptSearch}
+          onChange={(e) => setReceiptSearch(e.target.value)}
+          placeholder="ابحث برقم الإذن أو أمر الشراء أو اسم المورد…"
+          style={{ marginBottom: "0.75rem", maxWidth: 420 }}
+        />
         <ErrorBox message={actions.error} />
         {receipts.loading ? (
           <Loading />
         ) : receipts.error ? (
           <ErrorBox message={receipts.error} />
-        ) : (receipts.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أذونات استلام بعد.</p>
+        ) : filteredReceipts.length === 0 ? (
+          <p className="muted">
+            {receiptSearch.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد أذونات استلام بعد."}
+          </p>
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -310,7 +333,7 @@ export default function GoodsReceiptsPage() {
                 </tr>
               </thead>
               <tbody>
-                {(receipts.data ?? []).map((r) => (
+                {filteredReceipts.map((r) => (
                   <tr key={r.id}>
                     <td>{r.number ?? r.id}</td>
                     <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>

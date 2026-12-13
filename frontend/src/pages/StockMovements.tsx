@@ -13,18 +13,24 @@ import { monthStart, today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 
+// أنواع حركة المخزون كما يعرّفها الخادم (retail.StockMovement.Kind) — كانت
+// القائمة تحتوي ADJUSTMENT/COUNT/POS_SALE/MANUFACTURING وهي أنواع غير موجودة
+// في الخادم فتعطي صفرًا دائمًا، بينما الأنواع الحقيقية (تسوية زيادة/عجز،
+// صرف مشروع، رصيد افتتاحي…) لم تكن قابلة للتصفية.
 const KIND_AR: Record<string, string> = {
-  PURCHASE_RECEIPT: "استلام شراء",
+  PURCHASE_RECEIPT: "استلام مشتريات",
   SALE: "بيع",
   SALES_RETURN: "مرتجع مبيعات",
-  PURCHASE_RETURN: "مرتجع شراء",
-  TRANSFER_OUT: "تحويل صادر",
+  PURCHASE_RETURN: "مرتجع مشتريات",
   TRANSFER_IN: "تحويل وارد",
-  ADJUSTMENT: "تسوية",
-  COUNT: "جرد",
-  DELIVERY: "تسليم",
-  POS_SALE: "بيع نقطة بيع",
-  MANUFACTURING: "تصنيع",
+  TRANSFER_OUT: "تحويل صادر",
+  DELIVERY: "إذن تسليم",
+  ADJUSTMENT_GAIN: "تسوية (زيادة)",
+  ADJUSTMENT_LOSS: "تسوية (عجز)",
+  PROJECT_ISSUE: "صرف لمشروع مقاولات",
+  OPENING: "رصيد افتتاحي",
+  OPENING_REVERSAL: "عكس رصيد افتتاحي",
+  NRV_WRITE_DOWN: "تخفيض قيمة مخزون",
 };
 
 export default function StockMovementsPage() {

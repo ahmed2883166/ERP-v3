@@ -66,7 +66,10 @@ function renderDetails(entry: AuditLogEntry) {
   }
   const rest = Object.entries(details).filter(([k]) => k !== "changes");
   if (rest.length === 0) return "—";
-  return rest.map(([k, v]) => `${k}: ${String(v)}`).join("، ");
+  // قيمة كائن (تغيير متداخل) كانت تُعرض «[object Object]» — نعرض JSON مقروءًا.
+  const show = (v: unknown) =>
+    v !== null && typeof v === "object" ? JSON.stringify(v) : String(v);
+  return rest.map(([k, v]) => `${k}: ${show(v)}`).join("، ");
 }
 
 export default function AuditLogPage() {

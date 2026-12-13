@@ -233,6 +233,11 @@ export function BudgetsPage() {
         for (const m of FY_MONTHS) {
           const v = getAmount(g.account.account, m);
           if (v !== "") payload.push({ account: g.account.account, month: m, amount: v });
+          // مسح خلية كان يُسقطها من الطلب فلا تُحذف من الخادم؛ نرسل صفرًا
+          // للخلايا التي مسحها المستخدم صراحة (الخادم يحذف بالصفر).
+          else if (`${g.account.account}:${m}` in amounts) {
+            payload.push({ account: g.account.account, month: m, amount: "0" });
+          }
         }
       }
       if (payload.length === 0) {

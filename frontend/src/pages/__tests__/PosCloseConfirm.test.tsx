@@ -64,7 +64,7 @@ describe("PosPage — تأكيد إغلاق الوردية", () => {
     const button = await fillCounted();
     fireEvent.click(button);
     await waitFor(() =>
-      expect(apiPost).toHaveBeenCalledWith("/retail/pos-sessions/21/close", { counted_cash: 1480 }),
+      expect(apiPost).toHaveBeenCalledWith("/retail/pos-sessions/21/close/", { counted_cash: 1480 }),
     );
     expect(vi.mocked(window.confirm).mock.calls[0][0] as string).toContain("1,480.00");
   }, 30000);

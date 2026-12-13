@@ -255,7 +255,10 @@ export default function LeavePage() {
                             type="button"
                             className="btn btn-sm btn-primary"
                             disabled={acting === r.id}
-                            onClick={() => void act(r.id, "approve")}
+                            onClick={() => {
+                              if (!window.confirm(`اعتماد إجازة ${r.employee_name ?? "الموظف"}؟ تُخصم من رصيده ولا تُعدَّل بعد الاعتماد.`)) return;
+                              void act(r.id, "approve");
+                            }}
                           >
                             اعتماد
                           </button>{" "}
@@ -263,7 +266,10 @@ export default function LeavePage() {
                             type="button"
                             className="btn btn-sm btn-outline-danger"
                             disabled={acting === r.id}
-                            onClick={() => void act(r.id, "reject")}
+                            onClick={() => {
+                              if (!window.confirm(`رفض إجازة ${r.employee_name ?? "الموظف"}؟`)) return;
+                              void act(r.id, "reject");
+                            }}
                           >
                             رفض
                           </button>{" "}

@@ -59,10 +59,13 @@ export default function AdjustmentsPage() {
   };
   const actions = useDocAction("/retail/adjustments", reload);
 
+  // رصيد النظام = مجموع كميات المنتج في كل المخازن/الفروع، لا أول صف مخزن
+  // (أول صف كان يعرض رصيد مخزن واحد بينما التسوية تُقارن بإجمالي الرصيد).
   const systemQty = (productId: string): number | null => {
     if (!productId) return null;
-    const row = (stock.data ?? []).find((r) => String(r.product) === productId);
-    return row ? Number(row.quantity) : 0;
+    const rows = (stock.data ?? []).filter((r) => String(r.product) === productId);
+    if (rows.length === 0) return 0;
+    return rows.reduce((sum, r) => sum + Number(r.quantity ?? 0), 0);
   };
 
   const setLine = (i: number, patch: Partial<AdjLineDraft>) =>

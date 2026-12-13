@@ -98,6 +98,10 @@ export default function ContractsPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
+    if (form.start_date && form.end_date && form.end_date < form.start_date) {
+      setFormError("تاريخ نهاية العقد قبل تاريخ بدايته.");
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {

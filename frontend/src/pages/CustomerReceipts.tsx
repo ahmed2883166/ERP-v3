@@ -144,7 +144,16 @@ export default function CustomerReceiptsPage() {
             <div className="form-grid">
               <label className="field">
                 <span>العميل *</span>
-                <select value={customer} onChange={(e) => setCustomer(e.target.value)} required>
+                <select
+                  value={customer}
+                  onChange={(e) => {
+                    setCustomer(e.target.value);
+                    // تخصيصات العميل السابق لا تخص العميل الجديد؛ كانت تبقى
+                    // مخفية وتُرسل وتدخل في المجموع.
+                    setAllocations({});
+                  }}
+                  required
+                >
                   <option value="">— اختر العميل —</option>
                   {(lookups.customers.data ?? []).map((c) => (
                     <option key={c.id} value={String(c.id)}>{c.name}</option>

@@ -241,6 +241,7 @@ export default function PosPage() {
   const closeSession = async () => {
     if (!openSession || !companyId) return;
     if (countedCash === "") return setSessError("أدخل النقدية المعدودة.");
+    if (Number(countedCash) < 0) return setSessError("النقدية المعدودة لا تكون سالبة.");
     if (
       !window.confirm(
         `إغلاق وردية نقطة البيع بالنقدية المعدودة ${fmtMoney(Number(countedCash) || 0)}؟ الإغلاق نهائي ولا تُفتح الوردية مرة أخرى.`,
@@ -250,7 +251,7 @@ export default function PosPage() {
     setSessError(null);
     try {
       const closed = await apiPost<PosSession>(
-        `/retail/pos-sessions/${openSession.id}/close`,
+        `/retail/pos-sessions/${openSession.id}/close/`,
         { counted_cash: Number(countedCash) },
       );
       setClosedInfo(closed);
@@ -447,7 +448,14 @@ export default function PosPage() {
               فاتورة رقم: <strong>{receipt.number ?? receipt.id}</strong>
               {" — "}التاريخ: {fmtDateDMY(receipt.invoice_date)}
               {" — "}العميل: {receipt.customer_name ?? "نقدي"}
-              {" — "}الدفع: {receipt.payment_method ?? "—"}
+              {" — "}الدفع:{" "}
+              {receipt.payment_method === "CASH"
+                ? "نقدي"
+                : receipt.payment_method === "BANK"
+                  ? "بنك"
+                  : receipt.payment_method === "CARD"
+                    ? "بطاقة"
+                    : (receipt.payment_method ?? "—")}
             </p>
             <div className="table-wrap">
               <table className="table">

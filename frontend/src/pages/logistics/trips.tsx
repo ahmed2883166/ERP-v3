@@ -402,7 +402,11 @@ export function TripsPage() {
           odometer_km: expenseForm.odometer_km || null,
         }),
       "تم تسجيل المصروف وترحيل قيده",
-      reloadExpenses,
+      async () => {
+        await reloadExpenses();
+        // إجمالي مصروفات الرحلة في الجدول الأعلى لا يتحدث إلا بإعادة تحميله.
+        await reloadTrips();
+      },
     );
   };
 

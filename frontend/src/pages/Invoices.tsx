@@ -327,7 +327,8 @@ export default function InvoicesPage() {
         payment_method: paymentMethod,
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         currency: currency ? Number(currency) : null,
-        wht_rate: whtRate ? Number(whtRate) : 0,
+        // الخادم يرفض خصم المنبع على النقدي/البنكي؛ لا نرسله أصلًا.
+        wht_rate: paymentMethod === "CREDIT" && whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
         adjustments: adjustmentSelection.payload,
         lines: validLines.map((l) => ({
@@ -499,7 +500,10 @@ export default function InvoicesPage() {
                 <span>طريقة الدفع</span>
                 <select
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value)}
+                  onChange={(e) => {
+                    setPaymentMethod(e.target.value);
+                    if (e.target.value !== "CREDIT") setWhtRate("");
+                  }}
                 >
                   {PAYMENT_METHODS.map((m) => (
                     <option key={m.value} value={m.value}>
@@ -537,6 +541,12 @@ export default function InvoicesPage() {
                   placeholder="0"
                   value={whtRate}
                   onChange={(e) => setWhtRate(e.target.value)}
+                  disabled={paymentMethod !== "CREDIT"}
+                  title={
+                    paymentMethod !== "CREDIT"
+                      ? "خصم المنبع يُطبَّق على فواتير الآجل فقط"
+                      : undefined
+                  }
                 />
               </label>
               {currency && (

@@ -174,6 +174,10 @@ export default function RegisterPage() {
   const submitAsset = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
+    if (Number(salvage || "0") > Number(cost || "0")) {
+      setFormError("القيمة التخريدية لا تكون أكبر من تكلفة الأصل.");
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {

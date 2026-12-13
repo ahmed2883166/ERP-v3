@@ -451,12 +451,22 @@ function normalizeNavSearch(value: string): string {
 export function filterNavGroups(groups: NavGroup[], query: string): NavGroup[] {
   const needle = normalizeNavSearch(query);
   if (!needle) return groups;
+  const matches = (label: string) => normalizeNavSearch(label).includes(needle);
   return groups.flatMap((group) => {
-    if (normalizeNavSearch(group.label).includes(needle)) return [group];
-    const items = group.items.filter((item) =>
-      normalizeNavSearch(item.label_ar).includes(needle),
-    );
-    return items.length > 0 ? [{ ...group, items }] : [];
+    if (matches(group.label)) return [group];
+    const items = group.items.filter((item) => matches(item.label_ar));
+    // البحث كان يتجاهل المجموعات الفرعية (children) فصفحات الموارد البشرية
+    // وغيرها لا تظهر في نتائج بحث القائمة إطلاقًا.
+    const children = (group.children ?? [])
+      .map((child) => {
+        if (matches(child.label)) return child;
+        const childItems = child.items.filter((item) => matches(item.label_ar));
+        return childItems.length > 0 ? { ...child, items: childItems } : null;
+      })
+      .filter((child): child is NavGroup => child !== null);
+    return items.length > 0 || children.length > 0
+      ? [{ ...group, items, children }]
+      : [];
   });
 }
 

@@ -123,6 +123,7 @@ export default function SupplierRefundsPage() {
   };
 
   const doPost = async (r: SupplierRefund) => {
+    if (!window.confirm(`ترحيل الاسترداد ${r.number}؟ سيُقبض من المورّد في الخزينة بقيد محاسبي.`)) return;
     try {
       await supplierRefundAction(r.id, "post");
       setNotice(`تم ترحيل الاسترداد ${r.number} — قُبض من المورّد في الخزينة.`);

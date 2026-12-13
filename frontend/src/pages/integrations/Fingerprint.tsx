@@ -175,7 +175,7 @@ export function FingerprintPage() {
             </div>
             <div className="col-md-3">
               <label className="form-label">سماح التأخير (دقائق)</label>
-              <input className="form-control" inputMode="numeric" value={inputValue(settingsForm.grace_minutes)} disabled={!canEdit}
+              <input className="form-control" inputMode="numeric" value={inputValue(current.grace_minutes)} disabled={!canEdit}
                 onChange={(e) => setSettingsForm({ ...settingsForm, grace_minutes: readInput(e.target.value) })} />
             </div>
             {canEdit && (

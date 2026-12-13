@@ -50,6 +50,7 @@ export function DateInput({
   // الأب تمرير نفس القيمة ("" مثلًا بين حرفين).
   const emitted = useRef<string>(value ?? "");
   const nativeRef = useRef<HTMLInputElement>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const next = value ?? "";
@@ -58,6 +59,12 @@ export function DateInput({
     setText(isoToDMYInput(next));
     setInvalid(false);
   }, [value]);
+
+  // تاريخ غير صالح كان يُرسل "" بصمت فيمر نموذج مطلوب بلا تاريخ. القيمة
+  // المخصصة تمنع الإرسال وتُظهر رسالة المتصفح.
+  useEffect(() => {
+    fieldRef.current?.setCustomValidity(invalid ? "تاريخ غير صالح — اكتبه بصيغة يوم/شهر/سنة" : "");
+  }, [invalid]);
 
   const emit = (iso: string) => {
     if (iso === emitted.current) return;
@@ -116,6 +123,7 @@ export function DateInput({
       }`}
     >
       <input
+        ref={fieldRef}
         type="text"
         className="date-input-field"
         dir="ltr"

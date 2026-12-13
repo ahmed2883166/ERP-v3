@@ -56,6 +56,7 @@ export default function BranchPurchasePoliciesPage() {
     e.preventDefault();
     if (!companyId) return;
     if (!branch) return setFormError("اختر الفرع.");
+    if (!enabled && !window.confirm("تعطيل الشراء لهذا الفرع بالكامل؟ لن يستطيع أحد إنشاء أوامر أو فواتير شراء عليه.")) return;
     setFormError(null);
     setSaving(true);
     try {

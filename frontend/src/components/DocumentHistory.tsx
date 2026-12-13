@@ -17,6 +17,7 @@ export function DocumentHistoryPanel({
   title?: string;
 }) {
   const [entries, setEntries] = useState<AuditLogEntry[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -26,8 +27,12 @@ export function DocumentHistoryPanel({
         if (!cancelled) setEntries(rows);
       })
       .catch(() => {
-        // السجل اختياري — يبقى المستند معروضًا بلا خط زمني عند فشل التحميل.
-        if (!cancelled) setEntries([]);
+        // السجل اختياري — يبقى المستند معروضًا، لكن الفشل يُقال صراحة
+        // بدل أن يظهر كأن المستند بلا أي حدث.
+        if (!cancelled) {
+          setEntries([]);
+          setLoadFailed(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -40,7 +45,9 @@ export function DocumentHistoryPanel({
       {entries === null ? (
         <p className="muted">جارٍ تحميل السجل…</p>
       ) : entries.length === 0 ? (
-        <p className="muted">لا توجد أحداث مسجلة بعد.</p>
+        <p className="muted">
+          {loadFailed ? "تعذّر تحميل السجل — أعد المحاولة لاحقًا." : "لا توجد أحداث مسجلة بعد."}
+        </p>
       ) : (
         <ul className="audit-changes">
           {entries.map((entry) => (

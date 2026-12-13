@@ -42,6 +42,7 @@ export default function RecruitmentPage() {
   const isNew = Boolean(useMatch("/hr/recruitment/new"));
   const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
+  const canEdit = hasPerm("hr:edit");
   const canApprove = hasPerm("hr:approve");
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -145,7 +146,7 @@ export default function RecruitmentPage() {
                   <td>
                     <button className="btn btn-sm" onClick={() => { setSelectedRequest(r.id); setSelectedCandidate(null); }}>المرشحون</button>{" "}
                     {r.status === "draft" && canApprove && <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/approve/`, {}))}>اعتماد</button>}{" "}
-                    {r.status === "approved" && canCreate && <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/open/`, {}))}>فتح للترشيح</button>}{" "}
+                    {r.status === "approved" && canEdit && <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/open/`, {}))}>فتح للترشيح</button>}{" "}
                     {(r.status === "draft" || r.status === "approved" || r.status === "open") && canCreate && (
                       <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/cancel/`, {}))}>إلغاء</button>
                     )}

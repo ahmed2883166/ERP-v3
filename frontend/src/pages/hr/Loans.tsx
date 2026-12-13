@@ -116,6 +116,7 @@ export default function LoansPage() {
       setFormError("اختر حساب الخزينة لصرف السلفة أولًا.");
       return;
     }
+    if (!window.confirm(`صرف السلفة ${loan.reference} من الخزينة وإنشاء أقساطها؟`)) return;
     setFormError(null);
     setSuccess(null);
     setDisbursing(loan.id);

@@ -1,11 +1,14 @@
 import { useState } from "react";
 import { apiGet, apiPost, companyIdOf, type ModuleInfo } from "../api";
 import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 
 export default function ModulesPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
+  const { hasPerm } = usePermissions();
+  const canManage = hasPerm("core:manage") || hasPerm("modules:manage");
   const [busyCode, setBusyCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -15,7 +18,7 @@ export default function ModulesPage() {
   );
 
   const toggle = async (m: ModuleInfo) => {
-    if (!companyId || m.is_core) return;
+    if (!companyId || m.is_core || !canManage) return;
     if (
       m.is_active &&
       !window.confirm(

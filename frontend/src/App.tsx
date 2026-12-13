@@ -214,6 +214,15 @@ function RequirePerm({ perm, children }: { perm: string; children: ReactNode }) 
   return <>{children}</>;
 }
 
+/** مسار مقبول بأي صلاحية من قائمة (مثل «إدارة الموديولات» المقبولة
+ *  بـcore:manage أو modules:view). */
+function RequireAnyPerm({ perms, children }: { perms: string[]; children: ReactNode }) {
+  const { hasPerm, loading } = usePermissions();
+  if (loading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
+  if (!perms.some((perm) => hasPerm(perm))) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
 function Shell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const { hasPerm, roles } = usePermissions();
@@ -255,7 +264,17 @@ function Shell({ children }: { children: ReactNode }) {
           setCompanyName(user.company.name);
       });
     apiGet<Branch[]>(`/core/branches/?company=${companyId}`)
-      .then(setBranches)
+      .then((list) => {
+        setBranches(list);
+        // فرع محفوظ محليًا لم يعد ضمن فروع المستخدم (نُقل/أُلغي وصوله)
+        // كان يظل مرسَلًا في X-Branch فترفض كل الطلبات بـ403 بلا سبب ظاهر.
+        const saved = getActiveBranch();
+        if (saved && saved !== "all" && !list.some((b) => String(b.id) === saved)) {
+          const fallback = list.length > 0 ? String(list[0].id) : "all";
+          setActiveBranchState(fallback);
+          setActiveBranch(fallback);
+        }
+      })
       .catch(() => setBranches([]));
   }, [companyId, user]);
 
@@ -335,7 +354,9 @@ function Shell({ children }: { children: ReactNode }) {
   const displayName = user?.first_name || user?.username || "مستخدم";
   const primaryRole = roles[0] ?? user?.role ?? "مستخدم";
   // مبدّل الفروع: القيمة من الجلسة، وإلا فرع المستخدم، وإلا "كل الفروع".
-  const isAdmin = user?.role === "admin";
+  // «كل الفروع» بصلاحية core:branch_all لا بدور نصي: مدير بلا الصلاحية
+  // كان يرى كل الفروع، ومحاسب يملكها لم يكن يراها.
+  const canSeeAllBranches = hasPerm("core:branch_all");
   const [activeBranch, setActiveBranchState] = useState<string>(() => {
     const saved = getActiveBranch();
     if (saved) return saved;
@@ -512,7 +533,7 @@ function Shell({ children }: { children: ReactNode }) {
                 onChange={(e) => onBranchChange(e.target.value)}
                 aria-label="الفرع النشط"
               >
-                {isAdmin && <option value="all">كل الفروع</option>}
+                {canSeeAllBranches && <option value="all">كل الفروع</option>}
                 {branches.map((b) => (
                   <option key={b.id} value={String(b.id)}>
                     {b.name}
@@ -628,7 +649,7 @@ export default function App() {
                   <Routes>
                   <Route path="/" element={<DashboardPage />} />
                   <Route path="/me" element={<UserPanelPage />} />
-                  <Route path="/modules" element={<ModulesPage />} />
+                  <Route path="/modules" element={<RequireAnyPerm perms={["core:manage", "modules:view"]}><ModulesPage /></RequireAnyPerm>} />
                   <Route path="/retail/products" element={<ProductsPage />} />
                   <Route path="/retail/products/new" element={<ProductsPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
@@ -750,8 +771,8 @@ export default function App() {
                   <Route path="/assets/movements/new" element={<AssetsTransfersPage />} />
                   <Route path="/assets/physical-counts" element={<AssetsPhysicalCountsPage />} />
                   <Route path="/assets/physical-counts/new" element={<AssetsPhysicalCountsPage />} />
-                  <Route path="/audit-log" element={<AuditLogPage />} />
-                  <Route path="/backup" element={<BackupPage />} />
+                  <Route path="/audit-log" element={<RequirePerm perm="audit:view"><AuditLogPage /></RequirePerm>} />
+                  <Route path="/backup" element={<RequirePerm perm="backup:view"><BackupPage /></RequirePerm>} />
                   <Route path="/reconciliation" element={<ReconciliationPage />} />
                   <Route path="/reconciliation/new" element={<ReconciliationPage />} />
                   <Route path="/cheques" element={<ChequesPage />} />
@@ -872,11 +893,11 @@ export default function App() {
                   <Route path="/contracting/cost-report" element={<CostReportPage />} />
                   <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
-                  <Route path="/permissions/roles" element={<RolesPage />} />
-                  <Route path="/permissions/roles/new" element={<RolesPage />} />
-                  <Route path="/core/companies" element={<CompaniesPage />} />
+                  <Route path="/permissions/roles" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
+                  <Route path="/permissions/roles/new" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
+                  <Route path="/core/companies" element={<RequirePerm perm="core:view"><CompaniesPage /></RequirePerm>} />
                   <Route path="/users" element={<RequirePerm perm="core:manage"><UsersPage /></RequirePerm>} />
-                  <Route path="/email-log" element={<EmailLogPage />} />
+                  <Route path="/email-log" element={<RequirePerm perm="core:manage"><EmailLogPage /></RequirePerm>} />
                     <Route path="*" element={<NotFound />} />
                 </Routes>
               </Suspense>

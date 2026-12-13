@@ -45,6 +45,7 @@ export default function BonusRunsPage() {
   const [selected, setSelected] = useState<number[]>([]);
   const [calculation, setCalculation] = useState("fixed");
   const [value, setValue] = useState("");
+  const [selectedRun, setSelectedRun] = useState<number | null>(null);
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null); setBusy(true);
@@ -158,9 +159,9 @@ export default function BonusRunsPage() {
                       </button>
                     )}
                     {r.lines.length > 0 && (
-                      <div className="small muted">
-                        {r.lines.map((l) => `${l.employee_name}: ${fmtMoney(l.amount)}${l.included_at ? " (أُدرجت)" : l.included_cycle ? " (مسحوبة بانتظار الاعتماد)" : ""}`).join("؛ ")}
-                      </div>
+                      <button className="btn btn-sm" onClick={() => setSelectedRun(selectedRun === r.id ? null : r.id)}>
+                        {selectedRun === r.id ? "إخفاء" : "التفاصيل"}
+                      </button>
                     )}
                   </td>
                 </tr>
@@ -168,6 +169,29 @@ export default function BonusRunsPage() {
             </tbody>
           </table></div>
         )}
+        {(() => {
+          const run = (runs.data ?? []).find((x) => x.id === selectedRun);
+          if (!run) return null;
+          return (
+            <div style={{ marginTop: "0.9rem" }}>
+              <h3 style={{ fontSize: "0.95rem", marginBottom: "0.5rem" }}>
+                بنود دورة «{run.title}» — {run.lines.length} موظف بإجمالي {fmtMoney(run.total_amount)}
+              </h3>
+              <div className="table-wrap"><table className="table">
+                <thead><tr><th>الموظف</th><th>المبلغ</th><th>الحالة</th></tr></thead>
+                <tbody>
+                  {run.lines.map((l) => (
+                    <tr key={l.id}>
+                      <td>{l.employee_name}</td>
+                      <td>{fmtMoney(l.amount)}</td>
+                      <td>{l.included_at ? "أُدرجت في دورة مرتبات" : l.included_cycle ? "مسحوبة بانتظار اعتماد الدورة" : "لم تُسحب بعد"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            </div>
+          );
+        })()}
       </Card>
         </>
       )}

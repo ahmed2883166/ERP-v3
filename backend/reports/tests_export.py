@@ -216,7 +216,8 @@ class ReportExportTests(TestCase):
         self.assertIn(self.company.name, values)
         self.assertIn("كل الفروع", values)  # مدير الشركة بلا فرع = كل الفروع
         self.assertIn("قائمة الدخل", values)
-        self.assertIn(f"من {YEAR}-01-01 إلى {YEAR}-12-31", values)
+        # الفترة في الترويسة بقت dd/mm/yyyy زي باقي الواجهة (باتش 02-export).
+        self.assertIn(f"من 01/01/{YEAR} إلى 31/12/{YEAR}", values)
         self.assertIn("EGP", values)
         self.assertIn(self.admin.username, values)
         self.assertIn("تاريخ الإعداد", values)

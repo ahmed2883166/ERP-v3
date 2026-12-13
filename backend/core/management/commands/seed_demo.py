@@ -29,8 +29,50 @@ from hr.services import seed_company_hr_defaults
 from modules.services import activate_activity, activate_core_modules
 from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
-from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
-from purchasing.services import post_purchase_invoice
+from procurement.models import (
+    CustomerRefund,
+    LandedCostDocument,
+    LandedCostLine,
+    PurchaseRequisition,
+    PurchaseRequisitionLine,
+    PurchaseServiceAcceptance,
+    PurchaseServiceAcceptanceLine,
+    SupplierRefund,
+)
+from procurement.services import (
+    accept_service_acceptance,
+    convert_requisition_to_order,
+    post_customer_refund,
+    post_landed_cost,
+    post_supplier_refund,
+    review_requisition,
+    submit_requisition,
+)
+from purchasing.models import (
+    BranchPurchasePolicy,
+    GoodsReceiptLine,
+    GoodsReceiptNote,
+    PurchaseInvoice,
+    PurchaseInvoiceLine,
+    PurchaseOrder,
+    PurchaseOrderLine,
+    PurchaseReturn,
+    PurchaseReturnLine,
+    SupplierQuote,
+    SupplierQuoteLine,
+    SupplierRFQ,
+    SupplierRFQLine,
+)
+from purchasing.services import (
+    approve_purchase_order,
+    award_rfq,
+    compute_totals,
+    create_supplier_advance,
+    create_supplier_payment,
+    post_goods_receipt,
+    post_purchase_invoice,
+    post_purchase_return,
+)
 from retail.models import Product, SalesInvoice, SalesInvoiceLine
 from retail.services import (
     approve_sales_invoice,
@@ -173,6 +215,12 @@ class Command(BaseCommand):
             self._optional(
                 "بزرع التزامات نقدية مجدولة (ضرائب وإيجار ومرتبات)",
                 lambda: self._cash_commitments(company, users["owner"], today),
+            )
+            self._stage(
+                "بزرع مستندات دورة الشراء (أوامر، استلام، مرتجعات، عروض أسعار، مدفوعات)",
+                lambda: self._purchase_documents(
+                    company, branch, second, warehouse, treasury, products, users, purchases, today
+                ),
             )
             # العرض التجريبي لا يُسلَّم ناقصًا: أي مرحلة تخطّيتها تُلغي الزرع
             # كله (تراجع كامل) بدل أن يفتح المالك برنامجًا نصفه فارغ ويظنه تامًّا.
@@ -395,6 +443,332 @@ class Command(BaseCommand):
             created.append(invoice)
             self._say("فاتورة مشتريات " + invoice.number + " — " + supplier.name + " — " + str(invoice.total) + " ج.م")
         return created
+
+    def _purchase_documents(self, company, branch, second, warehouse, treasury, products, users, invoices, today):
+        """مستندات دورة الشراء كاملة على شركة العرض.
+
+        كل مستند يُنشأ عبر خدمة البرنامج نفسها (اعتماد أمر، ترحيل استلام،
+        ترحيل مرتجع، ترسية عرض…) فلا حالة مخترعة ولا قيد يدوي. المنشئ
+        «sales» والمعتمد «owner» حتى لا يصطدم المستند بحارس فصل الأدوار
+        (prevent_self_approval مفعّل افتراضيًا).
+        """
+        creator = users["sales"]
+        approver = users["owner"]
+        suppliers = list(Supplier.objects.filter(company=company).order_by("pk"))
+        if len(suppliers) < 4 or len(invoices) < 3:
+            raise CommandError("بيانات الموردين أو فواتير الشراء غير كافية لدورة الشراء")
+
+        def new_order(supplier, specs, days_ago, approve=True):
+            order = PurchaseOrder.objects.create(
+                company=company,
+                branch=branch,
+                supplier=supplier,
+                order_date=today - timedelta(days=days_ago),
+                status=PurchaseOrder.Status.DRAFT,
+                created_by=creator,
+            )
+            for product, quantity in specs:
+                quantity = Decimal(quantity)
+                PurchaseOrderLine.objects.create(
+                    order=order,
+                    product=product,
+                    quantity=quantity,
+                    unit_cost=product.purchase_price,
+                    line_total=(product.purchase_price * quantity).quantize(Decimal("0.01")),
+                )
+            totals = compute_totals(list(order.lines.all()))
+            order.subtotal, order.tax_total, order.total = totals["subtotal"], totals["tax_total"], totals["total"]
+            order.save(update_fields=["subtotal", "tax_total", "total"])
+            if approve:
+                approve_purchase_order(order, user=approver)
+            return order
+
+        # 1) أوامر شراء: معتمد بلا استلام، معتمد باستلام جزئي، ومسودة.
+        order_open = new_order(suppliers[0], [(products[0], "30"), (products[1], "60")], 9)
+        order_partial = new_order(suppliers[1], [(products[2], "50"), (products[3], "40")], 14)
+        order_draft = new_order(suppliers[2], [(products[4], "80")], 3, approve=False)
+        self._say("أوامر شراء: " + ", ".join(o.display_number for o in (order_open, order_partial, order_draft)))
+
+        # 2) إذن استلام جزئي على الأمر الثاني (نصف الكميات).
+        grn = GoodsReceiptNote.objects.create(
+            company=company,
+            branch=branch,
+            supplier=order_partial.supplier,
+            purchase_order=order_partial,
+            warehouse=warehouse,
+            receipt_date=today - timedelta(days=6),
+            received_by=creator,
+            received_by_name="أمين المخزن",
+            status=GoodsReceiptNote.Status.DRAFT,
+            created_by=creator,
+        )
+        for pol in order_partial.lines.all():
+            GoodsReceiptLine.objects.create(
+                goods_receipt=grn,
+                purchase_order_line=pol,
+                product=pol.product,
+                received_quantity=(pol.quantity / 2).quantize(Decimal("0.001")),
+                unit_cost=pol.unit_cost,
+            )
+        post_goods_receipt(grn, user=approver)
+        self._say("إذن استلام " + grn.display_number + " على " + order_partial.display_number)
+
+        # 3) مرتجع موردين على أول فاتورة شراء (5 وحدات من أول بند).
+        invoice = invoices[0]
+        invoice_line = invoice.lines.select_related("product").order_by("pk").first()
+        if invoice_line is None:
+            raise CommandError("فاتورة الشراء الأولى بلا بنود")
+        return_qty = Decimal("5")
+        purchase_return = PurchaseReturn.objects.create(
+            company=company,
+            branch=branch,
+            supplier=invoice.supplier,
+            purchase_invoice=invoice,
+            return_date=today - timedelta(days=4),
+            status=PurchaseReturn.Status.DRAFT,
+            notes="مرتجع تجريبي — تالف أثناء النقل",
+            created_by=creator,
+        )
+        return_line_total = (invoice_line.unit_cost * return_qty).quantize(Decimal("0.01"))
+        PurchaseReturnLine.objects.create(
+            purchase_return=purchase_return,
+            product=invoice_line.product,
+            invoice_line=invoice_line,
+            quantity=return_qty,
+            unit_cost=invoice_line.unit_cost,
+            tax_rate=invoice_line.tax_rate,
+            line_total=return_line_total,
+        )
+        return_tax = (return_line_total * invoice_line.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
+        purchase_return.subtotal = return_line_total
+        purchase_return.tax_total = return_tax
+        purchase_return.total = return_line_total + return_tax
+        purchase_return.save(update_fields=["subtotal", "tax_total", "total"])
+        post_purchase_return(purchase_return, user=approver)
+        self._say("مرتجع موردين " + purchase_return.display_number + " على " + invoice.display_number)
+
+        # 4) دفعة موردين على الفاتورة الثانية.
+        invoice_two = invoices[1]
+        payment_amount = Decimal("1000")
+        payment = create_supplier_payment(
+            company=company,
+            branch=branch,
+            supplier=invoice_two.supplier,
+            treasury_account=treasury,
+            payment_date=today - timedelta(days=2),
+            amount=payment_amount,
+            notes="دفعة تجريبية على الحساب",
+            user=approver,
+            allocations=[{"invoice": invoice_two.pk, "amount": payment_amount}],
+        )
+        self._say("دفعة موردين " + payment.display_number + " — " + str(payment_amount) + " ج.م")
+
+        # 5) دفعة مقدمة لمورّد رابع.
+        advance = create_supplier_advance(
+            company=company,
+            branch=branch,
+            supplier=suppliers[3],
+            treasury_account=treasury,
+            amount=Decimal("1500"),
+            advance_date=today - timedelta(days=8),
+            notes="دفعة مقدمة تجريبية قبل التوريد",
+            user=approver,
+        )
+        self._say("دفعة مقدمة " + advance.display_number + " — 1500 ج.م")
+
+        # 6) طلب عروض أسعار بعروض من ثلاثة موردين ثم ترسية الأفضل.
+        rfq = SupplierRFQ.objects.create(
+            company=company,
+            branch=branch,
+            number="RFQ-1001",
+            title="خامات تعبئة — الربع الأول",
+            rfq_date=today - timedelta(days=12),
+            needed_by=today + timedelta(days=10),
+            status=SupplierRFQ.Status.SENT,
+            notes="مقارنة سعر ومدة توريد",
+            created_by=creator,
+        )
+        rfq_lines = [
+            SupplierRFQLine.objects.create(rfq=rfq, product=products[5], quantity=Decimal("120")),
+            SupplierRFQLine.objects.create(rfq=rfq, product=products[6], quantity=Decimal("80")),
+        ]
+        quotes = []
+        for index, supplier in enumerate(suppliers[:3]):
+            quote = SupplierQuote.objects.create(
+                rfq=rfq,
+                supplier=supplier,
+                status=SupplierQuote.Status.SENT,
+                delivery_days=3 + index,
+                valid_until=today + timedelta(days=15),
+            )
+            for rfq_line in rfq_lines:
+                SupplierQuoteLine.objects.create(
+                    quote=quote,
+                    rfq_line=rfq_line,
+                    unit_price=(rfq_line.product.purchase_price + Decimal(index * 2)).quantize(Decimal("0.01")),
+                )
+            quotes.append(quote)
+        rfq.status = SupplierRFQ.Status.QUOTED
+        rfq.save(update_fields=["status"])
+        awarded_order = award_rfq(rfq, quote_id=quotes[0].pk, user=approver)
+        self._say("طلب عروض أسعار " + rfq.display_number + " — 3 عروض، رُسّي على " + quotes[0].supplier.name)
+
+        # 7) طلب عروض ثانٍ مُرسل بلا عروض بعد (حالة «مُرسل»).
+        rfq_sent = SupplierRFQ.objects.create(
+            company=company,
+            branch=branch,
+            number="RFQ-1002",
+            title="مستلزمات نظافة — دفعة ثانية",
+            rfq_date=today - timedelta(days=5),
+            needed_by=today + timedelta(days=20),
+            status=SupplierRFQ.Status.SENT,
+            created_by=creator,
+        )
+        SupplierRFQLine.objects.create(rfq=rfq_sent, product=products[8], quantity=Decimal("200"))
+        self._say("طلب عروض أسعار " + rfq_sent.display_number + " (مُرسل)")
+
+        # 8) طلبات شراء داخلية: مقدَّم ومراجَع، وثالث محوَّل إلى أمر شراء.
+        def new_requisition(department, purpose, product, quantity, days_ago):
+            req = PurchaseRequisition.objects.create(
+                company=company,
+                branch=branch,
+                requisition_date=today - timedelta(days=days_ago),
+                department=department,
+                purpose=purpose,
+                status=PurchaseRequisition.Status.DRAFT,
+                requester=creator,
+                created_by=creator,
+            )
+            line_total = (product.purchase_price * Decimal(quantity)).quantize(Decimal("0.01"))
+            PurchaseRequisitionLine.objects.create(
+                requisition=req,
+                product=product,
+                quantity=Decimal(quantity),
+                estimated_unit_cost=product.purchase_price,
+                line_total=line_total,
+            )
+            req.total = line_total
+            req.save(update_fields=["total"])
+            return req
+
+        req_submitted = new_requisition("المخازن", "نقص مخزون السكر قبل الموسم", products[1], "100", 10)
+        submit_requisition(req_submitted, user=creator)
+        req_reviewed = new_requisition("المبيعات", "تغطية طلبات العملاء على الزيت", products[2], "60", 8)
+        submit_requisition(req_reviewed, user=creator)
+        review_requisition(req_reviewed, user=approver)
+        req_converted = new_requisition("المخازن", "إعادة طلب المكرونة", products[4], "150", 3)
+        submit_requisition(req_converted, user=creator)
+        review_requisition(req_converted, user=approver)
+        convert_requisition_to_order(req_converted, suppliers[4 % len(suppliers)], user=approver)
+        self._say("طلبات شراء داخلية: مقدَّم، مراجَع، ومحوَّل إلى أمر شراء")
+
+        # 9) سياسة شراء لفرع المحلة: مفعّلة على موردين معتمدين فقط.
+        policy = BranchPurchasePolicy.objects.create(
+            company=company,
+            branch=second,
+            purchasing_enabled=True,
+            notes="الشراء من موردين معتمدين فقط",
+        )
+        policy.allowed_suppliers.set(suppliers[:2])
+        self._say("سياسة شراء فرع المحلة — موردان معتمدان")
+
+        # 10) تكاليف إضافية على الفاتورة الثالثة (شحن).
+        invoice_three = invoices[2]
+        landed = LandedCostDocument.objects.create(
+            company=company,
+            branch=branch,
+            purchase_invoice=invoice_three,
+            supplier=invoice_three.supplier,
+            document_date=today - timedelta(days=1),
+            allocation_basis=LandedCostDocument.Basis.VALUE,
+            status=LandedCostDocument.Status.DRAFT,
+            notes="نقل من الإسكندرية",
+            created_by=creator,
+        )
+        LandedCostLine.objects.create(
+            document=landed,
+            kind=LandedCostLine.Kind.FREIGHT,
+            description="نقل وشحن",
+            amount=Decimal("300"),
+        )
+        landed.total_amount = Decimal("300")
+        landed.save(update_fields=["total_amount"])
+        post_landed_cost(landed, user=approver)
+        self._say("تكاليف إضافية " + landed.display_number + " — 300 ج.م على " + invoice_three.display_number)
+
+        # 11) استلام خدمة: أمر شراء لخدمة صيانة ثم اعتماد استلامها.
+        service_product = Product.objects.create(
+            company=company,
+            sku="SRV-MAINT",
+            name="صيانة معدات المخزن",
+            sale_price=Decimal("0"),
+            purchase_price=Decimal("2500"),
+            is_service=True,
+        )
+        service_order = new_order(suppliers[0], [(service_product, "1")], 11)
+        acceptance = PurchaseServiceAcceptance.objects.create(
+            company=company,
+            branch=branch,
+            supplier=service_order.supplier,
+            purchase_order=service_order,
+            acceptance_date=today - timedelta(days=2),
+            status=PurchaseServiceAcceptance.Status.DRAFT,
+            notes="تمت الصيانة واختبار المعدات",
+            created_by=creator,
+        )
+        for pol in service_order.lines.all():
+            PurchaseServiceAcceptanceLine.objects.create(
+                acceptance=acceptance,
+                purchase_order_line=pol,
+                quantity_accepted=pol.quantity,
+            )
+        accept_service_acceptance(acceptance, user=approver)
+        self._say("استلام خدمة " + acceptance.display_number + " — صيانة معدات المخزن")
+
+        # 12) استرداد نقدي لعميل من أول إيصال تحصيل.
+        receipt = SalesInvoice.objects.filter(company=company, status=SalesInvoice.Status.POSTED).order_by("pk").first()
+        if receipt is not None:
+            from retail.models import CustomerReceipt
+
+            first_receipt = CustomerReceipt.objects.filter(company=company).order_by("pk").first()
+            if first_receipt is not None:
+                refund = CustomerRefund.objects.create(
+                    company=company,
+                    branch=branch,
+                    customer=first_receipt.customer,
+                    receipt=first_receipt,
+                    treasury_account=treasury,
+                    refund_date=today - timedelta(days=1),
+                    amount=Decimal("100"),
+                    status=CustomerRefund.Status.DRAFT,
+                    notes="رد فرق لعميل",
+                    created_by=creator,
+                )
+                post_customer_refund(refund, user=approver)
+                self._say("استرداد عميل " + refund.display_number + " — 100 ج.م")
+
+        # 13) استرداد نقدي من المورّد مقابل المرتجع.
+        supplier_refund = SupplierRefund.objects.create(
+            company=company,
+            branch=branch,
+            supplier=purchase_return.supplier,
+            purchase_return=purchase_return,
+            method=SupplierRefund.Method.CASH,
+            treasury_account=treasury,
+            refund_date=today - timedelta(days=1),
+            amount=Decimal("100"),
+            status=SupplierRefund.Status.DRAFT,
+            notes="تحصيل قيمة جزء من المرتجع",
+            created_by=creator,
+        )
+        post_supplier_refund(supplier_refund, user=approver)
+        self._say("استرداد مورد " + supplier_refund.display_number + " — 100 ج.م")
+
+        return {
+            "orders": [order_open, order_partial, order_draft, awarded_order],
+            "return": purchase_return,
+            "rfq": rfq,
+        }
 
     def _receipts(self, company, branch, treasury, user, today):
         created = []

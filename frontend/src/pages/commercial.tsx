@@ -469,6 +469,9 @@ export const STATUS_AR: Record<string, string> = {
   COUNTING: "جارٍ العدّ",
   REVIEW: "بانتظار المراجعة",
   SUBMITTED: "مقدَّمة",
+  QUOTED: "وصلت عروض",
+  AWARDED: "مُرسّى",
+  DECLINED: "مرفوض",
 };
 
 export function statusAr(s?: string | null): string {

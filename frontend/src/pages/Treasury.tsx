@@ -183,7 +183,7 @@ export default function TreasuryPage() {
     [companyId],
   );
   const glAccounts = useLoad<Account[]>(
-    () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}&treasury=1`),
     [companyId],
   );
   const negativeWeekly = useLoad<{
@@ -604,8 +604,10 @@ export default function TreasuryPage() {
                 value={accAccount}
                 onChange={(e) => setAccAccount(e.target.value)}
               >
-                <option value="">— اختر حساب الأصول في الدليل —</option>
+                <option value="">— اختر حساب النقدية أو البنك —</option>
                 {(glAccounts.data ?? [])
+                  // الخادم يُصفّي بـ?treasury=1 (نقدية وبنوك)؛ الفلتر
+                  // المحلي حارس إضافي لو جاءت القائمة كاملة من خادم أقدم.
                   .filter((a) => a.kind === "asset")
                   .filter(
                     (a) =>

@@ -24,10 +24,9 @@ from __future__ import annotations
 
 import base64
 import binascii
-import datetime
 import json
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -151,6 +150,17 @@ def parse_license(raw: bytes, *, public_key_pem: str = PUBLIC_KEY_PEM) -> Licens
     )
 
 
+def local_today() -> date:
+    """تاريخ اليوم بالتوقيت المحلي للجهاز.
+
+    تاريخ ساعة الخادم بتوقيت UTC ممنوع في كود المشروع (فحص
+    core.tests_fixes25g7): تواريخ المستندات بتوقيت المستخدم لا بساعة الخادم.
+    وهذه الوحدة بلا Django عمدًا (تُفحص قبل الإعدادات)، فلا تستخدم
+    timezone.localdate.
+    """
+    return datetime.now().astimezone().date()
+
+
 def check_license(
     raw: bytes,
     *,
@@ -160,9 +170,7 @@ def check_license(
 ) -> License:
     """التوقيع + تاريخ الانتهاء + ارتباط الجهاز. يرفع LicenseError عند أي خلل."""
     license_ = parse_license(raw, public_key_pem=public_key_pem)
-    # تاريخ اليوم بتوقيت UTC صراحةً: الوحدة بلا Django، وحارس المشروع
-    # يمنع date.today() لأنها تعطي تاريخ الخادم لا تاريخ المستخدم.
-    day = today or datetime.datetime.now(datetime.timezone.utc).date()
+    day = today or local_today()
     if license_.expires is not None and day > license_.expires:
         raise LicenseError(f"انتهى الترخيص في {license_.expires.isoformat()} — راجع المورّد لتجديده.")
     if license_.machine:

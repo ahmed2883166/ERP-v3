@@ -75,6 +75,9 @@ prepend_pg_bin(os.environ)
 from modules.registry import MODULE_APPS  # noqa: E402
 
 _TESTING = "test" in sys.argv
+# مكشوف باسم عام لأن مواضع أخرى (بوابة الترخيص) تحتاجه: الاختبارات تعمل
+# بـDEBUG=false، فبلا هذا العلم كان الوسيط سيحجب كل طلب في الاختبارات.
+TESTING = _TESTING
 
 # DEBUG افتراضيًا false (الإنتاج آمن بالتقصير)؛ التطوير يضبط
 # DEBUG=true صراحة في .env. أثناء الاختبارات يُعامل كتطوير.
@@ -176,6 +179,9 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    # بوابة الترخيص: أول وسيط بعد الأمان، فكل طلب يُفحص قبل الجلسة وقاعدة
+    # البيانات وأي شاشة (core/license_gate.py). تُتخطى في التطوير والاختبارات.
+    "core.license_gate.LicenseGateMiddleware",
     # CSP في وضع Report-Only: يوثّق الموارد المخالفة بلا حجب (قرار 2026-12-10).
     "core.privacy_headers.ContentSecurityPolicyReportOnlyMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -351,6 +357,22 @@ elif DEBUG or _TESTING:
     CORS_ALLOW_ALL_ORIGINS = True
 else:
     raise ImproperlyConfigured("CORS_ALLOWED_ORIGINS يجب ضبطها بأصول صريحة عند DEBUG=false — السماح للكل للتطوير فقط.")
+
+# --- بوابة الترخيص داخل التطبيق (core/license_gate.py) ---
+# الترخيص يُفرض على كل طلب HTTP، لا في ملف التشغيل وحده؛ وأوامر الإدارة
+# (migrate، collectstatic، license_check) لا تمر على الطلبات فلا تتأثر.
+#   LICENSE_ENFORCEMENT=off  مفتاح إيقاف صريح (تشخيص، أو بيئة بلا ترخيص بعد).
+#   ERP_LICENSE_FILE         مسار ملف الترخيص في الحزمة (يضبطه ملف التشغيل).
+#   LICENSE_CACHE_SECONDS    عمر كاش نتيجة الفحص: لا قراءة ملف ولا تحقق توقيع
+#                            على كل طلب (افتراضي 60 ثانية).
+LICENSE_ENFORCEMENT = os.environ.get("LICENSE_ENFORCEMENT", "on").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+LICENSE_FILE = os.environ.get("ERP_LICENSE_FILE", "").strip()
+LICENSE_CACHE_SECONDS = int(os.environ.get("LICENSE_CACHE_SECONDS", "60") or 60)
 
 # --- مصادقة الويب: جلسة بكوكي HttpOnly + CSRF بدل رمز في localStorage ---
 # الرمز في localStorage يقرأه أي سكربت على الصفحة؛ كوكي الجلسة لا يقرأه

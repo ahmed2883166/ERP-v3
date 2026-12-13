@@ -346,16 +346,23 @@ def _log_payroll_calculation(cycle, *, actor, previous, totals, net_by_employee)
 
 
 def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None):
-    """معرّفات أقساط السلف المخصومة فعلًا في دورة مرحّلة أو مصروفة.
+    """معرّفات أقساط السلف المحجوزة في دورة أخرى (محسوبة أو ما بعدها).
 
-    تُستثنى من الترحيل التلقائي حتى لا يُخصم القسط نفسه في دورتين
-    مرحّلتين (وإلا خُصم من الموظف مرتين ومن 1150 مرتين). استعلام واحد
-    لكل موظفي الدورة (HR-11) لا استعلام لكل موظف.
+    القسط يُخصم في أول دورة تحمله، ولا يُخصم في دورة ثانية: الحجز يبدأ
+    من لحظة الاحتساب لا من الترحيل، وإلا حملت دورتان محسوبتان القسط
+    نفسه ثم قيّد الترحيل دائن 1150 مرتين. استعلام واحد لكل موظفي
+    الدورة (HR-11) لا استعلام لكل موظف.
     """
     lines = PayrollResultLine.objects.filter(
         result__employee_id__in=employee_ids,
         code_snapshot__startswith="LOAN-",
-        result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        result__cycle__status__in=(
+            PayrollCycle.Status.CALCULATED,
+            PayrollCycle.Status.REVIEW,
+            PayrollCycle.Status.APPROVED,
+            PayrollCycle.Status.POSTED,
+            PayrollCycle.Status.PAID,
+        ),
     ).select_related("result__cycle")
     if exclude_cycle is not None:
         lines = lines.exclude(result__cycle=exclude_cycle)
@@ -972,6 +979,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         result = PayrollResult.objects.create(
             cycle=cycle,
             employee=employee,
+            branch_id=employee.branch_id,
             # الأساسي وقت الاحتساب = المحتسب فعلًا، عشان كشف المرتب
             # يوري رقم واحد متسق مع بند BASIC بدل الراتب التعاقدي.
             basic_salary_snapshot=money(basic_amount),
@@ -1002,6 +1010,16 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             )
             for component, code, name, kind, amount, display_only, snapshot in lines
         ]
+        # لقطة حسابات العنصر وطريقته: الترحيل يقرأها لا الحسابات الحالية،
+        # فتغيير حساب/نوع عنصر بعد الاعتماد لا يغيّر قيدًا محسوبًا.
+        for line in pending_lines:
+            if line.component_id is None:
+                continue
+            snapshot = dict(line.calculation_snapshot or {})
+            snapshot.setdefault("expense_account_id", line.component.expense_account_id)
+            snapshot.setdefault("payable_account_id", line.component.payable_account_id)
+            snapshot.setdefault("method", line.component.method)
+            line.calculation_snapshot = snapshot
         if employer_share:
             pending_lines.append(
                 PayrollResultLine(
@@ -1035,6 +1053,17 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         totals["net"] += earnings - deductions
         totals["company_cost"] += earnings + employer_share
         net_by_employee[employee.code] = earnings - deductions
+    # سطور مكافآت كانت محجوزة لهذه الدورة ولم تعد في نتائجها (موظف خرج
+    # من نطاق الاحتساب) تُفك لتدخل دورة لاحقة، بدل أن تبقى معلّقة للأبد.
+    claimed_now = {
+        (line.calculation_snapshot or {}).get("bonus_line_id")
+        for result in cycle.results.all()
+        for line in result.lines.all()
+    }
+    claimed_now.discard(None)
+    BonusLine.objects.filter(included_cycle=cycle, included_at__isnull=True).exclude(pk__in=claimed_now).update(
+        included_cycle=None
+    )
     cycle.status = PayrollCycle.Status.CALCULATED
     cycle.calculated_by = actor
     cycle.calculated_at = timezone.now()
@@ -1107,7 +1136,22 @@ def approve_cycle(cycle_id, actor=None):
     cycle.save(update_fields=("status", "approved_by", "approved_at", "updated_at"))
     # تأكيد إدراج سطور دورات المكافآت التي سحبها احتساب هذه الدورة —
     # بعد الاعتماد لا إعادة احتساب، فالإدراج نهائي ومرة واحدة.
-    claimed = BonusLine.objects.filter(included_cycle=cycle, included_at__isnull=True)
+    # لا يُؤكَّد إلا سطر موجود فعلًا في نتائج هذه الدورة: سطر فُك قفله
+    # بعد الاحتساب أو خرج من نطاقه يُؤكَّد «مُدرجًا» وهو لم يُدفع، فيضيع.
+    present_bonus_lines = {
+        (line.calculation_snapshot or {}).get("bonus_line_id")
+        for line in PayrollResultLine.objects.filter(result__cycle=cycle).only("calculation_snapshot")
+    }
+    present_bonus_lines.discard(None)
+    present = {line.pk: line for line in BonusLine.objects.filter(pk__in=present_bonus_lines)}
+    # سطر في النتائج لكن قفله فُك (أو أُدرج في دورة أخرى) = مكافأة ستُدفع مرتين
+    # أو تُؤكَّد وهي ليست محجوزة لهذه الدورة؛ لا اعتماد قبل إعادة الاحتساب.
+    if any(line.included_cycle_id != cycle.pk or line.included_at is not None for line in present.values()):
+        raise ValidationError(
+            "سطور مكافآت في نتائج هذه الدورة لم تعد محجوزة لها (فُك قفلها أو أُدرجت في دورة أخرى)؛ "
+            "أعد احتساب الدورة قبل الاعتماد حتى لا تُدفع المكافأة مرتين."
+        )
+    claimed = BonusLine.objects.filter(pk__in=list(present), included_at__isnull=True)
     run_ids = list(claimed.order_by().values_list("run_id", flat=True).distinct())
     claimed.update(included_at=timezone.now())
     for run in BonusRun.objects.filter(pk__in=run_ids):
@@ -1152,17 +1196,26 @@ def post_payroll_cycle(cycle_id, actor=None):
     accounts = _payroll_accounts(cycle.company)
     # order_by() يلغي ترتيب النموذج (employee__code) الذي كان يدخل
     # في DISTINCT فيكرر الفرع مرة لكل موظف ويرحّل الدورة مضاعفة.
-    branch_ids = list(cycle.results.order_by().values_list("employee__branch_id", flat=True).distinct())
+    results_by_branch = {}
+    for result in cycle.results.select_related("employee").order_by():
+        results_by_branch.setdefault(result.branch_id or result.employee.branch_id, []).append(result.pk)
+    branch_ids = list(results_by_branch)
     if not branch_ids or None in branch_ids:
         raise ValidationError("يجب إسناد كل موظفي دورة المرتبات إلى فرع قبل الترحيل.")
     if len(branch_ids) != len(set(branch_ids)):
         raise ValidationError("توجد فروع مكررة في ترحيل دورة المرتبات؛ أوقف الترحيل وراجع النتائج.")
     if cycle.postings.filter(is_current=True, branch_id__in=branch_ids).exists():
         raise ValidationError("يوجد ترحيل حالي لهذه الدورة في أحد الفروع؛ لا يمكن الترحيل مرتين.")
+
+    def _snapshot_account(line, key):
+        """حساب من لقطة السطر (وقت الاحتساب) — لا الحساب الحالي للعنصر."""
+        account_id = (line.calculation_snapshot or {}).get(key)
+        return ChartOfAccount.objects.filter(pk=account_id).first() if account_id else None
+
     posted = []
     for branch_id in branch_ids:
         results = (
-            cycle.results.filter(employee__branch_id=branch_id)
+            cycle.results.filter(pk__in=results_by_branch[branch_id])
             .select_related("employee")
             .prefetch_related("lines__component")
         )
@@ -1176,7 +1229,9 @@ def post_payroll_cycle(cycle_id, actor=None):
                     continue
                 if line.kind_snapshot == "earning" and not line.display_only:
                     account = (
-                        component.expense_account if component and component.expense_account_id else accounts["expense"]
+                        _snapshot_account(line, "expense_account_id")
+                        or (component.expense_account if component and component.expense_account_id else None)
+                        or accounts["expense"]
                     )
                     if line.amount > 0:
                         lines.append(
@@ -1188,14 +1243,31 @@ def post_payroll_cycle(cycle_id, actor=None):
                             }
                         )
                 elif line.kind_snapshot == "employer_share" and line.display_only:
-                    if component and component.method == (component.Method.EMPLOYER_INSURANCE):
-                        expense = component.expense_account or accounts["employer_insurance_expense"]
-                        payable = component.payable_account or accounts["insurance_payable"]
+                    method = (line.calculation_snapshot or {}).get("method") or (
+                        component.method if component else None
+                    )
+                    if method == (component.Method.EMPLOYER_INSURANCE if component else "employer_insurance"):
+                        expense = (
+                            _snapshot_account(line, "expense_account_id")
+                            or (component.expense_account if component else None)
+                            or accounts["employer_insurance_expense"]
+                        )
+                        payable = (
+                            _snapshot_account(line, "payable_account_id")
+                            or (component.payable_account if component else None)
+                            or accounts["insurance_payable"]
+                        )
                     else:
-                        expense = (component.expense_account if component else None) or accounts[
-                            "employer_insurance_expense"
-                        ]
-                        payable = (component.payable_account if component else None) or accounts["insurance_payable"]
+                        expense = (
+                            _snapshot_account(line, "expense_account_id")
+                            or (component.expense_account if component else None)
+                            or accounts["employer_insurance_expense"]
+                        )
+                        payable = (
+                            _snapshot_account(line, "payable_account_id")
+                            or (component.payable_account if component else None)
+                            or accounts["insurance_payable"]
+                        )
                     if line.amount > 0:
                         lines.append(
                             {
@@ -1254,12 +1326,26 @@ def post_payroll_cycle(cycle_id, actor=None):
                             pk=installment_id
                         )
                         account = installment.loan.receivable_account or accounts["loan_receivable"]
-                    elif component and component.method == component.Method.EMPLOYEE_INSURANCE:
-                        account = component.payable_account or accounts["insurance_payable"]
-                    elif component and component.method == component.Method.PROGRESSIVE_TAX:
-                        account = component.payable_account or accounts["tax_payable"]
+                    elif (line.calculation_snapshot or {}).get("method") == (
+                        component.Method.EMPLOYEE_INSURANCE if component else "employee_insurance"
+                    ):
+                        account = (
+                            _snapshot_account(line, "payable_account_id")
+                            or (component.payable_account if component else None)
+                            or accounts["insurance_payable"]
+                        )
+                    elif (line.calculation_snapshot or {}).get("method") == (
+                        component.Method.PROGRESSIVE_TAX if component else "progressive_tax"
+                    ):
+                        account = (
+                            _snapshot_account(line, "payable_account_id")
+                            or (component.payable_account if component else None)
+                            or accounts["tax_payable"]
+                        )
                     else:
-                        account = component.payable_account if component else None
+                        account = _snapshot_account(line, "payable_account_id") or (
+                            component.payable_account if component else None
+                        )
                         if account is None:
                             raise ValidationError(
                                 f"عنصر الاستقطاع {line.name_snapshot} بلا حساب مستحقات؛ اربطه بحساب قبل الترحيل."
@@ -1367,10 +1453,18 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
     # أول حركة خزينة.
     payments = []
     for posting in postings:
-        results = cycle.results.filter(employee__branch_id=posting.branch_id)
+        results = [
+            row
+            for row in cycle.results.select_related("employee").prefetch_related("lines")
+            if (row.branch_id or row.employee.branch_id) == posting.branch_id
+        ]
         amount = money(sum((row.net_pay for row in results), Decimal("0")))
-        if amount <= 0:
-            raise ValidationError(f"صافي الصرف لفرع {posting.branch.name} غير موجب.")
+        # فرع بلا صافي (كل موظفيه في إجازة بدون راتب مثلًا) لا يوقف صرف
+        # بقية الفروع: لا حركة خزينة له ولا سطر صرف، وتُصرف الفروع الموجبة.
+        if amount < 0:
+            raise ValidationError(f"صافي الصرف لفرع {posting.branch.name} سالب.")
+        if amount == 0:
+            continue
         payments.append((posting, results, amount))
     total_net = money(sum((amount for _, _, amount in payments), Decimal("0")))
     available = available_liability_balance(cycle.company)
@@ -1401,7 +1495,7 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
         # استعلامين لكل سطر قسط. نفس القفل ونفس الترتيب ونفس الرسائل.
         loan_lines = [
             line
-            for result in results.prefetch_related("lines")
+            for result in results
             for line in result.lines.all()
             if line.code_snapshot.startswith("LOAN-") and line.kind_snapshot == "deduction" and not line.display_only
         ]
@@ -1477,11 +1571,13 @@ def reverse_payroll_payment(cycle_id, actor=None):
     if cycle.status != PayrollCycle.Status.PAID:
         raise ValidationError("لا يوجد صرف منشور لعكسه في هذه الدورة.")
     postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
-    if not postings or any(not item.payment_treasury_transaction_id for item in postings):
+    # فرع بصافي صفر لم تُسجَّل له حركة صرف عند الدفع، فلا عكس له.
+    paying = [item for item in postings if item.payment_treasury_transaction_id]
+    if not paying:
         raise ValidationError("مستندات الصرف غير مكتملة لكل الفروع.")
     accounts = _payroll_accounts(cycle.company)
     reversed_items = []
-    for posting in postings:
+    for posting in paying:
         txn = TreasuryTransaction.objects.select_for_update().get(pk=posting.payment_treasury_transaction_id)
         if txn.journal_entry.status != JournalEntry.Status.POSTED:
             raise ValidationError("مستند الصرف مرتبط بقيد غير مرحّل؛ راجع المستندات.")
@@ -1497,7 +1593,11 @@ def reverse_payroll_payment(cycle_id, actor=None):
         )
         posting.payment_reversal_transaction = counter
         posting.save(update_fields=("payment_reversal_transaction",))
-        for result in cycle.results.filter(employee__branch_id=posting.branch_id).prefetch_related("lines"):
+        for result in [
+            row
+            for row in cycle.results.select_related("employee").prefetch_related("lines")
+            if (row.branch_id or row.employee.branch_id) == posting.branch_id
+        ]:
             for line in result.lines.filter(
                 code_snapshot__startswith="LOAN-",
                 kind_snapshot="deduction",
@@ -2043,6 +2143,7 @@ def sync_insurance_wage_with_basic(employee, *, new_basic=None, effective_date=N
     return True
 
 
+@transaction.atomic
 def change_employee_salary(employee, new_salary, effective_date, change_type, reason="", actor=None):
     """تغيير الراتب الأساسي عبر سجل تاريخي — الطريق الوحيد المعتمد.
 
@@ -2144,6 +2245,12 @@ def disburse_loan(
     # قفل صف السلفة وإعادة القراءة: صرفان متزامنان لا ينشئان حركتين.
     loan = EmployeeLoan.objects.select_for_update().select_related("company", "employee").get(pk=loan.pk)
     _assert_branch_scope(branch, employee=loan.employee, treasury_account=treasury_account)
+    # حالة السلفة نفسها لا حركة صرفها وحدها: سلفة ملغاة أو سُدّدت يدويًا
+    # لا تُصرف نقدًا من الخزينة.
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا تُصرف. أنشئ سلفة جديدة إن كان الصرف مطلوبًا.")
+    if loan.status == EmployeeLoan.Status.SETTLED:
+        raise ValidationError("هذه السلفة مسددة بالكامل؛ لا تُصرف مرة أخرى.")
     if loan.disbursement_transaction_id:
         raise ValidationError("تم صرف هذه السلفة من قبل.")
     if disbursement_date is None:
@@ -2739,6 +2846,7 @@ def _assert_company_document_branch(branch, *, scope, department, employees, doc
         raise ValidationError(f"{document} تضم موظفًا من فرع آخر خارج نطاقك.")
 
 
+@transaction.atomic
 def approve_salary_increase(decision_id, actor=None, branch=None):
     decision = SalaryIncreaseDecision.objects.select_for_update().get(pk=decision_id)
     if decision.status != SalaryIncreaseDecision.Status.DRAFT:
@@ -2802,9 +2910,11 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
     effective = decision.effective_date
     day_before = effective - timedelta(days=1)
     for employee in employees:
-        if employee.salary_history.filter(effective_date__gt=effective).exists():
+        if employee.salary_history.filter(effective_date__gte=effective).exists():
             raise ValidationError(
-                f"للموظف {employee.code} تغيير راتب بسريان لاحق لشهر القرار؛ طبّق القرار قبل أي تغيير لاحق أو راجع السجل."
+                f"للموظف {employee.code} تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ "
+                "طبّق القرار قبل أي تغيير لاحق، ولا تُطبَّق زيادتان في نفس تاريخ السريان "
+                "(الثانية تُحسب من الراتب الأصلي فتمحو الأولى)."
             )
         previous = money(salary_for_date(employee, day_before))
         if decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT:
@@ -3076,7 +3186,15 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
     )
     drifted = [
         name
-        for name in ("years_of_service", "months_due", "salary_snapshot", "eos_amount", "unused_leave_amount")
+        for name in (
+            "years_of_service",
+            "months_due",
+            "salary_snapshot",
+            "eos_amount",
+            "unused_leave_amount",
+            "loan_deduction",
+            "net_amount",
+        )
         if money(fresh[name]) != money(getattr(settlement, name))
     ]
     if drifted:
@@ -3251,6 +3369,16 @@ def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=
         if treasury_account.company_id != settlement.company_id or not treasury_account.is_active:
             raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
         accounts = _payroll_accounts(settlement.company)
+        # HR-01 على مسار نهاية الخدمة أيضًا: صافي التسوية دين قائم على
+        # 2200، ولو استهلكته تسوية التزام أو صرف سابق خرج النقد مرتين
+        # وصار الالتزام مدينًا. القفل قبل قراءة الرصيد يمنع صرفين متزامنين.
+        ChartOfAccount.objects.select_for_update().filter(pk=accounts["payable"].pk).first()
+        available = available_liability_balance(settlement.company)
+        if available < settlement.net_amount:
+            raise ValidationError(
+                f"رصيد التزام المرتبات ({available}) لا يغطي صافي التسوية ({settlement.net_amount})؛ "
+                "تسوية أو صرف سابق يستهلكه — اعكس التسوية ثم اصرف."
+            )
         # تاريخ الصرف الافتراضي = تاريخ التسوية لا تاريخ اليوم: تسوية
         # موظف استقال في سنة لاحقة كانت تُرفض لأن «اليوم» يقع في سنة
         # مالية مقفلة، والرسالة تتكلم عن السنة لا عن الصرف.
@@ -3431,6 +3559,20 @@ def release_bonus_run(run_id, actor=None):
     run = BonusRun.objects.select_for_update().get(pk=run_id)
     if run.status != BonusRun.Status.APPROVED:
         raise ValidationError("فك القفل لدورة مكافآت معتمدة لم تُدرج بعد فقط.")
+    claimed_cycles = {
+        line.included_cycle_id
+        for line in run.lines.filter(included_at__isnull=True, included_cycle__isnull=False).only("included_cycle_id")
+    }
+    committed = PayrollCycle.objects.filter(
+        pk__in=claimed_cycles,
+        status__in=(PayrollCycle.Status.APPROVED, PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+    )
+    if committed.exists():
+        cycle = committed.order_by("period_start").first()
+        raise ValidationError(
+            f"سطور هذه الدورة محجوزة في دورة مرتبات {cycle.pk} معتمدة/مرحّلة/مصروفة؛ "
+            "لا يُفك قفلها بعد الاعتماد — اعكس الدورة أو أعد احتسابها أولًا."
+        )
     released = run.lines.filter(included_at__isnull=True, included_cycle__isnull=False).update(included_cycle=None)
     if not run.lines.filter(included_cycle__isnull=False).exists():
         run.payroll_cycle = None
@@ -3463,6 +3605,8 @@ def pay_trip_advance(trip_id, treasury_account, actor=None, branch=None):
     _assert_branch_scope(branch, employee=trip.employee, treasury_account=treasury_account)
     if trip.status != BusinessTrip.Status.DRAFT:
         raise ValidationError("سلفة المهمة تُصرف من حالة المسودة فقط.")
+    if trip.advance_transaction_id and not trip.advance_reversal_transaction_id:
+        raise ValidationError("سلفة هذه المهمة مصروفة بالفعل؛ اعكسها قبل صرف سلفة جديدة.")
     if trip.advance_amount <= 0:
         raise ValidationError("لا سلفة مسجلة لهذه المهمة؛ سوِّها مباشرة بعد التنفيذ.")
     if treasury_account.company_id != trip.company_id or not treasury_account.is_active:
@@ -3479,8 +3623,9 @@ def pay_trip_advance(trip_id, treasury_account, actor=None, branch=None):
         created_by=actor,
     )
     trip.advance_transaction = txn
+    trip.advance_reversal_transaction = None
     trip.status = BusinessTrip.Status.ADVANCE_PAID
-    trip.save(update_fields=("advance_transaction", "status"))
+    trip.save(update_fields=("advance_transaction", "advance_reversal_transaction", "status"))
     log_action(
         user=actor,
         company=trip.company,
@@ -3510,14 +3655,19 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None, branch=None):
     _assert_branch_scope(branch, employee=trip.employee)
     if trip.status not in (BusinessTrip.Status.DRAFT, BusinessTrip.Status.ADVANCE_PAID):
         raise ValidationError("المهمة سُوّيت أو أُقفلت من قبل.")
-    if trip.advance_amount > 0 and trip.status == BusinessTrip.Status.DRAFT:
-        raise ValidationError("اصرف السلفة أولًا أو صفِّرها قبل التسوية — لا تسوية تخفي سلفة غير مصروفة.")
+    if (
+        trip.advance_amount > 0
+        and trip.status == BusinessTrip.Status.DRAFT
+        and not trip.advance_reversal_transaction_id
+    ):
+        raise ValidationError("اصرف السلفة أولًا أو صفّرها قبل التسوية — لا تسوية تخفي سلفة غير مصروفة.")
     allowance_total, _ = trip_allowance_total(trip)
     actual = money(actual_amount) if actual_amount is not None else allowance_total
     if actual < 0:
         raise ValidationError("المبلغ الفعلي لا يمكن أن يكون سالبًا.")
     actual_base = money(actual * trip.exchange_rate)
-    advance = money(trip.advance_amount)
+    # السلفة الملغاة (بعكس مصروف) لم تعد في العهدة 1160، فلا تُخصم هنا.
+    advance = Decimal("0") if trip.advance_reversal_transaction_id else money(trip.advance_amount)
     difference = money(actual_base - advance)
     expense = trip.expense_account or get_or_create_account(trip.company, "6000")
     custody = get_or_create_account(trip.company, "1160")
@@ -3707,7 +3857,7 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
         return trip
     if trip.status == BusinessTrip.Status.ADVANCE_PAID and trip.advance_transaction_id:
         custody = get_or_create_account(trip.company, "1160")
-        post_treasury_transaction(
+        counter = post_treasury_transaction(
             company=trip.company,
             treasury_account=trip.advance_transaction.treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
@@ -3717,8 +3867,11 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
             counterpart_account=custody,
             created_by=actor,
         )
+        # العكس يُسجَّل على المهمة: بلا هذا الأثر تعود المهمة مسودة وسلفتها
+        # ما زالت مرتبطة بها، فلا تُلغى ولا تُسوّى ولا تُصرف من جديد.
+        trip.advance_reversal_transaction = counter
         trip.status = BusinessTrip.Status.DRAFT
-        trip.save(update_fields=("status",))
+        trip.save(update_fields=("advance_reversal_transaction", "status"))
         _log_trip_reversal(trip, actor, "advance_reversed")
         return trip
     if (

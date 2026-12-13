@@ -988,6 +988,17 @@ class PayrollResult(models.Model):
 
     cycle = models.ForeignKey(PayrollCycle, on_delete=models.PROTECT, related_name="results")
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="payroll_results")
+    # فرع النتيجة وقت الاحتساب: نقل الموظف لفرع آخر بعد الاحتساب لا ينقل
+    # ترحيل مرتبات فترة سابقة إلى الفرع الجديد. فارغ في النتائج القديمة
+    # فقط، ويُقرأ حينها فرع الموظف الحالي (سلوك ما قبل اللقطة).
+    branch = models.ForeignKey(
+        "core.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payroll_results",
+        verbose_name="فرع النتيجة",
+    )
     basic_salary_snapshot = models.DecimalField("الأساسي وقت الاحتساب", max_digits=18, decimal_places=4)
     earnings_total = models.DecimalField("إجمالي الاستحقاقات", max_digits=18, decimal_places=4)
     employee_deductions_total = models.DecimalField("إجمالي استقطاعات الموظف", max_digits=18, decimal_places=4)
@@ -1739,6 +1750,14 @@ class BusinessTrip(CompanyScopedModel):
         blank=True,
         on_delete=models.PROTECT,
         related_name="business_trips_expense",
+    )
+    advance_reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reversed_trip_advances",
+        verbose_name="حركة عكس سلفة المهمة",
     )
     advance_transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",

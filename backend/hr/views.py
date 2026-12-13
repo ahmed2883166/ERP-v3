@@ -1749,6 +1749,19 @@ class EndOfServiceSettlementViewSet(
             qs = qs.filter(employee_id=self.request.query_params["employee"])
         return self.apply_branch_filter(qs)
 
+    def perform_destroy(self, instance):
+        """تسوية نهاية الخدمة مسودة تُحذف؛ المرحّلة/المصروفة أثرها قائم.
+
+        حذف تسوية مرحّلة يترك القيد والصرف في الدفاتر ويزيل قيد التفرد،
+        فتُنشأ تسوية ثانية وتُصرف — الالتزام يُدفع مرتين بلا أثر يقابله.
+        """
+        if instance.status != EndOfServiceSettlement.Status.DRAFT:
+            raise DRFValidationError("لا تُحذف تسوية نهاية خدمة بعد ترحيلها أو صرفها — اعكسها أولًا ثم أعد الإنشاء.")
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError:
+            raise DRFValidationError("لا تُحذف التسوية لارتباطها بمستند آخر؛ اعكسها بدلًا من ذلك.") from None
+
     @_service_error
     def create(self, request, *args, **kwargs):
         company = self.get_company()
@@ -1970,11 +1983,27 @@ class BusinessTripViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
             ).data
         )
 
+    def perform_destroy(self, instance):
+        """المهمة مسودة بلا حركة مالية تُحذف؛ ما بعدها أثر مالي لا يُحذف."""
+        if (
+            instance.status != BusinessTrip.Status.DRAFT
+            or instance.advance_transaction_id
+            or instance.settlement_journal_entry_id
+            or instance.difference_transaction_id
+        ):
+            raise DRFValidationError("لا تُحذف مهمة صُرفت سلفتها أو سُوّيت أو أُقفلت — اعكس مرحلتها بدلًا من الحذف.")
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError:
+            raise DRFValidationError("لا تُحذف المهمة لارتباطها بمستند آخر؛ اعكس مرحلتها.") from None
+
     @_service_error
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         trip = self.get_object()
-        if trip.status != BusinessTrip.Status.DRAFT or trip.advance_transaction_id:
+        if trip.status != BusinessTrip.Status.DRAFT or (
+            trip.advance_transaction_id and not trip.advance_reversal_transaction_id
+        ):
             raise DRFValidationError("لا تُلغى مهمة صُرفت سلفتها أو سُوّيت؛ اعكس المرحلة أولًا.")
         trip.status = BusinessTrip.Status.CANCELLED
         trip.save(update_fields=("status",))

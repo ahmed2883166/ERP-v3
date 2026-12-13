@@ -92,6 +92,9 @@ def _autogenerate_dev_key():
     """
     if not getattr(settings, "DEBUG", False):
         return ""
+    # لا توليد داخل الاختبارات: اختبارات النسخ تفحص غياب المفتاح صراحةً.
+    if getattr(settings, "TESTING", False):
+        return ""
     from pathlib import Path
 
     env_path = Path(getattr(settings, "BASE_DIR", ".")) / ".env"

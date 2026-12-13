@@ -135,6 +135,31 @@ class EmployeeSerializer(ValidatedModelSerializer):
     department_name = serializers.CharField(source="department.name_ar", read_only=True)
     position_name = serializers.CharField(source="position.name_ar", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    # تحذير أجر التأمين: يظهر في شاشة الموظف حين يقل أجر التأمين عن
+    # الأساسي (سياسة «تحذير فقط») مع أثر التأمينات الشهري بالأرقام.
+    insurance_wage_warning = serializers.SerializerMethodField()
+
+    def get_insurance_wage_warning(self, obj):
+        """التحذير يظهر في شهر المراجعة فقط — لا تحذير متكرر طول السنة."""
+        from .services import insurance_wage_gap
+
+        if obj is None or obj.pk is None:
+            return None
+        gap = insurance_wage_gap(obj)
+        if gap is None or not gap["is_review_month"]:
+            return None
+        return gap
+
+    def _insurance_confirmed(self):
+        """تأكيد المستخدم الصريح: ترويسة أو حقل في الحمولة."""
+        request = self.context.get("request")
+        if request is None:
+            return False
+        header = (request.headers.get("X-Confirm-Insurance-Below-Basic") or "").strip().lower()
+        if header in ("1", "true", "yes"):
+            return True
+        flag = request.data.get("confirm_insurance_below_basic") if hasattr(request, "data") else None
+        return str(flag).strip().lower() in ("1", "true", "yes")
 
     class Meta:
         model = Employee
@@ -150,6 +175,7 @@ class EmployeeSerializer(ValidatedModelSerializer):
             "national_id",
             "is_insured",
             "insurance_wage",
+            "insurance_wage_warning",
             "is_saudi_national",
             "is_gosi_new_law",
             "employment_status",
@@ -179,6 +205,29 @@ class EmployeeSerializer(ValidatedModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        """أجر تأمين أقل من الأساسي لا يُحفظ بلا تأكيد صريح من المستخدم."""
+        attrs = super().validate(attrs)
+        instance = self.instance
+        insured = attrs.get("is_insured", getattr(instance, "is_insured", False))
+        wage = attrs.get("insurance_wage", getattr(instance, "insurance_wage", None))
+        basic = attrs.get("basic_salary", getattr(instance, "basic_salary", None))
+        if insured and wage is not None and basic is not None:
+            wage, basic = Decimal(str(wage)), Decimal(str(basic))
+            if basic > 0 and wage < basic and not self._insurance_confirmed():
+                from .exceptions import InsuranceBelowBasicConfirmationRequired
+                from .services import money
+
+                gap = money(basic - wage)
+                raise InsuranceBelowBasicConfirmationRequired(
+                    f"أجر التأمين ({wage}) أقل من الراتب الأساسي ({basic}) بفرق {gap}. "
+                    "لو هذا مقصود (التأمين على أجر أقل من الفعلي) أكّد المتابعة.",
+                    warnings=[
+                        {"field": "insurance_wage", "basic_salary": basic, "insurance_wage": wage, "wage_gap": gap}
+                    ],
+                )
+        return attrs
 
     def update(self, instance, validated_data):
         # الراتب الأساسي لا يُعدَّل مباشرة أبدًا — عبر إجراء تغيير الراتب.

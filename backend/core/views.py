@@ -87,7 +87,9 @@ def _log_admin_change(request, *, action, resource_type, instance, label, detail
     """سجل إداري داخل معاملة الطلب؛ فشله يتراجع بالتغيير نفسه."""
     return log_action(
         user=request.user,
-        company=getattr(instance, "company", None),
+        # كائن الشركة نفسه لا يملك حقل company: بلا هذا السطر تُسجَّل تغييرات
+        # إعدادات الشركة بلا شركة، فلا تظهر في سجل تدقيق الشركة أصلًا.
+        company=getattr(instance, "company", None) or (instance if isinstance(instance, Company) else None),
         action=action,
         resource_type=resource_type,
         object_id=instance.pk,
@@ -596,7 +598,24 @@ class CompanyViewSet(viewsets.ModelViewSet):
         # التدقيق، لا تُطوى داخل تعديل عام للشركة.
         company = serializer.instance
         old_value = company.prevent_self_approval
+        old_insurance = (company.insurance_wage_policy, company.insurance_review_month)
         company = serializer.save()
+        if (company.insurance_wage_policy, company.insurance_review_month) != old_insurance:
+            _log_admin_change(
+                self.request,
+                action="update",
+                resource_type="company",
+                instance=company,
+                label=company.name,
+                details={
+                    "event": "insurance_wage_settings_changed",
+                    "field": "insurance_wage_policy",
+                    "old_policy": old_insurance[0],
+                    "new_policy": company.insurance_wage_policy,
+                    "old_review_month": old_insurance[1],
+                    "new_review_month": company.insurance_review_month,
+                },
+            )
         if company.prevent_self_approval != old_value:
             _log_admin_change(
                 self.request,

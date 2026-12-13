@@ -1788,6 +1788,89 @@ def seed_company_hr_defaults(company):
 
 
 @transaction.atomic
+
+
+def insurance_wage_gap(employee, on_date=None):
+    """أجر التأمين أقل من الأساسي: الفرق وأثره الشهري على التأمينات.
+
+    يرجع None لو الموظف غير مؤمَّن أو أجر تأمينه لا يقل عن أساسيه.
+    النسب من مجموعة قواعد الشركة السارية (نفس محرك الاحتساب)، مع تطبيق
+    الحد الأدنى والأقصى لأجر الاشتراك. on_date يحدد هل نحن في شهر
+    مراجعة أجر التأمين أم لا.
+    """
+    basic = Decimal(employee.basic_salary or 0)
+    insured_wage = Decimal(employee.insurance_wage or 0)
+    if not employee.is_insured or insured_wage >= basic:
+        return None
+    from .models import PayrollRuleSet
+
+    rule_set = (
+        PayrollRuleSet.objects.filter(company_id=employee.company_id, is_active=True)
+        .order_by("-effective_from", "-id")
+        .first()
+    )
+    configuration = (rule_set.configuration or {}) if rule_set else {}
+    insurance = configuration.get("insurance") or {}
+    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
+        insurance = configuration.get("insurance_expat") or insurance
+    minimum = Decimal(str(insurance.get("min_base") or 0))
+    maximum = Decimal(str(insurance.get("max_base") or basic))
+    employee_rate = Decimal(str(insurance.get("employee_rate") or 0))
+    employer_rate = Decimal(str(insurance.get("employer_rate") or 0))
+
+    def contributions(value):
+        base = min(max(value, minimum), maximum)
+        return money(base * employee_rate / Decimal("100")), money(base * employer_rate / Decimal("100"))
+
+    employee_on_wage, employer_on_wage = contributions(insured_wage)
+    employee_on_basic, employer_on_basic = contributions(basic)
+    employee_gap = employee_on_basic - employee_on_wage
+    employer_gap = employer_on_basic - employer_on_wage
+    company = employee.company
+    review_month = getattr(company, "insurance_review_month", None)
+    today = on_date or timezone.localdate()
+    return {
+        "basic_salary": money(basic),
+        "insurance_wage": money(insured_wage),
+        "wage_gap": money(basic - insured_wage),
+        "employee_monthly_gap": employee_gap,
+        "employer_monthly_gap": employer_gap,
+        "monthly_gap": employee_gap + employer_gap,
+        "policy": getattr(company, "insurance_wage_policy", "warn"),
+        "review_month": review_month,
+        "is_review_month": bool(review_month) and today.month == review_month,
+    }
+
+
+def sync_insurance_wage_with_basic(employee, *, new_basic=None, effective_date=None):
+    """مراجعة أجر التأمين — مرة واحدة في السنة، في شهر المراجعة وحده.
+
+    في مصر يُراجع أجر التأمين سنويًا لا مع كل زيادة، فالزيادة في أي شهر
+    آخر لا تمسّ أجر التأمين إطلاقًا. وفي شهر المراجعة فقط:
+    «auto» يرفع أجر التأمين للراتب الأساسي الجديد (لا ينزل عنه أبدًا)،
+    و«warn» يُبقيه ويكتفي بتحذير في الشاشة.
+    يرجع True إن تغيّر أجر التأمين.
+    """
+    if not employee.is_insured:
+        return False
+    company = employee.company
+    review_month = getattr(company, "insurance_review_month", None)
+    if not review_month:
+        return False
+    month = (effective_date or timezone.localdate()).month
+    if month != review_month:
+        return False
+    if getattr(company, "insurance_wage_policy", "warn") != "auto":
+        return False
+    target = Decimal(new_basic if new_basic is not None else employee.basic_salary or 0)
+    current = Decimal(employee.insurance_wage or 0)
+    if target <= current:
+        return False
+    employee.insurance_wage = money(target)
+    employee.save(update_fields=("insurance_wage", "updated_at"))
+    return True
+
+
 def change_employee_salary(employee, new_salary, effective_date, change_type, reason="", actor=None):
     """تغيير الراتب الأساسي عبر سجل تاريخي — الطريق الوحيد المعتمد.
 
@@ -1839,6 +1922,7 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
     employee._salary_history_update = True
     employee.basic_salary = history.new_salary
     employee.save(update_fields=["basic_salary", "updated_at"])
+    sync_insurance_wage_with_basic(employee, new_basic=history.new_salary, effective_date=history.effective_date)
     # تغيير الراتب قرار مالي على الموظف: قديم ← جديد وتاريخ السريان والسبب.
     log_action(
         user=actor,
@@ -2563,6 +2647,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         employee._salary_history_update = True
         employee.basic_salary = new_salary
         employee.save(update_fields=("basic_salary", "updated_at"))
+        sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
         SalaryIncreaseLine.objects.create(
             decision=decision, employee=employee, previous_salary=previous, new_salary=new_salary, history=history
         )

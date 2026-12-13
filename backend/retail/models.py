@@ -423,6 +423,10 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
         REJECTED = "REJECTED", "مرفوضة"
         POSTED = "POSTED", "مرحّلة"
         REVERSED = "REVERSED", "معكوسة"
+        # ملغاة قبل الترحيل: فاتورة معتمدة تعذّر ترحيلها (بضاعة غير
+        # متوفرة مثلًا) ولم تُرحَّل ولا تحمل قيدًا — تُخرج من موانع
+        # إقفال السنة بدل أن تبقى عالقة بلا مخرج.
+        CANCELLED = "CANCELLED", "ملغاة"
 
     company = models.ForeignKey(
         "core.Company",

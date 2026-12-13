@@ -1176,6 +1176,47 @@ def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> Sale
     return invoice
 
 
+def cancel_approved_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> SalesInvoice:
+    """إلغاء فاتورة معتمدة لم تُرحَّل — الحالة تصير «ملغاة» وتخرج من موانع الإقفال.
+
+    فاتورة معتمدة تعذّر ترحيلها (بضاعة غير متوفرة مثلًا) كانت عالقة:
+    الترحيل مرفوض، والحذف للمسودة فقط، والرفض للمعلَّقة فقط، والعكس
+    للمرحّلة فقط — فتمنع إقفال السنة المالية بلا مخرج. الإلغاء هنا
+    مختلف عن الإرجاع لمسودة: المستخدم قرر أن الفاتورة لن تُرحَّل،
+    فلا داعي لخطوة حذف ثانية.
+
+    الشروط: الحالة «معتمدة»، بلا قيد محاسبي، بلا كمية مُسلَّمة، وسبب
+    إلزامي يُسجَّل في سجل التدقيق.
+    """
+    if invoice.status != SalesInvoice.Status.APPROVED:
+        raise ValueError("الإلغاء يكون لفاتورة معتمدة لم تُرحَّل فقط.")
+    _require_approver(user, invoice.company)
+    if invoice.journal_entry_id is not None:
+        raise ValueError("الفاتورة لها قيد محاسبي — اعكسها بدل إلغائها.")
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب الإلغاء مطلوب.")
+    delivered = sum((line.delivered_quantity or Decimal("0")) for line in invoice.lines.all())
+    if delivered > 0:
+        raise ValueError("سُجِّل تسليم على الفاتورة — لا يمكن إلغاؤها؛ اعكس الفاتورة بدل ذلك.")
+    invoice.status = SalesInvoice.Status.CANCELLED
+    invoice.rejection_reason = reason[:500]
+    invoice.approved_by = None
+    invoice.approved_at = None
+    invoice.save(update_fields=["status", "rejection_reason", "approved_by", "approved_at"])
+    log_action(
+        user=user,
+        company=invoice.company,
+        action="cancel",
+        resource_type="sales_invoice",
+        object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
+        label=display_number(invoice),
+        details={"reason": reason[:500]},
+    )
+    return invoice
+
+
 def return_sales_invoice_to_draft(invoice: SalesInvoice, *, user=None, reason="") -> SalesInvoice:
     """إرجاع فاتورة معتمدة (لم تُرحَّل) إلى مسودة — مسار نجاة من طريق مسدود.
 

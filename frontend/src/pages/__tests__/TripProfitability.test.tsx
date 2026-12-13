@@ -108,7 +108,7 @@ describe("TripProfitabilityPage — ربحية الرحلات وتكلفة ال�
     // الربح الإجمالي وهامشه
     expect(await screen.findByText("73.33%")).toBeInTheDocument();
     // رحلة خاسرة
-    expect(await screen.findByText("-1,000.00")).toBeInTheDocument();
+    expect(await screen.findByText("(1,000.00)")).toBeInTheDocument();
     // تكلفة الكيلومتر لكل عربية
     expect(screen.getByText("تكلفة الكيلومتر لكل عربية")).toBeInTheDocument();
     expect(screen.getAllByText("5.00").length).toBeGreaterThan(0);

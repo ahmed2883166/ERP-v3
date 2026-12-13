@@ -8,7 +8,7 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 
@@ -76,11 +76,19 @@ function ComparisonTable({
   // عمود كل خلاياه «—» لا يحمل معلومة: بلا سنة مقارنة تصبح أعمدة
   // السابق/الفرق/التغير كلها شرطات فتبدو الشاشة معطلة. نخفيها فقط
   // حين تفرغ بالكامل، وتظهر فورًا حين تصل بيانات سنة المقارنة.
-  const priorEmpty = rows.every((r) => r.line.prior == null);
-  const varianceEmpty = rows.every((r) => r.line.variance == null);
-  const changeEmpty = rows.every((r) => r.line.change_pct == null);
+  // الـAPI يرسل «0.00» لا null حين لا توجد سنة مقارنة، فالصفر يعني فراغًا
+  // هنا: عمود كله أصفار ياخد نص عرض الجدول بلا معلومة.
+  const priorEmpty = rows.every((r) => !Number(r.line.prior ?? 0));
+  const varianceEmpty = priorEmpty || rows.every((r) => !Number(r.line.variance ?? 0));
+  const changeEmpty = priorEmpty || rows.every((r) => r.line.change_pct == null);
   return (
     <div className="table-wrap">
+      {priorEmpty && (
+        <p className="muted">
+          لا توجد بيانات لسنة المقارنة — أعمدة «السابق» و«الفرق» و«التغير» تظهر
+          تلقائيًا عند توفرها.
+        </p>
+      )}
       <table className="table">
         <thead>
           <tr>
@@ -187,23 +195,16 @@ export function IncomeStatementComparisonPage() {
             >
               عرض
             </button>
-            <ReportExport
-              path="/reports/income-statement/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
-              disabled={!rep.data}
-            />
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!rep.data}
-              onClick={() => setShowPrint(true)}
-            >
-              طباعة / PDF
-            </button>
           </div>
         </div>
       </Card>
       <Card title="النتيجة">
+        <ReportToolbar
+          path="/reports/income-statement/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
+          disabled={!rep.data}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
@@ -280,23 +281,16 @@ export function BalanceSheetComparisonPage() {
             >
               عرض
             </button>
-            <ReportExport
-              path="/reports/balance-sheet/"
-              query={`company=${companyId}&as_of=${applied.asOf}&compare_year=${applied.year}`}
-              disabled={!rep.data}
-            />
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!rep.data}
-              onClick={() => setShowPrint(true)}
-            >
-              طباعة / PDF
-            </button>
           </div>
         </div>
       </Card>
       <Card title="النتيجة">
+        <ReportToolbar
+          path="/reports/balance-sheet/"
+          query={`company=${companyId}&as_of=${applied.asOf}&compare_year=${applied.year}`}
+          disabled={!rep.data}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (

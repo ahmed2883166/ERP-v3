@@ -318,6 +318,15 @@ export default function ChartOfAccountsPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  // ربط حسابات النقل يخص الشركات اللي نشاطها نقل بضائع: البطاقة
+  // كانت تظهر لكل شركة (حتى التجارة) فتبدأ الشاشة ببلوك لا يخصها.
+  const modules = useLoad<{ code: string; is_active: boolean }[]>(
+    () => apiGet<{ code: string; is_active: boolean }[]>(`/modules/available/?company=${companyId}`),
+    [companyId],
+  );
+  const hasLogistics =
+    modules.error != null ||
+    (modules.data ?? []).some((m) => m.code === "logistics" && m.is_active);
   const settings = useLoad<AccountSettings>(
     () => apiGet<AccountSettings>(`/accounting/account-settings/?company=${companyId}`),
     [companyId],
@@ -424,6 +433,7 @@ export default function ChartOfAccountsPage() {
   return (
     <div>
       <PageHeader title="دليل الحسابات" subtitle="شجرة الحسابات: افتح الفرع لترى حساباته الفرعية، وأضف فرعًا جديدًا تحت أي حساب" />
+      {hasLogistics && (
       <Card title="ربط الحسابات المحاسبية">
         <p className="muted">
           عمليات النقل تعترف بالإيراد عند التسليم: اربط حساب الإيراد غير المفوتر وحساب الذمم غير المفوترة وحساب تكلفة
@@ -462,6 +472,7 @@ export default function ChartOfAccountsPage() {
           </div>
         )}
       </Card>
+      )}
       <Card title={`الحسابات (${rows.length} من ${total})`}>
         <div className="row g-2 mb-3 align-items-end">
           <div className="col-md-5">

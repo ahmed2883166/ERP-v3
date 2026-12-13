@@ -59,7 +59,7 @@ describe("TreasuryReconciliation — مطابقة الخزينة مع الدلي
 
     expect(screen.getByText("20,000.00")).toBeTruthy();
     expect(screen.getByText("25,000.00")).toBeTruthy();
-    expect(screen.getByText("-5,000.00")).toBeTruthy();
+    expect(screen.getByText("(5,000.00)")).toBeTruthy();
   });
 
   it("يحذّر مرة واحدة عندما يكون الفرق في بعض الحسابات فقط، ويعرض كل صف", () => {

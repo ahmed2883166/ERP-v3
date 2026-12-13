@@ -382,6 +382,7 @@ export interface Company {
   currency_code?: string;
   country?: string;
   prevent_self_approval?: boolean;
+  sales_invoice_approval_required?: boolean;
 }
 
 export interface Activity {
@@ -879,6 +880,7 @@ export interface Product {
   standard_cost?: number;
   /** تتبع المخزون: NONE | BATCH | SERIAL */
   tracking_mode?: string;
+  tax_code?: number | null;
 }
 
 export interface StockRow {
@@ -2180,10 +2182,13 @@ export function companyIdOf(user: User | null | undefined): number | null {
 export function fmtMoney(n: number | string | null | undefined): string {
   const v = typeof n === "string" ? parseFloat(n) : n;
   if (v == null || Number.isNaN(v)) return "0.00";
-  return v.toLocaleString("en-US", {
+  // الأرقام السالبة بين قوسين — عُرف القوائم المالية والمراجعة
+  // (2,080.00) بدل ‎-2,080.00 أو شرطة في الآخر.
+  const body = Math.abs(v).toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+  return v < 0 ? `(${body})` : body;
 }
 
 export function fmtDate(d: string | null | undefined): string {

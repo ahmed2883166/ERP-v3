@@ -10,7 +10,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
 
 /** شهر من الخادم بصيغة YYYY-MM يُعرض MM/YYYY — نفس صيغة التواريخ في البرنامج. */
@@ -117,16 +117,14 @@ export default function ReportsPage() {
         title="تقارير الأصول الثابتة"
         subtitle="سجل الأصول بقيمه الدفترية، جدول الإهلاك، وسجل الاستبعادات والاستبدالات"
       />
-      <div className="form-actions">
-        <ReportExport
+      <ErrorBox message={actionError} />
+      {success && <div className="alert-success">{success}</div>}
+      <Card title="سجل الأصول">
+        <ReportToolbar
           path="/assets/reports/register/"
           query={`company=${companyId ?? 0}`}
           disabled={!register.data}
         />
-      </div>
-      <ErrorBox message={actionError} />
-      {success && <div className="alert-success">{success}</div>}
-      <Card title="سجل الأصول">
         {register.loading ? (
           <Loading />
         ) : register.error ? (

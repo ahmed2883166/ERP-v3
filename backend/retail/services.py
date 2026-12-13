@@ -1369,6 +1369,13 @@ def post_sales_invoice(
     if pos:
         if invoice.status != SalesInvoice.Status.DRAFT:
             raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
+    elif invoice.status == SalesInvoice.Status.DRAFT and not invoice.company.sales_invoice_approval_required:
+        # المسار المبسّط (افتراضي الشركات الجديدة): مسودة ← ترحيل مباشرة.
+        # الاعتماد يبقى مطلوبًا فقط للشركة التي فتحت إعداد الاعتماد.
+        invoice.status = SalesInvoice.Status.APPROVED
+        invoice.approved_by = created_by
+        invoice.approved_at = timezone.now()
+        invoice.save(update_fields=["status", "approved_by", "approved_at"])
     elif invoice.status != SalesInvoice.Status.APPROVED:
         raise ValueError("الفاتورة تحتاج اعتماد المدير قبل الترحيل.")
     lines = list(invoice.lines.select_related("product").all())

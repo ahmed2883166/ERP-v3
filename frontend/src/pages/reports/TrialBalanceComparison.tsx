@@ -7,7 +7,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 
@@ -59,6 +59,10 @@ export function TrialBalanceComparisonPage() {
       ),
     [companyId, applied.from, applied.to, applied.year],
   );
+  // سنة المقارنة قد تكون بلا بيانات: الـAPI يرسل «0.00» لا null، فالصفر هنا فراغ.
+  const hasPrior = (rep.data?.rows ?? []).some(
+    (r) => Number(r.prior_debit) || Number(r.prior_credit) || Number(r.prior_balance),
+  );
   return (
     <div>
       <PageHeader
@@ -86,11 +90,6 @@ export function TrialBalanceComparisonPage() {
             />
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/trial-balance/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
-              disabled={!rep.data}
-            />
             <button
               className="btn btn-primary"
               type="button"
@@ -98,18 +97,16 @@ export function TrialBalanceComparisonPage() {
             >
               عرض
             </button>
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!rep.data}
-              onClick={() => setShowPrint(true)}
-            >
-              طباعة / PDF
-            </button>
           </div>
         </div>
       </Card>
       <Card title="الميزان">
+        <ReportToolbar
+          path="/reports/trial-balance/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
+          disabled={!rep.data}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
@@ -122,6 +119,12 @@ export function TrialBalanceComparisonPage() {
               الفترة: {fmtDateDMY(rep.data.date_from)} ← {fmtDateDMY(rep.data.date_to)} — تقارن بـ{" "}
               {fmtDateDMY(rep.data.prior_date_from)} ← {fmtDateDMY(rep.data.prior_date_to)}
             </p>
+            {!hasPrior && (
+              <p className="muted">
+                لا توجد بيانات لسنة المقارنة — أعمدة «سابق» و«الفرق» تُعرض «—»
+                وتظهر تلقائيًا عند توفر بيانات السنة السابقة.
+              </p>
+            )}
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -145,10 +148,10 @@ export function TrialBalanceComparisonPage() {
                       <td>{fmtMoney(r.debit)}</td>
                       <td>{fmtMoney(r.credit)}</td>
                       <td>{fmtMoney(r.balance)}</td>
-                      <td>{fmtMoney(r.prior_debit)}</td>
-                      <td>{fmtMoney(r.prior_credit)}</td>
-                      <td>{fmtMoney(r.prior_balance)}</td>
-                      <td>{fmtMoney(r.variance)}</td>
+                      <td>{hasPrior ? fmtMoney(r.prior_debit) : "—"}</td>
+                      <td>{hasPrior ? fmtMoney(r.prior_credit) : "—"}</td>
+                      <td>{hasPrior ? fmtMoney(r.prior_balance) : "—"}</td>
+                      <td>{hasPrior ? fmtMoney(r.variance) : "—"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -165,10 +168,10 @@ export function TrialBalanceComparisonPage() {
                     </td>
                     <td>—</td>
                     <td>
-                      <strong>{fmtMoney(rep.data.totals.prior_debit)}</strong>
+                      <strong>{hasPrior ? fmtMoney(rep.data.totals.prior_debit) : "—"}</strong>
                     </td>
                     <td>
-                      <strong>{fmtMoney(rep.data.totals.prior_credit)}</strong>
+                      <strong>{hasPrior ? fmtMoney(rep.data.totals.prior_credit) : "—"}</strong>
                     </td>
                     <td colSpan={2}>—</td>
                   </tr>

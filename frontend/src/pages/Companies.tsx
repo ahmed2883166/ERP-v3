@@ -320,6 +320,23 @@ export default function CompaniesPage() {
   const [showNewCompany, setShowNewCompany] = useState(false);
   const [created, setCreated] = useState<CompanySetupResult | null>(null);
   const current = (companies.data ?? []).find((c) => c.id === companyId);
+  const toggleInvoiceApproval = async (required: boolean) => {
+    if (!current) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await apiPatch(`/core/companies/${current.id}/`, { sales_invoice_approval_required: required });
+      companies.setData(
+        (companies.data ?? []).map((c) =>
+          c.id === current.id ? { ...c, sales_invoice_approval_required: required } : c,
+        ),
+      );
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "تعذر حفظ الإعداد.");
+    } finally {
+      setSaving(false);
+    }
+  };
   const toggleSelfApproval = async (prevent: boolean) => {
     if (!current) return;
     setSaving(true);
@@ -487,6 +504,20 @@ export default function CompaniesPage() {
                     {current.prevent_self_approval ?? true
                       ? "مفعّل: لا يعتمد منشئ المستند مستنده بنفسه، فيلزم مستخدم ثانٍ بصلاحية الاعتماد قبل أول اعتماد."
                       : "موقوف: يستطيع منشئ المستند اعتماده بنفسه — مناسب إن كان المحاسب واحدًا."}
+                  </p>
+                  <label style={{ marginTop: "0.75rem" }}>
+                    <input
+                      type="checkbox"
+                      checked={current.sales_invoice_approval_required === true}
+                      disabled={saving}
+                      onChange={(e) => void toggleInvoiceApproval(e.target.checked)}
+                    />{" "}
+                    فاتورة البيع تحتاج إرسال واعتماد قبل الترحيل
+                  </label>
+                  <p className="muted">
+                    {current.sales_invoice_approval_required === true
+                      ? "مفعّل: الفاتورة تمشي مسودة ← إرسال للاعتماد ← اعتماد ← ترحيل."
+                      : "موقوف (الافتراضي): مسودة ← ترحيل مباشرة — بدون خطوة اعتماد."}
                   </p>
                   {saveError ? <ErrorBox message={saveError} /> : null}
                 </>

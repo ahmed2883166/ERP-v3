@@ -35,13 +35,15 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
     vi.mocked(apiGet).mockReset();
     vi.mocked(apiPost).mockReset();
     vi.mocked(apiGet).mockImplementation((path: string) => {
-      if (path.includes("/accounting/accounts/"))
+      if (path.includes("/accounting/accounts/")) {
+        expect(path).toContain("treasury=1");
         return Promise.resolve([
           { id: 11, code: "1000", name_ar: "الصندوق", kind: "asset" },
           { id: 12, code: "1010", name_ar: "البنك الأهلي", kind: "asset" },
           { id: 13, code: "1010-1", name_ar: "بنك مشغول", kind: "asset" },
           { id: 21, code: "3100", name_ar: "رأس المال", kind: "equity" },
         ]);
+      }
       if (path.includes("/treasury/accounts/reconciliation/")) return Promise.resolve([]);
       if (path.includes("/treasury/accounts/"))
         return Promise.resolve([

@@ -5,6 +5,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   assetsApi,
   companyIdOf,
+  fmtMoney,
   hrApi,
   type Asset,
   type Employee,
@@ -143,6 +144,10 @@ export default function TransfersPage() {
     return parts.length > 0 ? parts.join(" — ") : "—";
   };
 
+  // الأصل المختار في مسار الإنشاء — تُعرض حالته الحالية قبل الحفظ حتى
+  // يعرف المستخدم من أين يُنقل، بدل نموذج أعمى.
+  const selectedAsset = (assets.data ?? []).find((a) => String(a.id) === assetId);
+
   if (list.loading || assets.loading) return <Loading />;
   return (
     <div>
@@ -255,6 +260,33 @@ export default function TransfersPage() {
                 />
               </label>
             </div>
+            {selectedAsset && (
+              <div className="table-wrap" style={{ marginTop: 12 }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>الأصل</th>
+                      <th>الفرع الحالي</th>
+                      <th>الموقع الحالي</th>
+                      <th>الأمين الحالي</th>
+                      <th>القيمة الدفترية</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>
+                        {selectedAsset.code} — {selectedAsset.name_ar}
+                      </td>
+                      <td>{selectedAsset.branch_name ?? "—"}</td>
+                      <td>{selectedAsset.location || "—"}</td>
+                      <td>{selectedAsset.custodian || "—"}</td>
+                      <td>{fmtMoney(selectedAsset.net_book_value)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p className="muted">دي حالة الأصل الحالية — النقل يتطبق عليها عند الإكمال.</p>
+              </div>
+            )}
             <button type="submit" className="btn btn-primary" disabled={saving} style={{ marginTop: 12 }}>
               {saving ? "جارٍ الحفظ…" : "إنشاء النقل (مفتوح)"}
             </button>

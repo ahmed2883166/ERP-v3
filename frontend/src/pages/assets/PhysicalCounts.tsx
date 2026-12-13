@@ -3,7 +3,7 @@
 // تأكيد النقل (ينشئ نقلًا مكتملًا) أو تصحيح العدّ أو تثبيت الفقدان.
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
-import { companyIdOf } from "../../api";
+import { assetsApi, companyIdOf, type Asset } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -34,6 +34,51 @@ function draftOf(line: AssetPhysicalInventoryLine): LineDraft {
   };
 }
 
+/** معاينة نطاق الجرد: الأصول النشطة اللي هتدخل الجلسة قبل إنشائها. */
+function ScopePreview({ assets, branch }: { assets: Asset[]; branch: string }) {
+  const scoped = assets.filter(
+    (a) => a.status === "ACTIVE" && (!branch || String(a.branch) === branch),
+  );
+  return (
+    <div style={{ marginTop: 12 }}>
+      <p className="muted">
+        هيدخل الجرد <strong>{scoped.length}</strong> أصل نشط
+        {branch ? " في الفرع المختار" : " في كل الفروع"} — الفروقات تُسوَّى سطرًا
+        سطرًا بعد الإتمام.
+      </p>
+      {scoped.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>الكود</th>
+                <th>الأصل</th>
+                <th>الفرع</th>
+                <th>الموقع</th>
+                <th>الأمين</th>
+              </tr>
+            </thead>
+            <tbody>
+              {scoped.slice(0, 10).map((a) => (
+                <tr key={a.id}>
+                  <td>{a.code}</td>
+                  <td>{a.name_ar}</td>
+                  <td>{a.branch_name ?? "—"}</td>
+                  <td>{a.location || "—"}</td>
+                  <td>{a.custodian || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {scoped.length > 10 && (
+            <p className="muted">و{scoped.length - 10} أصلًا آخر في نفس النطاق.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function PhysicalCountsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -58,6 +103,11 @@ export default function PhysicalCountsPage() {
   const [branch, setBranch] = useState("");
   const [notes, setNotes] = useState("");
 
+  // قائمة الأصول — لمعاينة نطاق الجرد قبل إنشائه (مين هيدخل الجلسة).
+  const assets = useLoad<Asset[]>(
+    () => assetsApi.assets.list(companyId ?? 0),
+    [companyId],
+  );
   const list = useLoad<AssetPhysicalInventory[]>(
     () =>
       assetPhysicalApi.list(companyId ?? 0, {
@@ -233,6 +283,7 @@ export default function PhysicalCountsPage() {
                 />
               </label>
             </div>
+            <ScopePreview assets={assets.data ?? []} branch={branch} />
             <button type="submit" className="btn btn-primary" disabled={saving} style={{ marginTop: 12 }}>
               {saving ? "جارٍ الإنشاء…" : "إنشاء الجرد (مسودة)"}
             </button>

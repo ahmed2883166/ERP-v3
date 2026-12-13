@@ -20,7 +20,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.models import JournalEntry
+from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import get_account, seed_default_chart
 from core.models import Branch, Company, User
 from core.services import create_company_with_setup, create_fiscal_year
@@ -161,6 +161,18 @@ class Command(BaseCommand):
             expenses = self._optional(
                 "بزرع مصروفات تشغيلية (إيجار وكهرباء)",
                 lambda: self._expenses(company, branch, treasury, users["owner"], today),
+            )
+            self._optional(
+                "بزرع الموازنة السنوية (مخطط شهري لحسابات المصروفات)",
+                lambda: self._budgets(company, today),
+            )
+            self._optional(
+                "بزرع شيكات واردة وصادرة",
+                lambda: self._cheques(company, branch, today),
+            )
+            self._optional(
+                "بزرع التزامات نقدية مجدولة (ضرائب وإيجار ومرتبات)",
+                lambda: self._cash_commitments(company, users["owner"], today),
             )
             # العرض التجريبي لا يُسلَّم ناقصًا: أي مرحلة تخطّيتها تُلغي الزرع
             # كله (تراجع كامل) بدل أن يفتح المالك برنامجًا نصفه فارغ ويظنه تامًّا.
@@ -431,6 +443,127 @@ class Command(BaseCommand):
             )
             self._say(description + " — " + str(amount) + " ج.م")
         return entries
+
+    # ------------------------------------------------ موازنة وشيكات والتزامات
+    def _budgets(self, company, today):
+        """موازنة السنة: مبلغ مخطط شهري لكل حساب مصروف — تعطي شاشة الموازنة
+        والشبكة أرقامًا حقيقية تُقارن بالمصروف الفعلي."""
+        from budgets.models import BudgetLine
+
+        fiscal_year = company.fiscal_years.order_by("-start_date").first()
+        if fiscal_year is None:
+            raise CommandError("لا سنة مالية للشركة")
+        accounts = list(ChartOfAccount.objects.filter(company=company, kind="expense").order_by("code")[:4])
+        if not accounts:
+            raise CommandError("لا حسابات مصروفات في الدليل")
+        monthly = [Decimal("18000.00"), Decimal("9000.00"), Decimal("45000.00"), Decimal("6000.00")]
+        created = 0
+        for index, account in enumerate(accounts):
+            for month in range(1, 13):
+                BudgetLine.objects.update_or_create(
+                    company=company,
+                    fiscal_year=fiscal_year,
+                    account=account,
+                    month=month,
+                    defaults={"amount": monthly[index]},
+                )
+                created += 1
+        self._say(f"سطور موازنة: {created} على {len(accounts)} حسابات")
+        return created
+
+    def _cheques(self, company, branch, today):
+        """شيكات واردة من عملاء وصادرة لموردين بحالات مختلفة (منتظرة/مستحقة)."""
+        from cheques.models import Cheque
+
+        customers = list(Customer.objects.filter(company=company).order_by("pk")[:2])
+        suppliers = list(Supplier.objects.filter(company=company).order_by("pk")[:2])
+        if not customers or not suppliers:
+            raise CommandError("لا عملاء أو موردين")
+        bank = (
+            TreasuryAccount.objects.filter(company=company, kind=TreasuryAccount.Kind.BANK).first()
+            or TreasuryAccount.objects.filter(company=company).first()
+        )
+        rows = [
+            (
+                Cheque.Kind.RECEIVED,
+                customers[0],
+                "100245",
+                "البنك الأهلي المصري",
+                Decimal("12500.00"),
+                10,
+                Cheque.Status.PENDING,
+            ),
+            (Cheque.Kind.RECEIVED, customers[-1], "100311", "بنك مصر", Decimal("8400.00"), 25, Cheque.Status.DUE),
+            (
+                Cheque.Kind.ISSUED,
+                suppliers[0],
+                "550120",
+                "البنك التجاري الدولي",
+                Decimal("6750.00"),
+                5,
+                Cheque.Status.PENDING,
+            ),
+            (Cheque.Kind.ISSUED, suppliers[-1], "550187", "بنك القاهرة", Decimal("3200.00"), 18, Cheque.Status.DUE),
+        ]
+        created = 0
+        for kind, party, number, bank_name, amount, days, status in rows:
+            Cheque.objects.update_or_create(
+                company=company,
+                cheque_number=number,
+                defaults={
+                    "branch": branch,
+                    "kind": kind,
+                    "bank_name": bank_name,
+                    "amount": amount,
+                    "issue_date": today - timedelta(days=3),
+                    "due_date": today + timedelta(days=days),
+                    "status": status,
+                    "customer": party if kind == Cheque.Kind.RECEIVED else None,
+                    "supplier": party if kind == Cheque.Kind.ISSUED else None,
+                    "treasury_account": bank,
+                },
+            )
+            created += 1
+        self._say(f"شيكات: {created}")
+        return created
+
+    def _cash_commitments(self, company, user, today):
+        """التزامات نقدية مجدولة: ضريبة وإيجار ومرتبات مستحقة على حسابات دائنة."""
+        from cash_commitments.models import CashCommitment
+
+        payable = (
+            ChartOfAccount.objects.filter(company=company, code="2100").first()
+            or ChartOfAccount.objects.filter(company=company, kind="liability").order_by("code").first()
+        )
+        if payable is None:
+            raise CommandError("لا حساب دائن للالتزام")
+        currency = company.currency
+        rows = [
+            (CashCommitment.Type.TAX, "ضريبة القيمة المضافة — نوفمبر 2026", Decimal("18500.00"), 8),
+            (CashCommitment.Type.RENT, "إيجار المقر — ديسمبر 2026", Decimal("12500.00"), 2),
+            (CashCommitment.Type.PAYROLL, "مرتبات نوفمبر 2026 — 8 موظفين", Decimal("79200.00"), 5),
+            (CashCommitment.Type.OTHER, "أقساط تأمين اجتماعي — ديسمبر", Decimal("6400.00"), 14),
+        ]
+        created = 0
+        for kind, title, amount, days in rows:
+            CashCommitment.objects.update_or_create(
+                company=company,
+                title=title,
+                defaults={
+                    "type": kind,
+                    "description": "التزام مجدول أُنشئ مع بيانات العرض التجريبي.",
+                    "amount": amount,
+                    "currency": currency,
+                    "exchange_rate": Decimal("1"),
+                    "due_date": today + timedelta(days=days),
+                    "payable_account": payable,
+                    "status": CashCommitment.Status.OPEN,
+                    "created_by": user,
+                },
+            )
+            created += 1
+        self._say(f"التزامات نقدية: {created}")
+        return created
 
     def _summary(self, name, users, invoices, second_branch, purchases=None, receipts=None, expenses=None):
         revenue = sum((invoice.total for invoice in invoices), Decimal("0"))

@@ -74,6 +74,7 @@ OTHER_EXPENSE_CODES = {
     "6401",
     "5700",  # شطب أدوية مصروفة
     "5710",
+    "5790",  # فروقات جرد النقدية (عجز/زيادة)
 }  # 6220 مصروف الزكاة
 ALL_EXPENSE_CODES = COGS_CODES | PROJECT_COST_CODES | STD_VARIANCE_CODES | STOCK_DIFF_CODES | OTHER_EXPENSE_CODES
 ASSET_CODES = {
@@ -641,6 +642,68 @@ def _partners_with_future_opening_adjustment(company, partner_type, as_of_date):
     return {int(i) for i in ids if str(i).isdigit()}
 
 
+def _contracting_open_items(company, as_of_date, branch=None):
+    """مستخلصات المقاولات المعتمدة غير المحصَّلة — بنود ذمم على عميل المشروع.
+
+    تقرير أعمار الذمم كان يُبنى من فواتير البيع وحدها، بينما مستخلص
+    المقاولات يرحّل ذممًا على 1100 باسم عميل المشروع. النتيجة: شركة
+    مقاولات ترى إجمالي أعمار صفرًا وفي دفاترها 1100 عليه رصيد.
+
+    المستحق لكل مستخلص = الصافي + المحجوز المُفرَج عنه − المحصَّل، وهي
+    نفس معادلة `contracting.services.billing_outstanding`؛ المحجوز غير
+    المُفرَج يبقى في 1310 لا في 1100 فلا يدخل الأعمار.
+    """
+    from contracting.models import BillingCollection, ProgressBilling, RetentionRelease
+
+    qs = (
+        ProgressBilling.objects.filter(
+            company=company,
+            billing_date__lte=as_of_date,
+            status__in=[
+                ProgressBilling.Status.APPROVED,
+                ProgressBilling.Status.PAID,
+            ],
+            project__client__isnull=False,
+            journal_entry__isnull=False,
+            journal_entry__status="POSTED",
+        )
+        .select_related("project")
+        .order_by("billing_date", "id")
+    )
+    if branch is not None:
+        qs = qs.filter(project__branch=branch)
+    if not qs:
+        return []
+    collections = dict(
+        BillingCollection.objects.filter(billing__in=qs, status=BillingCollection.Status.POSTED)
+        .values_list("billing_id")
+        .annotate(total=Sum("amount"))
+    )
+    releases = dict(
+        RetentionRelease.objects.filter(billing__in=qs, status=RetentionRelease.Status.POSTED)
+        .values_list("billing_id")
+        .annotate(total=Sum("amount"))
+    )
+    items = []
+    for billing in qs:
+        due = (
+            (billing.net_amount or Decimal("0"))
+            + (releases.get(billing.pk) or Decimal("0"))
+            - (collections.get(billing.pk) or Decimal("0"))
+        )
+        if due <= 0:
+            continue
+        items.append(
+            {
+                "customer_id": billing.project.client_id,
+                "date": billing.billing_date,
+                "amount": due.quantize(CENT, rounding=ROUND_HALF_UP),
+                "label": billing.number,
+            }
+        )
+    return items
+
+
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
@@ -825,6 +888,43 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         entry["over_90"] += opening
         entry["total"] += opening
 
+    # مستخلصات المقاولات المعتمدة غير المحصَّلة: ذمم على عميل المشروع
+    # بتاريخ المستخلص — كانت غائبة عن الأعمار تمامًا.
+    contracting_items = _contracting_open_items(company, as_of_date, branch)
+    for item in contracting_items:
+        age = (as_of_date - item["date"]).days
+        if age <= 0:
+            bucket = "current"
+        elif age <= 30:
+            bucket = "1_30"
+        elif age <= 60:
+            bucket = "31_60"
+        elif age <= 90:
+            bucket = "61_90"
+        else:
+            bucket = "over_90"
+        buckets[bucket] += item["amount"]
+        cust = customers_by_id.get(item["customer_id"])
+        if cust is None:
+            cust = Customer.objects.filter(company=company, pk=item["customer_id"]).first()
+            if cust is not None:
+                customers_by_id[cust.pk] = cust
+        entry = per_customer.setdefault(
+            item["customer_id"],
+            {
+                "customer_id": item["customer_id"],
+                "customer_name": cust.name if cust else "",
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
+        entry[bucket] += item["amount"]
+        entry["total"] += item["amount"]
+
     total = sum(buckets.values(), Decimal("0"))
     # فائض سداد بعد مرتجع (مدفوع > مستحق) مقدم للعميل: يُعرض
     # advances ويُخصم من الإجمالي في net_total ليطابق صافي 1100.
@@ -883,6 +983,14 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if opening > 0:
             overdue_total += opening
             per_customer_overdue[cust_id] = per_customer_overdue.get(cust_id, Decimal("0")) + opening
+    # مستخلص مقاولات تاريخه قبل اليوم متأخر بالتعريف (تاريخ المستخلص
+    # هو تاريخ استحقاقه).
+    for item in contracting_items:
+        if item["date"] < as_of_date:
+            overdue_total += item["amount"]
+            per_customer_overdue[item["customer_id"]] = (
+                per_customer_overdue.get(item["customer_id"], Decimal("0")) + item["amount"]
+            )
     customers = [
         {
             **c,
@@ -3095,6 +3203,68 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             if amount is None:
                 amount = _settled_amount(rcpt)
             events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number, Decimal("0"), amount, -amount))
+        # مستخلصات المقاولات على عميل المشروع: كانت غائبة عن كشف
+        # الحساب تمامًا فيظهر عميل مدين بـ15,000 ورصيده في الكشف صفر.
+        # القيود بنفس تواريخ الدفاتر: المستخلص (الصافي) بتاريخه،
+        # الإفراج عن المحجوز بتاريخ الإفراج، والتحصيل بتاريخه.
+        from contracting.models import BillingCollection, ProgressBilling, RetentionRelease
+
+        billing_qs = ProgressBilling.objects.filter(
+            company=company,
+            project__client=partner,
+            status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
+            journal_entry__isnull=False,
+            journal_entry__status="POSTED",
+            **({"project__branch": branch} if branch is not None else {}),
+        )
+        for billing in billing_qs.filter(billing_date__gte=date_from, billing_date__lte=date_to).order_by(
+            "billing_date", "id"
+        ):
+            amount = billing.net_amount or Decimal("0")
+            if amount:
+                events.append((billing.billing_date, 1, "مستخلص مقاولات", billing.number, amount, Decimal("0"), amount))
+        for release in (
+            RetentionRelease.objects.filter(
+                billing__in=billing_qs,
+                status=RetentionRelease.Status.POSTED,
+                release_date__gte=date_from,
+                release_date__lte=date_to,
+            )
+            .select_related("billing")
+            .order_by("release_date", "id")
+        ):
+            events.append(
+                (
+                    release.release_date,
+                    2,
+                    "إفراج عن محجوز مستخلص",
+                    release.billing.number,
+                    release.amount,
+                    Decimal("0"),
+                    release.amount,
+                )
+            )
+        for collection in (
+            BillingCollection.objects.filter(
+                billing__in=billing_qs,
+                status=BillingCollection.Status.POSTED,
+                collection_date__gte=date_from,
+                collection_date__lte=date_to,
+            )
+            .select_related("billing")
+            .order_by("collection_date", "id")
+        ):
+            events.append(
+                (
+                    collection.collection_date,
+                    3,
+                    "تحصيل مستخلص",
+                    collection.number,
+                    Decimal("0"),
+                    collection.amount,
+                    -collection.amount,
+                )
+            )
         for rev in FxInvoiceRevaluation.objects.filter(
             company=company,
             invoice_kind="SALES",

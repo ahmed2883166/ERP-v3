@@ -9,8 +9,9 @@
   ويُرفض إن تجاوز رصيد الصندوق.
 - التسوية: إعادة تعبئة فقط (مدين 1020 / دائن الخزينة) بمبلغ
   لا يتجاوز ما يلزم لإعادة الصندوق إلى المبلغ المعتمد.
-- الجرد: الفرق يُرحَّل (عجز: مدين 5200 / دائن 1020؛
-  زيادة: مدين 1020 / دائن 4200).
+- الجرد: الفرق يُرحَّل على حساب فروقات جرد النقدية 5790
+  (عجز: مدين 5790 / دائن 1020؛ زيادة: مدين 1020 / دائن 5790)،
+  لا على 5200 فروقات جرد المخزون ولا على 4200 إيرادات أخرى.
 - الإغلاق: يُردّ المتبقي للخزينة أولًا (مدين الخزينة / دائن 1020).
 - العكس بقيد عكسي أو حركة خزينة مقابلة — لا حذف أبدًا.
 """
@@ -23,7 +24,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import get_account, post_journal, reverse_journal
+from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -144,7 +145,7 @@ def _assert_count_date_valid(fund, count_date):
     """تاريخ الجرد داخل عمر الصندوق وبعد آخر جرد — ولا جردين في يوم.
 
     جرد بتاريخ قبل تمويل الصندوق يجعل المتوقع صفرًا فيتحول المبلغ
-    المعدود كله إلى «زيادة جرد» دائن 4200 (إيراد وهمي)، وجرد بتاريخ
+    المعدود كله إلى «زيادة جرد» دائن 5790 (إيراد وهمي)، وجرد بتاريخ
     قبل آخر جرد يقارن برصيد قديم فيولّد فرقًا وهميًا، وجردان في نفس
     اليوم يعطيان رصيدين لنفس اللحظة.
     """
@@ -526,8 +527,8 @@ def reverse_settlement(settlement_id, *, actor=None, branch=None) -> PettyCashSe
 def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=None, branch=None) -> PettyCashCount:
     """جرد الصندوق: عدّ فعلي مقابل المتوقع، والفرق يُرحَّل فورًا.
 
-    عجز: مدين 5200 فروقات جرد / دائن 1020.
-    زيادة: مدين 1020 / دائن 4200 إيرادات أخرى.
+    عجز: مدين 5790 فروقات جرد النقدية / دائن 1020.
+    زيادة: مدين 1020 / دائن 5790 فروقات جرد النقدية.
     بلا فرق: سجل جرد فقط بلا قيد.
     """
     locked = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=fund.pk)
@@ -564,7 +565,7 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
             entry_date=count_date,
             description=f"عجز جرد صندوق {locked.name} — {shortage}",
             lines=[
-                {"account": get_account(locked.company, "5200"), "debit": shortage, "credit": ZERO},
+                {"account": get_or_create_account(locked.company, "5790"), "debit": shortage, "credit": ZERO},
                 {"account": _petty_cash_account(locked.company), "debit": ZERO, "credit": shortage},
             ],
             source_type="petty_cash_count",
@@ -579,7 +580,7 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
             description=f"زيادة جرد صندوق {locked.name} — {difference}",
             lines=[
                 {"account": _petty_cash_account(locked.company), "debit": difference, "credit": ZERO},
-                {"account": get_account(locked.company, "4200"), "debit": ZERO, "credit": difference},
+                {"account": get_or_create_account(locked.company, "5790"), "debit": ZERO, "credit": difference},
             ],
             source_type="petty_cash_count",
             source_id=str(count.pk),

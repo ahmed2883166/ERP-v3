@@ -28,6 +28,34 @@ from .models import (
 from .services import monthly_amount, resolve_asset_accounts, seed_asset_categories
 
 
+# نوع الحساب المطلوب لكل ربط محاسبي في الأصول. بلا هذا الفحص كان
+# يُقبل حساب إيراد كحساب إهلاك (أو حساب مصروف كحساب أصل) فتُرحَّل
+# الإهلاكات على الإيرادات ويختل قائمة الأرباح بلا أي رسالة.
+_ASSET_ACCOUNT_KINDS = {
+    "asset_account": ("asset", "حساب الأصل"),
+    "accumulated_depreciation_account": ("asset", "مجمع الإهلاك"),
+    "depreciation_expense_account": ("expense", "مصروف الإهلاك"),
+    "disposal_gain_account": ("revenue", "أرباح الاستبعاد"),
+    "disposal_loss_account": ("expense", "خسائر الاستبعاد"),
+}
+
+
+def validate_asset_account_kinds(attrs, instance, company):
+    """يرفض حسابًا من نوع غير مناسب في أي من حسابات الأصل الخمسة."""
+    for field, (kind, label) in _ASSET_ACCOUNT_KINDS.items():
+        account = attrs.get(field, getattr(instance, field, None))
+        if account is None:
+            continue
+        if company is not None and account.company_id != company.id:
+            raise serializers.ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
+        if account.kind != kind:
+            expected = {"asset": "أصل", "expense": "مصروف", "revenue": "إيراد"}[kind]
+            raise serializers.ValidationError(
+                {field: f"{label} يجب أن يكون حساب {expected} — الحساب «{account.code} {account.name_ar}» من نوع آخر."}
+            )
+    return attrs
+
+
 class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = AssetCategory
@@ -49,17 +77,7 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     def validate(self, attrs):
         company = self.context.get("company")
         instance = getattr(self, "instance", None)
-        for field in (
-            "asset_account",
-            "accumulated_depreciation_account",
-            "depreciation_expense_account",
-            "disposal_gain_account",
-            "disposal_loss_account",
-        ):
-            account = attrs.get(field, getattr(instance, field, None))
-            if account and company and account.company_id != company.id:
-                raise serializers.ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
-        return attrs
+        return validate_asset_account_kinds(attrs, instance, company)
 
 
 class AssetComponentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -222,6 +240,7 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
 
     def validate(self, attrs):
         instance = getattr(self, "instance", None)
+        validate_asset_account_kinds(attrs, instance, self.context.get("company"))
         if instance is not None and instance.is_acquired:
             for field in (
                 "original_cost",

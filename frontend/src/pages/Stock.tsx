@@ -96,6 +96,9 @@ export default function StockPage() {
     return p?.reorder_level != null ? Number(p.reorder_level) : null;
   };
 
+  // عمود المخزن يظهر فقط لو صف واحد على الأقل مرتبط بمخزن فعلي
+  const showWarehouse = (stock.data ?? []).some((r) => !!r.warehouse_name);
+
   return (
     <div>
       <PageHeader title="المخزون" subtitle="أرصدة المنتجات حسب الفرع والمخزن" />
@@ -168,7 +171,7 @@ export default function StockPage() {
                 <tr>
                   <th>المنتج</th>
                   <th>الفرع</th>
-                  <th>المخزن</th>
+                  {showWarehouse && <th>المخزن</th>}
                   <th>كمية المخزن</th>
                   <th>إجمالي الفرع</th>
                   <th>حد إعادة الطلب</th>
@@ -182,10 +185,12 @@ export default function StockPage() {
                     <tr key={`${r.product ?? r.product_name}-${r.warehouse ?? "na"}-${i}`}>
                       <td>{r.product_name}</td>
                       <td>{r.branch_name ?? "—"}</td>
-                      <td>
-                        {r.warehouse_name ?? "—"}
-                        {r.in_transit ? " (في الطريق)" : ""}
-                      </td>
+                      {showWarehouse && (
+                        <td>
+                          {r.warehouse_name}
+                          {r.in_transit ? " (في الطريق)" : ""}
+                        </td>
+                      )}
                       <td>{r.quantity}</td>
                       <td>{r.branch_quantity ?? r.quantity}</td>
                       <td>{rl != null ? rl : "—"}</td>

@@ -1,0 +1,316 @@
+#!/usr/bin/env python
+"""تجميع مجلد توزيع العميل النهائي من مخرج بناء الخلفية والواجهة المبنية.
+
+المدخل:
+  * مخرج `build_backend.py` — مجلد `erp_entry.dist` (خلفية مترجمة).
+  * مخرج `npm run build` في `frontend/dist` (واجهة مبنية).
+
+المخرج: مجلد واحد يُنقل للعميل كما هو، وملف التشغيل في جذره:
+
+    AdmrailERP/
+      backend/            خلفية مترجمة (erp-backend.exe + مكتباتها)
+      frontend/dist/      الواجهة المبنية (index.html + assets)
+      license/            license.json + تعليمات الترخيص
+      backups/            مجلد النسخ الاحتياطية (BACKUP_DIR)
+      static/ media/ logs/  تُنشأ عند أول تشغيل
+      .env                إعدادات العميل (أسرار مولّدة عشوائيًا)
+      Start-Admrail.cmd   ملف التشغيل (دوسة واحدة على ويندوز)
+      start-admrail.ps1   منطق التشغيل على ويندوز
+      start-erp.sh        نفس المنطق على لينكس
+      README-AR.txt       تعليمات العميل
+      VERSION.txt         الإصدار ونسخة الكود
+
+الفلتر صريح: أي ملف بامتداد سورس أو خريطة سورس يُرفض، والتجميع يفشل ولا
+يكمل. الفحص النهائي (verify_package.py) يعيد الفحص على الحزمة المجمّعة.
+
+الاستخدام:
+    python build/package/package_client.py \\
+        --backend-dist build/nuitka/out/erp_entry.dist \\
+        --out dist-client/AdmrailERP \\
+        --license license/license.json --zip
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+TEMPLATES = HERE / "templates"
+
+# امتدادات سورس أو خرائط سورس لا تدخل الحزمة أبدًا.
+BLOCKED_EXT = {".py", ".pyi", ".pyw", ".ts", ".tsx", ".jsx", ".map", ".pem", ".key"}
+BLOCKED_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".idea", ".vscode"}
+BLOCKED_NAMES = {".gitignore", ".gitattributes", ".env.example", "nuitka-report.xml", "nuitka-args.txt"}
+
+DEFAULT_VERSION = "3.0.0"
+
+
+def log(message: str) -> None:
+    print(f"[package] {message}", flush=True)
+
+
+def _is_blocked(relative: Path) -> bool:
+    if relative.suffix.lower() in BLOCKED_EXT:
+        return True
+    if relative.name in BLOCKED_NAMES:
+        return True
+    return any(part in BLOCKED_DIRS for part in relative.parts)
+
+
+SOURCEMAP_REF = re.compile(r"[ \t]*(?:/\*#|//#)[ \t]*sourceMappingURL=[^\s*]+[ \t]*(?:\*/)?[ \t]*(?:\r?\n)?")
+
+
+def strip_sourcemap_refs(root: Path) -> int:
+    """حذف تعليقات sourceMappingURL من CSS/JS بعد استبعاد ملفات .map.
+
+    السبب: ملفات .map ممنوعة في الحزمة، وبقاء التعليق الذي يشير إليها يجعل
+    `collectstatic` (whitenoise ManifestStaticFilesStorage) يفشل: الملف مذكور
+    في CSS ولا وجود له. الحذف هنا يجعل الحزمة متسقة مع فلترها.
+    """
+    removed = 0
+    for path in root.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".css", ".js", ".mjs"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        cleaned = SOURCEMAP_REF.sub("", text)
+        if cleaned != text:
+            path.write_text(cleaned, encoding="utf-8")
+            removed += 1
+    return removed
+
+
+def collect_static(out: Path) -> tuple[bool, str]:
+    """تجميع ملفات static وقت التجميع، فلا يحتاجها العميل عند أول تشغيل.
+
+    يُشغَّل الملف التنفيذي المترجم نفسه بإعدادات الحزمة (نفس .env الذي سيستخدمه
+    العميل). collectstatic لا يتصل بقاعدة البيانات، فلا يشترط قاعدة حيّة هنا.
+    """
+    exe = out / "backend" / ("erp-backend.exe" if os.name == "nt" else "erp-backend")
+    env = dict(os.environ)
+    env.update(
+        {
+            "ENV_FILE": str(out / ".env"),
+            "ERP_STATIC_ROOT": str(out / "static"),
+            "ERP_MEDIA_ROOT": str(out / "media"),
+            "BACKUP_DIR": str(out / "backups"),
+            "DJANGO_SETTINGS_MODULE": "erp_v3.settings",
+        }
+    )
+    try:
+        result = subprocess.run(
+            [str(exe), "collectstatic", "--noinput"],
+            cwd=str(out),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return False, f"تعذّر تشغيل collectstatic: {exc}"
+    if result.returncode != 0:
+        return False, (result.stdout or "") + (result.stderr or "")
+    return True, ""
+
+
+def copy_tree(source: Path, destination: Path) -> tuple[int, list[str]]:
+    """نسخ شجرة مع الفلتر الصريح. يرجع (عدد الملفات المنسوخة، الملفات المرفوضة)."""
+    copied = 0
+    rejected: list[str] = []
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        if path.is_dir():
+            continue
+        if _is_blocked(relative):
+            rejected.append(str(relative))
+            continue
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        copied += 1
+    return copied, rejected
+
+
+def generate_secret_key() -> str:
+    """مفتاح Django: 50 بايت عشوائي بصيغة URL-safe."""
+    return secrets.token_urlsafe(50)
+
+
+def generate_backup_key() -> str:
+    """مفتاح Fernet (32 بايت base64) لتشفير النسخ الاحتياطية — صيغة backup/crypto.py."""
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
+
+
+def git_commit() -> str:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def write_env(out: Path, *, database_url: str, port: int, force: bool) -> bool:
+    """يكتب .env بأسرار جديدة. لا يستبدل ملفًا موجودًا إلا بـ--force (إعادة تجميع لا تمسّ إعداد عميل)."""
+    env_path = out / ".env"
+    if env_path.exists() and not force:
+        log(".env موجود — أُبقي كما هو (استخدم --force لتوليد أسرار جديدة)")
+        return False
+    template = (TEMPLATES / "env.template").read_text(encoding="utf-8")
+    content = (
+        template.replace("__SECRET_KEY__", generate_secret_key())
+        .replace("__BACKUP_ENCRYPTION_KEY__", generate_backup_key())
+        .replace("__DATABASE_URL__", database_url)
+        .replace("__PORT__", str(port))
+    )
+    env_path.write_text(content, encoding="utf-8")
+    log(".env كُتب بأسرار مولّدة")
+    return True
+
+
+def write_launchers(out: Path) -> None:
+    for name in ("Start-Admrail.cmd", "start-admrail.ps1", "start-erp.sh"):
+        target = out / name
+        shutil.copy2(TEMPLATES / name, target)
+        if name.endswith(".sh"):
+            target.chmod(0o755)
+    log("ملفات التشغيل كُتبت")
+
+
+def write_readmes(out: Path, *, version: str, has_license: bool) -> None:
+    shutil.copy2(TEMPLATES / "README-AR.txt", out / "README-AR.txt")
+    license_dir = out / "license"
+    license_dir.mkdir(exist_ok=True)
+    shutil.copy2(TEMPLATES / "license" / "README-AR.txt", license_dir / "README-AR.txt")
+    for name in ("static", "media", "backups", "logs"):
+        (out / name).mkdir(exist_ok=True)
+    (out / "backups" / "README-AR.txt").write_text(
+        "هذا مجلد النسخ الاحتياطية (BACKUP_DIR). لا تحذف محتواه، وانقل نسخة منه دوريًا\n"
+        "إلى قرص خارجي أو إلى BACKUP_SECONDARY_ROOT. النسخ مشفّرة بمفتاح\n"
+        "BACKUP_ENCRYPTION_KEY في .env — بدونه لا تُستعاد أي نسخة.\n",
+        encoding="utf-8",
+    )
+    version_text = (
+        "Admrail ERP v3 — نسخة العميل\n"
+        f"الإصدار: {version}\n"
+        f"نسخة الكود: {git_commit()}\n"
+        f"تاريخ التجميع: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+        f"الترخيص: {'موجود' if has_license else 'غير موجود — لن يعمل البرنامج قبل إضافة license/license.json'}\n"
+    )
+    (out / "VERSION.txt").write_text(version_text, encoding="utf-8")
+
+
+def place_license(out: Path, license_path: Path | None) -> bool:
+    """نسخ ملف الترخيص داخل الحزمة إن مُرّر، وإلا إبقاء ما هو موجود."""
+    target = out / "license" / "license.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if license_path is not None:
+        shutil.copy2(license_path, target)
+        log(f"الترخيص نُسخ: {license_path} → license/license.json")
+        return True
+    if target.is_file():
+        log("license/license.json موجود مسبقًا — أُبقي")
+        return True
+    log("تنبيه: لا يوجد license/license.json — الحزمة لن تشتغل قبل إصدار ترخيص ووضعه في مجلد license")
+    return False
+
+
+def zip_package(out: Path) -> Path:
+    """أرشيف ZIP للمجلد كاملًا (بمجلده الأعلى) للنقل على فلاشة."""
+    archive = out.parent / f"{out.name}.zip"
+    if archive.exists():
+        archive.unlink()
+    shutil.make_archive(str(archive.with_suffix("")), "zip", root_dir=out.parent, base_dir=out.name)
+    log(f"ZIP: {archive} ({archive.stat().st_size / 1024 / 1024:.1f} MB)")
+    return archive
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="تجميع مجلد توزيع العميل من مخرج البناء والواجهة.")
+    ap.add_argument("--backend-dist", required=True, help="مجلد erp_entry.dist من build_backend.py")
+    ap.add_argument("--frontend-dist", default=str(ROOT / "frontend" / "dist"), help="مجلد frontend/dist")
+    ap.add_argument("--out", required=True, help="مجلد التوزيع الناتج (يُنشأ أو يُفرَّغ)")
+    ap.add_argument("--license", default="", help="ملف license.json لإصداره مع الحزمة")
+    ap.add_argument("--database-url", default="postgresql://erp:CHANGE_ME@127.0.0.1:5432/erp_v3")
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--version", default=DEFAULT_VERSION)
+    ap.add_argument("--zip", action="store_true", help="إنشاء أرشيف ZIP بجوار المجلد")
+    ap.add_argument("--force", action="store_true", help="إعادة إنشاء .env بأسرار جديدة (يفقد إعداد العميل)")
+    opts = ap.parse_args(argv)
+
+    backend_dist = Path(opts.backend_dist).expanduser().resolve()
+    frontend_dist = Path(opts.frontend_dist).expanduser().resolve()
+    out = Path(opts.out).expanduser().resolve()
+
+    exe_name = "erp-backend.exe" if os.name == "nt" else "erp-backend"
+    if not (backend_dist / exe_name).is_file():
+        raise SystemExit(f"مخرج البناء لا يحوي {exe_name}: {backend_dist} — شغّل build_backend.py أولًا.")
+    if not (frontend_dist / "index.html").is_file():
+        raise SystemExit(f"الواجهة المبنية غير موجودة: {frontend_dist} — شغّل npm run build في frontend أولًا.")
+
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+
+    log(f"نسخ الخلفية المترجمة من {backend_dist}")
+    backend_count, backend_rejected = copy_tree(backend_dist, out / "backend")
+    log(f"نسخ الواجهة من {frontend_dist}")
+    frontend_count, frontend_rejected = copy_tree(frontend_dist, out / "frontend" / "dist")
+    log(f"ملفات: خلفية {backend_count} — واجهة {frontend_count}")
+    for name, rejected in (("الخلفية", backend_rejected), ("الواجهة", frontend_rejected)):
+        if rejected:
+            log(f"ملفات مرفوضة من {name}: {len(rejected)} (سورس/خرائط) — لن تدخل الحزمة")
+            for item in rejected[:10]:
+                log(f"  مرفوض: {item}")
+
+    write_launchers(out)
+    has_license = place_license(out, Path(opts.license).expanduser() if opts.license else None)
+    write_env(out, database_url=opts.database_url, port=opts.port, force=opts.force)
+    write_readmes(out, version=opts.version, has_license=has_license)
+
+    stripped = strip_sourcemap_refs(out)
+    if stripped:
+        log(f"حُذفت تعليقات sourceMappingURL من {stripped} ملفًا (ملفات .map مستبعدة من الحزمة)")
+    static_ok, static_error = collect_static(out)
+    if static_ok:
+        log("ملفات static جُهّزت وقت التجميع (لا يحتاجها العميل عند أول تشغيل)")
+    else:
+        log(
+            f"تنبيه: collectstatic فشل وقت التجميع — سيعيد ملف التشغيل المحاولة عند العميل: {static_error.strip()[-400:]}"
+        )
+
+    sys.path.insert(0, str(HERE))
+    import verify_package  # noqa: PLC0415  (نفس مجلد الأدوات)
+
+    problems = verify_package.scan_forbidden(out) + verify_package.scan_secrets(out)
+    if problems:
+        for problem in problems:
+            log(f"مشكلة: {problem}")
+        raise SystemExit("التجميع أُوقف: الحزمة تحوي سورسًا أو أسرارًا (انظر الأعلى).")
+
+    total = sum(path.stat().st_size for path in out.rglob("*") if path.is_file())
+    files = sum(1 for path in out.rglob("*") if path.is_file())
+    log(f"الحزمة جاهزة: {out}")
+    log(f"الحجم: {total / 1024 / 1024:.1f} MB — ملفات: {files}")
+    log("المحتوى: " + ", ".join(sorted(p.name for p in out.iterdir())))
+    if opts.zip:
+        zip_package(out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

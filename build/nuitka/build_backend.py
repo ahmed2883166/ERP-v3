@@ -326,9 +326,14 @@ def copy_runtime_data(dist: Path) -> list[str]:
     roots: list[Path] = []
     for p in sys.path:
         cand = Path(p)
-        if cand.is_dir() and (cand / "django").is_dir():
-            roots.append(cand)
-            break
+        # مسارات لا نملك صلاحية قراءتها (مثل /root على جهاز بناء مشترك) تُتخطى
+        # بدل إسقاط البناء كله في خطوة احتياطية بعد نجاح الترجمة والنسخ.
+        try:
+            if cand.is_dir() and (cand / "django").is_dir():
+                roots.append(cand)
+                break
+        except OSError:
+            continue
     if not roots:  # pragma: no cover
         sp = sysconfig.get_paths().get("purelib")
         if sp:

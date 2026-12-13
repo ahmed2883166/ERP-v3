@@ -460,6 +460,10 @@ export default function DashboardPage() {
 
   const money = (v: number | null) => (v == null ? "—" : fmtMoney(v));
 
+  // عمود «المخزن» في تنبيهات المخزون يظهر فقط لو صف واحد على الأقل له مخزن؛
+  // عمود كله «—» يأخذ مساحة بلا فائدة.
+  const showWarehouseColumn = (data?.lowStock ?? []).some((r) => !!r.warehouse_name);
+
   return (
     <div>
       <PageHeader
@@ -636,7 +640,7 @@ export default function DashboardPage() {
                         <tr>
                           <th>المنتج</th>
                           <th>الفرع</th>
-                          <th>المخزن</th>
+                          {showWarehouseColumn && <th>المخزن</th>}
                           <th className="dash-num">كمية المخزن</th>
                           <th className="dash-num">إجمالي الفرع</th>
                           <th className="dash-num">حد إعادة الطلب</th>
@@ -647,11 +651,12 @@ export default function DashboardPage() {
                           <tr key={`${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}`}>
                             <td style={{ fontWeight: 600 }}>{r.product_name}</td>
                             <td className="muted">{r.branch_name ?? "—"}</td>
-                            <td className="muted">
-                              {r.warehouse_name
-                                ? `${r.warehouse_name}${r.warehouse_code ? ` (${r.warehouse_code})` : ""}`
-                                : "—"}
-                            </td>
+                            {showWarehouseColumn && (
+                              <td className="muted">
+                                {r.warehouse_name}
+                                {r.warehouse_name && r.warehouse_code ? ` (${r.warehouse_code})` : ""}
+                              </td>
+                            )}
                             <td className="dash-num">
                               {num(r.quantity).toLocaleString("en-US")}
                             </td>

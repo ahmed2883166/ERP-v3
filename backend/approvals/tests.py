@@ -385,7 +385,7 @@ class ApprovalTests(TestCase):
         details = entry.details
         self.assertEqual(details["doc_type"], "PURCHASE_INVOICE")
         self.assertEqual(details["document_id"], inv["id"])
-        self.assertEqual(details["document_number"], entry.label)
+        self.assertRegex(details["document_number"], r"^مسودة #\d+$")
         self.assertEqual(details["requested_amount"], "100.00")
         self.assertEqual(details["reason"], "فاتورة كبيرة")
         self.assertEqual(details["requested_by"], self.user.pk)

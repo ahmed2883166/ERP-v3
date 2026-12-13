@@ -22,7 +22,7 @@ import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTo
 import { usePermissions } from "../../permissions";
 import { todayISO } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 
 type Row = Record<string, any>;
@@ -631,7 +631,7 @@ export function LogisticsReportsPage() {
                 </tr>
               )}{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
   return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
-    <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><div className="form-actions"><ReportExport path="/logistics/reports/" query={query} disabled={!report.data}/></div></Card>
+    <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><ReportToolbar path="/logistics/reports/" query={query} disabled={!report.data}/></Card>
     {report.loading?<Loading/>:<>
       {table("حسب الشركة المشحون لها",report.data?.by_shipper,[["name","الشركة"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["adjustments_total","إضافات/خصومات"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["uninvoiced_client_total","مسلم غير مفوتر"],["deferred_cost","تكلفة مؤجلة"],["profit","الربح"]])}
       {table("حسب المندوب",report.data?.by_delegate,[["name","المندوب"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["profit","الربح"]])}
@@ -642,7 +642,7 @@ export function LogisticsReportsPage() {
       {table("بوالص مسلمة غير مفوترة",report.data?.uninvoiced_delivered,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["additions_subtotal","مجموع الإضافات"],["grand_total","الإجمالي"],["deferred_cost","تكلفة مؤجلة"]])}
       <Card title="الإيراد غير المفوتر والتكلفة المستحقة كما في تاريخ">
         <div className="form-grid"><DateField label="كما في" value={asOf} onChange={setAsOf}/></div>
-        <div className="form-actions"><ReportExport path="/logistics/reports/unbilled/" query={`company=${companyId ?? 0}&as_of=${asOf}`} disabled={!unbilled.data}/></div>
+        <ReportToolbar path="/logistics/reports/unbilled/" query={`company=${companyId ?? 0}&as_of=${asOf}`} disabled={!unbilled.data}/>
         {unbilled.loading?<Loading/>:unbilled.error?<ErrorBox message={unbilled.error}/>:<>
           {table("البوالص المسلمة غير المفوترة",unbilled.data?.rows,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["delivery_date","تاريخ التسليم"],["unbilled_revenue","إيراد غير مفوتر"],["accrued_cost","تكلفة مستحقة"],["profit","الربح"],["invoice_status","حالة الفاتورة"]])}
           <p className="muted">الإجمالي كما في {fmtDateDMY(asOf)}: إيراد غير مفوتر {money(unbilled.data?.totals?.unbilled_revenue)} — تكلفة مستحقة {money(unbilled.data?.totals?.accrued_cost)} — ربح {money(unbilled.data?.totals?.profit)}.</p>

@@ -21,7 +21,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
 
 interface BudgetRow {
@@ -467,13 +467,11 @@ export function BudgetsPage() {
       </Card>
       {fy && (
         <Card title="مخطط مقابل فعلي">
-          <div className="form-actions">
-            <ReportExport
-              path="/budgets/report/"
-              query={`company=${companyId}&fiscal_year=${fyId}${upToMonth ? `&month=${upToMonth}` : ""}`}
-              disabled={!report.data}
-            />
-          </div>
+          <ReportToolbar
+            path="/budgets/report/"
+            query={`company=${companyId}&fiscal_year=${fyId}${upToMonth ? `&month=${upToMonth}` : ""}`}
+            disabled={!report.data}
+          />
           {report.loading ? (
             <Loading />
           ) : report.error ? (

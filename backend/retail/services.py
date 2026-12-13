@@ -2029,6 +2029,15 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         if product.tracking_mode == Product.TrackingMode.BATCH:
             raw_batch = item.get("batch")
             if raw_batch in (None, "") and branch is not None:
+                # «اختر التشغيلة» بلا تشغيلات متاحة رسالة عمياء: الكاشير
+                # يفتح القائمة فلا يجد شيئًا. نفرّق بين الحالتين.
+                if not ProductBatch.objects.filter(
+                    company=company, branch=branch, product=product, quantity__gt=0
+                ).exists():
+                    raise ValueError(
+                        f"الصنف {product.name} متتبع بالتشغيلة ولا توجد تشغيلات متاحة في هذا الفرع — "
+                        "استلم بضاعة للصنف أو أنشئ تشغيلة أولًا."
+                    )
                 raise ValueError(f"المنتج {product.name} متتبع بالتشغيلة — اختر التشغيلة قبل البيع.")
             if raw_batch not in (None, ""):
                 try:

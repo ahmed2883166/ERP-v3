@@ -107,16 +107,16 @@ export default function EndOfServicePage() {
         {settlements.loading ? <Loading /> : settlements.error ? <ErrorBox message={settlements.error} /> : (settlements.data ?? []).length === 0 ? (
           <p className="muted">لا توجد تسويات نهاية خدمة بعد.</p>
         ) : (
-          <div className="table-wrap"><table className="table">
+          <div className="table-wrap"><table className="table dense">
             <thead><tr><th>الموظف</th><th>الانتهاء</th><th>الخدمة</th><th>المكافأة</th><th>بدل إجازات</th><th>خصم سلف</th><th>الصافي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
               {(settlements.data ?? []).map((s) => (
                 <tr key={s.id}>
                   <td>{s.employee_name} ({s.employee_code})</td>
-                  <td>{fmtDateDMY(s.termination_date)}</td>
-                  <td>{s.years_of_service} سنة / {s.months_due} شهر</td>
+                  <td className="nowrap">{fmtDateDMY(s.termination_date)}</td>
+                  <td className="nowrap">{s.years_of_service} سنة و{s.months_due} شهر</td>
                   <td>{fmtMoney(s.eos_amount)}</td>
-                  <td>{fmtMoney(s.unused_leave_amount)} ({s.unused_leave_days} يوم)</td>
+                  <td className="nowrap">{fmtMoney(s.unused_leave_amount)} عن {s.unused_leave_days} يوم</td>
                   <td>{fmtMoney(s.loan_deduction)}</td>
                   <td><strong>{fmtMoney(s.net_amount)}</strong></td>
                   <td>{STATUS[s.status] ?? s.status}</td>

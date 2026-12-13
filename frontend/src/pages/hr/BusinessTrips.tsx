@@ -120,7 +120,7 @@ export default function BusinessTripsPage() {
           </label>
         </div>
         {trips.loading ? <Loading /> : trips.error ? <ErrorBox message={trips.error} /> : (
-          <div className="table-wrap"><table className="table">
+          <div className="table-wrap"><table className="table dense">
             <thead><tr><th>الموظف</th><th>الوجهة</th><th>الفترة</th><th>البدل المستحق</th><th>السلفة</th><th>الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
               {(trips.data ?? []).length === 0 && (
@@ -131,7 +131,7 @@ export default function BusinessTripsPage() {
               {(trips.data ?? []).map((t) => (
                 <tr key={t.id}>
                   <td>{t.employee_name}</td><td>{t.destination}</td>
-                  <td>{fmtDateDMY(t.start_date)} — {fmtDateDMY(t.end_date)} ({t.days} يوم)</td>
+                  <td className="nowrap">{fmtDateDMY(t.start_date)} ← {fmtDateDMY(t.end_date)} ({t.days} يوم)</td>
                   <td>{fmtMoney(t.allowance_total)} {t.currency_code} = {fmtMoney(t.allowance_total_base)}</td>
                   <td>{fmtMoney(t.advance_amount)}</td>
                   <td>{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</td>

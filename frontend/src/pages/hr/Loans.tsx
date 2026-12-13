@@ -244,7 +244,7 @@ export default function LoansPage() {
           <p className="muted">لا توجد سلف بعد.</p>
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table dense">
               <thead>
                 <tr>
                   <th>المرجع</th>
@@ -264,7 +264,7 @@ export default function LoansPage() {
                   <tr key={loan.id}>
                     <td>{loan.reference}</td>
                     <td>{loan.employee_name ?? loan.employee}</td>
-                    <td>{fmtDateDMY(loan.issue_date)}</td>
+                    <td className="nowrap">{fmtDateDMY(loan.issue_date)}</td>
                     <td>{fmtMoney(loan.principal)}</td>
                     <td>{loan.installment_count}</td>
                     <td>{fmtMoney(loan.installment_amount)}</td>

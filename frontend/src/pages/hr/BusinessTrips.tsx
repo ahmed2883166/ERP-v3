@@ -121,7 +121,7 @@ export default function BusinessTripsPage() {
         </div>
         {trips.loading ? <Loading /> : trips.error ? <ErrorBox message={trips.error} /> : (
           <div className="table-wrap"><table className="table dense">
-            <thead><tr><th>الموظف</th><th>الوجهة</th><th>الفترة</th><th>البدل المستحق</th><th>السلفة</th><th>الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <thead><tr><th>الموظف</th><th style={{ maxWidth: "4.6rem" }}>الوجهة</th><th style={{ minWidth: "11rem" }}>الفترة</th><th>البدل المستحق</th><th>السلفة</th><th>الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
               {(trips.data ?? []).length === 0 && (
                 <tr>
@@ -130,7 +130,7 @@ export default function BusinessTripsPage() {
               )}
               {(trips.data ?? []).map((t) => (
                 <tr key={t.id}>
-                  <td>{t.employee_name}</td><td>{t.destination}</td>
+                  <td>{t.employee_name}</td><td style={{ maxWidth: "4.6rem" }}>{t.destination}</td>
                   <td><span className="nowrap">{fmtDateDMY(t.start_date)}</span> ← <span className="nowrap">{fmtDateDMY(t.end_date)}</span> <span className="nowrap">({t.days} يوم)</span></td>
                   <td>{Number(t.exchange_rate) === 1
                     ? <span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>

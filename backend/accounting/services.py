@@ -303,6 +303,9 @@ _KNOWN_ACCOUNTS = {
     "5700": ("شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),
     "5790": ("فروقات جرد النقدية (عجز/زيادة)", ChartOfAccount.Kind.EXPENSE),
     "1150": ("سلف الموظفين", ChartOfAccount.Kind.ASSET),
+    # حصة التأمينات التي يتحملها الموظف في شهر بلا أجر (أو في أيام لم
+    # يعملها): التزام كامل للمصلحة (2210) ومقابله مديونية عليه لا مصروف.
+    "1156": ("مديونية تأمينات الموظف", ChartOfAccount.Kind.ASSET),
     "1160": ("عهد الموظفين", ChartOfAccount.Kind.ASSET),
     "2110": ("ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
     "2120": ("مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),

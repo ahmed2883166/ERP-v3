@@ -172,6 +172,16 @@ def _leave_label(leave) -> str:
     return f"{leave.employee.code} — إجازة {leave.start_date} إلى {leave.end_date}"
 
 
+def _optional_date(value, label):
+    """تاريخ اختياري من الحمولة — None يعني «اترك الافتراضي»."""
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise DRFValidationError(f"{label} غير صحيح (YYYY-MM-DD).") from exc
+
+
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
 
@@ -1763,6 +1773,7 @@ class EndOfServiceSettlementViewSet(
                     treasury_account=treasury_account,
                     actor=request.user,
                     branch=branch_from_request(request),
+                    payment_date=_optional_date(request.data.get("payment_date"), "تاريخ الصرف"),
                 )
             ).data
         )

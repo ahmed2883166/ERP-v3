@@ -705,9 +705,11 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 taxable_base,
                 insurance_base,
             )
+            # البدلات الثابتة تُنسب بأيام الاستحقاق دائمًا، لا في الإجازة
+            # بدون راتب وحدها: استقالة/تعيين في نص الشهر كان يعطي البدل
+            # كاملًا بينما الأساسي متناسب، فيتضخم المصروف والصافي.
             if (
-                unpaid_leave_active
-                and not unpaid_leave_employee
+                not unpaid_leave_employee
                 and component.kind == component.Kind.EARNING
                 and not component.pay_during_unpaid_leave
                 and component.method
@@ -716,8 +718,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     component.Method.PERCENT_BASIC,
                     component.Method.MANUAL,
                 )
+                and payable_days < daily_divisor
             ):
-                amount = money(amount * payable_days / base_payable_days) if base_payable_days else Decimal("0.00")
+                amount = money(amount * payable_days / daily_divisor) if daily_divisor else Decimal("0.00")
             if component.kind == component.Kind.EARNING:
                 earnings += amount
                 if component.affects_taxable_base:
@@ -861,6 +864,51 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     },
                 )
             )
+        # تأمينات الشهر بلا أجر/بالأيام: الالتزام للمصلحة كامل دائمًا.
+        # الشركة تتحمل حصتها بنسبة أيام العمل فقط، والباقي مديونية على
+        # الموظف (لا مصروف) — وشهر بلا أجر: الحصتان عليه والشركة صفر.
+        insurance_receivable = Decimal("0")
+        if employee.is_insured and insurance_base > 0 and (unpaid_leave_employee or payable_days < daily_divisor):
+            employee_rate, employer_rate, min_base, max_base = _insurance_rates(cycle, employee)
+            contribution_base = min(max(insurance_base, min_base), max_base)
+            total_employee_share = money(contribution_base * employee_rate / Decimal("100"))
+            total_employer_share = money(contribution_base * employer_rate / Decimal("100"))
+            if unpaid_leave_employee:
+                # لا أجر: لا استقطاع من الموظف ولا مصروف على الشركة؛
+                # الحصتان تُرحّلان مديونية عليه مقابل التزام المصلحة.
+                lines = [line for line in lines if line[1] not in ("INS-EMP", "INS-EMPR")]
+                deductions = max(Decimal("0"), deductions - total_employee_share)
+                employer_share = max(Decimal("0"), employer_share - total_employer_share)
+                insurance_receivable = total_employee_share + total_employer_share
+            else:
+                ratio = (
+                    min(Decimal("1"), payable_days / base_payable_days) if base_payable_days else Decimal("1")
+                )
+                borne = money(total_employer_share * ratio)
+                insurance_receivable = total_employer_share - borne
+                if insurance_receivable > 0:
+                    # سطر حصة صاحب العمل يُخفَّض للمحمَّل فعلًا
+                    for index, line in enumerate(lines):
+                        if line[1] == "INS-EMPR":
+                            snapshot = dict(line[6])
+                            snapshot["full_employer_share"] = str(total_employer_share)
+                            snapshot["borne_days_ratio"] = str(ratio)
+                            lines[index] = (
+                                line[0], line[1], line[2], line[3], borne, line[5], snapshot,
+                            )
+                    employer_share = max(Decimal("0"), employer_share - (total_employer_share - borne))
+            if insurance_receivable > 0:
+                lines.append(
+                    (
+                        None,
+                        "INS-RECV",
+                        "تأمينات يتحملها الموظف (مديونية)",
+                        PayrollComponent.Kind.EMPLOYER_SHARE,
+                        insurance_receivable,
+                        False,
+                        {"unpaid_leave": unpaid_leave_employee, "payable_days": str(payable_days)},
+                    )
+                )
         # أقساط السلف: كل قسط استحق حتى نهاية الدورة ولم يُسدد — بما فيه
         # قسط فات في دورة سابقة (شهر إجازة بدون راتب، أو صافي لم يكفِ) —
         # يُخصم في أول دورة تالية، ولا يُسقط أبدًا. ما خُصم فعلًا في دورة
@@ -896,6 +944,26 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                             "installment_id": installment.pk,
                             "due_date": installment.due_date.isoformat(),
                         },
+                    )
+                )
+        # استرداد مديونية التأمينات (1155): تُخصم من أول مستحقات له في
+        # أول دورة تالية، بقدر الصافي المتاح فقط — والباقي يبقى رصيدًا
+        # مفتوحًا حتى تُوجد مستحقات.
+        available_for_recovery = money(earnings - deductions)
+        if available_for_recovery > 0:
+            open_debt = _open_insurance_debt(cycle.company, employee)
+            recovery = min(open_debt, available_for_recovery)
+            if recovery > 0:
+                deductions += recovery
+                lines.append(
+                    (
+                        None,
+                        "INS-REC-DED",
+                        "استرداد مديونية تأمينات سابقة",
+                        PayrollComponent.Kind.DEDUCTION,
+                        money(recovery),
+                        False,
+                        {"open_debt": str(open_debt), "recovered": str(recovery)},
                     )
                 )
         result = PayrollResult.objects.create(
@@ -1063,6 +1131,7 @@ def _payroll_accounts(company):
         "insurance_payable": get_or_create_account(company, "2210"),
         "employer_insurance_expense": get_or_create_account(company, "6210"),
         "loan_receivable": get_or_create_account(company, "1150"),
+        "insurance_receivable": get_or_create_account(company, "1156"),
     }
 
 
@@ -1141,6 +1210,40 @@ def post_payroll_cycle(cycle_id, actor=None):
                                 "description": line.name_snapshot,
                             }
                         )
+                elif line.code_snapshot == "INS-REC-DED" and not line.display_only:
+                    # استرداد مديونية تأمينات: يخفّض الصافي ويقفل أصل 1155
+                    lines.append(
+                        {
+                            "account": accounts["insurance_receivable"],
+                            "debit": Decimal("0"),
+                            "credit": line.amount,
+                            "description": f"{line.name_snapshot} — {result.employee.full_name_ar}",
+                        }
+                    )
+                elif line.code_snapshot == "INS-RECV" and not line.display_only:
+                    # مديونية تأمينات على الموظف: مدين حساب مستقل (1155)،
+                    # والالتزام الكامل على 2210 سُجّل مع سطر حصة صاحب العمل.
+                    # مدين مديونية الموظف + دائن التزام المصلحة بنفس المبلغ:
+                    # الالتزام الكامل (حصتان) يبقى على 2210، والشركة لا
+                    # تتحمل من حصة الأيام غير العاملة شيئًا.
+                    lines.append(
+                        {
+                            "account": accounts["insurance_receivable"],
+                            "debit": line.amount,
+                            "credit": Decimal("0"),
+                            # اسم الموظف في البيان: به يُحدَّد رصيد المديونية
+                            # المفتوح لكل موظف عند الاسترداد في دورة تالية.
+                            "description": f"{line.name_snapshot} — {result.employee.full_name_ar}",
+                        }
+                    )
+                    lines.append(
+                        {
+                            "account": accounts["insurance_payable"],
+                            "debit": Decimal("0"),
+                            "credit": line.amount,
+                            "description": line.name_snapshot,
+                        }
+                    )
                 elif line.kind_snapshot == "deduction" and not line.display_only:
                     if line.code_snapshot.startswith("LOAN-"):
                         installment_id = line.calculation_snapshot.get("installment_id")
@@ -1787,7 +1890,72 @@ def seed_company_hr_defaults(company):
     return ruleset
 
 
+def _open_insurance_debt(company, employee):
+    """رصيد مديونية تأمينات الموظف (1155) غير المسترد من القيود المرحّلة.
+
+    مدين 1155 (تُحمّل عليه المديونية) ناقص دائن 1155 (استردادات سابقة).
+    """
+    from django.db.models import Sum
+
+    from accounting.models import JournalLine
+
+    rows = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+        account__code="1156",
+        description__contains=employee.full_name_ar,
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return money((rows["debit"] or Decimal("0")) - (rows["credit"] or Decimal("0")))
+
+
 @transaction.atomic
+def _insurance_rates(cycle, employee):
+    """(نسبة الموظف، نسبة صاحب العمل، الحد الأدنى، الحد الأقصى) من قواعد الدورة."""
+    configuration = (cycle.rule_set.configuration or {}) if cycle.rule_set_id else {}
+    insurance = configuration.get("insurance") or {}
+    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
+        insurance = configuration.get("insurance_expat") or insurance
+    employee_rate = Decimal(str(insurance.get("employee_rate") or 0))
+    employer_rate = Decimal(str(insurance.get("employer_rate") or 0))
+    min_base = Decimal(str(insurance.get("min_base") or 0))
+    max_base = Decimal(str(insurance.get("max_base") or 0)) or Decimal("999999999")
+    return employee_rate, employer_rate, min_base, max_base
+
+
+def insurance_contribution_limits(company):
+    """(الحد الأدنى، الحد الأقصى) لأجر الاشتراك من مجموعة قواعد الشركة السارية.
+
+    الحد الأقصى قد يكون None إذا لم تُضبط القواعد: حينها لا سقف.
+    """
+    from .models import PayrollRuleSet
+
+    rule_set = (
+        PayrollRuleSet.objects.filter(company_id=company.pk, is_active=True).order_by("-effective_from", "-id").first()
+    )
+    configuration = (rule_set.configuration or {}) if rule_set else {}
+    insurance = configuration.get("insurance") or {}
+    try:
+        minimum = Decimal(str(insurance.get("min_base") or 0))
+        maximum = Decimal(str(insurance["max_base"])) if insurance.get("max_base") not in (None, "") else None
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal("0"), None
+    return minimum, maximum
+
+
+def insurance_wage_needs_confirmation(company, basic, wage):
+    """هل أجر التأمين أقل من المسموح فعلًا (الأساسي مقصوصًا بسقف الاشتراك)؟
+
+    أجر التأمين يساوي سقف الاشتراك مع أساسي أعلى منه ليس نقصًا — كلاهما
+    يدفع نفس الاشتراك — فلا يستحق تأكيدًا.
+    """
+    basic, wage = Decimal(str(basic or 0)), Decimal(str(wage or 0))
+    if basic <= 0 or wage >= basic:
+        return False
+    _, maximum = insurance_contribution_limits(company)
+    allowed = min(basic, maximum) if maximum is not None else basic
+    return wage < allowed
+
+
 def insurance_wage_gap(employee, on_date=None):
     """أجر التأمين أقل من الأساسي: الفرق وأثره الشهري على التأمينات.
 
@@ -1824,6 +1992,9 @@ def insurance_wage_gap(employee, on_date=None):
     employee_on_basic, employer_on_basic = contributions(basic)
     employee_gap = employee_on_basic - employee_on_wage
     employer_gap = employer_on_basic - employer_on_wage
+    if employee_gap <= 0 and employer_gap <= 0:
+        # أجر التأمين عند سقف الاشتراك: لا فرق فعلي، فلا تحذير ولا نقص
+        return None
     company = employee.company
     review_month = getattr(company, "insurance_review_month", None)
     today = on_date or timezone.localdate()
@@ -3057,7 +3228,7 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
 
 
 @transaction.atomic
-def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=None):
+def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=None, payment_date=None):
     """صرف صافي التسوية المرحّلة من الخزينة (مدين 2200) — خطوة صريحة لاحقة."""
     settlement = (
         EndOfServiceSettlement.objects.select_for_update(of=("self",))
@@ -3073,12 +3244,15 @@ def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=
         if treasury_account.company_id != settlement.company_id or not treasury_account.is_active:
             raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
         accounts = _payroll_accounts(settlement.company)
+        # تاريخ الصرف الافتراضي = تاريخ التسوية لا تاريخ اليوم: تسوية
+        # موظف استقال في سنة لاحقة كانت تُرفض لأن «اليوم» يقع في سنة
+        # مالية مقفلة، والرسالة تتكلم عن السنة لا عن الصرف.
         txn = post_treasury_transaction(
             company=settlement.company,
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=settlement.net_amount,
-            transaction_date=timezone.localdate(),
+            transaction_date=payment_date or settlement.termination_date,
             description=f"صرف صافي نهاية خدمة {settlement.employee.full_name_ar}",
             counterpart_account=accounts["payable"],
             created_by=actor,

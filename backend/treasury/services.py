@@ -206,7 +206,11 @@ def post_treasury_transaction(
 ) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
-    قبض: مدين حساب الخزينة / دائن الحساب المقابل (افتراضي: إيرادات أخرى 4200).
+    قبض: مدين حساب الخزينة / دائن الحساب المقابل. الافتراضي عند عدم
+    تحديد مقابل هو حساب وسيط (1990 إيداعات وتحويلات خزينة غير مصنفة) لا
+    حساب إيراد: القبض المجهول المصدر ليس إيرادًا، وترحيله على 4200 كان
+    يضخّم الإيراد والربح في قائمة الدخل. من يريد اعتباره إيرادًا يختار
+    حساب الإيراد صراحة (وبتأكيد من الواجهة).
     صرف: مدين الحساب المقابل (افتراضي: مصروفات عمومية 6000) / دائن حساب الخزينة.
     counterpart_lines اختياري: أسطر مقابلة متعددة بدل الحساب الواحد
     (سداد فاتورة أجنبية: ذمة بقيمتها الدفترية + فرق عملة محقق)،
@@ -251,7 +255,7 @@ def post_treasury_transaction(
     if not locked.is_active:
         raise ValueError(f"حساب الخزينة «{locked.name}» غير نشط.")
     counterpart = counterpart_account or get_account(
-        company, "4200" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+        company, "1990" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
     )
     # الحساب المقابل لا يكون حساب الخزينة نفسه — الفحص قبل إنشاء
     # الحركة، ويُعاد في _execute_treasury_posting لمسار الحركة القائمة.
@@ -377,7 +381,7 @@ def _execute_treasury_posting(
 
         assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
     counterpart = txn.counterpart_account or get_account(
-        company, "4200" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+        company, "1990" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
     )
     _assert_counterpart_differs_from_treasury_account(
         treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines

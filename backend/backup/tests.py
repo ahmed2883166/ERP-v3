@@ -5,6 +5,7 @@
 على رفضها في بيئة الاختبار وعلى رفض غير المدير.
 """
 
+import base64
 import datetime
 import tempfile
 from datetime import time as dtime
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 import psycopg
 from django.core.management import call_command
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -64,6 +65,73 @@ def _drop_scratch():
             conn.execute('DROP DATABASE IF EXISTS "%s"' % SCRATCH_DB)
     except Exception:
         pass
+
+
+class BackupKeyBootstrapTests(SimpleTestCase):
+    """مفتاح النسخ الاحتياطي: رسالة واضحة + توليد تطوير معزول.
+
+    التوليد التلقائي يكتب في .env الحقيقي، فالاختبار يعمل على مجلد مؤقت
+    (BASE_DIR) ولا يلمس ملف المستخدم ولا يترك أثرًا بعد انتهائه.
+    """
+
+    def _env_path(self, tmpdir):
+        return Path(tmpdir) / ".env"
+
+    @override_settings(DEBUG=True, TESTING=False, BACKUP_ENCRYPTION_KEY="", BACKUP_ENCRYPTION_KEY_FILE="")
+    def test_debug_generates_key_and_writes_env_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(BASE_DIR=tmpdir):
+                current, keys = crypto.load_keys()
+            content = self._env_path(tmpdir).read_text(encoding="utf-8")
+        self.assertEqual(len(current), 32)
+        self.assertIn(current, keys)
+        self.assertIn("BACKUP_ENCRYPTION_KEY=", content)
+        self.assertIn(base64.b64encode(current).decode(), content)
+
+    @override_settings(DEBUG=True, TESTING=False, BACKUP_ENCRYPTION_KEY="", BACKUP_ENCRYPTION_KEY_FILE="")
+    def test_second_run_reuses_key_written_to_env(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = self._env_path(tmpdir)
+            env_path.write_text("SECRET_KEY=keep-me\n", encoding="utf-8")
+            with override_settings(BASE_DIR=tmpdir):
+                first, _ = crypto.load_keys()
+                second, _ = crypto.load_keys()
+            content = env_path.read_text(encoding="utf-8")
+        # لا يكتب المفتاح مرتين ولا يمسّ بقية الملف، والنداء الثاني يعيد
+        # المفتاح نفسه (وإلا صارت نسخ العملية نفسها غير قابلة للفك معًا).
+        self.assertEqual(content.count("BACKUP_ENCRYPTION_KEY="), 1)
+        self.assertIn("SECRET_KEY=keep-me", content)
+        self.assertEqual(len(first), 32)
+        self.assertEqual(first, second)
+
+    @override_settings(DEBUG=False, TESTING=False, BACKUP_ENCRYPTION_KEY="", BACKUP_ENCRYPTION_KEY_FILE="")
+    def test_production_refuses_without_generating(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(BASE_DIR=tmpdir):
+                with self.assertRaises(crypto.BackupCryptoError) as ctx:
+                    crypto.load_keys()
+            written = self._env_path(tmpdir).exists()
+        message = str(ctx.exception)
+        self.assertIn(crypto.GENERATE_KEY_COMMAND, message)
+        self.assertFalse(written, "الإنتاج لا يولّد مفتاحًا صامتًا ولا يكتب .env.")
+
+    @override_settings(DEBUG=True, TESTING=False, BACKUP_ENCRYPTION_KEY="not-base64!!", BACKUP_ENCRYPTION_KEY_FILE="")
+    def test_invalid_key_message_names_the_command(self):
+        with self.assertRaises(crypto.BackupCryptoError) as ctx:
+            crypto.load_keys()
+        message = str(ctx.exception)
+        self.assertIn("base64", message)
+        self.assertIn(crypto.GENERATE_KEY_COMMAND, message)
+
+    @override_settings(DEBUG=True, TESTING=False, BACKUP_ENCRYPTION_KEY="c2hvcnQ=", BACKUP_ENCRYPTION_KEY_FILE="")
+    def test_wrong_length_message_states_the_length(self):
+        # "short" = 5 بايت بعد فك base64 — الرسالة تقول الطول الحالي والمطلوب.
+        with self.assertRaises(crypto.BackupCryptoError) as ctx:
+            crypto.load_keys()
+        message = str(ctx.exception)
+        self.assertIn("32", message)
+        self.assertIn("5", message)
+        self.assertIn(crypto.GENERATE_KEY_COMMAND, message)
 
 
 class BackupTests(TestCase):

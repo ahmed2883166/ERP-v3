@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent, Fragment } from "react";
+import { useEffect, useMemo, useState, type FormEvent, Fragment } from "react";
+import { availableByProduct, stockWarning } from "../invoiceStock";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -92,6 +93,9 @@ export default function InvoicesPage() {
   const isNew = Boolean(useMatch("/retail/invoices/new"));
   const navigate = useNavigate();
   const [formError, setFormError] = useState<string | null>(null);
+  // بلوك «بنود إضافات وخصومات» يبدأ مطويًا: حسابات الدليل كلها كانت
+  // تظهر تحت الفاتورة مباشرة وتشتت عن بنود البيع.
+  const [showAdjustments, setShowAdjustments] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -168,6 +172,16 @@ export default function InvoicesPage() {
   const products = useLoad<Product[]>(
     () => apiGet<Product[]>(`/retail/products/?company=${companyId}`),
     [companyId],
+  );
+  // أرصدة الفرع لكل صنف — تحذير فوري وقت كتابة السطر بدل انتظار
+  // رفض الترحيل بعد إدخال الفاتورة كلها. التحذير لا يمنع الحفظ.
+  const stockRows = useLoad<{ product: number; quantity: string | number }[]>(
+    () => apiGet<{ product: number; quantity: string | number }[]>(`/retail/stock/?company=${companyId}`),
+    [companyId],
+  );
+  const stockAvailable = useMemo(
+    () => availableByProduct(stockRows.data ?? []),
+    [stockRows.data],
   );
   const branches = useLoad<Branch[]>(
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
@@ -659,6 +673,20 @@ export default function InvoicesPage() {
                       setLine(i, { quantity: Number(e.target.value) })
                     }
                   />
+                  {product && !product.is_service && (
+                    (() => {
+                      const available = stockAvailable.get(product.id) ?? 0;
+                      const warning = stockWarning(available, l.quantity);
+                      return (
+                        <span
+                          className={warning ? "text-danger small" : "muted small"}
+                          title="الرصيد المتاح في الفرع — تحذير فقط، لا يمنع الحفظ"
+                        >
+                          {warning ?? `المتاح ${available}`}
+                        </span>
+                      );
+                    })()
+                  )}
                   <input
                     type="number"
                     min="0"
@@ -771,6 +799,23 @@ export default function InvoicesPage() {
       )}
 
       {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            aria-expanded={showAdjustments}
+            onClick={() => setShowAdjustments((v) => !v)}
+          >
+            {showAdjustments
+              ? "إخفاء بنود الإضافات والخصومات"
+              : "+ بنود إضافات وخصومات (اختياري)"}
+          </button>
+        </div>
+      )}
+      {/* البطاقة تبقى مركّبة ومخفية بدل إزالتها: الطي كان يفقد ما اختاره
+          المستخدم لو طوى ثم حفظ. */}
+      {isNew && (
+        <div style={{ display: showAdjustments ? undefined : "none" }}>
         <AdjustmentItemsCard
           endpoint="/retail/invoice-adjustment-items/"
           companyId={companyId}
@@ -780,6 +825,7 @@ export default function InvoicesPage() {
           title="بنود إضافات وخصومات كل عميل (بيع وخدمات)"
           showReturnPolicy
         />
+        </div>
       )}
       {!isNew && (
         <>

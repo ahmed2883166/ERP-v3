@@ -23,6 +23,23 @@ describe("POS cart payload", () => {
     expect(Object.keys(items[0])).not.toContain("tax_rate");
   });
 
+  it("carries the chosen batch for a batch-tracked line", () => {
+    const items = buildPosItems([line({ batch: 12 })]);
+    expect(items).toEqual([{ product: 7, quantity: 2, discount_amount: 0, batch: 12 }]);
+  });
+
+  it("carries the chosen serial numbers for a serial-tracked line", () => {
+    const items = buildPosItems([line({ serial_numbers: ["SN-1", "SN-2"] })]);
+    expect(items).toEqual([
+      { product: 7, quantity: 2, discount_amount: 0, serial_numbers: ["SN-1", "SN-2"] },
+    ]);
+  });
+
+  it("omits batch and serials for an untracked line", () => {
+    const items = buildPosItems([line({ batch: null, serial_numbers: [] })]);
+    expect(items).toEqual([{ product: 7, quantity: 2, discount_amount: 0 }]);
+  });
+
   it("sends no overrides for a catalog cart", () => {
     expect(buildPriceOverrides([line(), line({ product: { id: 9, name: "ب", sale_price: 50 } })])).toEqual([]);
   });

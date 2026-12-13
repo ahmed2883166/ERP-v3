@@ -6,11 +6,59 @@
 # لا تُكتب أي نسخة غير مشفرة على القرص.
 # ============================================================================
 
+function Get-OtherDriveRoots {
+    <#
+      جذور الأقراص الأخرى الجاهزة على الجهاز (غير قرص البرنامج).
+      الثابتة أولًا ثم الأكبر مساحة، وبعدها القابلة للإزالة، ثم أقراص الشبكة.
+    #>
+    param([string]$ExcludeRoot)
+    $excluded = ""
+    if (-not [string]::IsNullOrWhiteSpace($ExcludeRoot)) {
+        $excluded = $ExcludeRoot.TrimEnd("\").ToLowerInvariant()
+    }
+    $fixed = @()
+    $removable = @()
+    $network = @()
+    try {
+        foreach ($drive in [System.IO.DriveInfo]::GetDrives()) {
+            try {
+                if (-not $drive.IsReady) { continue }
+                $root = $drive.RootDirectory.FullName.TrimEnd("\").ToLowerInvariant()
+                if ($excluded -and $root -eq $excluded) { continue }
+                switch ($drive.DriveType) {
+                    "Fixed" { $fixed += $drive }
+                    "Removable" { $removable += $drive }
+                    "Network" { $network += $drive }
+                }
+            } catch { }
+        }
+    } catch { }
+    $result = @()
+    foreach ($group in @($fixed, $removable, $network)) {
+        foreach ($drive in ($group | Sort-Object -Property @{ Expression = { $_.AvailableFreeSpace } } -Descending)) {
+            $result += $drive.RootDirectory.FullName.TrimEnd("\")
+        }
+    }
+    return $result
+}
+
+function Get-AppDriveRoot {
+    param([string]$AppRoot)
+    if (-not $AppRoot) { $AppRoot = Get-AppRoot }
+    $full = Normalize-BackupPath $AppRoot
+    if (-not $full) { return "" }
+    return ([System.IO.Path]::GetPathRoot($full)).TrimEnd("\")
+}
+
 function Get-DefaultBackupDirectory {
     <#
-      الافتراضي خارج مجلد البرنامج وفي مسار يسمح للمستخدم العادي بالكتابة:
-      %ProgramData%\Admrail\Backups. جذر C:\ يطلب صلاحية مدير ولا يصلح.
+      الافتراضي: على درايف مختلف عن درايف البرنامج لو موجود، وإلا مسار
+      يسمح للمستخدم العادي بالكتابة (%ProgramData%\Admrail\Backups).
+      جذر C:\ يطلب صلاحية مدير، فلا نستخدمه.
     #>
+    $appDrive = Get-AppDriveRoot
+    $others = @(Get-OtherDriveRoots -ExcludeRoot $appDrive)
+    if ($others.Count -gt 0) { return (Join-Path $others[0] "Admrail-Backups") }
     $base = $env:ProgramData
     if ([string]::IsNullOrWhiteSpace($base)) {
         $drive = $env:SystemDrive
@@ -18,6 +66,34 @@ function Get-DefaultBackupDirectory {
         $base = Join-Path $drive "ProgramData"
     }
     return (Join-Path (Join-Path $base "Admrail") "Backups")
+}
+
+function Assert-BackupDriveAllowed {
+    <#
+      قاعدة أحمد: النسخ على درايف مختلف عن درايف البرنامج.
+      لو فيه درايف تاني والمسار على درايف البرنامج: رفض.
+      لو الجهاز كله درايف واحد: تأكيد صريح (عبر -Confirm)، وإلا تحذير في اللوج فقط.
+    #>
+    param([string]$Path, [string]$AppRoot, [scriptblock]$Confirm)
+    $target = Normalize-BackupPath $Path
+    if (-not $target) { return }
+    $appDrive = Get-AppDriveRoot -AppRoot $AppRoot
+    $targetDrive = ([System.IO.Path]::GetPathRoot($target)).TrimEnd("\")
+    if ($appDrive -and $targetDrive -and ($targetDrive -ine $appDrive)) { return }
+    $others = @(Get-OtherDriveRoots -ExcludeRoot $appDrive)
+    if ($others.Count -gt 0) {
+        throw "النسخ على نفس الهارد بتاع البرنامج. لو الهارد باظ، الاتنين يروحوا. اختار درايف تاني."
+    }
+    $message = "الجهاز ده مفيهوش غير درايف واحد، فالنسخة هتبقى على نفس هارد البرنامج. متابعة؟"
+    if ($Confirm) {
+        $agreed = & $Confirm $message
+        if (-not $agreed) {
+            throw "لازم هارد خارجي أو مجلد شبكة لمجلد النسخ. النسخة على نفس الهارد مش حماية حقيقية."
+        }
+        Write-ToolkitLog ("نسخة على نفس درايف البرنامج (لا يوجد درايف آخر) بموافقة المستخدم: " + $target) "WARN"
+        return
+    }
+    Write-ToolkitLog ("نسخة على نفس درايف البرنامج (لا يوجد درايف آخر على الجهاز): " + $target) "WARN"
 }
 
 function Normalize-BackupPath {
@@ -55,48 +131,10 @@ function Assert-BackupPathAllowed {
     return (Normalize-BackupPath $Path)
 }
 
-function Get-BackupSameDiskWarning {
-    <# تنبيه لا منع: نفس القرص يعني نفس الهارد، ولو باظ الاتنين يروحوا. #>
-    param([string]$Path, [string]$AppRoot)
-    if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
-    if (-not $AppRoot) { $AppRoot = Get-AppRoot }
-    $target = Normalize-BackupPath $Path
-    $root = Normalize-BackupPath $AppRoot
-    if (-not $target -or -not $root) { return "" }
-    $targetDrive = [System.IO.Path]::GetPathRoot($target)
-    $rootDrive = [System.IO.Path]::GetPathRoot($root)
-    if ($targetDrive -and $rootDrive -and ($targetDrive -ieq $rootDrive)) {
-        return "النسخ على نفس الهارد بتاع البرنامج — لو الهارد نفسه باظ، الاتنين يروحوا. الأفضل فلاشة أو هارد خارجي أو مجلد على جهاز تاني."
-    }
-    return ""
-}
-
-function Initialize-BackupDirectory {
-    <#
-      ينشئ مجلد النسخ لو مش موجود ويتأكد إن الكتابة ممكنة فعلًا.
-      مجلد موجود بلا صلاحية كتابة يفشل عند أول نسخة، فنسأل قبلها.
-    #>
-    param([string]$Path)
-    $full = Assert-BackupPathAllowed -Path $Path
-    $message = "معرفتش أعمل مجلد النسخ في " + $full + ". اختار مجلد تاني تقدر تكتب فيه."
-    if (-not (Test-Path -LiteralPath $full -PathType Container)) {
-        try { New-Item -ItemType Directory -Force -Path $full | Out-Null } catch { throw $message }
-    }
-    if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw $message }
-    $probe = Join-Path $full (".write-test-" + [guid]::NewGuid().ToString("N"))
-    try {
-        Set-Content -LiteralPath $probe -Value "x" -Encoding ASCII -ErrorAction Stop
-        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
-    } catch {
-        throw $message
-    }
-    return $full
-}
-
 function Set-BackupDirectory {
     <# يحفظ مجلد النسخ في إعدادات الأداة بعد التحقق من القاعدة. #>
-    param([string]$Path)
-    $full = Initialize-BackupDirectory -Path $Path
+    param([string]$Path, [scriptblock]$Confirm)
+    $full = Initialize-BackupDirectory -Path $Path -Confirm $Confirm
     $config = Get-ToolkitConfig
     $config.BackupDir = $full
     Save-ToolkitConfig -Config $config

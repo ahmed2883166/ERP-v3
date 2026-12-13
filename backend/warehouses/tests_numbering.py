@@ -10,6 +10,7 @@ from warehouses.models import Warehouse, WarehouseTransfer
 from warehouses.services import post_warehouse_transfer
 
 from .tests import _product, _receive
+from core.dates_ar import fmt_date_ar
 
 
 class WarehouseTransferNumberingTests(TestCase):
@@ -55,7 +56,7 @@ class WarehouseTransferNumberingTests(TestCase):
         older = self._draft(qty=1, on_date=datetime.date.today() - datetime.timedelta(days=5))
         with self.assertRaises(ValueError) as ctx:
             post_warehouse_transfer(older, created_by=self.user)
-        self.assertIn(str(datetime.date.today()), str(ctx.exception))
+        self.assertIn(fmt_date_ar(datetime.date.today()), str(ctx.exception))
         older.refresh_from_db()
         self.assertEqual(older.status, WarehouseTransfer.Status.DRAFT)
         self.assertEqual(older.number, "")

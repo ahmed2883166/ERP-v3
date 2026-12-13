@@ -32,7 +32,7 @@ class CustodyReversalDateTests(CustodyTestBase):
         self.assertEqual(custody.issue_date, datetime.date(2027, 1, 5))
         self.assertEqual(custody.reversal_transaction.transaction_date, datetime.date(2027, 3, 10))
         self.assertEqual(custody.reversal_journal.entry_date, datetime.date(2027, 3, 10))
-        self.assertIn("2027-01-05", custody.reversal_transaction.description)
+        self.assertIn("05/01/2027", custody.reversal_transaction.description)
 
     def test_reverse_issue_into_closed_period_refused(self):
         data = self._issue(amount="5000", date="2027-01-05")
@@ -61,6 +61,6 @@ class CustodyReversalDateTests(CustodyTestBase):
         settlement = CustodySettlement.objects.get(pk=settle.data["id"])
         self.assertEqual(settlement.settlement_date, datetime.date(2027, 1, 20))
         self.assertEqual(settlement.reversal_transaction.transaction_date, datetime.date(2027, 3, 10))
-        self.assertIn("2027-01-20", settlement.reversal_transaction.description)
+        self.assertIn("20/01/2027", settlement.reversal_transaction.description)
         reversal_journal = JournalEntry.objects.get(reversal_of=settlement.expense_journal)
         self.assertEqual(reversal_journal.entry_date, datetime.date(2027, 3, 10))

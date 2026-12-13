@@ -18,6 +18,7 @@ from partners.services import create_customer_with_opening
 
 from .models import Contract, ProgressBilling, SubcontractorCertificate
 from .tests import make_approver, make_company
+from core.dates_ar import fmt_date_ar
 
 
 class DeferredDocumentNumbersTests(TestCase):
@@ -120,7 +121,7 @@ class DeferredDocumentNumbersTests(TestCase):
         older = self._billing(billing_date=self.today - datetime.timedelta(days=1), qty="10")
         resp = self._act(self.approver, f"/api/contracting/billings/{older['id']}/approve/")
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn(str(self.today), str(resp.data))
+        self.assertIn(fmt_date_ar(self.today), str(resp.data))
         self.assertIn("أقدم تاريخ مسموح", str(resp.data))
 
     def test_certificate_number_assigned_on_approve(self):

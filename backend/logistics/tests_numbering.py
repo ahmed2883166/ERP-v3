@@ -4,6 +4,7 @@ import datetime
 
 from .models import Waybill
 from .tests import LogisticsBase
+from core.dates_ar import fmt_date_ar
 
 
 class WaybillNumberingTests(LogisticsBase):
@@ -28,7 +29,7 @@ class WaybillNumberingTests(LogisticsBase):
         older = self.waybill(client_price="12000", pickup_date=str(self.today - datetime.timedelta(days=5)))
         resp = self.confirm(older["id"])
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn(str(self.today), str(resp.data))
+        self.assertIn(fmt_date_ar(self.today), str(resp.data))
         stored = Waybill.objects.get(pk=older["id"])
         self.assertEqual(stored.status, Waybill.Status.DRAFT)
         self.assertEqual(stored.number, "")

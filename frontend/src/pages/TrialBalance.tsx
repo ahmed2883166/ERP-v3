@@ -222,12 +222,12 @@ export default function TrialBalancePage() {
                     </td>
                     <td>{r.code ?? "—"}</td>
                     <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
-                    <td>{fmtMoney(r.openingDebit)}</td>
-                    <td>{fmtMoney(r.openingCredit)}</td>
-                    <td>{fmtMoney(r.movementDebit)}</td>
-                    <td>{fmtMoney(r.movementCredit)}</td>
-                    <td>{fmtMoney(r.closingDebit)}</td>
-                    <td>{fmtMoney(r.closingCredit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.openingDebit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.openingCredit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.movementDebit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.movementCredit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.closingDebit)}</td>
+                    <td className="num nowrap">{fmtMoney(r.closingCredit)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -236,22 +236,22 @@ export default function TrialBalancePage() {
                   <td colSpan={3}>
                     <strong>الإجمالي</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.openingDebit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.openingCredit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.movementDebit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.movementCredit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.closingDebit)}</strong>
                   </td>
-                  <td>
+                  <td className="num nowrap">
                     <strong>{fmtMoney(totals.closingCredit)}</strong>
                   </td>
                 </tr>

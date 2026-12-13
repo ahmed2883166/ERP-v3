@@ -232,7 +232,7 @@ export default function PurchaseOrdersPage() {
                   const status = String(o.status ?? "").toUpperCase();
                   return (
                   <tr key={o.id}>
-                    <td>{o.number ?? o.id}</td>
+                    <td className="nowrap">{o.number ?? o.id}</td>
                     <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
                     <td>{o.supplier_name ?? "—"}</td>
                     <td>{statusAr(o.status)}</td>

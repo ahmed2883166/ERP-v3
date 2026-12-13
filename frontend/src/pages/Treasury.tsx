@@ -365,7 +365,7 @@ export default function TreasuryPage() {
                         currencies.data?.base_currency?.code ??
                         "—"}
                     </td>
-                    <td>{fmtMoney(a.current_balance)}</td>
+                    <td className="num nowrap">{fmtMoney(a.current_balance)}</td>
                   </tr>
                 ))}
               </tbody>

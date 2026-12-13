@@ -16,6 +16,7 @@ import {
   type AssetPhysicalInventoryLine,
 } from "./api";
 import { DateInput } from "../../components/DateInput";
+import { AssetCountCard } from "./Assets";
 
 interface LineDraft {
   counted_branch: string;
@@ -240,6 +241,9 @@ export default function PhysicalCountsPage() {
 
 {!isNew && (
         <>
+      {/* الجرد السريع (موجود/مفقود) انتقل من صفحة سجل الأصول إلى هنا:
+          صفحة السجل غرضها واحد (القائمة)، وأدوات الجرد مكانها صفحة الجرد. */}
+      <AssetCountCard companyId={companyId ?? 0} canPost={canPost} />
       <Card title="جلسات الجرد">
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-primary" to="/assets/physical-counts/new">+ جرد جديد</Link>

@@ -7,6 +7,7 @@ from rest_framework import serializers
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import default_branch_for_create
+from core.validation import line_tax_rate_error
 from permissions.services import user_has_permission_in_request
 
 from .models import (
@@ -106,6 +107,14 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "tracking_mode",
         ]
         read_only_fields = ["company"]
+
+    def validate_tax_rate(self, value):
+        # نسبة الصنف هي الافتراضي الذي يورثه كل بند فاتورة، فسالبها أو
+        # نسبتها المستحيلة تُرفض هنا لا في القيد.
+        error = line_tax_rate_error(value)
+        if error:
+            raise serializers.ValidationError(error)
+        return value
 
 
 class StockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -339,6 +348,35 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             else:
                 data["tax_rate"] = str(code.rate)
         return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        """أرقام البند تُفحص قبل الحفظ: سالب أو نسبة مستحيلة = 400 برسالة عربية.
+
+        نسبة الضريبة الافتراضية تأتي من الصنف إن لم تُرسل صراحةً، فتُفحص
+        القيمة الفعّالة لا المرسلة فقط. وخصم البند لا يتجاوز قيمته: تجاوزه
+        كان يجعل صافي البند سالبًا فيمر إجمالي سالب إلى القيد.
+        """
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        tax_rate = attrs.get("tax_rate")
+        if tax_rate is None and product is not None:
+            tax_rate = product.tax_rate
+        error = line_tax_rate_error(tax_rate)
+        if error:
+            raise serializers.ValidationError({"tax_rate": error})
+        discount = attrs.get("discount_amount")
+        if discount is not None:
+            discount = Decimal(str(discount))
+            if discount < 0:
+                raise serializers.ValidationError({"discount_amount": "خصم البند لا يكون سالبًا."})
+            quantity = attrs.get("quantity", getattr(self.instance, "quantity", None))
+            unit_price = attrs.get("unit_price", getattr(self.instance, "unit_price", None))
+            if quantity is not None and unit_price is not None:
+                gross = Decimal(str(quantity)) * Decimal(str(unit_price))
+                if discount > gross:
+                    raise serializers.ValidationError(
+                        {"discount_amount": "خصم البند أكبر من قيمته — قلّل الخصم أو ارفع سعر الوحدة."}
+                    )
+        return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -764,7 +802,12 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                 apply_sales_invoice_adjustments(invoice, adjustments_data)
             except ValueError as exc:
                 raise serializers.ValidationError({"adjustments": str(exc)})
-            compute_invoice_totals(invoice)
+            try:
+                compute_invoice_totals(invoice)
+            except ValueError as exc:
+                # خصم أو إجمالي غير منطقي: رفض 400 برسالة الخدمة نفسها
+                # بدل انفجار 500 من داخل المعاملة.
+                raise serializers.ValidationError(str(exc))
             invoice.save(
                 update_fields=[
                     "subtotal",
@@ -862,7 +905,10 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                     apply_sales_invoice_adjustments(instance, adjustments_data)
                 except ValueError as exc:
                     raise serializers.ValidationError({"adjustments": str(exc)})
-            compute_invoice_totals(instance)
+            try:
+                compute_invoice_totals(instance)
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc))
             instance.save()
         return instance
 

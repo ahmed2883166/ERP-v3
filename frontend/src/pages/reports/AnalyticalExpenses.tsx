@@ -13,8 +13,10 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface AnalyticalAccount {
   code: string;
@@ -98,32 +100,30 @@ export function AnalyticalExpensesPage() {
             </select>
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/analytical-expenses/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}${
-                applied.center ? `&cost_center=${applied.center}` : ""
-              }`}
-              disabled={!report}
-            />
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() =>
+            <Button variant="primary" type="button" onClick={() =>
                 setApplied({ from: dateFrom, to: dateTo, center: centerId })
               }
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
       <Card title="المصروفات حسب المركز">
+        <ReportToolbar
+          path="/reports/analytical-expenses/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}${
+            applied.center ? `&cost_center=${applied.center}` : ""
+          }`}
+          disabled={!report}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !report ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             <div className="kpi-row">
@@ -142,11 +142,6 @@ export function AnalyticalExpensesPage() {
                     {" — "}
                     {fmtMoney(center.total)}
                   </h3>
-                  <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-                    <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
-                      طباعة التقرير
-                    </button>
-                  </div>
                   <div className="table-wrap">
                     <table className="table">
                       <thead>

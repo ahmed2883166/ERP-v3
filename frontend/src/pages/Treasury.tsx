@@ -19,6 +19,8 @@ import { fmtDateDMY, fmtDateTimeDMY, todayISO } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { TreasuryReconciliation } from "../components/TreasuryReconciliation";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 type FxDoc = {
   id: number;
@@ -526,7 +528,7 @@ export default function TreasuryPage() {
         ) : accounts.error ? (
           <ErrorBox message={accounts.error} />
         ) : (accounts.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد حسابات بعد.</p>
+          <EmptyState title="لا توجد حسابات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -636,13 +638,9 @@ export default function TreasuryPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={savingAcc}
-              >
+              <Button variant="primary" type="submit" disabled={savingAcc}>
                 {savingAcc ? "جارٍ الحفظ…" : "إضافة حساب"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/treasury">رجوع للقائمة</Link>
             </div>
           </form>
@@ -721,13 +719,9 @@ export default function TreasuryPage() {
             </div>
             <ErrorBox message={txError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={savingTx}
-              >
+              <Button variant="primary" type="submit" disabled={savingTx}>
                 {savingTx ? "جارٍ الحفظ…" : "تسجيل الحركة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/treasury/movements">رجوع للقائمة</Link>
             </div>
           </form>
@@ -796,13 +790,9 @@ export default function TreasuryPage() {
             </div>
             <ErrorBox message={trError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={savingTr}
-              >
+              <Button variant="primary" type="submit" disabled={savingTr}>
                 {savingTr ? "جارٍ التحويل…" : "تنفيذ التحويل"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/treasury/transfers">رجوع للقائمة</Link>
             </div>
           </form>
@@ -817,7 +807,7 @@ export default function TreasuryPage() {
           </div>
           <ErrorBox message={trError} />
           {(transfers.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد تحويلات بعد.</p>
+            <EmptyState title="لا توجد تحويلات بعد." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -841,13 +831,10 @@ export default function TreasuryPage() {
                       <td>{t.status_display ?? t.status}</td>
                       <td>
                         {canReverse && t.status === "POSTED" && (
-                          <button
-                            className="btn btn-danger"
-                            type="button"
-                            onClick={() => reverseTransfer(t.id)}
+                          <Button variant="danger" type="button" onClick={() => reverseTransfer(t.id)}
                           >
                             عكس
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -893,7 +880,7 @@ export default function TreasuryPage() {
         ) : transactions.error ? (
           <ErrorBox message={transactions.error} />
         ) : (transactions.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد حركات بعد.</p>
+          <EmptyState title="لا توجد حركات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">

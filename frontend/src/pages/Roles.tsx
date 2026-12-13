@@ -11,11 +11,38 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 function asList<T>(data: T[] | { results?: T[] } | null): T[] {
   if (!data) return [];
   if (Array.isArray(data)) return data;
   return data.results ?? [];
+}
+
+/** خلية الصلاحيات: عدد + زر فتح/غلق.
+ *  الدور الافتراضي عنده 170+ صلاحية، وعرضها كلها شرائح كان بيمد صف الجدول
+ *  لآلاف البكسلات ويحوّل الشاشة لعمود شرائح واحد بلا فايدة. */
+function PermissionCell({ codes }: { codes: string[] }) {
+  const [open, setOpen] = useState(false);
+  if (codes.length === 0) return <span className="muted">—</span>;
+  return (
+    <>
+      <Button variant="outline-secondary" size="sm" type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}
+      >
+        {codes.length} صلاحية {open ? "▲" : "▼"}
+      </Button>
+      {open && (
+        <span className="tag-list" style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 6 }}>
+          {codes.map((p) => (
+            <span key={p} className="tag" dir="ltr">
+              {p}
+            </span>
+          ))}
+        </span>
+      )}
+    </>
+  );
 }
 
 export default function RolesPage() {
@@ -160,9 +187,9 @@ export default function RolesPage() {
               )}
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الدور"}
-              </button>
+              </Button>
             </div>
           </form>
           <ErrorBox message={formError} />
@@ -180,7 +207,7 @@ export default function RolesPage() {
         ) : roles.error ? (
           <ErrorBox message={roles.error} />
         ) : (roles.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أدوار بعد.</p>
+          <EmptyState title="لا توجد أدوار بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -200,24 +227,15 @@ export default function RolesPage() {
                     <td dir="ltr">{r.code}</td>
                     <td>{r.is_default ? <span className="badge badge-core">افتراضي</span> : "مخصص"}</td>
                     <td>
-                      <span className="tag-list">
-                        {(r.permissions ?? []).map((p) => (
-                          <span key={p} className="tag" dir="ltr">
-                            {p}
-                          </span>
-                        ))}
-                      </span>
+                      <PermissionCell codes={r.permissions ?? []} />
                     </td>
                     {canDelete && (
                       <td>
                         {!r.is_default && (
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            disabled={busyId === r.id}
-                            onClick={() => void remove(r)}
+                          <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void remove(r)}
                           >
                             حذف
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}

@@ -15,6 +15,9 @@ import {
   useContractingLookups,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
+import { missingReason } from "../../forms/validation";
 
 export default function SubPaymentsPage() {
   const { hasPerm } = usePermissions();
@@ -105,6 +108,13 @@ export default function SubPaymentsPage() {
     (c) => String(c.id) === contract,
   );
 
+  // الزرار مقفول لحد ما البيانات المطلوبة توصل.
+  const createBlocker = missingReason([
+    { label: "العقد", ok: Boolean(selectedContract) },
+    { label: "حساب الخزينة", ok: Boolean(treasuryAccount) },
+    { label: "مبلغ أكبر من صفر", ok: Number(amount) > 0 },
+  ]);
+
   return (
     <div>
       <PageHeader
@@ -166,9 +176,14 @@ export default function SubPaymentsPage() {
               <input value={notes} onChange={(e) => setNotes(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
+              >
                 {saving ? "جارٍ الحفظ…" : "تسجيل الدفعة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/sub-payments">رجوع للقائمة</Link>
             </div>
           </form>
@@ -193,7 +208,7 @@ export default function SubPaymentsPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مدفوعات بعد.</p>
+          <EmptyState title="لا توجد مدفوعات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -223,14 +238,10 @@ export default function SubPaymentsPage() {
                     <td><StatusPill status={p.status} labels={POSTED_STATUS_AR} /></td>
                     <td>
                       {canReverse && p.status === "POSTED" ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={busyId === p.id}
-                          onClick={() => void reverse(p)}
+                        <Button variant="outline-danger" size="sm" type="button" disabled={busyId === p.id} onClick={() => void reverse(p)}
                         >
                           {busyId === p.id ? "جارٍ العكس…" : "عكس"}
-                        </button>
+                        </Button>
                       ) : (
                         <span className="muted">—</span>
                       )}

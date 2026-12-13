@@ -3,7 +3,7 @@
 // تأكيد النقل (ينشئ نقلًا مكتملًا) أو تصحيح العدّ أو تثبيت الفقدان.
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
-import { companyIdOf } from "../../api";
+import { assetsApi, companyIdOf, type Asset } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { DateInput } from "../../components/DateInput";
 import { AssetCountCard } from "./Assets";
+import { Button } from "../../components/Button";
 
 interface LineDraft {
   counted_branch: string;
@@ -32,6 +33,51 @@ function draftOf(line: AssetPhysicalInventoryLine): LineDraft {
     counted_custodian: line.counted_custodian ?? "",
     found: line.found,
   };
+}
+
+/** معاينة نطاق الجرد: الأصول النشطة اللي هتدخل الجلسة قبل إنشائها. */
+function ScopePreview({ assets, branch }: { assets: Asset[]; branch: string }) {
+  const scoped = assets.filter(
+    (a) => a.status === "ACTIVE" && (!branch || String(a.branch) === branch),
+  );
+  return (
+    <div style={{ marginTop: 12 }}>
+      <p className="muted">
+        هيدخل الجرد <strong>{scoped.length}</strong> أصل نشط
+        {branch ? " في الفرع المختار" : " في كل الفروع"} — الفروقات تُسوَّى سطرًا
+        سطرًا بعد الإتمام.
+      </p>
+      {scoped.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>الكود</th>
+                <th>الأصل</th>
+                <th>الفرع</th>
+                <th>الموقع</th>
+                <th>الأمين</th>
+              </tr>
+            </thead>
+            <tbody>
+              {scoped.slice(0, 10).map((a) => (
+                <tr key={a.id}>
+                  <td>{a.code}</td>
+                  <td>{a.name_ar}</td>
+                  <td>{a.branch_name ?? "—"}</td>
+                  <td>{a.location || "—"}</td>
+                  <td>{a.custodian || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {scoped.length > 10 && (
+            <p className="muted">و{scoped.length - 10} أصلًا آخر في نفس النطاق.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function PhysicalCountsPage() {
@@ -58,6 +104,11 @@ export default function PhysicalCountsPage() {
   const [branch, setBranch] = useState("");
   const [notes, setNotes] = useState("");
 
+  // قائمة الأصول — لمعاينة نطاق الجرد قبل إنشائه (مين هيدخل الجلسة).
+  const assets = useLoad<Asset[]>(
+    () => assetsApi.assets.list(companyId ?? 0),
+    [companyId],
+  );
   const list = useLoad<AssetPhysicalInventory[]>(
     () =>
       assetPhysicalApi.list(companyId ?? 0, {
@@ -233,9 +284,10 @@ export default function PhysicalCountsPage() {
                 />
               </label>
             </div>
-            <button type="submit" disabled={saving} style={{ marginTop: 12 }}>
+            <ScopePreview assets={assets.data ?? []} branch={branch} />
+            <Button variant="primary" type="submit" disabled={saving} style={{ marginTop: 12 }}>
               {saving ? "جارٍ الإنشاء…" : "إنشاء الجرد (مسودة)"}
-            </button>
+            </Button>
           </form>
         </Card>
       )}
@@ -271,11 +323,11 @@ export default function PhysicalCountsPage() {
               {inv.branch_name ?? "كل الفروع"} — {inv.status_label} — موجود{" "}
               {inv.found_count ?? 0} / مفقود {inv.missing_count ?? 0} / منقول{" "}
               {inv.moved_count ?? 0} / بلا تسوية {inv.unresolved_count ?? 0}{" "}
-              <button onClick={() => expand(inv)}>
+              <button type="button" onClick={() => expand(inv)}>
                 {expandedId === inv.id ? "إخفاء الأسطر" : "عرض الأسطر"}
               </button>{" "}
               {inv.status === "DRAFT" && canPost && (
-                <button onClick={() => complete(inv)}>إتمام الجرد</button>
+                <button type="button" onClick={() => complete(inv)}>إتمام الجرد</button>
               )}
             </div>
             {expandedId === inv.id && (
@@ -370,7 +422,7 @@ export default function PhysicalCountsPage() {
                         <td>{COUNT_RESULT_LABELS[line.result] ?? line.result}</td>
                         <td>
                           {inv.status === "DRAFT" ? (
-                            <button onClick={() => saveLine(inv, line)}>
+                            <button type="button" onClick={() => saveLine(inv, line)}>
                               حفظ العدّ
                             </button>
                           ) : line.resolved ? (
@@ -385,14 +437,14 @@ export default function PhysicalCountsPage() {
                               <>
                                 {line.result === "MOVED" && (
                                   <>
-                                    <button
+                                    <button type="button"
                                       onClick={() =>
                                         resolve(inv, line, "CONFIRM_MOVE")
                                       }
                                     >
                                       تأكيد النقل
                                     </button>{" "}
-                                    <button
+                                    <button type="button"
                                       onClick={() =>
                                         resolve(inv, line, "CORRECT_COUNT")
                                       }
@@ -415,7 +467,7 @@ export default function PhysicalCountsPage() {
                                       placeholder="ملاحظة الفقدان (إلزامية)"
                                       size={18}
                                     />{" "}
-                                    <button
+                                    <button type="button"
                                       onClick={() =>
                                         resolve(inv, line, "MARK_MISSING")
                                       }

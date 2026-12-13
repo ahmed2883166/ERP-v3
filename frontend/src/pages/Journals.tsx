@@ -19,6 +19,8 @@ import { todayISO, fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 interface DraftLine {
   account: string;
@@ -271,22 +273,16 @@ export default function JournalsPage() {
                     setLine(i, { credit: Number(e.target.value) })
                   }
                 />
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline-secondary"
-                  onClick={() =>
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
                     setLines((prev) => prev.filter((_, idx) => idx !== i))
                   }
                   disabled={lines.length <= 2}
                 >
                   حذف
-                </button>
+                </Button>
               </div>
             ))}
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              onClick={() =>
+            <Button variant="outline-secondary" type="button" onClick={() =>
                 setLines((prev) => [
                   ...prev,
                   { account: "", debit: 0, credit: 0 },
@@ -294,7 +290,7 @@ export default function JournalsPage() {
               }
             >
               + إضافة سطر
-            </button>
+            </Button>
             <div
               className={`balance-bar ${balanced ? "balanced" : "unbalanced"}`}
             >
@@ -308,13 +304,9 @@ export default function JournalsPage() {
             </div>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={saving || !balanced || !hasAmount}
-              >
+              <Button variant="primary" type="submit" disabled={saving || !balanced || !hasAmount}>
                 {saving ? "جارٍ الحفظ…" : "حفظ القيد"}
-              </button>
+              </Button>
               <Link
                 className="btn btn-outline-secondary"
                 to="/accounting/journals"
@@ -355,7 +347,7 @@ export default function JournalsPage() {
             ) : journals.error ? (
               <ErrorBox message={journals.error} />
             ) : (journals.data ?? []).length === 0 ? (
-              <p className="muted">لا توجد قيود بعد.</p>
+              <EmptyState title="لا توجد قيود بعد." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -421,25 +413,19 @@ export default function JournalsPage() {
                             (JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
                               j.source_type ?? "",
                             ) ? (
-                              <button
-                                className="btn btn-sm btn-outline-danger"
-                                disabled={busyId === j.id}
-                                onClick={() => void reverse(j)}
+                              <Button variant="outline-danger" size="sm" type="button" disabled={busyId === j.id} onClick={() => void reverse(j)}
                               >
                                 عكس
-                              </button>
+                              </Button>
                             ) : (
                               <span className="muted small">
                                 من شاشة المستند
                               </span>
                             ))}
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
                           >
                             سجل
-                          </button>
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -454,9 +440,9 @@ export default function JournalsPage() {
         <Card title={`سجل القيد رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/accounting/journals/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

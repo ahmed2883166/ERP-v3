@@ -885,7 +885,13 @@ export interface InvoiceLine {
   product?: number;
   product_name?: string;
   quantity: number;
-  price: number;
+  /** الـAPI يرجّع unit_price/line_total (serializer بيقبل price كـalias للكتابة فقط). */
+  unit_price: number;
+  line_total?: number;
+  tax_rate?: number;
+  discount_amount?: number;
+  /** اسم قديم؛ غير موجود في استجابة الـAPI. */
+  price?: number;
   total?: number;
 }
 
@@ -2171,10 +2177,13 @@ export function companyIdOf(user: User | null | undefined): number | null {
 export function fmtMoney(n: number | string | null | undefined): string {
   const v = typeof n === "string" ? parseFloat(n) : n;
   if (v == null || Number.isNaN(v)) return "0.00";
-  return v.toLocaleString("en-US", {
+  // الأرقام السالبة بين قوسين — عُرف القوائم المالية والمراجعة
+  // (2,080.00) بدل ‎-2,080.00 أو شرطة في الآخر.
+  const body = Math.abs(v).toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+  return v < 0 ? `(${body})` : body;
 }
 
 export function fmtDate(d: string | null | undefined): string {

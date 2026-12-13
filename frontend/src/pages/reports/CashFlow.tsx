@@ -8,9 +8,11 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface CashFlowSection {
   inflows: string;
@@ -113,35 +115,28 @@ export function CashFlowPage() {
             />
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/cash-flow/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
-              disabled={!rep.data}
-            />
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
+            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
       <Card title="التدفقات — الفترة الحالية">
+        <ReportToolbar
+          path="/reports/cash-flow/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
+          disabled={!rep.data}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !rep.data || !cur ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
-            <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-              <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
-                طباعة التقرير
-              </button>
-            </div>
             <p className="muted">{cur.method}</p>
             {checkOk ? (
               <div className="success-box">التحقق سليم: رصيد أول الفترة + صافي التدفق = رصيد آخر الفترة.</div>
@@ -202,7 +197,7 @@ export function CashFlowPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !rep.data ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             <p className="muted">

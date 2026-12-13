@@ -6,6 +6,7 @@ import { apiGet, apiPut, companyIdOf } from "./api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Button } from "../../components/Button";
 
 interface DiscountPolicy {
   sales_max_discount_pct: string | null;
@@ -138,9 +139,9 @@ export function DiscountPolicyPage() {
                 </select>
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={!canEdit || saving}>
+                <Button variant="primary" type="submit" disabled={!canEdit || saving}>
                   {saving ? "جارٍ الحفظ…" : "حفظ السياسة"}
-                </button>
+                </Button>
               </div>
             </div>
             {formError && <ErrorBox message={formError} />}

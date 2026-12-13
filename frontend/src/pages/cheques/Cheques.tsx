@@ -26,6 +26,8 @@ import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 /**
  * الشيكات الآجلة:
@@ -369,13 +371,9 @@ export default function ChequesPage() {
             <input value={notes} onChange={(e) => setNotes(e.target.value)} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              disabled={busy || !canCreate}
-              onClick={createCheque}
-            >
+            <Button variant="primary" type="button" disabled={busy || !canCreate} onClick={createCheque}>
               تسجيل الشيك
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
@@ -393,7 +391,7 @@ export default function ChequesPage() {
           {clearInvoices.loading ? (
             <Loading />
           ) : (clearInvoices.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد فواتير مفتوحة لهذا الشريك — سيُسجَّل التحصيل بلا تخصيص.</p>
+            <EmptyState title="لا توجد فواتير مفتوحة لهذا الشريك — سيُسجَّل التحصيل بلا تخصيص." />
           ) : (
             <table className="table">
               <thead>
@@ -453,12 +451,12 @@ export default function ChequesPage() {
             من {fmtMoney(clearing.amount)}
           </p>
           <div className="form-actions">
-            <button className="btn btn-primary" disabled={busy} onClick={() => void confirmClear()}>
+            <Button variant="primary" type="button" disabled={busy} onClick={() => void confirmClear()}>
               {busy ? "جارٍ التحصيل…" : "تأكيد التحصيل/الصرف"}
-            </button>
-            <button className="btn btn-outline-secondary" onClick={() => setClearing(null)}>
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={() => setClearing(null)}>
               إلغاء
-            </button>
+            </Button>
           </div>
         </Card>
       )}
@@ -514,7 +512,7 @@ export default function ChequesPage() {
           </label>
         </div>
         {(cheques.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد شيكات مطابقة للفلاتر.</p>
+          <EmptyState title="لا توجد شيكات مطابقة للفلاتر." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -553,17 +551,11 @@ export default function ChequesPage() {
                       <PrintDocumentButton docType="cheque" id={c.id} />{" "}
                       {(c.status === "PENDING" || c.status === "DUE") && (
                         <>
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            disabled={busy || !canClear}
-                            onClick={() => openClear(c)}
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
                           >
                             تحصيل/صرف
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            disabled={busy || !canBounce}
-                            onClick={() =>
+                          </Button>
+                          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
                               runAction(
                                 c,
                                 "bounce",
@@ -572,11 +564,8 @@ export default function ChequesPage() {
                             }
                           >
                             ارتداد
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            disabled={busy || !canCreate}
-                            onClick={() =>
+                          </Button>
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
                               runAction(
                                 c,
                                 "cancel",
@@ -585,14 +574,11 @@ export default function ChequesPage() {
                             }
                           >
                             إلغاء
-                          </button>
+                          </Button>
                         </>
                       )}
                       {c.status === "CLEARED" && (
-                        <button
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={busy || !canBounce}
-                          onClick={() =>
+                        <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
                             runAction(
                               c,
                               "bounce",
@@ -601,7 +587,7 @@ export default function ChequesPage() {
                           }
                         >
                           ارتداد
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

@@ -13,12 +13,13 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
 import { DOC_TYPE_AR, labelOf } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
+import { Button } from "../../components/Button";
 function StatementTable({ lines }: { lines: StatementLine[] }) {
   return (
     <table>
@@ -155,16 +156,7 @@ export function PartnerStatementPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/partner-statement/"
-              query={`company=${companyId}&partner_type=${applied.type}&partner=${applied.partner}&date_from=${applied.from}&date_to=${applied.to}`}
-              disabled={!report}
-            />
-            <button
-              className="btn btn-primary"
-              type="button"
-              disabled={!partnerId}
-              onClick={() =>
+            <Button variant="primary" type="button" disabled={!partnerId} onClick={() =>
                 setApplied({
                   from: dateFrom,
                   to: dateTo,
@@ -174,15 +166,7 @@ export function PartnerStatementPage() {
               }
             >
               عرض
-            </button>
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!report}
-              onClick={() => setShowPrint(true)}
-            >
-              طباعة / PDF
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
@@ -190,6 +174,12 @@ export function PartnerStatementPage() {
         <p className="muted">اختر شريكًا لعرض كشف حسابه.</p>
       ) : (
         <Card title="الحركات">
+          <ReportToolbar
+            path="/reports/partner-statement/"
+            query={`company=${companyId}&partner_type=${applied.type}&partner=${applied.partner}&date_from=${applied.from}&date_to=${applied.to}`}
+            disabled={!report}
+            onPrint={() => setShowPrint(true)}
+          />
           {rep.loading ? (
             <Loading />
           ) : rep.error ? (

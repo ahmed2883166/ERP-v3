@@ -18,6 +18,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { useLookups } from "./commercial";
 import { DateInput } from "../components/DateInput";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 export default function PriceListsPage() {
   const { user } = useAuth();
@@ -196,9 +198,9 @@ export default function PriceListsPage() {
             </div>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ القائمة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/price-lists">رجوع للقائمة</Link>
             </div>
           </form>
@@ -232,7 +234,7 @@ export default function PriceListsPage() {
         ) : lists.error ? (
           <ErrorBox message={lists.error} />
         ) : (lists.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد قوائم أسعار بعد.</p>
+          <EmptyState title="لا توجد قوائم أسعار بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -256,21 +258,19 @@ export default function PriceListsPage() {
                       <td>{l.lines_count ?? (l.lines ?? []).length}</td>
                       <td>{l.is_default ? "نعم" : "—"}</td>
                       <td>
-                        <button
-                          className="btn btn-sm"
-                          onClick={() => setExpandedId(expandedId === l.id ? null : l.id)}
+                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === l.id ? null : l.id)}
                         >
                           {expandedId === l.id ? "إخفاء البنود" : "البنود"}
-                        </button>{" "}
+                        </Button>{" "}
                         {canEdit && !l.is_default && (
-                          <button className="btn btn-sm" onClick={() => setDefault(l.id)}>
+                          <Button variant="primary" size="sm" type="button" onClick={() => setDefault(l.id)}>
                             تعيين افتراضية
-                          </button>
+                          </Button>
                         )}{" "}
                         {canDelete && (
-                          <button className="btn btn-sm btn-danger" onClick={() => deleteList(l.id)}>
+                          <Button variant="danger" size="sm" type="button" onClick={() => deleteList(l.id)}>
                             حذف
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -278,7 +278,7 @@ export default function PriceListsPage() {
                       <tr key={`${l.id}-lines`}>
                         <td colSpan={6}>
                           {(l.lines ?? []).length === 0 ? (
-                            <p className="muted">لا توجد بنود في هذه القائمة.</p>
+                            <EmptyState title="لا توجد بنود في هذه القائمة." />
                           ) : (
                             <table className="table">
                               <thead>
@@ -301,12 +301,10 @@ export default function PriceListsPage() {
                                     <td>{ln.valid_to ?? "—"}</td>
                                     <td>
                                       {canEdit && (
-                                        <button
-                                          className="btn btn-sm btn-danger"
-                                          onClick={() => deleteLine(l.id, ln.id!)}
+                                        <Button variant="danger" size="sm" type="button" onClick={() => deleteLine(l.id, ln.id!)}
                                         >
                                           حذف
-                                        </button>
+                                        </Button>
                                       )}
                                     </td>
                                   </tr>
@@ -357,9 +355,9 @@ export default function PriceListsPage() {
                               </label>
                               <div className="field">
                                 <span>&nbsp;</span>
-                                <button className="btn btn-primary" type="button" onClick={() => addLine(l)}>
+                                <Button variant="primary" type="button" onClick={() => addLine(l)}>
                                   إضافة / تحديث البند
-                                </button>
+                                </Button>
                               </div>
                             </div>
                           )}

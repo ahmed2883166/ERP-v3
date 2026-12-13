@@ -711,6 +711,24 @@ class ReportPermissionTests(AssetsTestBase):
         )
         self.assertEqual(resp.status_code, 200)
 
+    def test_depreciation_run_rejects_year_and_month_out_of_range(self):
+        accountant = make_user(self.company, self.branch, "acc2", "accountant", self.roles)
+        client = APIClient()
+        client.force_authenticate(user=accountant)
+        url = f"/api/assets/depreciation-runs/?company={self.company.id}"
+        resp = client.post(url, {"year": 1800, "month": 1}, format="json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("السنة", str(resp.data))
+        resp = client.post(url, {"year": 0, "month": 1}, format="json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("السنة", str(resp.data))
+        resp = client.post(url, {"year": 2027, "month": 13}, format="json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("الشهر", str(resp.data))
+        resp = client.post(url, {"year": 2027, "month": 0}, format="json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("الشهر", str(resp.data))
+
     def test_assets_module_active_for_new_company(self):
         from modules.services import get_active_modules
 

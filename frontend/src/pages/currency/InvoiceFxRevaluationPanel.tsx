@@ -6,6 +6,7 @@ import { apiGet, apiPost, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
 
 interface Detail {
   invoice_kind: string;
@@ -142,9 +143,9 @@ export function InvoiceFxRevaluationPanel({
         </label>
         <div className="form-actions">
           <button className="btn" type="button" disabled={!currency || busy} onClick={loadPreview}>معاينة</button>
-          <button className="btn btn-primary" type="button" disabled={!currency || !canManage || busy} onClick={post}>
+          <Button variant="primary" type="button" disabled={!currency || !canManage || busy} onClick={post}>
             ترحيل فروق الفواتير
-          </button>
+          </Button>
           <button className="btn" type="button" disabled={busy} onClick={loadRows}>السجل</button>
         </div>
       </div>
@@ -190,9 +191,9 @@ export function InvoiceFxRevaluationPanel({
                   <td>{r.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>
                     {r.status === "POSTED" && (
-                      <button className="btn btn-ghost" type="button" disabled={!canManage || busy} onClick={() => reverse(r.id)}>
+                      <Button plain className="btn btn-ghost" type="button" disabled={!canManage || busy} onClick={() => reverse(r.id)}>
                         عكس
-                      </button>
+                      </Button>
                     )}
                   </td>
                 </tr>

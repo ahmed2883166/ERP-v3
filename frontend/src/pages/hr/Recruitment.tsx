@@ -6,6 +6,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 // التوظيف: طلب ← مرشح ← مقابلة ← عرض ← تعيين (فجوة HR 5).
 
@@ -139,7 +141,7 @@ export default function RecruitmentPage() {
           <Link className="btn btn-primary" to="/hr/recruitment/new">+ طلب توظيف جديد</Link>
         </div>
         {requests.loading ? <Loading /> : requests.error ? <ErrorBox message={requests.error} /> : (requests.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد طلبات توظيف بعد.</p>
+          <EmptyState title="لا توجد طلبات توظيف بعد." />
         ) : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>العنوان</th><th>العدد</th><th>تم تعيينه</th><th>الحالة</th><th>إجراءات</th></tr></thead>
@@ -149,11 +151,11 @@ export default function RecruitmentPage() {
                   <td>{r.title}</td><td>{r.headcount}</td><td>{r.hired_count}</td>
                   <td>{REQUEST_STATUS[r.status] ?? r.status}</td>
                   <td>
-                    <button className="btn btn-sm" onClick={() => { setSelectedRequest(r.id); setSelectedCandidate(null); }}>المرشحون</button>{" "}
-                    {r.status === "draft" && canApprove && <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/approve/`, {}))}>اعتماد</button>}{" "}
-                    {r.status === "approved" && canEdit && <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/open/`, {}))}>فتح للترشيح</button>}{" "}
+                    <button type="button" className="btn btn-sm" onClick={() => { setSelectedRequest(r.id); setSelectedCandidate(null); }}>المرشحون</button>{" "}
+                    {r.status === "draft" && canApprove && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/approve/`, {}))}>اعتماد</button>}{" "}
+                    {r.status === "approved" && canEdit && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/open/`, {}))}>فتح للترشيح</button>}{" "}
                     {(r.status === "draft" || r.status === "approved" || r.status === "open") && canCreate && (
-                      <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/cancel/`, {}))}>إلغاء</button>
+                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/cancel/`, {}))}>إلغاء</button>
                     )}
                   </td>
                 </tr>
@@ -181,9 +183,9 @@ export default function RecruitmentPage() {
                   <tr key={c.id} className={selectedCandidate === c.id ? "row-selected" : undefined}>
                     <td>{c.full_name}</td><td>{c.phone || "—"}</td><td>{CANDIDATE_STATUS[c.status] ?? c.status}</td>
                     <td>
-                      <button className="btn btn-sm" onClick={() => setSelectedCandidate(c.id)}>المقابلات والعروض</button>{" "}
+                      <button type="button" className="btn btn-sm" onClick={() => setSelectedCandidate(c.id)}>المقابلات والعروض</button>{" "}
                       {c.status !== "hired" && c.status !== "rejected" && canCreate && (
-                        <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-candidates/${c.id}/reject/`, {}))}>رفض</button>
+                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-candidates/${c.id}/reject/`, {}))}>رفض</button>
                       )}
                     </td>
                   </tr>
@@ -209,10 +211,7 @@ export default function RecruitmentPage() {
                       <td>{i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد"}</td>
                       <td>
                         {canEdit && i.result === "pending" && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-primary"
-                            onClick={() => {
+                          <Button variant="outline-primary" size="sm" type="button" onClick={() => {
                               setEvaluatingId(evaluatingId === i.id ? null : i.id);
                               setEvalScore(i.score == null ? "" : String(i.score));
                               setEvalResult("passed");
@@ -220,7 +219,7 @@ export default function RecruitmentPage() {
                             }}
                           >
                             {evaluatingId === i.id ? "إخفاء" : "تقييم"}
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -244,11 +243,7 @@ export default function RecruitmentPage() {
                               <input value={evalNotes} onChange={(e) => setEvalNotes(e.target.value)} />
                             </label>
                             <div className="form-actions">
-                              <button
-                                type="button"
-                                className="btn btn-primary"
-                                disabled={busy}
-                                onClick={() => {
+                              <Button variant="primary" type="button" disabled={busy} onClick={() => {
                                   if (!window.confirm("حفظ تقييم المقابلة؟ لا يُعدَّل التقييم بعد الحفظ.")) return;
                                   void run(async () => {
                                     await apiPost(`/hr/recruitment-interviews/${i.id}/evaluate/`, {
@@ -262,7 +257,7 @@ export default function RecruitmentPage() {
                                 }}
                               >
                                 حفظ التقييم
-                              </button>
+                              </Button>
                             </div>
                           </div>
                         </td>
@@ -298,13 +293,12 @@ export default function RecruitmentPage() {
                     <td className="nowrap">{fmtMoney(o.salary)}</td><td>{fmtDateDMY(o.start_date)}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
                     <td>
                       {o.status === "sent" && canApprove && (
-                        <button className="btn btn-sm btn-primary" disabled={busy}
-                          onClick={() => { if (window.confirm("قبول العرض سيُنشئ ملف موظف للمرشح. متابعة؟")) void run(() => apiPost(`/hr/recruitment-offers/${o.id}/accept/`, {})); }}>
+                        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("قبول العرض سيُنشئ ملف موظف للمرشح. متابعة؟")) void run(() => apiPost(`/hr/recruitment-offers/${o.id}/accept/`, {})); }}>
                           قبول وتحويل لموظف
-                        </button>
+                        </Button>
                       )}{" "}
                       {o.status === "sent" && canCreate && (
-                        <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-offers/${o.id}/decline/`, {}))}>رفض المرشح</button>
+                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-offers/${o.id}/decline/`, {}))}>رفض المرشح</button>
                       )}
                     </td>
                   </tr>

@@ -19,6 +19,9 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { linesSummary, statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
+import { missingReason } from "../forms/validation";
 
 interface NoteLineDraft {
   order_line: string;
@@ -89,6 +92,12 @@ export default function DeliveryNotesPage() {
       product: ol ? String(ol.product) : "",
     });
   };
+
+  // الزرار مقفول لحد ما أمر البيع والفرع يتحددوا.
+  const createBlocker = missingReason([
+    { label: "أمر البيع", ok: Boolean(orderId) },
+    { label: "الفرع", ok: Boolean(branch) },
+  ]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -241,9 +250,9 @@ export default function DeliveryNotesPage() {
                           onChange={(e) => setLine(i, { serial_numbers: e.target.value })}
                         />
                       )}
-                      <button type="button" className="btn btn-sm" onClick={() => setLines((p) => [...p, { order_line: "", product: "", quantity: 0, batch: "", serial_numbers: "" }])}>
+                      <Button variant="primary" size="sm" type="button" onClick={() => setLines((p) => [...p, { order_line: "", product: "", quantity: 0, batch: "", serial_numbers: "" }])}>
                         +
-                      </button>
+                      </Button>
                     </div>
                   );
                 })}
@@ -251,9 +260,14 @@ export default function DeliveryNotesPage() {
             )}
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
+              >
                 {saving ? "جارٍ الحفظ…" : "حفظ الإذن (مسودة)"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/retail/delivery-notes">رجوع للقائمة</Link>
             </div>
           </form>
@@ -289,7 +303,7 @@ export default function DeliveryNotesPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أذونات تسليم بعد.</p>
+          <EmptyState title="لا توجد أذونات تسليم بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -313,22 +327,16 @@ export default function DeliveryNotesPage() {
                     <td>{statusAr(n.status)}</td>
                     <td>
                       {n.status === "DRAFT" && canPost && (
-                        <button
-                          className="btn btn-sm btn-primary"
-                          disabled={actions.busy(n.id, "post")}
-                          onClick={() => actions.act(n.id, "post", n.number)}
+                        <Button variant="primary" size="sm" type="button" disabled={actions.busy(n.id, "post")} onClick={() => actions.act(n.id, "post", n.number)}
                         >
                           {actions.busy(n.id, "post") ? "…" : "ترحيل"}
-                        </button>
+                        </Button>
                       )}{" "}
                       {n.status === "DRAFT" && (
-                        <button
-                          className="btn btn-sm"
-                          disabled={actions.busy(n.id, "cancel")}
-                          onClick={() => actions.act(n.id, "cancel")}
+                        <Button variant="primary" size="sm" type="button" disabled={actions.busy(n.id, "cancel")} onClick={() => actions.act(n.id, "cancel")}
                         >
                           إلغاء
-                        </button>
+                        </Button>
                       )}
                       {n.status === "POSTED" && (
                         <span className="muted small">قيمة مسلَّمة: {fmtMoney((n.lines ?? []).reduce((s, l) => s + Number(l.unit_cost ?? 0) * Number(l.quantity), 0))}</span>

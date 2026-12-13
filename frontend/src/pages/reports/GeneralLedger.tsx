@@ -13,10 +13,11 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
+import { Button } from "../../components/Button";
 interface LedgerLine {
   date: string;
   entry_number: string;
@@ -177,25 +178,13 @@ export function GeneralLedgerPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <ReportExport path="/reports/general-ledger/" query={periodQuery} disabled={!report} />
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => {
+            <Button variant="primary" type="button" onClick={() => {
                 setPage(1);
                 setApplied({ from: dateFrom, to: dateTo, account: accountCode });
               }}
             >
               عرض
-            </button>
-            <button
-              className="btn btn-outline-secondary"
-              type="button"
-              disabled={!report || printBusy}
-              onClick={() => void openPrint()}
-            >
-              {printBusy ? "جاري التجهيز…" : "طباعة / PDF"}
-            </button>
+            </Button>
             {/* رجوع لميزان المراجعة بنفس الفترة المختارة هنا */}
             <Link
               className="btn btn-outline-secondary"
@@ -206,6 +195,12 @@ export function GeneralLedgerPage() {
           </div>
       </div>
       <Card title="الحركات">
+        <ReportToolbar
+          path="/reports/general-ledger/"
+          query={periodQuery}
+          disabled={!report || printBusy}
+          onPrint={() => void openPrint()}
+        />
         {rep.loading && !report ? (
           <Loading />
         ) : rep.error ? (
@@ -276,25 +271,17 @@ export function GeneralLedgerPage() {
             )}
             {pg && pg.total_pages > 1 && (
               <div className="pager ledger-pager">
-                <button
-                  className="btn btn-outline-secondary btn-sm"
-                  type="button"
-                  disabled={!pg.has_prev || rep.loading}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                <Button variant="outline-secondary" size="sm" type="button" disabled={!pg.has_prev || rep.loading} onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
                   السابق
-                </button>
+                </Button>
                 <span className="muted">
                   صفحة {pg.page} من {pg.total_pages} — {pg.total_rows} سطر
                 </span>
-                <button
-                  className="btn btn-outline-secondary btn-sm"
-                  type="button"
-                  disabled={!pg.has_next || rep.loading}
-                  onClick={() => setPage((p) => p + 1)}
+                <Button variant="outline-secondary" size="sm" type="button" disabled={!pg.has_next || rep.loading} onClick={() => setPage((p) => p + 1)}
                 >
                   التالي
-                </button>
+                </Button>
               </div>
             )}
           </>

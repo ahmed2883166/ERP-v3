@@ -30,6 +30,8 @@ import { PosTrackingPicker, type TrackingChoice } from "../components/PosTrackin
 import { DateInput } from "../components/DateInput";
 
 import { fmtDateDMY } from "../dates";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 type CartLine = PosCartLine & { product: Product };
 
@@ -480,9 +482,9 @@ export default function PosPage() {
                   />
                 </label>
                 <div className="form-actions">
-                  <button className="btn btn-outline-secondary" type="button" onClick={() => void closeSession()}>
+                  <Button variant="outline-secondary" type="button" onClick={() => void closeSession()}>
                     إغلاق الجلسة
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -518,7 +520,7 @@ export default function PosPage() {
             </div>
           </form>
         ) : (
-          <p className="muted">لا توجد جلسة مفتوحة، وليس لديك صلاحية فتح جلسة.</p>
+          <EmptyState title="لا توجد جلسة مفتوحة، وليس لديك صلاحية فتح جلسة." />
         )}
         <ErrorBox message={sessError} />
       </Card>
@@ -573,12 +575,12 @@ export default function PosPage() {
             )}
           </div>
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" onClick={() => window.print()}>
+            <Button variant="primary" type="button" onClick={() => window.print()}>
               طباعة
-            </button>
-            <button className="btn btn-outline-secondary" type="button" onClick={newSale}>
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={newSale}>
               بيع جديد
-            </button>
+            </Button>
           </div>
         </Card>
       ) : (
@@ -607,11 +609,11 @@ export default function PosPage() {
             {searchResults.length > 0 && (
               <div className="product-grid">
                 {searchResults.map((p) => (
-                  <button key={p.id} type="button" className="product-tile" onClick={() => { addProduct(p); setSearch(""); focusBarcode(); }}>
+                  <Button plain key={p.id} type="button" onClick={() => { addProduct(p); setSearch(""); focusBarcode(); }}>
                     <span className="product-name">{p.name}</span>
                     <span className="product-price">{fmtMoney(p.sale_price)}</span>
                     {p.barcode && <span className="muted small">{p.barcode}</span>}
-                  </button>
+                  </Button>
                 ))}
               </div>
             )}
@@ -726,15 +728,10 @@ export default function PosPage() {
                             </td>
                             <td>{fmtMoney(lineTotal)}</td>
                             <td>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-secondary"
-                                aria-label={`حذف ${l.product.name}`}
-                                title="حذف البند"
-                                onClick={() => removeLine(l.product.id)}
+                              <Button variant="outline-secondary" size="sm" type="button" aria-label={`حذف ${l.product.name}`} title="حذف البند" onClick={() => removeLine(l.product.id)}
                               >
                                 ×
-                              </button>
+                              </Button>
                             </td>
                           </tr>
                         );
@@ -809,9 +806,9 @@ export default function PosPage() {
               <ErrorBox message={previewError} />
               {!openSession && <ErrorBox message="لا توجد جلسة مفتوحة — افتح جلسة من البطاقة أعلاه قبل البيع." />}
               <ErrorBox message={error} />
-              <button className="btn btn-primary w-100" type="submit" disabled={busy || cart.length === 0 || !openSession || !canSell}>
+              <Button variant="primary" className="w-100" type="submit" disabled={busy || cart.length === 0 || !openSession || !canSell}>
                 {busy ? "جارٍ إتمام البيع…" : "إتمام البيع"}
-              </button>
+              </Button>
             </form>
           </Card>
           </div>
@@ -835,9 +832,9 @@ export default function PosPage() {
             <DateInput value={zDate} onChange={(v) => setZDate(v)} />
           </label>
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" type="button" onClick={() => void loadZ()} disabled={zLoading}>
+            <Button variant="outline-secondary" type="button" onClick={() => void loadZ()} disabled={zLoading}>
               {zLoading ? "جارٍ التحميل…" : "عرض التقرير"}
-            </button>
+            </Button>
             <ReportExport
               path="/retail/z-report/"
               query={`company=${companyId}&branch=${
@@ -874,7 +871,7 @@ export default function PosPage() {
         {sessions.loading ? (
           <Loading />
         ) : (sessions.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد جلسات بعد.</p>
+          <EmptyState title="لا توجد جلسات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">

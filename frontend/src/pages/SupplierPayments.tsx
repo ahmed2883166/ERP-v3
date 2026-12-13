@@ -18,6 +18,8 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 export default function SupplierPaymentsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
@@ -286,7 +288,7 @@ export default function SupplierPaymentsPage() {
                 {openInvoices.loading ? (
                   <Loading />
                 ) : openList.length === 0 ? (
-                  <p className="muted">لا توجد فواتير شراء مرحّلة مفتوحة لهذا المورّد.</p>
+                  <EmptyState title="لا توجد فواتير شراء مرحّلة مفتوحة لهذا المورّد." />
                 ) : (
                   <div className="table-wrap">
                     <table className="table">
@@ -343,13 +345,10 @@ export default function SupplierPaymentsPage() {
                 {hasAllocations && (
                   <p>
                     مجموع التخصيصات: <strong>{fmtMoney(allocatedTotal)}</strong>{" "}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setAmount(String(allocatedTotal))}
+                    <Button variant="primary" size="sm" type="button" onClick={() => setAmount(String(allocatedTotal))}
                     >
                       تعبئة المبلغ من التخصيصات
-                    </button>
+                    </Button>
                   </p>
                 )}
               </>
@@ -368,9 +367,9 @@ export default function SupplierPaymentsPage() {
             </div>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving || exceeds}>
+              <Button variant="primary" type="submit" disabled={saving || exceeds}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الدفعة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/purchasing/payments">رجوع للقائمة</Link>
             </div>
           </form>
@@ -405,7 +404,7 @@ export default function SupplierPaymentsPage() {
         ) : payments.error ? (
           <ErrorBox message={payments.error} />
         ) : (payments.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مدفوعات بعد.</p>
+          <EmptyState title="لا توجد مدفوعات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -438,24 +437,16 @@ export default function SupplierPaymentsPage() {
                     {canReverse && (
                       <td>
                         {p.status === "DRAFT" && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            disabled={reversingId === p.id}
-                            onClick={() => void post(p)}
+                          <Button variant="primary" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void post(p)}
                           >
                             {reversingId === p.id ? "جارٍ الترحيل…" : "ترحيل"}
-                          </button>
+                          </Button>
                         )}
                         {(p.status ?? "POSTED") === "POSTED" && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-danger"
-                            disabled={reversingId === p.id}
-                            onClick={() => void reverse(p)}
+                          <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void reverse(p)}
                           >
                             {reversingId === p.id ? "جارٍ العكس…" : "عكس"}
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}
@@ -472,9 +463,9 @@ export default function SupplierPaymentsPage() {
         <Card title={`سجل سند الصرف رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/purchasing/payments/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

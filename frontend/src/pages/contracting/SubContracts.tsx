@@ -17,6 +17,8 @@ import {
   useContractingLookups,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface LineDraft {
   boq_item: string;
@@ -287,14 +289,14 @@ export default function SubContractsPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ العقد"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/sub-contracts">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -338,23 +340,17 @@ export default function SubContractsPage() {
                   onChange={(e) => setLine(i, { unit_price: readInput(e.target.value) })}
                 />
                 <span className="line-total">{fmtMoney(lineTotal(l))}</span>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline-secondary"
-                  onClick={() => setLines(lines.filter((_, idx) => idx !== i))}
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setLines(lines.filter((_, idx) => idx !== i))}
                   disabled={lines.length === 1}
                 >
                   حذف
-                </button>
+                </Button>
               </div>
             ))}
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              onClick={() => setLines([...lines, EMPTY_LINE])}
+            <Button variant="outline-secondary" type="button" onClick={() => setLines([...lines, EMPTY_LINE])}
             >
               + إضافة سطر
-            </button>
+            </Button>
             <div className="total-bar">
               إجمالي البنود: <strong>{fmtMoney(linesTotal)}</strong>
             </div>
@@ -388,7 +384,7 @@ export default function SubContractsPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد عقود مقاولي باطن بعد.</p>
+          <EmptyState title="لا توجد عقود مقاولي باطن بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -416,14 +412,14 @@ export default function SubContractsPage() {
                     <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
                     <td>
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(c)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(c)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}{" "}
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(c)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(c)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

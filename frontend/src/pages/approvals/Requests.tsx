@@ -21,6 +21,8 @@ import {
   StatusBadge,
   useLoad,
 } from "../../components/ui";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface ApprovalRequest {
   id: number;
@@ -219,9 +221,9 @@ export function RequestsPage() {
                 />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={saving}>
+                <Button variant="primary" type="submit" disabled={saving}>
                   {saving ? "جارٍ الحفظ…" : "إنشاء الطلب"}
-                </button>
+                </Button>
                 <Link className="btn btn-outline-secondary" to="/approvals/requests">رجوع للقائمة</Link>
               </div>
             </div>
@@ -265,7 +267,7 @@ export function RequestsPage() {
         ) : requests.error ? (
           <ErrorBox message={requests.error} />
         ) : !requests.data || requests.data.length === 0 ? (
-          <p className="muted">لا توجد طلبات اعتماد بعد.</p>
+          <EmptyState title="لا توجد طلبات اعتماد بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -289,15 +291,14 @@ export function RequestsPage() {
                   return (
                     <tr key={r.id}>
                       <td>
-                        <button
-                          className="btn btn-ghost"
+                        <Button plain className="btn btn-ghost"
                           type="button"
                           onClick={() =>
                             setSelectedId(selectedId === r.id ? null : r.id)
                           }
                         >
                           {r.document_number}
-                        </button>
+                        </Button>
                       </td>
                       <td>{DOC_TYPE_LABELS[r.doc_type] ?? r.doc_type}</td>
                       <td>{fmtMoney(r.requested_amount)}</td>
@@ -312,29 +313,24 @@ export function RequestsPage() {
                       <td>{r.requested_by_name ?? "—"}</td>
                       <td>
                         {r.status === "DRAFT" && canCreate && (
-                          <button
-                            className="btn btn-ghost"
+                          <Button plain className="btn btn-ghost"
                             type="button"
                             onClick={() => act(r.id, "submit")}
                           >
                             إرسال للاعتماد
-                          </button>
+                          </Button>
                         )}
                         {r.status === "PENDING" && canApprove && (
                           <>
-                            <button
-                              className="btn btn-primary"
-                              type="button"
-                              onClick={() =>
+                            <Button variant="primary" type="button" onClick={() =>
                                 void act(r.id, "approve", {
                                   confirmText: approveConfirmText(r),
                                 })
                               }
                             >
                               اعتماد
-                            </button>{" "}
-                            <button
-                              className="btn btn-ghost"
+                            </Button>{" "}
+                            <Button plain className="btn btn-ghost"
                               type="button"
                               onClick={() =>
                                 setRejectingId(
@@ -343,7 +339,7 @@ export function RequestsPage() {
                               }
                             >
                               رفض
-                            </button>
+                            </Button>
                           </>
                         )}
                       </td>
@@ -374,9 +370,9 @@ export function RequestsPage() {
                 />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit">
+                <Button variant="primary" type="submit">
                   تأكيد الرفض
-                </button>
+                </Button>
               </div>
             </div>
           </form>

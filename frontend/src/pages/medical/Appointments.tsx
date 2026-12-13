@@ -15,6 +15,8 @@ import {
   todayTime,
   useMedicalLookups,
 } from "./shared";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface AppointmentForm {
   patient: string;
@@ -199,14 +201,14 @@ export default function AppointmentsPage() {
               <input value={form.notes} onChange={(e) => setF("notes", e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حجز الموعد"}
-              </button>
+              </Button>
           <Link className="btn btn-outline-secondary" to="/medical/appointments">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -238,7 +240,7 @@ export default function AppointmentsPage() {
         ) : appointments.error ? (
           <ErrorBox message={appointments.error} />
         ) : (appointments.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مواعيد بعد.</p>
+          <EmptyState title="لا توجد مواعيد بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -267,29 +269,29 @@ export default function AppointmentsPage() {
                         </Link>
                       )}{" "}
                       {canEdit && a.status === "BOOKED" && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void doAction(a, medicalApi.appointments.confirm)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => void doAction(a, medicalApi.appointments.confirm)}>
                           تأكيد
-                        </button>
+                        </Button>
                       )}{" "}
                       {canEdit && (a.status === "BOOKED" || a.status === "CONFIRMED") && (
                         <>
-                          <button type="button" className="btn btn-sm btn-outline-warning" onClick={() => void doAction(a, medicalApi.appointments.noShow)}>
+                          <Button variant="primary" size="sm" className="btn-outline-warning" type="button" onClick={() => void doAction(a, medicalApi.appointments.noShow)}>
                             لم يحضر
-                          </button>{" "}
-                          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void doAction(a, medicalApi.appointments.cancel)}>
+                          </Button>{" "}
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void doAction(a, medicalApi.appointments.cancel)}>
                             إلغاء
-                          </button>
+                          </Button>
                         </>
                       )}{" "}
                       {canEdit && a.status !== "COMPLETED" && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(a)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}{" "}
                       {canDelete && a.status === "BOOKED" && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(a)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(a)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

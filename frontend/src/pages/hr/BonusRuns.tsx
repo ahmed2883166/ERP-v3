@@ -5,6 +5,8 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
+import { Button } from "../../components/Button";
+import { TableEmpty } from "../../components/TableEmpty";
 
 // دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
@@ -138,7 +140,7 @@ export default function BonusRunsPage() {
             <tbody>
               {(runs.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={7} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
                 </tr>
               )}
               {(runs.data ?? []).map((r) => (
@@ -147,24 +149,22 @@ export default function BonusRunsPage() {
                   <td>{fmtMoney(r.total_amount)}</td><td>{STATUS[r.status] ?? r.status}</td>
                   <td>
                     {r.status === "draft" && canApprove && (
-                      <button className="btn btn-sm btn-primary" disabled={busy}
-                        onClick={() => {
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => {
                           if (!window.confirm(
                             `اعتماد دورة المكافآت «${r.title}» بإجمالي ${fmtMoney(r.total_amount)}؟ المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف مرة واحدة، ولا تُعدَّل بعد الاعتماد.`,
                           )) return;
                           void run(() => apiPost(`/hr/bonus-runs/${r.id}/approve/`, {}));
-                        }}>اعتماد</button>
+                        }}>اعتماد</Button>
                     )}{" "}
                     {r.status === "approved" && canEdit && r.lines.some((l) => l.included_cycle && !l.included_at) && (
-                      <button className="btn btn-sm" disabled={busy}
-                        onClick={() => { if (window.confirm("فك قفل السطور المسحوبة في دورة مرتبات لم تُعتمد بعد؟")) void run(() => apiPost(`/hr/bonus-runs/${r.id}/release/`, {})); }}>
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("فك قفل السطور المسحوبة في دورة مرتبات لم تُعتمد بعد؟")) void run(() => apiPost(`/hr/bonus-runs/${r.id}/release/`, {})); }}>
                         فك القفل
-                      </button>
+                      </Button>
                     )}
                     {r.lines.length > 0 && (
-                      <button className="btn btn-sm" onClick={() => setSelectedRun(selectedRun === r.id ? null : r.id)}>
+                      <Button variant="primary" size="sm" type="button" onClick={() => setSelectedRun(selectedRun === r.id ? null : r.id)}>
                         {selectedRun === r.id ? "إخفاء" : "التفاصيل"}
-                      </button>
+                      </Button>
                     )}
                   </td>
                   <td>
@@ -205,9 +205,9 @@ export default function BonusRunsPage() {
         <Card title={`سجل دورة المكافآت رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/hr/bonus-runs/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

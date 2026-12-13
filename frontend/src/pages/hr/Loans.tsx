@@ -15,6 +15,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 const STATUS_LABELS: Record<string, string> = {
   active: "نشطة",
@@ -199,9 +201,9 @@ export default function LoansPage() {
               <input value={notes} onChange={(e) => setNotes(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ السلفة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/hr/loans">رجوع للقائمة</Link>
             </div>
           </form>
@@ -242,7 +244,7 @@ export default function LoansPage() {
         ) : loans.error ? (
           <ErrorBox message={loans.error} />
         ) : (loans.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد سلف بعد.</p>
+          <EmptyState title="لا توجد سلف بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table dense">
@@ -288,23 +290,19 @@ export default function LoansPage() {
                               </option>
                             ))}
                           </select>{" "}
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            disabled={disbursing === loan.id}
-                            onClick={() => void disburse(loan)}
+                          <Button variant="primary" size="sm" type="button" disabled={disbursing === loan.id} onClick={() => void disburse(loan)}
                           >
                             {disbursing === loan.id ? "جارٍ الصرف…" : "صرف"}
-                          </button>
+                          </Button>
                         </span>
                       )}
                       {loan.disbursed_at && <span className="muted small">تم الصرف</span>}
                     </td>
                     <td>
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(loan)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(loan)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

@@ -37,6 +37,8 @@ import { useDebouncedValue } from "../../components/ListFilters";
 import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 const EMP_STATUS_LABELS: Record<string, string> = {
   active: "نشط",
@@ -699,21 +701,13 @@ export default function EmployeesPage() {
               </label>
             )}
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={saving}
-              >
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ الموظف"}
-              </button>
+              </Button>
               {editing && (
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary"
-                  onClick={startCreate}
-                >
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -748,28 +742,19 @@ export default function EmployeesPage() {
         <div className="list-toolbar">
           <div className="chip-tabs" role="tablist" aria-label="تصفية الموظفين بالحالة">
             {STATUS_TABS.map((tab) => (
-              <button
-                key={tab.value || "all"}
-                type="button"
-                role="tab"
-                aria-selected={statusFilter === tab.value}
-                className="chip-tab"
-                onClick={() => setStatusFilter(tab.value)}
+              <Button plain key={tab.value || "all"} type="button" role="tab" aria-selected={statusFilter === tab.value} onClick={() => setStatusFilter(tab.value)}
               >
                 {tab.label}
-              </button>
+              </Button>
             ))}
           </div>
           <div className="toolbar-meta">
             <span className="result-count">عدد النتائج: {filteredEmployees.length}</span>
-            <button
-              type="button"
-              className="action-link"
-              onClick={() => void exportExcel()}
+            <Button plain type="button" onClick={() => void exportExcel()}
               disabled={exporting}
             >
               {exporting ? "جارٍ التصدير…" : "تصدير Excel"}
-            </button>
+            </Button>
           </div>
         </div>
         <div className="filter-row">
@@ -786,14 +771,11 @@ export default function EmployeesPage() {
               aria-label="بحث في الموظفين"
             />
             {search !== "" && (
-              <button
-                type="button"
-                className="search-clear"
-                onClick={() => setSearch("")}
+              <Button plain type="button" onClick={() => setSearch("")}
                 aria-label="مسح البحث"
               >
                 ✕
-              </button>
+              </Button>
             )}
           </div>
           <select
@@ -866,30 +848,21 @@ export default function EmployeesPage() {
                         </td>
                         <td>
                           <div className="row-actions">
-                            <button
-                              type="button"
-                              className="action-link"
-                              onClick={() => setSelected(emp)}
+                            <Button plain type="button" onClick={() => setSelected(emp)}
                             >
                               التفاصيل
-                            </button>
+                            </Button>
                             {canEdit && (
-                              <button
-                                type="button"
-                                className="action-link"
-                                onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
+                              <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
                               >
                                 تعديل
-                              </button>
+                              </Button>
                             )}
                             {canDelete && (
-                              <button
-                                type="button"
-                                className="action-link is-danger"
-                                onClick={() => void deleteEmployee(emp)}
+                              <Button plain type="button" onClick={() => void deleteEmployee(emp)}
                               >
                                 حذف
-                              </button>
+                              </Button>
                             )}
                           </div>
                         </td>
@@ -906,34 +879,22 @@ export default function EmployeesPage() {
                   {filteredEmployees.length}
                 </span>
                 <div className="pager-buttons">
-                  <button
-                    type="button"
-                    className="pager-btn"
-                    onClick={() => setPage(Math.max(1, currentPage - 1))}
+                  <Button plain type="button" onClick={() => setPage(Math.max(1, currentPage - 1))}
                     disabled={currentPage === 1}
                   >
                     السابق
-                  </button>
+                  </Button>
                   {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      className="pager-btn"
-                      aria-current={n === currentPage ? "page" : undefined}
-                      aria-label={`الصفحة ${n}`}
-                      onClick={() => setPage(n)}
+                    <Button plain key={n} type="button" aria-current={n === currentPage ? "page" : undefined} aria-label={`الصفحة ${n}`} onClick={() => setPage(n)}
                     >
                       {n}
-                    </button>
+                    </Button>
                   ))}
-                  <button
-                    type="button"
-                    className="pager-btn"
-                    onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
+                  <Button plain type="button" onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
                     disabled={currentPage === totalPages}
                   >
                     التالي
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -984,13 +945,9 @@ export default function EmployeesPage() {
                 />
               </label>
               <div className="form-actions">
-                <button
-                  className="btn btn-primary"
-                  type="submit"
-                  disabled={detailBusy}
-                >
+                <Button variant="primary" type="submit" disabled={detailBusy}>
                   {detailBusy ? "جارٍ الحفظ…" : "تسجيل تغيير الراتب"}
-                </button>
+                </Button>
               </div>
             </form>
           )}
@@ -1026,13 +983,10 @@ export default function EmployeesPage() {
                       <td>{c.is_active ? "نعم" : "لا"}</td>
                       <td>
                         {canEdit && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={() => void removeComponent(c.id)}
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeComponent(c.id)}
                           >
                             حذف
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -1077,13 +1031,9 @@ export default function EmployeesPage() {
                 <DateInput value={compTo} onChange={(v) => setCompTo(v)} />
               </label>
               <div className="form-actions">
-                <button
-                  className="btn btn-primary"
-                  type="submit"
-                  disabled={detailBusy}
-                >
+                <Button variant="primary" type="submit" disabled={detailBusy}>
                   إسناد العنصر
-                </button>
+                </Button>
               </div>
             </form>
           )}
@@ -1126,7 +1076,7 @@ export default function EmployeesPage() {
           {contracts.loading ? (
             <Loading />
           ) : (contracts.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد عقود مسجلة.</p>
+            <EmptyState title="لا توجد عقود مسجلة." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -1188,13 +1138,9 @@ export default function EmployeesPage() {
                 />
               </label>
               <div className="form-actions">
-                <button
-                  className="btn btn-primary"
-                  type="submit"
-                  disabled={detailBusy}
-                >
+                <Button variant="primary" type="submit" disabled={detailBusy}>
                   إضافة عقد
-                </button>
+                </Button>
               </div>
             </form>
           )}
@@ -1432,9 +1378,9 @@ export function EmployeeExtras({
               />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={busy}>
+              <Button variant="primary" type="submit" disabled={busy}>
                 تسجيل المكافأة
-              </button>
+              </Button>
             </div>
           </form>
           <form className="form-grid" onSubmit={submitDisciplinary}>
@@ -1464,9 +1410,9 @@ export function EmployeeExtras({
               />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={busy}>
+              <Button variant="primary" type="submit" disabled={busy}>
                 تسجيل الجزاء
-              </button>
+              </Button>
             </div>
           </form>
         </>

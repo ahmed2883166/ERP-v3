@@ -14,6 +14,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 function today(): string {
   return todayISO();
@@ -155,9 +157,9 @@ export default function SettlementsPage() {
               <input value={description} onChange={(e) => setDescription(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "تسجيل التسوية"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/hr/settlements">رجوع للسجل</Link>
             </div>
           </form>
@@ -176,7 +178,7 @@ export default function SettlementsPage() {
         ) : settlements.error ? (
           <ErrorBox message={settlements.error} />
         ) : (settlements.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد تسويات بعد.</p>
+          <EmptyState title="لا توجد تسويات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -200,14 +202,10 @@ export default function SettlementsPage() {
                     <td>{s.status === "reversed" ? "معكوسة" : s.status === "posted" ? "مرحّلة" : s.status ?? "—"}</td>
                     <td>
                       {canReverse && s.status === "posted" && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={acting === s.id}
-                          onClick={() => void reverse(s)}
+                        <Button variant="outline-danger" size="sm" type="button" disabled={acting === s.id} onClick={() => void reverse(s)}
                         >
                           عكس التسوية
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

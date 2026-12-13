@@ -23,6 +23,8 @@ import {
 import { readInput } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface ReqLineDraft {
   product: string;
@@ -223,32 +225,23 @@ export default function RequisitionsPage() {
                   value={l.estimated_unit_cost || ""}
                   onChange={(e) => setLine(i, { estimated_unit_cost: readInput(e.target.value) })}
                 />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
+                <Button variant="primary" size="sm" type="button" onClick={() =>
                     setLines((p) => [...p, { product: "", quantity: 1, estimated_unit_cost: 0 }])
                   }
                 >
                   +
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label="حذف السطر"
-                  title="حذف السطر"
-                  disabled={setLines.length === 1}
-                  onClick={() => setLines((p) => p.filter((_, idx) => idx !== i))}
+                </Button>
+                <Button variant="primary" size="sm" type="button" aria-label="حذف السطر" title="حذف السطر" disabled={setLines.length === 1} onClick={() => setLines((p) => p.filter((_, idx) => idx !== i))}
                 >
                   ×
-                </button>
+                </Button>
               </div>
             ))}
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الطلب (مسودة)"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/procurement/requisitions">رجوع للقائمة</Link>
             </div>
           </form>
@@ -286,7 +279,7 @@ export default function RequisitionsPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد طلبات شراء بعد.</p>
+          <EmptyState title="لا توجد طلبات شراء بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -321,38 +314,27 @@ export default function RequisitionsPage() {
                       <td>{fmtMoney(r.total)}</td>
                       <td>{procStatusAr(r.status)}</td>
                       <td>
-                        <button
-                          className="btn btn-sm"
-                          onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
                         >
                           {expandedId === r.id ? "إخفاء" : "التفاصيل"}
-                        </button>{" "}
+                        </Button>{" "}
                         {r.status === "DRAFT" && canApprove && (
-                          <button
-                            className="btn btn-sm btn-primary"
-                            disabled={actions.busy(r.id, "submit")}
-                            onClick={() => actions.act(r.id, "submit")}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "submit")} onClick={() => actions.act(r.id, "submit")}
                           >
                             تقديم
-                          </button>
+                          </Button>
                         )}{" "}
                         {r.status === "SUBMITTED" && canApprove && (
-                          <button
-                            className="btn btn-sm btn-primary"
-                            disabled={actions.busy(r.id, "review")}
-                            onClick={() => actions.act(r.id, "review")}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "review")} onClick={() => actions.act(r.id, "review")}
                           >
                             مراجعة
-                          </button>
+                          </Button>
                         )}{" "}
                         {(r.status === "DRAFT" || r.status === "SUBMITTED" || r.status === "REVIEWED") && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={actions.busy(r.id, "cancel")}
-                            onClick={() => actions.act(r.id, "cancel")}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
                           >
                             إلغاء
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -365,12 +347,10 @@ export default function RequisitionsPage() {
                           </p>
                           {r.status === "REVIEWED" && canCreate && (
                             <div className="form-grid">
-                              <button
-                                className="btn btn-sm btn-primary"
-                                onClick={() => void convertToRfq(r)}
+                              <Button variant="primary" size="sm" type="button" onClick={() => void convertToRfq(r)}
                               >
                                 تحويل إلى طلب عروض أسعار (RFQ)
-                              </button>
+                              </Button>
                               <label className="field">
                                 <span>المورّد لأمر الشراء</span>
                                 <select
@@ -385,12 +365,10 @@ export default function RequisitionsPage() {
                                   ))}
                                 </select>
                               </label>
-                              <button
-                                className="btn btn-sm btn-primary"
-                                onClick={() => void convertToOrder(r)}
+                              <Button variant="primary" size="sm" type="button" onClick={() => void convertToOrder(r)}
                               >
                                 تحويل إلى أمر شراء
-                              </button>
+                              </Button>
                             </div>
                           )}
                           {r.status === "CONVERTED" && (

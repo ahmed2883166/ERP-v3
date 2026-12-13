@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { apiGet, apiPost, companyIdOf, type Branch, type Product } from "../api";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch, type Product } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, PageHeader, useLoad } from "../components/ui";
 import { todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { formatQty } from "./commercial";
+import { Button } from "../components/Button";
 
 // رصيد المخزون الافتتاحي — شاشة مستقلة (كانت ملتصقة أسفل شاشة الأرصدة).
 type OpeningStockRow = {
@@ -204,9 +206,9 @@ export default function OpeningStockPage() {
                 />
               </label>
             </div>
-            <button className="btn" onClick={submitOpening}>
+            <Button variant="primary" type="button" onClick={submitOpening}>
               إنشاء الرصيد الافتتاحي
-            </button>
+            </Button>
           </>
         )}
         {(openings.data ?? []).length ? (
@@ -231,9 +233,9 @@ export default function OpeningStockPage() {
                       {o.warehouse_name ? ` / ${o.warehouse_name}` : ""}
                     </td>
                     <td>
-                      {o.quantity} × {o.unit_cost}
+                      {formatQty(o.quantity)} × {fmtMoney(o.unit_cost)}
                     </td>
-                    <td>{o.value}</td>
+                    <td>{fmtMoney(o.value)}</td>
                     <td>
                       {o.status === "REVERSED"
                         ? `معكوس: ${o.reversal_reason ?? ""}`
@@ -241,13 +243,11 @@ export default function OpeningStockPage() {
                     </td>
                     <td>
                       {o.status !== "REVERSED" ? (
-                        <button
-                          className="btn"
-                          onClick={() => reverseOpening(o.id)}
+                        <Button variant="primary" type="button" onClick={() => reverseOpening(o.id)}
                           disabled={!canReverseOpening}
                         >
                           عكس
-                        </button>
+                        </Button>
                       ) : null}
                     </td>
                   </tr>

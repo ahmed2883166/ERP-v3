@@ -40,6 +40,8 @@ import { fmtDateDMY, fmtDateTimeDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { today } from "./commercial";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 interface DraftLine {
   product: string;
@@ -704,23 +706,17 @@ export default function InvoicesPage() {
                   <span className="line-total">
                     {fmtMoney(l.quantity * l.price)}
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline-secondary"
-                    onClick={() =>
+                  <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
                       setLines((prev) => prev.filter((_, idx) => idx !== i))
                     }
                     disabled={lines.length === 1}
                   >
                     حذف
-                  </button>
+                  </Button>
                 </div>
               );
             })}
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              onClick={() =>
+            <Button variant="outline-secondary" type="button" onClick={() =>
                 setLines((prev) => [
                   ...prev,
                   {
@@ -734,7 +730,7 @@ export default function InvoicesPage() {
               }
             >
               + إضافة سطر
-            </button>
+            </Button>
             <AdjustmentSelection
               items={adjustmentSelection.items}
               selected={adjustmentSelection.selected}
@@ -750,13 +746,9 @@ export default function InvoicesPage() {
             </p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={saving}
-              >
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الفاتورة"}
-              </button>
+              </Button>
             </div>
           </form>
         </Card>
@@ -842,7 +834,7 @@ export default function InvoicesPage() {
             ) : invoices.error ? (
               <ErrorBox message={invoices.error} />
             ) : (invoices.data ?? []).length === 0 ? (
-              <p className="muted">لا توجد فواتير مطابقة.</p>
+              <EmptyState title="لا توجد فواتير مطابقة." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -882,65 +874,46 @@ export default function InvoicesPage() {
                               {(inv.status === "DRAFT" ||
                                 inv.status === "REJECTED") &&
                                 canEdit && (
-                                  <button
-                                    className="btn btn-sm btn-outline-secondary"
-                                    disabled={busyId === inv.id}
-                                    onClick={() => void act(inv, "submit")}
+                                  <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "submit")}
                                   >
                                     إرسال للاعتماد
-                                  </button>
+                                  </Button>
                                 )}
                               {inv.status === "PENDING_APPROVAL" &&
                                 canApprove && (
-                                  <button
-                                    className="btn btn-sm btn-outline-secondary"
-                                    disabled={busyId === inv.id}
-                                    onClick={() => void act(inv, "approve")}
+                                  <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "approve")}
                                   >
                                     اعتماد
-                                  </button>
+                                  </Button>
                                 )}
                               {inv.status === "APPROVED" && canPost && (
-                                <button
-                                  className="btn btn-sm btn-outline-secondary"
-                                  disabled={busyId === inv.id}
-                                  onClick={() => void act(inv, "post")}
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
                                 >
                                   ترحيل
-                                </button>
+                                </Button>
                               )}
                               {inv.status === "POSTED" && canReverse && (
-                                <button
-                                  className="btn btn-sm btn-outline-danger"
-                                  disabled={busyId === inv.id}
-                                  onClick={() => void act(inv, "reverse")}
+                                <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "reverse")}
                                 >
                                   عكس
-                                </button>
+                                </Button>
                               )}
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                onClick={() => void toggleExpand(inv)}
+                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
                               >
                                 {expandedId === inv.id
                                   ? "إخفاء التفاصيل"
                                   : "التفاصيل"}
-                              </button>
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                onClick={() => void openPrintSheet(inv)}
+                              </Button>
+                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}
                               >
                                 طباعة
-                              </button>
+                              </Button>
                               {overLimitId === inv.id && canApprove && (
-                                <button
-                                  className="btn btn-sm btn-outline-danger"
-                                  disabled={busyId === inv.id}
-                                  onClick={() => void actOverrideLimit(inv)}
+                                <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void actOverrideLimit(inv)}
                                   title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"
                                 >
                                   تجاوز الحد والترحيل
-                                </button>
+                                </Button>
                               )}
                             </td>
                           )}
@@ -1013,9 +986,13 @@ export default function InvoicesPage() {
                                             "—"}
                                         </td>
                                         <td>{line.quantity}</td>
-                                        <td>{fmtMoney(line.price)}</td>
+                                        <td>{fmtMoney(line.unit_price)}</td>
                                         <td>
-                                          {fmtMoney(line.quantity * line.price)}
+                                          {fmtMoney(
+                                            line.line_total ??
+                                              line.quantity *
+                                                Number(line.unit_price ?? 0),
+                                          )}
                                         </td>
                                       </tr>
                                     ))}
@@ -1039,20 +1016,15 @@ export default function InvoicesPage() {
                                         }
                                         style={{ flex: 1 }}
                                       />
-                                      <button
-                                        className="btn btn-sm btn-outline-danger"
-                                        disabled={busyId === inv.id}
-                                        onClick={() => void rejectInvoice(inv)}
+                                      <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void rejectInvoice(inv)}
                                       >
                                         رفض
-                                      </button>
+                                      </Button>
                                     </div>
                                   )}
                                 <h4 className="sub-title">سجل الفاتورة</h4>
                                 {(historyById[inv.id] ?? []).length === 0 ? (
-                                  <p className="muted">
-                                    لا توجد أحداث مسجلة بعد.
-                                  </p>
+                                  <EmptyState title="لا توجد أحداث مسجلة بعد." />
                                 ) : (
                                   <ul className="audit-changes">
                                     {(historyById[inv.id] ?? []).map(

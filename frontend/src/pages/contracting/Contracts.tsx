@@ -15,6 +15,9 @@ import {
 } from "./shared";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
+import { missingReason } from "../../forms/validation";
 
 interface ContractForm {
   project: string;
@@ -94,6 +97,12 @@ export default function ContractsPage() {
     });
     setFormError(null);
   };
+
+  // الزرار مقفول لحد ما البيانات المطلوبة توصل.
+  const createBlocker = missingReason([
+    { label: "بداية العقد", ok: Boolean(form.start_date) },
+    { label: "نهاية العقد", ok: Boolean(form.end_date) },
+  ]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -195,14 +204,19 @@ export default function ContractsPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
+              >
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ العقد"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/contracts">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -238,7 +252,7 @@ export default function ContractsPage() {
         ) : contracts.error ? (
           <ErrorBox message={contracts.error} />
         ) : (contracts.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد عقود بعد.</p>
+          <EmptyState title="لا توجد عقود بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -268,14 +282,14 @@ export default function ContractsPage() {
                     <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
                     <td>
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(c)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(c)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}{" "}
                       {canDelete && c.status === "DRAFT" && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(c)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(c)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

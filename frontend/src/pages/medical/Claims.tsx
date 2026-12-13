@@ -13,6 +13,8 @@ import {
 } from "./shared";
 import { fmtDateDMY } from "../../dates";
 import { docNumber } from "../../labels";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 export default function ClaimsPage() {
   const { hasPerm } = usePermissions();
@@ -121,9 +123,9 @@ export default function ClaimsPage() {
                 <input value={decisionNotes} onChange={(e) => setDecisionNotes(e.target.value)} />
               </label>
               <div className="form-actions">
-                <button type="button" className="btn btn-primary" onClick={() => void submitDecision()} disabled={busy}>
+                <Button variant="primary" type="button" onClick={() => void submitDecision()} disabled={busy}>
                   {busy ? "جارٍ الحفظ…" : "حفظ القرار"}
-                </button>
+                </Button>
               </div>
             </div>
           )}
@@ -137,7 +139,7 @@ export default function ClaimsPage() {
         ) : claims.error ? (
           <ErrorBox message={claims.error} />
         ) : (claims.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مطالبات بعد — تُنشأ من فاتورة زيارة لها حصة تأمين.</p>
+          <EmptyState title="لا توجد مطالبات بعد — تُنشأ من فاتورة زيارة لها حصة تأمين." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -162,9 +164,9 @@ export default function ClaimsPage() {
                     <td>{c.approved_amount != null ? fmtMoney(c.approved_amount) : "—"}</td>
                     <td><StatusPill status={c.status} labels={CLAIM_STATUS_AR} /></td>
                     <td>
-                      <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => setSelected(c)}>
+                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>
                         التفاصيل
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}

@@ -14,8 +14,10 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface TaxMonth {
   month: string;
@@ -96,28 +98,26 @@ export function SalesTaxPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/sales-tax/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
-              disabled={!report}
-            />
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setApplied({ from: dateFrom, to: dateTo })}
+            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo })}
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
       <Card title="الملخص">
+        <ReportToolbar
+          path="/reports/sales-tax/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
+          disabled={!report}
+          onPrint={() => setShowPrint(true)}
+        />
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !report ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             {report.branch_scope_note_ar && (
@@ -136,11 +136,6 @@ export function SalesTaxPage() {
                 صافي الضريبة المستحقة: {fmtMoney(report.net_payable)}
               </div>
             )}
-            <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-              <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
-                طباعة التقرير
-              </button>
-            </div>
             <div className="table-wrap">
               <table className="table">
                 <thead>
@@ -215,7 +210,7 @@ export function SalesTaxPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !report || report.monthly.length === 0 ? (
-          <p className="muted">لا توجد فواتير مرحّلة في هذه الفترة.</p>
+          <EmptyState title="لا توجد فواتير مرحّلة في هذه الفترة." />
         ) : (
           <div className="table-wrap">
             <table className="table">

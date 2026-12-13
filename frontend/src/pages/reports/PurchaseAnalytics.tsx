@@ -12,11 +12,12 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
 
 type Tab = "supplier" | "product" | "variance" | "ontime" | "top";
 
@@ -73,11 +74,6 @@ export default function PurchaseAnalyticsPage() {
         title="تحليلات المشتريات"
         subtitle="مشتريات الفترة حسب المورّد والمنتج، تباين الأسعار عن آخر سعر شراء، والالتزام بمواعيد التوريد"
       />
-      <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-        <button type="button" className="btn btn-outline-secondary" onClick={() => void openPrint()} disabled={printing}>
-          {printing ? "جارٍ التجهيز…" : "طباعة التقرير"}
-        </button>
-      </div>
       <Card title="الفترة">
         <div className="form-grid">
           <label className="field">
@@ -90,15 +86,9 @@ export default function PurchaseAnalyticsPage() {
           </label>
         </div>
 
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
-          <ReportExport
-            path={`/reports/${path}/`}
-            query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
-            disabled={!data.data}
-          />
-        </div><div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
+<div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
           {TABS.map((t) => (
-            <button
+            <button type="button"
               key={t.key}
               className={`btn ${tab === t.key ? "btn-primary" : ""}`}
               onClick={() => setTab(t.key)}
@@ -110,6 +100,12 @@ export default function PurchaseAnalyticsPage() {
       </Card>
 
       <Card title={TABS.find((t) => t.key === tab)!.label}>
+        <ReportToolbar
+          path={`/reports/${path}/`}
+          query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
+          disabled={!data.data || printing}
+          onPrint={() => void openPrint()}
+        />
         {data.loading ? (
           <Loading />
         ) : data.error ? (
@@ -232,7 +228,7 @@ function SummaryTable({ data, tab, from, to }: { data?: PurchaseAnalytics | null
 
 function VarianceTable({ data }: { data?: PurchaseAnalytics | null }) {
   const rows = data?.rows ?? [];
-  if (rows.length === 0) return <p className="muted">لا توجد بنود أوامر شراء بمرجع سعر سابق في هذه الفترة.</p>;
+  if (rows.length === 0) return <EmptyState title="لا توجد بنود أوامر شراء بمرجع سعر سابق في هذه الفترة." />;
   return (
     <div className="table-wrap">
       <table className="table">
@@ -282,7 +278,7 @@ function OnTimeTable({ data }: { data?: PurchaseAnalytics | null }) {
         <strong>{data?.avg_days_to_receive ?? "—"} يوم</strong>
       </p>
       {rows.length === 0 ? (
-        <p className="muted">لا توجد أوامر مستلمة في هذه الفترة.</p>
+        <EmptyState title="لا توجد أوامر مستلمة في هذه الفترة." />
       ) : (
         <div className="table-wrap">
           <table className="table">

@@ -12,6 +12,9 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
+import { firstError, missingReason, requiredText } from "../../forms/validation";
 
 export default function CostCentersPage() {
   const { user } = useAuth();
@@ -49,9 +52,22 @@ export default function CostCentersPage() {
     centers.setData(await apiGet<CostCenter[]>(centersQuery()));
   };
 
+  // الزرار مقفول لحد ما البيانات المطلوبة توصل — وبيقول الناقص بدل ما يدوس ويطلع خطأ.
+  const createBlocker = missingReason([
+    { label: "كود المركز", ok: code.trim() !== "" },
+    { label: "اسم المركز", ok: name.trim() !== "" },
+  ]);
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!companyId || !code.trim() || !name.trim()) return;
+    const invalid = firstError(
+      requiredText(code, "كود المركز"),
+      requiredText(name, "اسم المركز"),
+    );
+    if (invalid) {
+      setFormError(invalid);
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -131,9 +147,14 @@ export default function CostCentersPage() {
             </div>
             {formError && <ErrorBox message={formError} />}
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
+              >
                 {saving ? "جارٍ الحفظ…" : "إضافة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/cost-centers">رجوع للقائمة</Link>
             </div>
           </form>
@@ -157,9 +178,7 @@ export default function CostCentersPage() {
         ) : centers.error ? (
           <ErrorBox message={centers.error} />
         ) : (centers.data ?? []).length === 0 ? (
-          <p className="muted">
-            لا توجد مراكز تكلفة بعد — أضف مراكز شركتك من الأعلى.
-          </p>
+          <EmptyState title="لا توجد مراكز تكلفة بعد — أضف مراكز شركتك من الأعلى." />
         ) : (
           <>
             {rowError && <ErrorBox message={rowError} />}
@@ -181,24 +200,19 @@ export default function CostCentersPage() {
                       <td>{c.is_active ? "نشط" : "موقوف"}</td>
                       <td>
                         {canEdit && (
-                          <button
-                            className="btn btn-ghost"
+                          <Button plain className="btn btn-ghost"
                             type="button"
                             disabled={busyId === c.id}
                             onClick={() => toggleActive(c)}
                           >
                             {c.is_active ? "إيقاف" : "تفعيل"}
-                          </button>
+                          </Button>
                         )}{" "}
                         {canDelete && (
-                          <button
-                            className="btn btn-danger"
-                            type="button"
-                            disabled={busyId === c.id}
-                            onClick={() => remove(c)}
+                          <Button variant="danger" type="button" disabled={busyId === c.id} onClick={() => remove(c)}
                           >
                             حذف
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>

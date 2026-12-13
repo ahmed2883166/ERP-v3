@@ -29,6 +29,8 @@ import {
   StatusBadge,
   useLoad,
 } from "../../components/ui";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 const SEVERITY_TONE = {
   danger: "red",
@@ -110,7 +112,7 @@ function AlertsListPage() {
       ) : alerts.error ? (
         <ErrorBox message={alerts.error} />
       ) : !alerts.data ? (
-        <p className="muted">لا توجد بيانات.</p>
+        <EmptyState title="لا توجد بيانات." />
       ) : alerts.data.total === 0 ? (
         <Card title="لا تنبيهات مفتوحة">
           <p className="muted">كل الالتزامات مسددة أو غير مستحقة بعد — لا شيء يحتاج انتباهك الآن.</p>
@@ -204,14 +206,14 @@ function AlertsListPage() {
                   p.filed ? (
                     "—"
                   ) : (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline-secondary"
+                    <Button
+                      size="sm"
+                      variant="outline-secondary"
                       disabled={!canManage || marking === p.period_key}
                       onClick={() => void markFiled(p.period_key)}
                     >
                       {marking === p.period_key ? "جارٍ…" : "تم التقديم"}
-                    </button>
+                    </Button>
                   ),
               },
             ]}
@@ -324,9 +326,9 @@ function TaxSettingsPage() {
               />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الإعدادات"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/alerts">
                 رجوع للتنبيهات
               </Link>

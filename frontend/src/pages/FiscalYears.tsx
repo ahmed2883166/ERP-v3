@@ -18,6 +18,8 @@ import {
   PageHeader,
   useLoad,
 } from "../components/ui";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 /**
  * السنوات المالية وإقفال السنة:
@@ -131,7 +133,7 @@ export default function FiscalYearsPage() {
         ) : years.error ? (
           <ErrorBox message={years.error} />
         ) : (years.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد سنوات مالية بعد.</p>
+          <EmptyState title="لا توجد سنوات مالية بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -156,20 +158,15 @@ export default function FiscalYearsPage() {
                     </td>
                     <td>{y.closing_entry_number ?? "—"}</td>
                     <td className="row-actions">
-                      <button
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={() => void loadPreview(y.id)}
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => void loadPreview(y.id)}
                       >
                         معاينة الإقفال
-                      </button>
+                      </Button>
                       {y.is_closed && canClose && (
-                        <button
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={busy}
-                          onClick={() => void doReopen(y)}
+                        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => void doReopen(y)}
                         >
                           إعادة فتح
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -212,9 +209,7 @@ export default function FiscalYearsPage() {
               )}
 
               {preview.rows.length === 0 ? (
-                <p className="muted">
-                  لا توجد أرصدة إيرادات أو مصروفات في هذه السنة — الإقفال سيغلق السنة دون قيد.
-                </p>
+                <EmptyState title="لا توجد أرصدة إيرادات أو مصروفات في هذه السنة — الإقفال سيغلق السنة دون قيد." />
               ) : (
                 <div className="table-wrap">
                   <table className="table">
@@ -253,10 +248,7 @@ export default function FiscalYearsPage() {
 
               <div className="form-actions">
                 {canClose ? (
-                  <button
-                    className="btn btn-primary"
-                    disabled={busy || !preview.can_close}
-                    onClick={() => void doClose()}
+                  <Button variant="primary" type="button" disabled={busy || !preview.can_close} onClick={() => void doClose()}
                     title={
                       preview.can_close
                         ? undefined
@@ -264,7 +256,7 @@ export default function FiscalYearsPage() {
                     }
                   >
                     {busy ? "جارٍ الإقفال…" : "تأكيد الإقفال"}
-                  </button>
+                  </Button>
                 ) : (
                   <p className="muted">الإقفال يتطلب صلاحية الإدارة (accounting:post).</p>
                 )}

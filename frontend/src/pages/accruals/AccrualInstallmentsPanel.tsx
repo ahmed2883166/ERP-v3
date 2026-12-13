@@ -6,6 +6,7 @@ import { apiGet, apiPost, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
 
 interface Installment {
   id: number;
@@ -133,12 +134,12 @@ export function AccrualInstallmentsPanel({
             </div>
           ))}
           <div className="form-actions">
-            <button className="btn" type="button" onClick={() => setDraft([...draft, { due_date: "", amount: "" }])}>
+            <Button variant="primary" type="button" onClick={() => setDraft([...draft, { due_date: "", amount: "" }])}>
               إضافة قسط
-            </button>
-            <button className="btn btn-primary" type="button" disabled={busy} onClick={save}>
+            </Button>
+            <Button variant="primary" type="button" disabled={busy} onClick={save}>
               حفظ الجدول (المجموع {fmtMoney(draftTotal)} من {fmtMoney(totalAmount)})
-            </button>
+            </Button>
           </div>
         </>
       )}

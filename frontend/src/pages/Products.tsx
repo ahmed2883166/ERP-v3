@@ -5,6 +5,8 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 export default function ProductsPage() {
   const { user } = useAuth();
@@ -224,13 +226,13 @@ export default function ProductsPage() {
             </select>
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="submit" disabled={saving}>
+            <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "حفظ المنتج"}
-            </button>
+            </Button>
             {editingId && (
-              <button className="btn btn-outline-secondary" type="button" onClick={resetForm}>
+              <Button variant="outline-secondary" type="button" onClick={resetForm}>
                 إلغاء التعديل
-              </button>
+              </Button>
             )}
           </div>
         </form>
@@ -256,7 +258,7 @@ export default function ProductsPage() {
         ) : products.error ? (
           <ErrorBox message={products.error} />
         ) : (products.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد منتجات بعد.</p>
+          <EmptyState title="لا توجد منتجات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -296,21 +298,16 @@ export default function ProductsPage() {
                     {(canEdit || canDelete) && (
                       <td className="row-actions">
                         {canEdit && (
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => startEdit(p)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}
                           >
                             تعديل
-                          </button>
+                          </Button>
                         )}
                         {canDelete && (
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            disabled={deletingId === p.id}
-                            onClick={() => void removeProduct(p)}
+                          <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void removeProduct(p)}
                           >
                             {deletingId === p.id ? "جارٍ…" : "حذف"}
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}

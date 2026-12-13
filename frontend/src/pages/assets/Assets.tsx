@@ -22,6 +22,8 @@ import {
 } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 function today(): string {
   return todayISO();
@@ -371,9 +373,9 @@ export default function RegisterPage() {
               العهدة / المسؤول
               <input value={custodian} onChange={(e) => setCustodian(e.target.value)} />
             </label>
-            <button className="btn btn-primary" type="submit" disabled={saving}>
+            <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "إنشاء الأصل"}
-            </button>
+            </Button>
             <Link className="btn btn-outline-secondary" to="/assets/register">رجوع للسجل</Link>
           </form>
         </Card>
@@ -403,10 +405,13 @@ export default function RegisterPage() {
         ) : assets.error ? (
           <ErrorBox message={assets.error} />
         ) : (assets.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أصول بعد — أنشئ أول أصل من النموذج أعلاه.</p>
+          <EmptyState
+            title="لا توجد أصول بعد"
+            description="اضغط «+ أصل جديد» لإنشاء أول أصل."
+          />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table-dense">
               <thead>
                 <tr>
                   <th>الكود</th>
@@ -436,20 +441,15 @@ export default function RegisterPage() {
                     </td>
                     <td>{STATUS_LABELS[a.status] ?? a.status}</td>
                     <td>
-                      <button
-                        className="btn btn-sm btn-outline-primary"
-                        onClick={() => setSelectedId(a.id)}
+                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}
                       >
                         التفاصيل
-                      </button>{" "}
+                      </Button>{" "}
                       {canEdit && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-secondary"
-                          onClick={() => startEdit(a)}
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}
                         >
                           تعديل
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -480,12 +480,12 @@ export default function RegisterPage() {
               <input value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={editSaving}>
+              <Button variant="primary" type="submit" disabled={editSaving}>
                 {editSaving ? "جارٍ الحفظ…" : "حفظ التعديل"}
-              </button>
-              <button type="button" className="btn btn-outline-secondary" onClick={() => setEditAsset(null)}>
+              </Button>
+              <Button variant="outline-secondary" type="button" onClick={() => setEditAsset(null)}>
                 إلغاء
-              </button>
+              </Button>
             </div>
             <ErrorBox message={editError} />
           </form>
@@ -518,10 +518,7 @@ export default function RegisterPage() {
                     ))}
                 </select>
               </label>
-              <button
-                className="btn btn-primary"
-                disabled={!acqTreasury}
-                onClick={() =>
+              <Button variant="primary" type="button" disabled={!acqTreasury} onClick={() =>
                   runAction(
                     () =>
                       assetsApi.assets.acquireCash(selected.id, {
@@ -532,7 +529,7 @@ export default function RegisterPage() {
                 }
               >
                 اقتناء نقدي
-              </button>
+              </Button>
               <label>
                 المورّد (اقتناء بفاتورة آجلة)
                 <select value={acqSupplier} onChange={(e) => setAcqSupplier(e.target.value)}>
@@ -550,10 +547,7 @@ export default function RegisterPage() {
                 تاريخ الفاتورة
                 <DateInput value={acqInvoiceDate} onChange={setAcqInvoiceDate} />
               </label>
-              <button
-                className="btn btn-primary"
-                disabled={!acqSupplier || !acqAmount}
-                onClick={() =>
+              <Button variant="primary" type="button" disabled={!acqSupplier || !acqAmount} onClick={() =>
                   runAction(
                     () =>
                       assetsApi.assets.acquireInvoice(selected.id, {
@@ -566,7 +560,7 @@ export default function RegisterPage() {
                 }
               >
                 اقتناء بفاتورة مورّد
-              </button>
+              </Button>
             </div>
           )}
 
@@ -594,9 +588,7 @@ export default function RegisterPage() {
                   ))}
                 </select>
               </label>
-              <button
-                className="btn btn-danger"
-                onClick={() =>
+              <Button variant="danger" type="button" onClick={() =>
                   runAction(
                     () =>
                       assetsApi.assets.dispose(selected.id, {
@@ -611,7 +603,7 @@ export default function RegisterPage() {
                 }
               >
                 استبعاد الأصل
-              </button>
+              </Button>
 
               {(selected.components ?? []).some((c) => c.status === "ACTIVE") && (
                 <>
@@ -702,10 +694,7 @@ export default function RegisterPage() {
                       </label>
                     </>
                   )}
-                  <button
-                    className="btn btn-primary"
-                    disabled={!oldComponent || !newCode || !newName}
-                    onClick={() =>
+                  <Button variant="primary" type="button" disabled={!oldComponent || !newCode || !newName} onClick={() =>
                       runAction(
                         () =>
                           assetsApi.assets.replaceComponent(selected.id, {
@@ -730,7 +719,7 @@ export default function RegisterPage() {
                     }
                   >
                     استبدال المكوّن
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
@@ -826,10 +815,7 @@ export default function RegisterPage() {
                   <input type="number" min="0" step="0.01" value={estimateRemainingUnits} onChange={(e) => setEstimateRemainingUnits(e.target.value)} />
                 </label>
               )}
-              <button
-                className="btn btn-primary"
-                disabled={!estimateReason.trim()}
-                onClick={() =>
+              <Button variant="primary" type="button" disabled={!estimateReason.trim()} onClick={() =>
                   runAction(
                     async () => {
                       const record = await estimateChangesApi.create(selected.id, {
@@ -849,7 +835,7 @@ export default function RegisterPage() {
                 }
               >
                 تسجيل تغيير التقدير
-              </button>
+              </Button>
               {(estimateChanges.data ?? []).length > 0 && (
                 <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
                   <table className="table">
@@ -896,10 +882,7 @@ export default function RegisterPage() {
                 التاريخ
                 <DateInput value={impairDate} onChange={setImpairDate} />
               </label>
-              <button
-                className="btn btn-outline-danger"
-                disabled={!impairAmount}
-                onClick={() =>
+              <Button variant="outline-danger" type="button" disabled={!impairAmount} onClick={() =>
                   runAction(
                     () =>
                       assetsApi.assets.impair(selected.id, {
@@ -911,7 +894,7 @@ export default function RegisterPage() {
                 }
               >
                 تسجيل الانخفاض
-              </button>
+              </Button>
 
               <h3>عكس الاضمحلال</h3>
               <p className="muted">
@@ -942,10 +925,7 @@ export default function RegisterPage() {
                 تاريخ العكس
                 <DateInput value={reversalDate} onChange={setReversalDate} />
               </label>
-              <button
-                className="btn btn-outline-primary"
-                disabled={!recoverableValue}
-                onClick={() =>
+              <Button variant="outline-primary" type="button" disabled={!recoverableValue} onClick={() =>
                   runAction(
                     () =>
                       impairmentReversalsApi.create({
@@ -959,7 +939,7 @@ export default function RegisterPage() {
                 }
               >
                 إنشاء مسودة عكس
-              </button>
+              </Button>
               {(impairmentReversals.data ?? []).length > 0 && (
                 <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
                   <table className="table">
@@ -994,9 +974,7 @@ export default function RegisterPage() {
                           <td>{r.reversal_journal_number ?? r.journal_number ?? "—"}</td>
                           <td>
                             {r.status === "DRAFT" && canPost && (
-                              <button
-                                className="btn btn-sm btn-primary"
-                                onClick={() => {
+                              <Button variant="primary" size="sm" type="button" onClick={() => {
                                   if (
                                     !window.confirm(
                                       `ترحيل عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
@@ -1011,12 +989,10 @@ export default function RegisterPage() {
                                 }}
                               >
                                 ترحيل
-                              </button>
+                              </Button>
                             )}
                             {r.status === "POSTED" && canReverse && (
-                              <button
-                                className="btn btn-sm btn-outline-danger"
-                                onClick={() => {
+                              <Button variant="outline-danger" size="sm" type="button" onClick={() => {
                                   if (
                                     !window.confirm(
                                       `إلغاء عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
@@ -1033,7 +1009,7 @@ export default function RegisterPage() {
                                 }}
                               >
                                 إلغاء العكس
-                              </button>
+                              </Button>
                             )}
                           </td>
                         </tr>
@@ -1056,10 +1032,7 @@ export default function RegisterPage() {
                 التاريخ
                 <DateInput value={revalueDate} onChange={setRevalueDate} />
               </label>
-              <button
-                className="btn btn-primary"
-                disabled={!revalueAmount}
-                onClick={() =>
+              <Button variant="primary" type="button" disabled={!revalueAmount} onClick={() =>
                   runAction(
                     () =>
                       assetsApi.assets.revalue(selected.id, {
@@ -1071,7 +1044,7 @@ export default function RegisterPage() {
                 }
               >
                 إعادة التقييم
-              </button>
+              </Button>
 
               {selected.depreciation_method === "UNITS_OF_PRODUCTION" && (
                 <>
@@ -1088,10 +1061,7 @@ export default function RegisterPage() {
                     التاريخ
                     <DateInput value={prodDate} onChange={setProdDate} />
                   </label>
-                  <button
-                    className="btn btn-primary"
-                    disabled={!prodUnits}
-                    onClick={() =>
+                  <Button variant="primary" type="button" disabled={!prodUnits} onClick={() =>
                       runAction(
                         () =>
                           assetsApi.assets.recordProduction(selected.id, {
@@ -1103,7 +1073,7 @@ export default function RegisterPage() {
                     }
                   >
                     تسجيل الإنتاج
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
@@ -1185,9 +1155,9 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
             <DateInput value={countDate} onChange={setCountDate} />
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void createCount()}>
+            <Button variant="primary" type="button" disabled={busy} onClick={() => void createCount()}>
               إنشاء جرد جديد
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -1196,7 +1166,7 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
       ) : counts.error ? (
         <ErrorBox message={counts.error} />
       ) : (counts.data ?? []).length === 0 ? (
-        <p className="muted">لا توجد جردات بعد.</p>
+        <EmptyState title="لا توجد جردات بعد." />
       ) : (
         <div className="table-wrap">
           <table className="table">
@@ -1217,12 +1187,10 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
                   <td>{c.lines.length}</td>
                   <td>{c.missing_count ?? c.lines.filter((l) => !l.found).length}</td>
                   <td>
-                    <button
-                      className="btn btn-sm btn-outline-secondary"
-                      onClick={() => setOpenId(openId === c.id ? null : c.id)}
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setOpenId(openId === c.id ? null : c.id)}
                     >
                       {openId === c.id ? "إخفاء الأسطر" : "الأسطر"}
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -1251,12 +1219,10 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
                     <td>{line.found ? "نعم" : "مفقود"}</td>
                     {open.status === "DRAFT" && (
                       <td>
-                        <button
-                          className="btn btn-sm btn-outline-secondary"
-                          onClick={() => void mark(open.id, line.id, !line.found)}
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => void mark(open.id, line.id, !line.found)}
                         >
                           {line.found ? "تعليم كمفقود" : "تعليم كموجود"}
-                        </button>
+                        </Button>
                       </td>
                     )}
                   </tr>
@@ -1266,9 +1232,9 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
           </div>
           {open.status === "DRAFT" && canPost && (
             <div className="form-actions">
-              <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void complete(open.id)}>
+              <Button variant="primary" type="button" disabled={busy} onClick={() => void complete(open.id)}>
                 إتمام الجرد
-              </button>
+              </Button>
             </div>
           )}
         </div>

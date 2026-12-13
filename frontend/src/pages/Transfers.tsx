@@ -21,6 +21,9 @@ import {
 import { inputValue, readInput } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
+import { missingReason } from "../forms/validation";
 
 // تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
 // عابر «في الطريق» ثم تأكيد استلام الوجهة كليًا أو جزئيًا؛ النقص
@@ -87,6 +90,13 @@ export default function TransfersPage() {
     transfers.setData(await apiGet<TransferExt[]>(`/retail/transfers/?company=${companyId}`));
   };
   const actions = useDocAction("/retail/transfers", reload);
+
+  // الزرار مقفول لحد ما الفرعين والمنتج والكمية يكونوا جاهزين.
+  const createBlocker = missingReason([
+    { label: "فرع المصدر", ok: Boolean(fromBranch) },
+    { label: "فرع الوجهة", ok: Boolean(toBranch) },
+    { label: "سطر فيه منتج وكمية", ok: lines.some((l) => l.product && Number(l.quantity) > 0) },
+  ]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -224,9 +234,14 @@ export default function TransfersPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
+              >
                 {saving ? "جارٍ الحفظ…" : "حفظ التحويل"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/retail/transfers">رجوع للقائمة</Link>
             </div>
           </form>
@@ -245,7 +260,7 @@ export default function TransfersPage() {
         ) : transfers.error ? (
           <ErrorBox message={transfers.error} />
         ) : (transfers.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد تحويلات بعد.</p>
+          <EmptyState title="لا توجد تحويلات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -272,29 +287,21 @@ export default function TransfersPage() {
                         <td className="row-actions">
                           {t.status === "DRAFT" && (
                             <>
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                disabled={actions.busy(t.id)}
-                                onClick={() => void actions.act(t.id, "post", docNumber(t))}
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "post", docNumber(t))}
                               >
                                 ترحيل (خطوة واحدة)
-                              </button>
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                disabled={actions.busy(t.id)}
-                                onClick={() => void actions.act(t.id, "ship")}
+                              </Button>
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "ship")}
                               >
                                 شحن (خطوتان)
-                              </button>
+                              </Button>
                             </>
                           )}
                           {RECEIVABLE.includes(t.status ?? "") && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              onClick={() => startReceive(t)}
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startReceive(t)}
                             >
                               تأكيد الاستلام
-                            </button>
+                            </Button>
                           )}
                         </td>
                       )}
@@ -345,20 +352,14 @@ export default function TransfersPage() {
                             </label>
                             <ErrorBox message={receiveError} />
                             <div className="form-actions">
-                              <button
-                                className="btn btn-primary"
-                                disabled={receiving}
-                                onClick={() => void submitReceive(t)}
+                              <Button variant="primary" type="button" disabled={receiving} onClick={() => void submitReceive(t)}
                               >
                                 {receiving ? "جارٍ التأكيد…" : "تأكيد الاستلام"}
-                              </button>
-                              <button
-                                className="btn btn-outline-secondary"
-                                disabled={receiving}
-                                onClick={() => setReceivingId(null)}
+                              </Button>
+                              <Button variant="outline-secondary" type="button" disabled={receiving} onClick={() => setReceivingId(null)}
                               >
                                 إلغاء
-                              </button>
+                              </Button>
                             </div>
                           </div>
                         </td>

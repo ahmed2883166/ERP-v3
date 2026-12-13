@@ -14,6 +14,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -187,9 +189,9 @@ export default function PayrollPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الإنشاء…" : "إنشاء الدورة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/hr/payroll">رجوع للقائمة</Link>
             </div>
           </form>
@@ -209,7 +211,7 @@ export default function PayrollPage() {
         ) : cycles.error ? (
           <ErrorBox message={cycles.error} />
         ) : (cycles.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد دورات مرتبات بعد.</p>
+          <EmptyState title="لا توجد دورات مرتبات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -234,13 +236,13 @@ export default function PayrollPage() {
                     <td className="nowrap">{fmtDateDMY(c.payment_date)}</td>
                     <td>{c.status_display ?? STATUS_LABELS[c.status] ?? c.status}</td>
                     <td>
-                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelectedId(c.id)}>
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
                         التفاصيل
-                      </button>{" "}
+                      </Button>{" "}
                       {canDelete && c.status === "draft" && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void deleteCycle(c)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -261,64 +263,40 @@ export default function PayrollPage() {
             <>
               <div className="form-actions">
                 {canPost && (cycle.status === "draft" || cycle.status === "calculated" || cycle.status === "review") && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={acting === `${cycle.id}:calculate`}
-                    onClick={() => void runAction(cycle.id, "calculate", () => hrApi.cycles.calculate(cycle.id))}
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:calculate`} onClick={() => void runAction(cycle.id, "calculate", () => hrApi.cycles.calculate(cycle.id))}
                   >
                     {acting === `${cycle.id}:calculate` ? "جارٍ الاحتساب…" : "احتساب"}
-                  </button>
+                  </Button>
                 )}
                 {canPost && cycle.status === "calculated" && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={acting === `${cycle.id}:review`}
-                    onClick={() => void runAction(cycle.id, "review", () => hrApi.cycles.sendToReview(cycle.id))}
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:review`} onClick={() => void runAction(cycle.id, "review", () => hrApi.cycles.sendToReview(cycle.id))}
                   >
                     إرسال للمراجعة
-                  </button>
+                  </Button>
                 )}
                 {canApprove && cycle.status === "review" && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={acting === `${cycle.id}:approve`}
-                    onClick={() => void runAction(cycle.id, "approve", () => hrApi.cycles.approve(cycle.id))}
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:approve`} onClick={() => void runAction(cycle.id, "approve", () => hrApi.cycles.approve(cycle.id))}
                   >
                     اعتماد
-                  </button>
+                  </Button>
                 )}
                 {canPost && cycle.status === "approved" && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={acting === `${cycle.id}:post`}
-                    onClick={() => void runAction(cycle.id, "post", () => hrApi.cycles.post(cycle.id))}
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:post`} onClick={() => void runAction(cycle.id, "post", () => hrApi.cycles.post(cycle.id))}
                   >
                     ترحيل
-                  </button>
+                  </Button>
                 )}
                 {canReverse && cycle.status === "paid" && (
-                  <button
-                    type="button"
-                    className="btn btn-outline-danger"
-                    disabled={acting === `${cycle.id}:reverse_payment`}
-                    onClick={() => void runAction(cycle.id, "reverse_payment", () => hrApi.cycles.reversePayment(cycle.id))}
+                  <Button variant="outline-danger" type="button" disabled={acting === `${cycle.id}:reverse_payment`} onClick={() => void runAction(cycle.id, "reverse_payment", () => hrApi.cycles.reversePayment(cycle.id))}
                   >
                     عكس الصرف
-                  </button>
+                  </Button>
                 )}
                 {canReverse && cycle.status === "posted" && (
-                  <button
-                    type="button"
-                    className="btn btn-outline-danger"
-                    disabled={acting === `${cycle.id}:reverse_posting`}
-                    onClick={() => void runAction(cycle.id, "reverse_posting", () => hrApi.cycles.reversePosting(cycle.id))}
+                  <Button variant="outline-danger" type="button" disabled={acting === `${cycle.id}:reverse_posting`} onClick={() => void runAction(cycle.id, "reverse_posting", () => hrApi.cycles.reversePosting(cycle.id))}
                   >
                     عكس الترحيل
-                  </button>
+                  </Button>
                 )}
               </div>
 
@@ -343,9 +321,9 @@ export default function PayrollPage() {
                     </select>
                   </label>
                   <div className="form-actions">
-                    <button className="btn btn-primary" type="submit" disabled={acting === `${cycle.id}:pay`}>
+                    <Button variant="primary" type="submit" disabled={acting === `${cycle.id}:pay`}>
                       {acting === `${cycle.id}:pay` ? "جارٍ الصرف…" : "صرف"}
-                    </button>
+                    </Button>
                   </div>
                 </form>
               )}
@@ -382,13 +360,10 @@ export default function PayrollPage() {
                             <td>{fmtMoney(r.net_pay)}</td>
                             <td>{fmtMoney(r.company_cost)}</td>
                             <td>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-secondary"
-                                onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
+                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
                               >
                                 {expanded[r.id] ? "إخفاء التفاصيل" : "التفاصيل"}
-                              </button>
+                              </Button>
                             </td>
                           </tr>
                           {expanded[r.id] && (

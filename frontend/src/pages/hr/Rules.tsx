@@ -15,6 +15,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { fmtDateDMY, todayISO } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 function today(): string {
   return todayISO();
@@ -297,13 +299,13 @@ export default function RulesPage() {
               <input type="number" step="0.01" min="0" max="100" value={insuranceExpat.employerRate} onChange={(e) => setInsEx("employerRate", e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء مجموعة القواعد"}
-              </button>
+              </Button>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -326,7 +328,7 @@ export default function RulesPage() {
         ) : ruleSets.error ? (
           <ErrorBox message={ruleSets.error} />
         ) : (ruleSets.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مجموعات قواعد بعد.</p>
+          <EmptyState title="لا توجد مجموعات قواعد بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -352,9 +354,9 @@ export default function RulesPage() {
                     <td>{r.is_active ? "نعم" : "لا"}</td>
                     <td>
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(r)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(r)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -374,7 +376,7 @@ export default function RulesPage() {
         {taxTables.loading ? (
           <Loading />
         ) : (taxTables.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد جداول ضريبية.</p>
+          <EmptyState title="لا توجد جداول ضريبية." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -406,7 +408,7 @@ export default function RulesPage() {
         ) : taxVersions.error ? (
           <ErrorBox message={taxVersions.error} />
         ) : (taxVersions.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد إصدارات بعد.</p>
+          <EmptyState title="لا توجد إصدارات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -469,9 +471,9 @@ export default function RulesPage() {
               />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إضافة الإصدار"}
-              </button>
+              </Button>
             </div>
           </form>
         )}

@@ -4,6 +4,8 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateTimeDMY } from "../../dates";
+import { Button } from "../../components/Button";
+import { TableEmpty } from "../../components/TableEmpty";
 
 function asList<T>(data: T[] | { results?: T[] } | null): T[] {
   if (!data) return [];
@@ -93,9 +95,9 @@ export default function EmailLogPage() {
               <input type="email" value={to} onChange={(e) => setTo(e.target.value)} dir="ltr" />
             </label>
             <div className="form-actions">
-              <button type="submit" className="btn btn-primary" disabled={sending}>
+              <Button variant="primary" type="submit" disabled={sending}>
                 {sending ? "جارٍ الإرسال…" : "إرسال رسالة اختبار"}
-              </button>
+              </Button>
             </div>
           </form>
         </Card>
@@ -116,7 +118,7 @@ export default function EmailLogPage() {
           <tbody>
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={5} text="لا توجد بيانات بعد." />
                 </tr>
               )}
             {rows.map((r) => (

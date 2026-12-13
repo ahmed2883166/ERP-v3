@@ -16,6 +16,9 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
+import { missingReason } from "../../forms/validation";
 
 const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
@@ -91,6 +94,13 @@ export default function PrepaidPage() {
   const refresh = async () => {
     prepayments.setData(await apiGet<Prepayment[]>(prepaymentsQuery()));
   };
+
+  // الزرار مقفول لحد ما البيانات المطلوبة توصل.
+  const createBlocker = missingReason([
+    { label: "حساب المصروف", ok: Boolean(expenseAccount) },
+    { label: "إجمالي أكبر من صفر", ok: Number(totalAmount) > 0 },
+    { label: "عدد الشهور", ok: Number(months) > 0 },
+  ]);
 
   const submitRecord = async (e: FormEvent) => {
     e.preventDefault();
@@ -274,9 +284,9 @@ export default function PrepaidPage() {
               <DateInput value={recordDate} onChange={setRecordDate} required />
             </label>
             <div className="form-actions">
-              <button type="submit" className="btn-primary" disabled={saving}>
+              <Button plain type="submit" disabled={saving || Boolean(createBlocker)} title={createBlocker ?? undefined}>
                 {saving ? "جارٍ التسجيل…" : "تسجيل المصروف المقدم"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/prepaid">رجوع للقائمة</Link>
             </div>
           </form>
@@ -298,9 +308,9 @@ export default function PrepaidPage() {
               <input type="number" min="1" max="12" value={runMonth}
                 onChange={(e) => setRunMonth(Number(e.target.value))} />
             </label>
-            <button type="button" className="btn-primary" onClick={runAmortizationMonth} disabled={running}>
+            <Button plain type="button" onClick={runAmortizationMonth} disabled={running}>
               {running ? "جارٍ التشغيل…" : `تشغيل استهلاك ${monthName(runYear, runMonth)}`}
-            </button>
+            </Button>
           </div>
         </Card>
       )}
@@ -349,21 +359,21 @@ export default function PrepaidPage() {
                   <td>{fmtMoney(p.remaining_balance)}</td>
                   <td>{STATUS_LABELS[p.status] ?? p.status}</td>
                   <td>
-                    <button className="btn-small" onClick={() => loadSchedule(p.id)}>
+                    <Button plain type="button" className="btn-small" onClick={() => loadSchedule(p.id)}>
                       الجدول
-                    </button>{" "}
+                    </Button>{" "}
                     {canPost && p.status === "ACTIVE" && next && (
-                      <button
+                      <Button plain type="button"
                         className="btn-small"
                         onClick={() => amortizeOne(p.id, next.year, next.month)}
                       >
                         استهلاك {monthName(next.year, next.month)}
-                      </button>
+                      </Button>
                     )}{" "}
                     {canReverse && p.status === "ACTIVE" && p.months_amortized === 0 && (
-                      <button className="btn-small btn-danger" onClick={() => reversePrepayment(p.id)}>
+                      <Button plain type="button" className="btn-small btn-danger" onClick={() => reversePrepayment(p.id)}>
                         عكس
-                      </button>
+                      </Button>
                     )}
                   </td>
                 </tr>
@@ -372,7 +382,7 @@ export default function PrepaidPage() {
           </tbody>
         </table>
         </div>
-        {(prepayments.data ?? []).length === 0 && <p className="muted">لا توجد مصروفات مقدمة بعد.</p>}
+        {(prepayments.data ?? []).length === 0 && <EmptyState title="لا توجد مصروفات مقدمة بعد." />}
       </Card>
 
       {scheduleTarget && schedule && (
@@ -398,9 +408,9 @@ export default function PrepaidPage() {
                     <td>{row.amortized ? "مُستهلك" : "لم يُستهلك"}</td>
                     <td>
                       {canReverse && posted && (
-                        <button className="btn-small btn-danger" onClick={() => reverseAmortization(posted.id)}>
+                        <Button plain type="button" className="btn-small btn-danger" onClick={() => reverseAmortization(posted.id)}>
                           عكس القسط
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

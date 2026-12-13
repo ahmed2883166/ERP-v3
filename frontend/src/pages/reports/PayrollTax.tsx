@@ -15,8 +15,10 @@ import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
-import { ReportExport } from "../../components/ReportExport";
+import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface TaxVersion {
   code: string;
@@ -101,34 +103,27 @@ export function PayrollTaxPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <ReportExport
-              path="/reports/payroll-tax/"
-              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
-              disabled={!report}
-            />
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setApplied({ from: dateFrom, to: dateTo })}
+            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo })}
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
       <Card title="النتيجة">
-          <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-            <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
-              طباعة التقرير
-            </button>
-          </div>
+        <ReportToolbar
+          path="/reports/payroll-tax/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
+          disabled={!report}
+          onPrint={() => setShowPrint(true)}
+        />
 
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !report ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : !report.has_income_tax ? (
           <>
             <div className="success-box">
@@ -150,11 +145,6 @@ export function PayrollTaxPage() {
                 {report.tax_table.valid_from}
               </p>
             )}
-            <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
-              <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
-                طباعة التقرير
-              </button>
-            </div>
             <div className="table-wrap">
               <table className="table">
                 <thead>

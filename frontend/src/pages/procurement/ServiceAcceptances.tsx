@@ -23,6 +23,8 @@ import {
 import { readInput } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 interface AccLineDraft {
   purchase_order_line: string;
@@ -241,32 +243,23 @@ export default function ServiceAcceptancesPage() {
                   value={l.quantity_accepted || ""}
                   onChange={(e) => setLine(i, { quantity_accepted: readInput(e.target.value) })}
                 />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
+                <Button variant="primary" size="sm" type="button" onClick={() =>
                     setLines((p) => [...p, { purchase_order_line: "", quantity_accepted: 1 }])
                   }
                 >
                   +
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label="حذف السطر"
-                  title="حذف السطر"
-                  disabled={setLines.length === 1}
-                  onClick={() => setLines((p) => p.filter((_, idx) => idx !== i))}
+                </Button>
+                <Button variant="primary" size="sm" type="button" aria-label="حذف السطر" title="حذف السطر" disabled={setLines.length === 1} onClick={() => setLines((p) => p.filter((_, idx) => idx !== i))}
                 >
                   ×
-                </button>
+                </Button>
               </div>
             ))}
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الاستلام (مسودة)"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/procurement/service-acceptances">رجوع للقائمة</Link>
             </div>
           </form>
@@ -302,7 +295,7 @@ export default function ServiceAcceptancesPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد استلامات خدمات بعد.</p>
+          <EmptyState title="لا توجد استلامات خدمات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -328,29 +321,21 @@ export default function ServiceAcceptancesPage() {
                       <td>{a.received_by_name ?? "—"}</td>
                       <td>{procStatusAr(a.status)}</td>
                       <td>
-                        <button
-                          className="btn btn-sm"
-                          onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
+                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
                         >
                           {expandedId === a.id ? "إخفاء" : "البنود"}
-                        </button>{" "}
+                        </Button>{" "}
                         {a.status === "DRAFT" && canApprove && (
-                          <button
-                            className="btn btn-sm btn-primary"
-                            disabled={actions.busy(a.id, "accept")}
-                            onClick={() => void doAccept(a)}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(a.id, "accept")} onClick={() => void doAccept(a)}
                           >
                             اعتماد الاستلام
-                          </button>
+                          </Button>
                         )}{" "}
                         {a.status === "DRAFT" && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={actions.busy(a.id, "cancel")}
-                            onClick={() => actions.act(a.id, "cancel")}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(a.id, "cancel")} onClick={() => actions.act(a.id, "cancel")}
                           >
                             إلغاء
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>

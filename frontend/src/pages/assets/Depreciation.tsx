@@ -9,6 +9,8 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
 
 export default function DepreciationPage() {
   const { user } = useAuth();
@@ -38,6 +40,17 @@ export default function DepreciationPage() {
 
   const run = async (e: FormEvent) => {
     e.preventDefault();
+    // تحقق محلي قبل التأكيد: سنة في نطاق معقول وشهر 1–12 (نفس شرط الخدمة).
+    const runYear = Number(year);
+    const runMonth = Number(month);
+    if (!Number.isInteger(runYear) || runYear < 1900 || runYear > 2100) {
+      setRunError("السنة يجب أن تكون بين 1900 و 2100.");
+      return;
+    }
+    if (!Number.isInteger(runMonth) || runMonth < 1 || runMonth > 12) {
+      setRunError("الشهر يجب أن يكون بين 1 و 12.");
+      return;
+    }
     if (
       !window.confirm(
         `تشغيل إهلاك شهر ${month}/${year} يرحّل قيدًا لكل أصل نشط مقتنى` +
@@ -92,16 +105,14 @@ export default function DepreciationPage() {
               الشهر
               <input
                 type="number"
-                min="1"
-                max="12"
                 value={month}
                 onChange={(e) => setMonth(e.target.value)}
                 required
               />
             </label>
-            <button className="btn btn-primary" type="submit" disabled={running}>
+            <Button variant="primary" type="submit" disabled={running}>
               {running ? "جارٍ التشغيل…" : "تشغيل الإهلاك"}
-            </button>
+            </Button>
           </form>
           {result && (
             <p>
@@ -153,7 +164,7 @@ export default function DepreciationPage() {
         ) : depreciations.error ? (
           <ErrorBox message={depreciations.error} />
         ) : (depreciations.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أقساط مرحّلة بعد.</p>
+          <EmptyState title="لا توجد أقساط مرحّلة بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">

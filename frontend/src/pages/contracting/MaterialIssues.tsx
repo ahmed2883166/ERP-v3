@@ -15,6 +15,9 @@ import {
   useContractingLookups,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
+import { Button } from "../../components/Button";
+import { missingReason } from "../../forms/validation";
 
 export default function MaterialIssuesPage() {
   const { hasPerm } = usePermissions();
@@ -55,6 +58,14 @@ export default function MaterialIssuesPage() {
       }),
     );
   };
+
+  // الزرار مقفول لحد ما البيانات المطلوبة توصل.
+  const createBlocker = missingReason([
+    { label: "الفرع", ok: Boolean(branch) },
+    { label: "المشروع", ok: Boolean(project) },
+    { label: "المنتج", ok: Boolean(product) },
+    { label: "كمية أكبر من صفر", ok: Number(quantity) > 0 },
+  ]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -179,9 +190,14 @@ export default function MaterialIssuesPage() {
               <input value={notes} onChange={(e) => setNotes(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
+              >
                 {saving ? "جارٍ الحفظ…" : "تسجيل الصرفية (مسودة)"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/material-issues">رجوع للقائمة</Link>
             </div>
           </form>
@@ -213,7 +229,7 @@ export default function MaterialIssuesPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد صرفيات مواد بعد.</p>
+          <EmptyState title="لا توجد صرفيات مواد بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -243,19 +259,19 @@ export default function MaterialIssuesPage() {
                     <td><StatusPill status={it.status} labels={POSTED_STATUS_AR} /></td>
                     <td>
                       {it.status === "DRAFT" && canPost && (
-                        <button type="button" className="btn btn-sm btn-primary" disabled={busy(it.id, "post")} onClick={() => void act(it, "post")}>
+                        <Button variant="primary" size="sm" type="button" disabled={busy(it.id, "post")} onClick={() => void act(it, "post")}>
                           {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
-                        </button>
+                        </Button>
                       )}{" "}
                       {it.status === "POSTED" && canReverse && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" disabled={busy(it.id, "reverse")} onClick={() => void act(it, "reverse")}>
+                        <Button variant="outline-danger" size="sm" type="button" disabled={busy(it.id, "reverse")} onClick={() => void act(it, "reverse")}>
                           {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}
-                        </button>
+                        </Button>
                       )}{" "}
                       {it.status === "DRAFT" && canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(it)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

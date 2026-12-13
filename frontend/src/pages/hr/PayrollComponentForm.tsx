@@ -20,6 +20,7 @@ import {
   methodLabel,
   valueHint,
 } from "./payrollComponentOptions";
+import { Button } from "../../components/Button";
 
 interface ComponentForm {
   code: string;
@@ -391,9 +392,9 @@ function PayrollComponentForm({
           </p>
         )}
         <div className="form-actions">
-          <button className="btn btn-primary" type="submit" disabled={saving}>
+          <Button variant="primary" type="submit" disabled={saving}>
             {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ البند"}
-          </button>
+          </Button>
           <Link className="btn btn-outline-secondary" to="/hr/payroll-components">
             رجوع للقائمة
           </Link>

@@ -14,6 +14,7 @@ import {
 import { useLoad } from "../components/ui";
 import { monthStartISO, todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
 
 export function today(): string {
   return todayISO();
@@ -307,26 +308,20 @@ export function PricedLinesEditor({
               {fmtMoney(pricedLineTotal(l))}
             </strong>
           </div>
-          <button
-            type="button"
-            className="btn btn-sm btn-outline-secondary line-field--action"
-            onClick={() => onChange(lines.filter((_, idx) => idx !== i))}
+          <Button variant="outline-secondary" size="sm" className="line-field--action" type="button" onClick={() => onChange(lines.filter((_, idx) => idx !== i))}
             disabled={lines.length === 1}
           >
             حذف
-          </button>
+          </Button>
           {l.linkLabel && (
             <span className="muted small line-link">{l.linkLabel}</span>
           )}
         </div>
       ))}
-      <button
-        type="button"
-        className="btn btn-outline-secondary"
-        onClick={() => onChange([...lines, emptyPricedLine()])}
+      <Button variant="outline-secondary" type="button" onClick={() => onChange([...lines, emptyPricedLine()])}
       >
         + إضافة سطر
-      </button>
+      </Button>
       <div className="total-bar">
         الإجمالي: <strong>{fmtMoney(pricedLinesTotal(lines))}</strong>
       </div>
@@ -375,23 +370,17 @@ export function QtyLinesEditor({
               setLine(i, { quantity: readInput(e.target.value) })
             }
           />
-          <button
-            type="button"
-            className="btn btn-sm btn-outline-secondary"
-            onClick={() => onChange(lines.filter((_, idx) => idx !== i))}
+          <Button variant="outline-secondary" size="sm" type="button" onClick={() => onChange(lines.filter((_, idx) => idx !== i))}
             disabled={lines.length === 1}
           >
             حذف
-          </button>
+          </Button>
         </div>
       ))}
-      <button
-        type="button"
-        className="btn btn-outline-secondary"
-        onClick={() => onChange([...lines, { product: "", quantity: 1 }])}
+      <Button variant="outline-secondary" type="button" onClick={() => onChange([...lines, { product: "", quantity: 1 }])}
       >
         + إضافة سطر
-      </button>
+      </Button>
     </div>
   );
 }

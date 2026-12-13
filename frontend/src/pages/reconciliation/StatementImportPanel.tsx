@@ -6,6 +6,7 @@ import { useState } from "react";
 import { apiGet, apiPost, apiUploadForm, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
 
 interface PreviewRow {
   row_number: number;
@@ -179,16 +180,12 @@ export function StatementImportPanel({
             {p.reference ? ` — مرجع ${p.reference}` : ""}
           </p>
           {p.group_proposal && (
-            <button
-              className="btn btn-primary"
-              type="button"
-              disabled={!canEdit || busy}
-              onClick={() =>
+            <Button variant="primary" type="button" disabled={!canEdit || busy} onClick={() =>
                 confirmMatch(p.statement_line, p.group_proposal!.map((g) => ({ journal_entry: g.journal_entry, amount: g.amount })))
               }
             >
               تأكيد المجموعة: {p.group_proposal.map((g) => `${g.entry_number} (${fmtMoney(g.amount)})`).join(" + ")}
-            </button>
+            </Button>
           )}
           <div className="table-wrap">
             <table className="table">
@@ -199,14 +196,13 @@ export function StatementImportPanel({
                     <td>{c.entry_number}{c.exact_amount ? " (مبلغ مطابق)" : ""}</td>
                     <td className="nowrap">{fmtDateDMY(c.entry_date)}</td><td>{fmtMoney(c.proposed_amount)}</td><td>{c.date_distance_days}</td>
                     <td>
-                      <button
-                        className="btn btn-ghost"
+                      <Button plain className="btn btn-ghost"
                         type="button"
                         disabled={!canEdit || busy}
                         onClick={() => confirmMatch(p.statement_line, [{ journal_entry: c.journal_entry, amount: c.proposed_amount }])}
                       >
                         تأكيد
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}

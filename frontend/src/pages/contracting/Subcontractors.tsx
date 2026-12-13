@@ -7,6 +7,8 @@ import {
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { useContractingLookups } from "./shared";
+import { Button } from "../../components/Button";
+import { missingReason } from "../../forms/validation";
 
 interface SubForm {
   name: string;
@@ -71,6 +73,11 @@ export default function SubcontractorsPage() {
     });
     setFormError(null);
   };
+
+  // الزرار مقفول لحد ما البيانات المطلوبة توصل.
+  const createBlocker = missingReason([
+    { label: "اسم مقاول الباطن", ok: form.name.trim() !== "" },
+  ]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -155,14 +162,19 @@ export default function SubcontractorsPage() {
               <input type="checkbox" checked={form.is_active} onChange={(e) => setF("is_active", e.target.checked)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
+              >
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ مقاول الباطن"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/subcontractors">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -207,14 +219,14 @@ export default function SubcontractorsPage() {
                     <td>{s.is_active ? "نعم" : "لا"}</td>
                     <td>
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(s)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(s)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}{" "}
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(s)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(s)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

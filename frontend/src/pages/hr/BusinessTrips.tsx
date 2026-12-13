@@ -6,6 +6,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
+import { TableEmpty } from "../../components/TableEmpty";
 
 // مهمات العمل: بدل يومي بعملة وسعر صرف، سلفة، تسوية ورد/صرف الفرق (فجوة HR 9).
 
@@ -125,7 +127,7 @@ export default function BusinessTripsPage() {
             <tbody>
               {(trips.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={9} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={9} text="لا توجد بيانات بعد." />
                 </tr>
               )}
               {(trips.data ?? []).map((t) => (
@@ -141,8 +143,7 @@ export default function BusinessTripsPage() {
                   <td>{STATUS[t.status] ?? t.status}</td>
                   <td>
                     {t.status === "draft" && Number(t.advance_amount) > 0 && canPost && (
-                      <button className="btn btn-sm" disabled={busy || !treasuryAccount}
-                        onClick={() => {
+                      <Button variant="primary" size="sm" type="button" disabled={busy || !treasuryAccount} onClick={() => {
                           const account = (treasury.data ?? []).find((x) => String(x.id) === treasuryAccount);
                           if (
                             !window.confirm(
@@ -154,15 +155,14 @@ export default function BusinessTripsPage() {
                           void run(() => apiPost(`/hr/business-trips/${t.id}/pay-advance/`, { treasury_account: Number(treasuryAccount) }));
                         }}>
                         صرف السلفة
-                      </button>
+                      </Button>
                     )}{" "}
                     {(t.status === "draft" || t.status === "advance_paid") && canPost && (
                       <>
                         <input type="number" step="0.01" min="0" placeholder={`الفعلي (${t.currency_code})`}
                           value={actualByTrip[t.id] ?? ""} style={{ width: 130 }}
                           onChange={(e) => setActualByTrip({ ...actualByTrip, [t.id]: e.target.value })} />{" "}
-                        <button className="btn btn-sm btn-primary" disabled={busy}
-                          onClick={() => {
+                        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => {
                             const raw = actualByTrip[t.id];
                             const actual = raw === undefined || raw === "" ? null : Number(raw);
                             if (
@@ -180,12 +180,11 @@ export default function BusinessTripsPage() {
                             }));
                           }}>
                           تسوية
-                        </button>
+                        </Button>
                       </>
                     )}{" "}
                     {t.status === "settled" && canPost && (
-                      <button className="btn btn-sm btn-primary" disabled={busy || !treasuryAccount}
-                        onClick={() => {
+                      <Button variant="primary" size="sm" type="button" disabled={busy || !treasuryAccount} onClick={() => {
                           const account = (treasury.data ?? []).find((x) => String(x.id) === treasuryAccount);
                           const diff = Number(t.difference_amount);
                           if (
@@ -200,16 +199,15 @@ export default function BusinessTripsPage() {
                           void run(() => apiPost(`/hr/business-trips/${t.id}/settle-difference/`, { treasury_account: Number(treasuryAccount) }));
                         }}>
                         {Number(t.difference_amount) > 0 ? "صرف الفرق للموظف" : "استلام رد الفرق"}
-                      </button>
+                      </Button>
                     )}{" "}
                     {(t.status === "settled" || t.status === "advance_paid") && canReverse && (
-                      <button className="btn btn-sm" disabled={busy}
-                        onClick={() => { if (window.confirm("عكس آخر مرحلة من المهمة؟")) void run(() => apiPost(`/hr/business-trips/${t.id}/reverse/`, {})); }}>
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("عكس آخر مرحلة من المهمة؟")) void run(() => apiPost(`/hr/business-trips/${t.id}/reverse/`, {})); }}>
                         عكس
-                      </button>
+                      </Button>
                     )}{" "}
                     {t.status === "draft" && canCreate && (
-                      <button className="btn btn-sm" disabled={busy}
+                      <button type="button" className="btn btn-sm" disabled={busy}
                         onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/cancel/`, {}))}>إلغاء</button>
                     )}
                   </td>

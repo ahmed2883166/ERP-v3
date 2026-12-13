@@ -6,9 +6,11 @@ import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { PrintPreview } from "../components/PrintPreview";
-import { ReportExport } from "../components/ReportExport";
+import { ReportToolbar } from "../components/ReportToolbar";
 import { fmtDateArLong, fmtPeriodArLong } from "../datesAr";
 import { todayISO } from "../dates";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 /** تاريخ محلي بصيغة YYYY-MM-DD (بلا إزاحة منطقة زمنية من toISOString). */
 function isoDate(d: Date): string {
@@ -155,13 +157,9 @@ export default function TrialBalancePage() {
             <DateInput value={dateTo} onChange={(v) => setDateTo(v)} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={loading}
-            >
+            <Button variant="primary" type="submit" disabled={loading}>
               {loading ? "جارٍ التحميل…" : "عرض الميزان"}
-            </button>
+            </Button>
           </div>
         </form>
         <ErrorBox message={error} />
@@ -171,20 +169,11 @@ export default function TrialBalancePage() {
         <Loading />
       ) : data ? (
         <Card title="النتيجة">
-          <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
-            <button
-              type="button"
-              className="btn btn-outline-secondary no-print"
-              onClick={() => setShowPrint(true)}
-            >
-              طباعة الميزان
-            </button>
-            {/* نفس مسار الشاشة: التصدير من الخادم بنفس الفلاتر والنطاق. */}
-            <ReportExport
-              path="/accounting/trial-balance/"
-              query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
-            />
-          </div>
+          <ReportToolbar
+            path="/accounting/trial-balance/"
+            query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
+            onPrint={() => setShowPrint(true)}
+          />
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -259,7 +248,7 @@ export default function TrialBalancePage() {
             </table>
           </div>
           {data.rows.length === 0 && (
-            <p className="muted">لا توجد أرصدة في هذه الفترة.</p>
+            <EmptyState title="لا توجد أرصدة في هذه الفترة." />
           )}
         </Card>
       ) : (

@@ -32,6 +32,9 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
+import { missingReason } from "../forms/validation";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -107,6 +110,13 @@ export default function SalesReturnsPage() {
       })),
     );
   };
+
+  // الزرار مقفول لحد ما البيانات المطلوبة توصل.
+  const createBlocker = missingReason([
+    { label: "العميل", ok: Boolean(customer) },
+    { label: "الفرع", ok: Boolean(branch) },
+    { label: "سطر فيه منتج وكمية", ok: lines.some((l) => l.product) },
+  ]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -253,13 +263,14 @@ export default function SalesReturnsPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
+              <Button
+                variant="primary"
                 type="submit"
-                disabled={saving}
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
               >
                 {saving ? "جارٍ الحفظ…" : "حفظ المرتجع"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/retail/returns">
                 رجوع للقائمة
               </Link>
@@ -297,7 +308,7 @@ export default function SalesReturnsPage() {
             ) : returns.error ? (
               <ErrorBox message={returns.error} />
             ) : (returns.data ?? []).length === 0 ? (
-              <p className="muted">لا توجد مرتجعات بعد.</p>
+              <EmptyState title="لا توجد مرتجعات بعد." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -329,37 +340,28 @@ export default function SalesReturnsPage() {
                               id={r.id}
                             />
                             {canPost && r.status === "DRAFT" && (
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                disabled={actions.busy(r.id)}
-                                onClick={() =>
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
                                   void actions.act(r.id, "post", r.number)
                                 }
                               >
                                 ترحيل
-                              </button>
+                              </Button>
                             )}
                             {canReverse && r.status === "POSTED" && (
-                              <button
-                                className="btn btn-sm btn-outline-danger"
-                                disabled={actions.busy(r.id)}
-                                onClick={() =>
+                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
                                   void actions.act(r.id, "reverse", r.number)
                                 }
                               >
                                 عكس
-                              </button>
+                              </Button>
                             )}
                           </td>
                         )}
                         <td>
-<button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}
+<Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}
                       >
                         سجل
-                      </button>
+                      </Button>
                         </td>
                       </tr>
                     ))}
@@ -374,9 +376,9 @@ export default function SalesReturnsPage() {
         <Card title={`سجل مرتجع البيع رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/retail/returns/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

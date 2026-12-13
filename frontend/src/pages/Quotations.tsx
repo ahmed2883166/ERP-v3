@@ -25,6 +25,9 @@ import {
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
+import { missingReason } from "../forms/validation";
 
 export default function QuotationsPage() {
   const { user } = useAuth();
@@ -67,6 +70,13 @@ export default function QuotationsPage() {
         `تم تحويل العرض ${q.number ?? q.id} إلى أمر بيع ${order.number ?? order.id}.`,
       );
   };
+
+  // الزرار مقفول لحد ما البيانات المطلوبة توصل.
+  const createBlocker = missingReason([
+    { label: "العميل", ok: Boolean(customer) },
+    { label: "الفرع", ok: Boolean(branch) },
+    { label: "سطر فيه منتج وكمية", ok: lines.some((l) => l.product) },
+  ]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -188,13 +198,14 @@ export default function QuotationsPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
+              <Button
+                variant="primary"
                 type="submit"
-                disabled={saving}
+                disabled={saving || Boolean(createBlocker)}
+                title={createBlocker ?? undefined}
               >
                 {saving ? "جارٍ الحفظ…" : "حفظ عرض السعر"}
-              </button>
+              </Button>
               <Link
                 className="btn btn-outline-secondary"
                 to="/retail/quotations"
@@ -222,7 +233,7 @@ export default function QuotationsPage() {
           ) : quotations.error ? (
             <ErrorBox message={quotations.error} />
           ) : (quotations.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد عروض أسعار بعد.</p>
+            <EmptyState title="لا توجد عروض أسعار بعد." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -251,42 +262,30 @@ export default function QuotationsPage() {
                             id={q.id}
                           />
                           {canEdit && q.status === "DRAFT" && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              disabled={actions.busy(q.id)}
-                              onClick={() => void actions.act(q.id, "send")}
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "send")}
                             >
                               إرسال
-                            </button>
+                            </Button>
                           )}
                           {canApprove &&
                             (q.status === "SENT" || q.status === "DRAFT") && (
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                disabled={actions.busy(q.id)}
-                                onClick={() => void actions.act(q.id, "accept")}
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "accept")}
                               >
                                 قبول
-                              </button>
+                              </Button>
                             )}
                           {canEdit &&
                             (q.status === "SENT" || q.status === "DRAFT") && (
-                              <button
-                                className="btn btn-sm btn-outline-danger"
-                                disabled={actions.busy(q.id)}
-                                onClick={() => void actions.act(q.id, "reject")}
+                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "reject")}
                               >
                                 رفض
-                              </button>
+                              </Button>
                             )}
                           {canCreate && q.status === "ACCEPTED" && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              disabled={actions.busy(q.id)}
-                              onClick={() => void convert(q)}
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void convert(q)}
                             >
                               تحويل لأمر بيع
-                            </button>
+                            </Button>
                           )}
                         </td>
                       )}

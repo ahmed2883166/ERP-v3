@@ -129,7 +129,7 @@ class FcSalesFullCycleTests(TestCase):
         self._rate(day1, "42")
         revalue_open_invoices(self.company, self.usd, day1, user=self.user)
         self.assertEqual(gl(self.company, "1100"), Decimal("4200"))
-        self.assertEqual(gl(self.company, "4710"), Decimal("-200"))
+        self.assertEqual(gl(self.company, "4720"), Decimal("-200"))
         self._assert_match(day1)
         # تحصيل جزئي 50$ @43 = نقد 2150؛ القيمة الدفترية المسددة
         # 50×42 = 2100، وفرق محقق 50 ربحًا.
@@ -137,14 +137,19 @@ class FcSalesFullCycleTests(TestCase):
         self._rate(day2, "43")
         self._receipt(invoice_id, "2150", "50", day2)
         self.assertEqual(gl(self.company, "1100"), Decimal("2100"))
-        self.assertEqual(gl(self.company, "4710"), Decimal("-250"))
+        # محقق: 50 من التحصيل + 100 نصيب الجزء المسدد من إعادة التقييم
+        # (يُنقل من 4720 عند السداد). المتبقي غير المحقق 100 في 4720.
+        self.assertEqual(gl(self.company, "4710"), Decimal("-150"))
+        self.assertEqual(gl(self.company, "4720"), Decimal("-100"))
         self._assert_match(day2)
         # إعادة تقييم المتبقي @44: 50$ × 44 = 2200، وربح فرق 100.
         day3 = self.day0 + datetime.timedelta(days=3)
         self._rate(day3, "44")
         revalue_open_invoices(self.company, self.usd, day3, user=self.user)
         self.assertEqual(gl(self.company, "1100"), Decimal("2200"))
-        self.assertEqual(gl(self.company, "4710"), Decimal("-350"))
+        # إعادة تقييم المتبقي غير محققة: 4720 يصبح 200، والمحقق 150 كما هو.
+        self.assertEqual(gl(self.company, "4710"), Decimal("-150"))
+        self.assertEqual(gl(self.company, "4720"), Decimal("-200"))
         self._assert_match(day3)
         # تحصيل الرصيد كاملًا 50$ @45 = نقد 2250؛ القيمة الدفترية
         # 2200، وفرق محقق 50 ربحًا. الذمة صفر والكشف صفر.
@@ -153,4 +158,6 @@ class FcSalesFullCycleTests(TestCase):
         self._receipt(invoice_id, "2250", "50", day4)
         self.assertEqual(gl(self.company, "1100"), Decimal("0"))
         self.assertEqual(gl(self.company, "4710"), Decimal("-400"))
+        # لا يبقى غير محقق بعد إغلاق الفاتورة.
+        self.assertEqual(gl(self.company, "4720"), Decimal("0"))
         self._assert_match(day4)

@@ -283,24 +283,24 @@ def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, u
             # خصم: زيادة قيمته خسارة، ونقصها ربح.
             if diff > 0:
                 entry_lines.append(
-                    {"account": get_or_create_account(company, "5710"), "debit": diff, "credit": Decimal("0")}
+                    {"account": get_or_create_account(company, "5720"), "debit": diff, "credit": Decimal("0")}
                 )
                 entry_lines.append({"account": account, "debit": Decimal("0"), "credit": diff})
             else:
                 entry_lines.append({"account": account, "debit": -diff, "credit": Decimal("0")})
                 entry_lines.append(
-                    {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": -diff}
+                    {"account": get_or_create_account(company, "4720"), "debit": Decimal("0"), "credit": -diff}
                 )
         else:
             # أصل: زيادة قيمته ربح، ونقصها خسارة.
             if diff > 0:
                 entry_lines.append({"account": account, "debit": diff, "credit": Decimal("0")})
                 entry_lines.append(
-                    {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": diff}
+                    {"account": get_or_create_account(company, "4720"), "debit": Decimal("0"), "credit": diff}
                 )
             else:
                 entry_lines.append(
-                    {"account": get_or_create_account(company, "5710"), "debit": -diff, "credit": Decimal("0")}
+                    {"account": get_or_create_account(company, "5720"), "debit": -diff, "credit": Decimal("0")}
                 )
                 entry_lines.append({"account": account, "debit": Decimal("0"), "credit": -diff})
     entry = post_journal(
@@ -360,6 +360,45 @@ def _cumulative_invoice_difference(kind, invoice_id, as_of_date=None):
     if as_of_date is not None:
         rows = rows.filter(as_of_date__lte=as_of_date)
     return _to_cents(sum((r.difference for r in rows), Decimal("0")))
+
+
+def reclassify_settled_unrealized_fx(*, company, unrealized, entry_date, user=None, branch=None, label=""):
+    """نقل فروق إعادة التقييم غير المحققة التي خرجت بالسداد إلى المحققة.
+
+    إعادة التقييم ترحّل الفرق على 4720/5720 (غير محقق). عند سداد الفاتورة
+    يخرج هذا الجزء من الميزانية، فيبقى في حساب غير محقق إلى الأبد لو لم
+    يُنقل — والحساب غير المحقق لا بد أن يُصفَّر عند تحققه.
+    ``unrealized`` موجب = ربح غير محقق: مدين 4720 / دائن 4710، وسالب:
+    مدين 5710 / دائن 5720. القيد لا يمسّ الميزانية ولا الضرائب.
+    """
+    amount = _to_cents(Decimal(unrealized or 0))
+    if amount == 0:
+        return None
+    from accounting.services import get_or_create_account, post_journal
+
+    unrealized_gain = get_or_create_account(company, "4720")
+    unrealized_loss = get_or_create_account(company, "5720")
+    realized_gain = get_or_create_account(company, "4710")
+    realized_loss = get_or_create_account(company, "5710")
+    if amount > 0:
+        lines = [
+            {"account": unrealized_gain, "debit": amount, "credit": Decimal("0")},
+            {"account": realized_gain, "debit": Decimal("0"), "credit": amount},
+        ]
+    else:
+        lines = [
+            {"account": realized_loss, "debit": -amount, "credit": Decimal("0")},
+            {"account": unrealized_loss, "debit": Decimal("0"), "credit": -amount},
+        ]
+    return post_journal(
+        company=company,
+        entry_date=entry_date,
+        description=f"تحقق فروق عملة غير محققة {label}".strip(),
+        lines=lines,
+        source_type="fx_unrealized_reclass",
+        created_by=user,
+        branch=branch,
+    )
 
 
 def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):
@@ -561,8 +600,10 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
                 continue
             kind = d["invoice_kind"]
             account = get_or_create_account(company, d["account_code"])
-            gain = get_or_create_account(company, "4710")
-            loss = get_or_create_account(company, "5710")
+            # غير محقق: رصيد قائم لم يُسدد بعد. يُنقل إلى 4710/5710
+            # عند السداد (reclassify_settled_unrealized_fx).
+            gain = get_or_create_account(company, "4720")
+            loss = get_or_create_account(company, "5720")
             amount = abs(diff)
             if kind == "SALES":
                 lines = (

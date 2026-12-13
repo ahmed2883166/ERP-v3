@@ -132,7 +132,8 @@ class RevaluationBranchScopeTests(TestCase):
         self.assertEqual(entry.source_type, "fx_revaluation")
         lines = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
         self.assertEqual(lines["1010"], (Decimal("150.00"), Decimal("0")))
-        self.assertEqual(lines["4710"], (Decimal("0"), Decimal("150.00")))
+        # غير محقق: 4720 (فصل فروق العملة غير المحققة عن المحققة).
+        self.assertEqual(lines["4720"], (Decimal("0"), Decimal("150.00")))
 
     def test_admin_posts_company_wide(self):
         resp = self._post(self.admin, "all")

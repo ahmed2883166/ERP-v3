@@ -3282,6 +3282,23 @@ def create_customer_receipt(
                 {"account": get_or_create_account(company, "5710"), "debit": losses, "credit": Decimal("0")}
             )
     # سند القبض مستند إصدار: تاريخه لا يسبق آخر سند مُرقَّم.
+    # الجزء غير المحقق الذي خرج مع هذا التحصيل يُنقل إلى المحقق (ذمة مدينة:
+    # زيادة القيمة الدفترية عن الأصل ربح).
+    _settled_unrealized = Decimal("0")
+    for _inv, _alloc_amount, fx in checked_allocations:
+        if fx and fx.get("carrying_settled") is not None and fx.get("settled_original_base") is not None:
+            _settled_unrealized += fx["carrying_settled"] - fx["settled_original_base"]
+    if _settled_unrealized != 0:
+        from currency.services import reclassify_settled_unrealized_fx
+
+        reclassify_settled_unrealized_fx(
+            company=company,
+            unrealized=_settled_unrealized,
+            entry_date=receipt_date,
+            user=created_by,
+            branch=branch,
+            label="تحصيل عميل",
+        )
     assert_not_before_last_numbered(company, CustomerReceipt, "receipt_date", receipt_date, label="سند القبض")
     number = _next_number(company, "receipt_counter", "RCPT")
     txn = post_treasury_transaction(

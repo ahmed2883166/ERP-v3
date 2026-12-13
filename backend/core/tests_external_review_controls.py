@@ -20,8 +20,9 @@ from accounting.closing import close_fiscal_year
 from accounting.services import post_journal
 from audit.models import AuditLog
 from core.models import Company, Currency, FiscalYear, User
-from core.services import create_fiscal_year
+from core.services import assert_not_self_approval, create_company_with_setup, create_fiscal_year
 from core.tests_branch_scoping import make_company
+from permissions.services import assign_role, seed_default_roles
 
 
 class PreventSelfApprovalGuardTests(TestCase):
@@ -45,11 +46,47 @@ class PreventSelfApprovalGuardTests(TestCase):
         client.force_authenticate(user=root)
         return root, client
 
-    def test_manager_cannot_disable_prevent_self_approval(self):
+    def test_manager_can_disable_for_own_company_and_audit_names_actor(self):
+        # قرار أحمد (١٣/١٢/٢٠٢٦): مدير الشركة يغيّر الإعداد لشركته — شركة
+        # بمحاسب واحد كانت لا تستطيع ترحيل أي مستند بلا تدخل المشرف العام.
         self.assertTrue(self.company.prevent_self_approval)
         resp = self.client.patch(self.url, {"prevent_self_approval": False}, format="json")
-        self.assertEqual(resp.status_code, 403, resp.data)
-        self.assertIn("للمشرف العام", str(resp.data))
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.company.refresh_from_db()
+        self.assertFalse(self.company.prevent_self_approval)
+        entry = AuditLog.objects.filter(resource_type="company", action="update").order_by("-id").first()
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.details.get("event"), "prevent_self_approval_changed")
+        self.assertEqual(entry.details.get("old_value"), True)
+        self.assertEqual(entry.details.get("new_value"), False)
+        self.assertEqual(entry.details.get("actor_username"), self.user.username)
+        self.assertEqual(entry.user_id, self.user.pk)
+
+    def test_disabled_setting_lets_single_accountant_approve_own_document(self):
+        self.client.patch(self.url, {"prevent_self_approval": False}, format="json")
+        # الحارس يقرأ الإعداد من قاعدة البيانات لحظة الاعتماد، فبعد
+        # التعطيل يعتمد المنشئ مستنده، وقبل التعطيل كان يُرفض.
+        assert_not_self_approval(self.company.pk, self.user.pk, self.user)
+
+    def test_enabled_setting_still_blocks_creator_approval(self):
+        with self.assertRaises(ValueError):
+            assert_not_self_approval(self.company.pk, self.user.pk, self.user)
+
+    def test_manager_of_another_company_cannot_touch_this_company(self):
+        other_company = create_company_with_setup(name="شركة مجاورة", currency_code="EGP", country="EG")
+        other_branch = other_company.branches.filter(is_main=True).first()
+        other_user = User.objects.create_user(
+            username="admin2",
+            password="<redacted>",
+            role=User.Role.ADMIN,
+            company=other_company,
+            branch=other_branch,
+        )
+        assign_role(other_user, seed_default_roles(other_company)["admin"], other_company, other_branch)
+        client = APIClient()
+        client.force_authenticate(user=other_user)
+        resp = client.patch(self.url, {"prevent_self_approval": False}, format="json")
+        self.assertEqual(resp.status_code, 404, resp.data)
         self.company.refresh_from_db()
         self.assertTrue(self.company.prevent_self_approval)
 

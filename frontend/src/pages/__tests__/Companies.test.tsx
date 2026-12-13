@@ -13,6 +13,19 @@ vi.mock("../../api", async (importOriginal) => {
     apiPost: vi.fn(),
   };
 });
+const permState = vi.hoisted(() => ({ canManage: true }));
+vi.mock("../../permissions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../permissions")>();
+  return {
+    ...actual,
+    usePermissions: () => ({
+      roles: [],
+      permissions: [],
+      loading: false,
+      hasPerm: (code: string) => code === "core:manage" && permState.canManage,
+    }),
+  };
+});
 vi.mock("../../auth", () => ({
   useAuth: () => ({
     user: authState.user,
@@ -54,8 +67,9 @@ beforeEach(() => {
 });
 
 describe("شركة: إعداد منع الاعتماد الذاتي", () => {
-  it("لا يعرض مفتاح التغيير لغير المشرف العام", async () => {
+  it("لا يعرض مفتاح التغيير لمن لا يملك إدارة الشركة", async () => {
     authState.user = { ...authState.user, is_superuser: false };
+    permState.canManage = false;
     render(
       <MemoryRouter>
         <CompaniesPage />
@@ -63,6 +77,17 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
     );
     await waitFor(() => expect(screen.getByText(/منع اعتماد المنشئ لمستنده:/)).toBeTruthy());
     expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("يعرض المفتاح لمدير الشركة", async () => {
+    authState.user = { ...authState.user, is_superuser: false };
+    permState.canManage = true;
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByRole("checkbox")).toBeTruthy());
   });
 
   it("يعرض المفتاح للمشرف العام", async () => {
@@ -79,6 +104,7 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
 describe("جدول الشركات والفروع", () => {
   it("يعرض الدولة والعملة بالعربي ويخفي الأعمدة الفارغة", async () => {
     authState.user = { ...authState.user, is_superuser: false };
+    permState.canManage = false;
     mockedGet.mockImplementation((path: string) => {
       if (path.startsWith("/core/companies/eligible-managers")) return Promise.resolve([]);
       if (path.startsWith("/core/companies")) return Promise.resolve([company]);

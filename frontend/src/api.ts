@@ -856,6 +856,8 @@ export interface Product {
   id: number;
   name: string;
   sku?: string;
+  unit?: string;
+  is_service?: boolean;
   barcode?: string;
   sale_price: number;
   cost_price?: number;

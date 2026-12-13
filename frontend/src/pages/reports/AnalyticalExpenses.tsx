@@ -10,6 +10,8 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportPrint } from "../../components/ReportPrint";
+import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
@@ -41,6 +43,7 @@ export function AnalyticalExpensesPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [dateFrom, setDateFrom] = useState(monthStart());
+  const [showPrint, setShowPrint] = useState(false);
   const [dateTo, setDateTo] = useState(today());
   const [centerId, setCenterId] = useState("");
   const [applied, setApplied] = useState({
@@ -139,6 +142,11 @@ export function AnalyticalExpensesPage() {
                     {" — "}
                     {fmtMoney(center.total)}
                   </h3>
+                  <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+                    <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+                      طباعة التقرير
+                    </button>
+                  </div>
                   <div className="table-wrap">
                     <table className="table">
                       <thead>
@@ -165,6 +173,25 @@ export function AnalyticalExpensesPage() {
           </>
         )}
       </Card>
+      {showPrint && report && (
+        <ReportPrint
+          docType="analytical_expenses"
+          title="تحليل المصروفات حسب مركز التكلفة"
+          period={fmtPeriodArLong(report.date_from, report.date_to)}
+          sections={[
+            {
+              columns: ["مركز التكلفة / الحساب", "المبلغ"],
+              rows: report.centers.flatMap((c) => [
+                [c.name, fmtMoney(c.total)],
+                ...c.accounts.map((a) => [`${a.code} — ${a.name}`, fmtMoney(a.amount)]),
+              ]),
+              totalRow: ["الإجمالي العام", fmtMoney(report.grand_total)],
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+
     </div>
   );
 }

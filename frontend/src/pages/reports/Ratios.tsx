@@ -5,6 +5,8 @@ import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportPrint } from "../../components/ReportPrint";
+import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
@@ -66,6 +68,7 @@ export default function RatiosPage() {
   const companyId = companyIdOf(user);
   const thisYear = new Date().getFullYear();
   const [dateFrom, setDateFrom] = useState(monthStart());
+  const [showPrint, setShowPrint] = useState(false);
   const [dateTo, setDateTo] = useState(today());
   const [compareYear, setCompareYear] = useState(thisYear - 1);
   const [applied, setApplied] = useState({
@@ -142,6 +145,11 @@ export default function RatiosPage() {
               return (
                 <div key={cat}>
                   <h3>{cat}</h3>
+                  <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+                    <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+                      طباعة التقرير
+                    </button>
+                  </div>
                   <div className="table-wrap">
                     <table className="table">
                       <thead>
@@ -198,6 +206,29 @@ export default function RatiosPage() {
           </>
         )}
       </Card>
+      {showPrint && rep.data && (
+        <ReportPrint
+          docType="ratios"
+          title="النسب المالية التحليلية"
+          period={fmtPeriodArLong(rep.data.date_from, rep.data.date_to)}
+          note={`المقارنة مع سنة ${rep.data.compare_year}`}
+          paper="a4-landscape"
+          sections={[
+            {
+              columns: ["النسبة", "الصيغة", "القيمة الحالية", "القيمة السابقة", "التغير"],
+              rows: rep.data.ratios.map((r) => [
+                r.label_ar,
+                r.formula_ar,
+                r.value == null ? "—" : r.value,
+                r.prior_value == null ? "—" : r.prior_value,
+                r.change == null ? "—" : r.change,
+              ]),
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+
     </div>
   );
 }

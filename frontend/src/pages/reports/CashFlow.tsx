@@ -5,6 +5,8 @@ import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportPrint } from "../../components/ReportPrint";
+import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { DateInput } from "../../components/DateInput";
@@ -74,6 +76,7 @@ export function CashFlowPage() {
     to: today(),
     year: thisYear - 1,
   });
+  const [showPrint, setShowPrint] = useState(false);
   const rep = useLoad<CashFlowComparison>(
     () =>
       apiGet<CashFlowComparison>(
@@ -134,6 +137,11 @@ export function CashFlowPage() {
           <p className="muted">لا توجد بيانات.</p>
         ) : (
           <>
+            <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+              <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+                طباعة التقرير
+              </button>
+            </div>
             <p className="muted">{cur.method}</p>
             {checkOk ? (
               <div className="success-box">التحقق سليم: رصيد أول الفترة + صافي التدفق = رصيد آخر الفترة.</div>
@@ -250,6 +258,29 @@ export function CashFlowPage() {
           </>
         )}
       </Card>
+
+      {showPrint && rep.data && (
+        <ReportPrint
+          docType="cash_flow"
+          title="قائمة التدفقات النقدية"
+          period={fmtPeriodArLong(rep.data.date_from, rep.data.date_to)}
+          note={rep.data.current.method}
+          sections={[
+            {
+              columns: ["البند", "وارد", "صادر", "الصافي"],
+              rows: [
+                ["التدفقات التشغيلية", fmtMoney(rep.data.current.operating.inflows), fmtMoney(rep.data.current.operating.outflows), fmtMoney(rep.data.current.operating.net)],
+                ["التدفقات الاستثمارية", fmtMoney(rep.data.current.investing.inflows), fmtMoney(rep.data.current.investing.outflows), fmtMoney(rep.data.current.investing.net)],
+                ["التدفقات التمويلية", fmtMoney(rep.data.current.financing.inflows), fmtMoney(rep.data.current.financing.outflows), fmtMoney(rep.data.current.financing.net)],
+                ["رصيد النقدية أول الفترة", "", "", fmtMoney(rep.data.current.opening_cash)],
+                ["رصيد النقدية آخر الفترة", "", "", fmtMoney(rep.data.current.closing_cash)],
+              ],
+              totalRow: ["صافي التدفق النقدي", "", "", fmtMoney(rep.data.current.net_cash_flow)],
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )}
     </div>
   );
 }

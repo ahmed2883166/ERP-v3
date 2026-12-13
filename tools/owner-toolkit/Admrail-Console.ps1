@@ -299,6 +299,27 @@ function New-PackageMenu {
     Write-Line "قبل التسليم: الترخيص موجود، PostgreSQL مثبت على جهاز العميل، وتجربة دوسة واحدة على جهاز نظيف." "Yellow"
 }
 
+function New-DemoDataMenu {
+    Write-Line ""
+    Write-Line "بيانات تجريبية للعرض" "White"
+    Write-Line "تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، هترفض ولا تلمس شيء." "Yellow"
+    $name = Read-Host "اسم الشركة [شركة النور للتجارة والتوزيع]"
+    if (-not $name) { $name = "شركة النور للتجارة والتوزيع" }
+    $password = Read-Host "كلمة سر مستخدمي العرض [Nour@2026]"
+    if (-not $password) { $password = "Nour@2026" }
+    $result = Invoke-ErpManage -Arguments @("seed_demo", "--name", $name, "--password", $password) -OnLine { param($line) Write-Line $line }
+    if ($result.ExitCode -ne 0) {
+        Write-Line ""
+        Write-Line "الزرع لم يكتمل. لا شيء نصف مكتوب: كل شيء يُلغى معًا." "Red"
+        Write-Line (($result.Error + " " + $result.Output).Trim()) "DarkGray"
+        return
+    }
+    Write-Line ""
+    Write-Line (($result.Output).Trim()) "Green"
+    Write-Line ""
+    Write-Line ("الدخول: owner أو sales — كلمة السر: " + $password) "Yellow"
+}
+
 $running = $true
 while ($running) {
     Write-Line ""
@@ -320,6 +341,7 @@ while ($running) {
     Write-Line "16) قاعدة البيانات على خادم آخر في الشبكة"
     Write-Line "17) استخدام PostgreSQL المحلي"
     Write-Line "18) بناء حزمة عميل (بدون سورس)" "White"
+    Write-Line "19) املا البرنامج ببيانات تجريبية (للعرض)"
     Write-Line "0) خروج" "White"
     $choice = Read-Host "اختر رقمًا"
     try {
@@ -342,6 +364,7 @@ while ($running) {
             "16" { Set-RemoteDatabaseMenu }
             "17" { Use-LocalDatabaseMenu }
             "18" { New-PackageMenu }
+            "19" { New-DemoDataMenu }
             "0" { $running = $false }
             default { Write-Line "اختيار غير معروف." "Yellow" }
         }

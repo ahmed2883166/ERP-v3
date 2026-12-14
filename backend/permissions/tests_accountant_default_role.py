@@ -101,8 +101,14 @@ class AccountantDefaultRoleTests(TestCase):
             with self.subTest(module=module_code):
                 self.assertFalse({row for row in granted if row[0] == module_code})
 
-    def test_legacy_fallback_map_is_trimmed_too(self):
-        """من لا إسناد له وحقل دوره accountant يأخذ الخريطة المقلّمة نفسها."""
+    def test_legacy_role_field_grants_nothing_without_assignment(self):
+        """بعد 0017: حقل User.role تسمية فقط، والصلاحيات من الإسناد وحده.
+
+        هجرة 0017 حوّلت كل دور مخزّن إلى إسناد صريح، ومسار إنشاء المستخدم في
+        الشاشة ينشئ الإسناد مع المستخدم (core.serializers.UserSerializer.create).
+        فمستخدم يُنشأ بحقل role بلا إسناد لا يأخذ شيئًا: لا قناة صلاحيات ثانية
+        غير ظاهرة في شاشة الأدوار.
+        """
         legacy = User.objects.create_user(
             username="legacy_accountant",
             password="Secret-123-x",
@@ -110,10 +116,7 @@ class AccountantDefaultRoleTests(TestCase):
             company=self.company,
         )
         permissions = get_user_permissions(legacy, self.company)
-        for module_code, action in TRIMMED:
-            with self.subTest(module=module_code, action=action):
-                self.assertNotIn(f"{module_code}:{action}", permissions)
-        self.assertIn("accounting:post", permissions)
+        self.assertEqual(set(permissions), set())
 
 
 class TrimAccountantMigrationTests(TestCase):

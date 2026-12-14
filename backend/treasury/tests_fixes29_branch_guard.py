@@ -205,7 +205,11 @@ class TreasuryOpeningDateConversionTests(TestCase):
     def test_invalid_opening_date_is_400_not_uncaught_orm_error(self):
         with self.assertRaises(DRFValidationError) as ctx:
             self._perform_create("2026-13-45")
-        self.assertIn("opening_balance", ctx.exception.detail)
+        # التحقق صار في مسلسل الحقل: رسالة opening_date بدل opening_balance.
+        self.assertTrue(
+            "opening_balance" in ctx.exception.detail or "opening_date" in ctx.exception.detail,
+            ctx.exception.detail,
+        )
         # لا حساب نصف منشأ ولا قيد افتتاحي.
         self.assertEqual(TreasuryAccount.objects.count(), 0)
         self.assertFalse(JournalEntry.objects.filter(source_type="treasury_opening").exists())

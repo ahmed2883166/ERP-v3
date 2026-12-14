@@ -110,6 +110,46 @@ class RolePermission(models.Model):
         return f"{self.role.name_ar} → {self.permission.code}"
 
 
+class RolePermissionRemoval(models.Model):
+    """أثر إزالة صريحة لصلاحية من دور.
+
+    البذر التلقائي لدور «admin» بعد كل migrate يضيف الصلاحيات التي لم
+    يحصل عليها قط (موديول/إجراء جديد)، ولا يجوز أن يعيد صلاحية أزالها
+    المالك بيده — وهذا الصف هو الفرق بين «لم تُمنح بعد» و«مُنحت ثم
+    أُزيلت».
+    """
+
+    role = models.ForeignKey(
+        Role,
+        on_delete=models.CASCADE,
+        verbose_name="الدور",
+        related_name="permission_removals",
+    )
+    permission = models.ForeignKey(
+        Permission,
+        on_delete=models.CASCADE,
+        verbose_name="الصلاحية",
+        related_name="role_removals",
+    )
+    removed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أزالها",
+        related_name="role_permission_removals",
+    )
+    removed_at = models.DateTimeField("وقت الإزالة", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إزالة صلاحية من دور"
+        verbose_name_plural = "إزالات صلاحيات الأدوار"
+        unique_together = [("role", "permission")]
+
+    def __str__(self):
+        return f"{self.role.name_ar} ✕ {self.permission.code}"
+
+
 class UserRole(models.Model):
     """إسناد دور لمستخدم — داخل شركة (وفرع اختياري)."""
 

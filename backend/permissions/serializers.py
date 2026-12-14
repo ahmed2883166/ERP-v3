@@ -109,20 +109,46 @@ class RoleWriteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             raise PermissionDenied(str(exc)) from None
         return attrs
 
-    def _apply_permissions(self, role, codes):
-        role.role_permissions.all().delete()
+    def _apply_permissions(self, role, codes, actor=None):
+        """يضبط صلاحيات الدور، ويسجّل أثر الإزالة الصريحة.
+
+        الإزالة الصريحة تُحفظ في RolePermissionRemoval كي لا يعيدها البذر
+        التلقائي لدور admin بعد أي migrate؛ وإعادة الإضافة بيد المالك
+        تمسح الأثر.
+        """
+        from .models import RolePermissionRemoval
+
+        wanted = []
         for code in codes or []:
             if ":" not in code:
                 continue
             module_code, action = code.split(":", 1)
             perm = Permission.objects.filter(module__code=module_code, action=action).first()
             if perm is not None:
-                RolePermission.objects.get_or_create(role=role, permission=perm)
+                wanted.append(perm)
+        wanted_ids = {perm.pk for perm in wanted}
+        held_ids = set(role.role_permissions.values_list("permission_id", flat=True))
+        removed_ids = held_ids - wanted_ids
+        role.role_permissions.all().delete()
+        for perm in wanted:
+            RolePermission.objects.get_or_create(role=role, permission=perm)
+        for permission_id in removed_ids:
+            RolePermissionRemoval.objects.get_or_create(
+                role=role,
+                permission_id=permission_id,
+                defaults={"removed_by": actor if getattr(actor, "pk", None) else None},
+            )
+        if wanted_ids:
+            RolePermissionRemoval.objects.filter(role=role, permission_id__in=wanted_ids).delete()
+
+    def _actor(self):
+        request = self.context.get("request")
+        return getattr(request, "user", None)
 
     def create(self, validated_data):
         codes = validated_data.pop("permission_codes", [])
         role = Role.objects.create(**validated_data)
-        self._apply_permissions(role, codes)
+        self._apply_permissions(role, codes, actor=self._actor())
         return role
 
     def update(self, instance, validated_data):
@@ -131,7 +157,7 @@ class RoleWriteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             setattr(instance, attr, value)
         instance.save()
         if codes is not None:
-            self._apply_permissions(instance, codes)
+            self._apply_permissions(instance, codes, actor=self._actor())
         return instance
 
 

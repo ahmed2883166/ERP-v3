@@ -241,6 +241,44 @@ DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
 _LEGACY_ROLE_CODES = frozenset(DEFAULT_ROLE_PERMISSIONS) | {"admin", "viewer"}
 
 
+def grant_missing_admin_permissions(company=None) -> int:
+    """يضيف لدور «admin» الصلاحيات التي لم يحصل عليها قط — بعد كل migrate.
+
+    السبب: دور admin يأخذ كل الصلاحيات **لحظة إنشاء الشركة**. أي موديول أو
+    إجراء جديد يُضاف بعد ذلك لا يصل إلى الشركات القائمة، فيرد المالك 403
+    على شاشات الموديول الجديد — ويبدو البرنامج كأنه باظ. التراحيل اليدوية
+    السابقة (0002، 0003، 0004) كانت تعالج هذا موديولًا بموديول؛ هذه الدالة
+    تفعلها تلقائيًا لكل ما هو مزروع.
+
+    الحدود المقصودة:
+    - لا تمسّ أي دور غير «admin».
+    - لا تحذف صلاحية من أحد.
+    - لا تعيد صلاحية أزالها المالك صراحة (RolePermissionRemoval).
+    - تكرارها بلا أثر (idempotent).
+
+    company: شركة واحدة أو None لكل الشركات.
+    """
+    from .models import Permission, Role, RolePermission, RolePermissionRemoval
+
+    roles = Role.objects.filter(code="admin")
+    if company is not None:
+        roles = roles.filter(company=company)
+    permission_ids = list(Permission.objects.values_list("id", flat=True))
+    granted = 0
+    for role in roles:
+        held = set(RolePermission.objects.filter(role=role).values_list("permission_id", flat=True))
+        removed = set(RolePermissionRemoval.objects.filter(role=role).values_list("permission_id", flat=True))
+        missing = [pid for pid in permission_ids if pid not in held and pid not in removed]
+        if not missing:
+            continue
+        RolePermission.objects.bulk_create(
+            [RolePermission(role=role, permission_id=pid) for pid in missing],
+            ignore_conflicts=True,
+        )
+        granted += len(missing)
+    return granted
+
+
 def seed_permissions(**kwargs):
     """بذرة كل (موديول × إجراء) — تُستدعى بعد كل migrate."""
     sync_registry()

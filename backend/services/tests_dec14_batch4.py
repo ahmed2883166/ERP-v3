@@ -2,7 +2,6 @@
 غير المفوتر، ومنع نقل خامة إلى أمر مغلق.
 """
 
-import datetime
 from decimal import Decimal
 
 from services.models import ServiceBillingCycle

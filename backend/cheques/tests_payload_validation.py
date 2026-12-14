@@ -16,7 +16,7 @@ from accounting.services import get_account, seed_default_chart
 from cheques.models import Cheque
 from core.models import User
 from core.services import create_company_with_setup
-from modules.services import activate_activity, activate_core_modules
+from modules.services import activate_core_modules
 from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
@@ -27,7 +27,6 @@ class ChequePayloadTests(TestCase):
         self.company = create_company_with_setup(name="شركة شيكات")
         seed_default_chart(self.company)
         activate_core_modules(self.company)
-        activate_activity(self.company, "cheques")
         roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(

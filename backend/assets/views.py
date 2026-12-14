@@ -602,11 +602,33 @@ class AssetComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if branch is not None and asset.branch_id != branch.pk:
             raise DRFValidationError({"asset": "الأصل تابع لفرع آخر خارج نطاقك."})
 
+    def _carve_base_cost(self, asset, amount):
+        """مكوّن يُضاف من هذه الشاشة تقسيم لتكلفة قائمة، لا تكلفة جديدة.
+
+        التكلفة الإجمالية = الجزء الأساسي + المكونات. إضافة مكوّن بلا
+        إنقاص الأساسي كانت تضاعف تكلفة الأصل (100 + 40 = 140) فيدفع
+        الاقتناء 140 ويُهلِك عليها، والتكلفة الحقيقية 100. التكلفة
+        الجديدة فعلًا تدخل بفاتورة/رسملة، لا بسطر مكوّن.
+        """
+        from decimal import Decimal as _Decimal
+
+        amount = _Decimal(amount or 0)
+        if amount == 0:
+            return
+        if amount > 0 and asset.base_cost < amount:
+            raise DRFValidationError(
+                f"تكلفة المكوّن ({amount}) أكبر من الجزء غير الموزّع من تكلفة الأصل ({asset.base_cost}). "
+                "أضف التكلفة الجديدة بفاتورة اقتناء أو رسملة، لا بسطر مكوّن."
+            )
+        asset.base_cost = asset.base_cost - amount
+        asset.save(update_fields=["base_cost"])
+
     def perform_create(self, serializer):
         asset = serializer.validated_data["asset"]
         if asset.company_id != self.get_company().id:
             raise DjangoValidationError("المكوّن يجب أن يتبع أصلًا من نفس الشركة.")
         self._assert_asset_in_branch(asset)
+        self._carve_base_cost(asset, serializer.validated_data.get("original_cost"))
         obj = serializer.save()
         from .services import sync_asset_cost
 
@@ -615,12 +637,23 @@ class AssetComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_update(self, serializer):
         asset = serializer.validated_data.get("asset") or serializer.instance.asset
         self._assert_asset_in_branch(asset)
+        new_cost = serializer.validated_data.get("original_cost")
+        if new_cost is not None and serializer.instance.asset_id == asset.pk:
+            # تعديل تكلفة المكوّن كان لا يزامن الأصل إطلاقًا: الأصل يحمل
+            # تكلفة قديمة والدفاتر تكلفة أخرى.
+            self._carve_base_cost(asset, new_cost - serializer.instance.original_cost)
         super().perform_update(serializer)
+        from .services import sync_asset_cost
+
+        sync_asset_cost(asset)
 
     def perform_destroy(self, instance):
         if instance.depreciations.exists():
             raise DjangoValidationError("لا يمكن حذف مكوّن له إهلاك مرحّل — استبعده بدلًا من ذلك.")
         asset = instance.asset
+        # حذف المكوّن يعيد تكلفته للجزء غير الموزّع، وإلا نقصت تكلفة الأصل.
+        asset.base_cost = asset.base_cost + instance.original_cost
+        asset.save(update_fields=["base_cost"])
         super().perform_destroy(instance)
         from .services import maybe_retire_empty_asset, sync_asset_cost
 

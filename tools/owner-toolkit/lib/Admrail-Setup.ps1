@@ -192,7 +192,7 @@ function Initialize-ErpInstallation {
     if (-not (Test-PgName $DatabaseName)) { throw "اسم قاعدة البيانات غير صالح: حروف إنجليزية وأرقام وشرطة سفلية، ويبدأ بحرف (3 أحرف على الأقل)." }
     if (-not (Test-PgName $RoleName)) { throw "اسم مستخدم قاعدة البيانات غير صالح." }
 
-    Say "التحقق من PostgreSQL ..."
+    Say "الخطوة 1 من 7: التحقق من PostgreSQL ..."
     Set-PgAdminCredential -Password $AdminPassword
     if (-not (Test-PgAdminCredential)) {
         Clear-PgAdminCredential
@@ -229,7 +229,7 @@ function Initialize-ErpInstallation {
     }
 
     # 3) المفاتيح وملف البيئة
-    Say "توليد المفاتيح وكتابة .env ..."
+    Say "الخطوة 3 من 7: توليد المفاتيح وكتابة .env ..."
     $secretKey = New-UrlSafeSecret -Bytes 50
     $fieldKey = New-FernetKey
     $backupKey = New-FernetKey
@@ -276,6 +276,11 @@ function Initialize-ErpInstallation {
     }
     Say "تجهيز جداول قاعدة البيانات (migrate) ..."
     $migrate = Invoke-ErpManage -Arguments @("migrate", "--noinput") -OnLine $OnLine -TimeoutSec 3600
+    if ($null -eq $migrate) {
+        Say "لم يرجع أمر الترحيل أي نتيجة."
+        throw "لم يرجع أمر الترحيل أي نتيجة. الملفات والمفاتيح محفوظة — راجع السجل وأعد المحاولة."
+    }
+    Say ("انتهى أمر الترحيل بكود " + $migrate.ExitCode + ".")
     if ($migrate.ExitCode -ne 0) {
         throw "فشل تجهيز الجداول. الملفات والمفاتيح محفوظة — أعد المحاولة بعد مراجعة السجل."
     }
@@ -292,6 +297,10 @@ function Initialize-ErpInstallation {
         $appBackend = Join-Path $appRoot "backend"
         $python = Get-PythonExe
         $result = Invoke-Process -FilePath $python -Arguments @("manage.py", "createsuperuser", "--noinput") -WorkingDirectory $appBackend -Environment $env -TimeoutSec 300
+        if ($null -eq $result) {
+            Say "لم يرجع أمر إنشاء حساب المدير أي نتيجة — تخطّي الحساب."
+            $result = [pscustomobject]@{ ExitCode = -1; Output = ""; Error = "لا نتيجة من الأمر." }
+        }
         if ($result.ExitCode -ne 0) {
             $detail = ($result.Error + " " + $result.Output).Trim()
             if ($detail -match "already exists") {
@@ -313,8 +322,9 @@ function Initialize-ErpInstallation {
     }
 
     # 7) فحص أخير
-    Say "فحص الاتصال بقاعدة البيانات بالحساب الجديد ..."
+    Say "الخطوة 7 من 7: فحص الاتصال بقاعدة البيانات بالحساب الجديد ..."
     $check = Test-PgAppConnection -Database $DatabaseName -User $RoleName -Password $rolePassword
+    if ($null -eq $check) { throw "لم يرجع فحص الاتصال بقاعدة البيانات أي نتيجة. الملفات والمفاتيح محفوظة — راجع السجل." }
     if (-not $check.Ok) { throw ("قاعدة البيانات أُنشئت لكن الاتصال بها فشل: " + $check.Error) }
     Say "الإعداد الأول اكتمل بنجاح."
     return [pscustomobject]@{

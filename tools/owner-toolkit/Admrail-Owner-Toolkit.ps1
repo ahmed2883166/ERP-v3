@@ -17,6 +17,26 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# ============================================================================
+# سطر البداية: يُكتب على الديسك قبل أي كود آخر، ولو المسار الأساسي فشل نكتب في TEMP.
+# الغرض: لو الأداة وقعت في أي لحظة يكون عندنا أثر مكتوب.
+# ============================================================================
+$script:ToolkitLogPath = $null
+try {
+    $logBase = $env:LOCALAPPDATA
+    if ([string]::IsNullOrWhiteSpace($logBase)) { $logBase = $env:TEMP }
+    $logDir = Join-Path $logBase "Admrail ERP v3\OwnerToolkit\logs"
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }
+    $script:ToolkitLogPath = Join-Path $logDir ("owner-toolkit-" + (Get-Date -Format "yyyyMMdd") + ".log")
+    Add-Content -LiteralPath $script:ToolkitLogPath -Value ("[{0}] START أداة المالك — PowerShell {1} — {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $PSVersionTable.PSVersion, [Environment]::OSVersion.VersionString) -Encoding UTF8
+} catch {
+    try {
+        $script:ToolkitLogPath = Join-Path $env:TEMP ("owner-toolkit-" + (Get-Date -Format "yyyyMMdd") + ".log")
+        Add-Content -LiteralPath $script:ToolkitLogPath -Value ("[{0}] START (مسار احتياطي في TEMP)" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss")) -Encoding UTF8
+    } catch { }
+}
+if ($script:ToolkitLogPath) { Write-Host ("السجل: " + $script:ToolkitLogPath) }
 $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Common.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Postgres.ps1")
@@ -28,6 +48,9 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
+
+# تنظيف السجلات القديمة من أي سر مكتوب (مرة عند التشغيل).
+try { Remove-SecretsFromLogs -Directory (Split-Path -Parent $script:ToolkitLogPath) } catch { }
 
 $script:Busy = $false
 $script:PgAdminPassword = $null
@@ -114,8 +137,9 @@ function Show-UiError {
 }
 
 function Show-UiInfo {
-    param([string]$Message, [string]$Title = "تم")
-    Write-Ui $Message
+    param([string]$Message, [string]$Title = "تم", [switch]$NoLog)
+    if ($NoLog) { Write-ToolkitLog ("نافذة معلومات: " + $Title + " (المحتوى غير مسجّل لأنه يحمل سرًا)") }
+    else { Write-Ui $Message }
     [void][System.Windows.Forms.MessageBox]::Show($Message, $Title, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::RtlReading)
 }
 
@@ -171,11 +195,15 @@ function New-FormRow {
       صف واحد: الليبل من اليمين والخانة جنبه في نفس السطر.
       الصف نفسه هو «عنصر واحد» في العمود، فمافيش عنصرين متجاورين على مستوى الصفحة.
     #>
-    param([string]$Label, $InputBox, [int]$LabelWidth = 210, [int]$InputWidth = 380, [int]$Height = 30)
+    param([string]$Label, $InputBox, [int]$LabelWidth = 0, [int]$InputWidth = 0, [int]$Height = 0)
+    if ($LabelWidth -le 0) { $LabelWidth = Get-UiScale "LabelWidth" }
+    if ($InputWidth -le 0) { $InputWidth = Get-UiScale "FieldWidth" }
+    if ($Height -le 0) { $Height = Get-UiScale "RowHeight" }
     $row = New-Object System.Windows.Forms.TableLayoutPanel
     $row.ColumnCount = 2
     $row.RowCount = 1
-    $row.Width = $LabelWidth + $InputWidth + 4
+    $row.Width = $LabelWidth + $InputWidth + 8
+    $row.Tag = "natural"
     $row.Height = $Height
     $row.Margin = New-Object System.Windows.Forms.Padding(0)
     [void](Set-UiProp $row 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
@@ -184,10 +212,10 @@ function New-FormRow {
     $lbl = New-UiLabel -Text $Label -X 0 -Y 0 -W $LabelWidth -H $Height
     $lbl.Dock = [System.Windows.Forms.DockStyle]::Fill
     [void](Set-UiProp $lbl 'TextAlign' ([System.Drawing.ContentAlignment]::MiddleRight))
-    $lbl.Margin = New-Object System.Windows.Forms.Padding(0, 0, 6, 0)
+    $lbl.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
     if ($InputBox) {
         $InputBox.Width = $InputWidth
-        $InputBox.Height = 26
+        $InputBox.Height = Get-UiScale "FieldHeight"
         $InputBox.Margin = New-Object System.Windows.Forms.Padding(0)
         $InputBox.Dock = [System.Windows.Forms.DockStyle]::Fill
     }
@@ -203,12 +231,12 @@ function New-GroupHeader {
     $panel.Width = $Width
     $panel.Height = 38
     $panel.Margin = New-Object System.Windows.Forms.Padding(0)
-    $title = New-UiLabel -Text $Text -X 0 -Y 6 -W $Width -H 26 -Size 12 -Bold -Color "#1f3a5f"
+    $title = New-UiLabel -Text $Text -X 0 -Y 6 -W $Width -H 26 -Size (Get-UiScale "GroupTitleSize") -Bold -Color "#1f3a5f"
     $title.Dock = [System.Windows.Forms.DockStyle]::Fill
     $panel.Controls.Add($title)
     $line = New-Object System.Windows.Forms.Panel
-    $line.Location = New-Object System.Drawing.Point(0, 34)
-    $line.Size = New-Object System.Drawing.Size($Width, 1)
+    $line.Dock = [System.Windows.Forms.DockStyle]::Bottom
+    $line.Height = 1
     $line.BackColor = [System.Drawing.Color]::FromArgb(200, 208, 218)
     $panel.Controls.Add($line)
     return $panel
@@ -223,10 +251,49 @@ function New-StackPanel {
     $panel = New-Object System.Windows.Forms.Panel
     $panel.Dock = [System.Windows.Forms.DockStyle]::Fill
     $panel.AutoScroll = $true
+    [void](Set-UiProp $panel 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $panel.Padding = New-Object System.Windows.Forms.Padding(0)
     $panel.Tag = $Key
-    $panel.Add_Resize({ param($sender, $eventArgs) if ($sender.Tag) { Reflow-Stack -Key ([string]$sender.Tag) -StackHost $sender } })
+    $panel.Add_Resize({
+        param($sender, $eventArgs)
+        try {
+            if ($null -eq $sender) { return }
+            $key = ""
+            try { $key = [string]$sender.Tag } catch { return }
+            if ([string]::IsNullOrEmpty($key)) { return }
+            Reflow-Stack -Key $key -StackHost $sender
+        } catch {
+            try { Write-ToolkitLog ("خطأ أثناء إعادة الرصّ: " + $_.Exception.Message) "ERROR" } catch { }
+        }
+    })
     return $panel
+}
+
+# ----------------------------------------------------------------------------
+# نظام المقاسات: كل مقاس في الأداة يأتي من هنا — ممنوع رقم مكتوب مباشرة في الكود.
+# ----------------------------------------------------------------------------
+$script:UiScale = @{
+    FieldHeight     = 28
+    ButtonHeight    = 36
+    RowHeight       = 28
+    Gap             = 8
+    GroupGap        = 20
+    LabelWidth      = 200
+    FieldWidth      = 360
+    FontSize        = 9
+    GroupTitleSize  = 11
+    WindowTitleSize = 14
+    Margin          = 16
+    MinButtonWidth  = 120
+    ButtonPadding   = 48
+    BottomBarHeight = 56
+    ButtonPaddingX  = 18
+}
+
+function Get-UiScale {
+    param([string]$Name)
+    if ($script:UiScale.ContainsKey($Name)) { return $script:UiScale[$Name] }
+    return 0
 }
 
 $script:StackCursors = @{}
@@ -237,7 +304,7 @@ $script:StackHosts = @{}
 
 function Reset-Stack {
     param([string]$Key)
-    $script:StackCursors[$Key] = 12
+    $script:StackCursors[$Key] = (Get-UiScale "Margin")
     $script:StackItems[$Key] = @()
     $script:StackLastWidth[$Key] = -1
     $script:StackBusy[$Key] = $false
@@ -249,7 +316,7 @@ function Get-StackAvailableWidth {
     $available = 0
     try { $available = [int]$StackHost.ClientSize.Width } catch { $available = 0 }
     if ($available -le 0) { $available = 900 }
-    return [Math]::Max(240, $available - 24)
+    return [Math]::Max(240, $available - (2 * (Get-UiScale "Margin")))
 }
 
 function Reflow-Stack {
@@ -267,14 +334,20 @@ function Reflow-Stack {
     $script:StackBusy[$Key] = $true
     try {
         $script:StackLastWidth[$Key] = $available
-        $y = 12
+        $y = (Get-UiScale "Margin")
+        $maxContentWidth = 0
         foreach ($item in $script:StackItems[$Key]) {
+            if ($null -eq $item) { continue }
             $control = $item.Control
+            if ($null -eq $control) { continue }
             try {
                 $width = $available
-                if ($item.MaxWidth -gt 0) { $width = [Math]::Min($item.MaxWidth, $available) }
-                $control.Location = New-Object System.Drawing.Point(12, $y)
+                if ($item.MaxWidth -gt 0) { $width = $item.MaxWidth }
+                elseif ($item.NaturalWidth -gt 0) { $width = $item.NaturalWidth }
+                $x = (Get-UiScale "Margin") + [Math]::Max(0, $available - $width)
+                $control.Location = New-Object System.Drawing.Point($x, $y)
                 $control.Width = $width
+                if ($width -gt $maxContentWidth) { $maxContentWidth = $width }
                 if ($control.GetType().Name -eq "Label" -and $control.AutoSize) {
                     $control.MaximumSize = New-Object System.Drawing.Size($width, 0)
                 }
@@ -283,6 +356,9 @@ function Reflow-Stack {
                 Write-ToolkitLog ("تعذّر رصّ عنصر: " + $_.Exception.Message) "WARN"
             }
         }
+        $scrollWidth = 0
+        if ($maxContentWidth -gt $available) { $scrollWidth = $maxContentWidth + (2 * (Get-UiScale "Margin")) }
+        $StackHost.AutoScrollMinSize = New-Object System.Drawing.Size($scrollWidth, ($y + (Get-UiScale "Margin")))
         $script:StackCursors[$Key] = $y
     } finally {
         $script:StackBusy[$Key] = $false
@@ -295,14 +371,17 @@ function Add-StackItem {
       الإضافة إلى الحاوية (Controls.Add) هي ما يجعل العنصر ظاهرًا فعلًا؛ بدونها
       تُبنى العناصر وتبقى التبويبات فارغة — وده كان عيبًا حقيقيًا.
     #>
-    param([string]$Key, $StackHost, $Control, [int]$Width = 0, [int]$Gap = 8)
+    param([string]$Key, $StackHost, $Control, [int]$Width = 0, [int]$Gap = 0)
+    if ($Gap -le 0) { $Gap = Get-UiScale "Gap" }
     if (-not $StackHost -or -not $Control) {
         Write-ToolkitLog ("عنصر لم يُضف: حاوية أو عنصر فارغ في تبويب " + $Key) "ERROR"
         return
     }
     try {
         if (-not $script:StackItems.ContainsKey($Key)) { Reset-Stack $Key }
-        $script:StackItems[$Key] += [pscustomobject]@{ Control = $Control; MaxWidth = $Width; Gap = $Gap }
+        $naturalWidth = 0
+        if ([string]$Control.Tag -eq "natural") { $naturalWidth = [int]$Control.Width }
+        $script:StackItems[$Key] += [pscustomobject]@{ Control = $Control; MaxWidth = $Width; NaturalWidth = $naturalWidth; Gap = $Gap }
         $script:StackHosts[$Key] = $StackHost
         $StackHost.Controls.Add($Control)
         Reflow-Stack -Key $Key -StackHost $StackHost -Force
@@ -329,7 +408,8 @@ function Write-StackDiagnostics {
 }
 
 function New-UiLabel {
-    param([string]$Text, [int]$X, [int]$Y, [int]$W = 200, [int]$H = 24, [int]$Size = 10, [switch]$Bold, [string]$Color = "", [switch]$Grow)
+    param([string]$Text, [int]$X, [int]$Y, [int]$W = 200, [int]$H = 24, [int]$Size = 0, [switch]$Bold, [string]$Color = "", [switch]$Grow)
+    if ($Size -le 0) { $Size = Get-UiScale "FontSize" }
     $label = New-Object System.Windows.Forms.Label
     $label.Text = $Text
     $label.Location = New-Object System.Drawing.Point($X, $Y)
@@ -342,17 +422,31 @@ function New-UiLabel {
         [void](Set-UiProp $label 'AutoSize' $true)
         [void](Set-UiProp $label 'MaximumSize' (New-Object System.Drawing.Size($W, 0)))
     }
+    [void](Set-UiProp $label 'TextAlign' ([System.Drawing.ContentAlignment]::MiddleRight))
+    [void](Set-UiProp $label 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     if ($Color) { $label.ForeColor = [System.Drawing.ColorTranslator]::FromHtml($Color) }
     return $label
 }
 
 function New-UiButton {
-    param([string]$Text, [int]$X, [int]$Y, [int]$W = 190, [int]$H = 38, [scriptblock]$OnClick, [string]$BackColor = "")
+    <# زر بمقاس موحّد: ارتفاع 36، خط 9، والعرض على قد النص + 48 وبحد أدنى 120 حتى لا يُقصّ العربي. #>
+    param([string]$Text, [int]$X, [int]$Y, [int]$W = 0, [int]$H = 0, [scriptblock]$OnClick, [string]$BackColor = "")
     $button = New-Object System.Windows.Forms.Button
     $button.Text = $Text
     $button.Location = New-Object System.Drawing.Point($X, $Y)
-    $button.Size = New-Object System.Drawing.Size($W, $H)
-    $button.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $button.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    $height = Get-UiScale "ButtonHeight"
+    $width = Get-UiScale "MinButtonWidth"
+    try {
+        $measured = [System.Windows.Forms.TextRenderer]::MeasureText($Text, $button.Font).Width
+        $width = [Math]::Max((Get-UiScale "MinButtonWidth"), ($measured + (Get-UiScale "ButtonPadding")))
+    } catch { }
+    # العرض والارتفاع الممرّران من مواضع قديمة لا يغيّران المقاس الموحّد.
+    $button.Size = New-Object System.Drawing.Size($width, $height)
+    $button.Padding = New-Object System.Windows.Forms.Padding((Get-UiScale "ButtonPaddingX"), 0, (Get-UiScale "ButtonPaddingX"), 0)
+    $button.Margin = New-Object System.Windows.Forms.Padding(0)
+    $button.Tag = "natural"
+    [void](Set-UiProp $button 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $button.UseVisualStyleBackColor = $true
     if ($BackColor) { $button.BackColor = [System.Drawing.ColorTranslator]::FromHtml($BackColor) }
     if ($OnClick) { $button.Add_Click($OnClick) }
@@ -360,11 +454,15 @@ function New-UiButton {
 }
 
 function New-UiTextBox {
-    param([int]$X, [int]$Y, [int]$W = 260, [int]$H = 26, [string]$Text = "", [switch]$Password)
+    <# حقل بمقاس موحّد: ارتفاع 28 وعرض 360، خط 9. #>
+    param([int]$X, [int]$Y, [int]$W = 0, [int]$H = 0, [string]$Text = "", [switch]$Password)
     $box = New-Object System.Windows.Forms.TextBox
     $box.Location = New-Object System.Drawing.Point($X, $Y)
-    $box.Size = New-Object System.Drawing.Size($W, $H)
-    $box.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $fieldWidth = Get-UiScale "FieldWidth"
+    $box.Size = New-Object System.Drawing.Size($fieldWidth, (Get-UiScale "FieldHeight"))
+    $box.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    $box.Margin = New-Object System.Windows.Forms.Padding(0)
+    [void](Set-UiProp $box 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $box.Text = $Text
     if ($Password) { $box.UseSystemPasswordChar = $true }
     return $box
@@ -404,8 +502,8 @@ function New-UiGrid {
         Write-ToolkitLog ("تنسيق الجدول: " + $_.Exception.Message) "WARN"
     }
     $grid.BackgroundColor = [System.Drawing.Color]::White
-    $grid.Font = New-Object System.Drawing.Font("Segoe UI", 9)
-    $grid.ColumnHeadersDefaultCellStyle.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+    $grid.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    $grid.ColumnHeadersDefaultCellStyle.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"), [System.Drawing.FontStyle]::Bold)
     foreach ($column in $Columns) {
         $item = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
         $item.Name = $column
@@ -485,7 +583,7 @@ function Set-PrereqGridRows {
                 "WARN" { [System.Drawing.Color]::FromArgb(176, 120, 0) }
                 default { [System.Drawing.Color]::FromArgb(170, 34, 34) }
             }
-            $statusCell.Style.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
+            $statusCell.Style.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "GroupTitleSize"), [System.Drawing.FontStyle]::Bold)
             $statusCell.Style.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleCenter
             $row.Cells[2].ToolTipText = $tooltip
             $row.Cells[0].ToolTipText = [string]$item.Name
@@ -497,33 +595,49 @@ function Set-PrereqGridRows {
 }
 
 function Show-InputDialog {
-    <# نافذة إدخال بسيطة (اسم قاعدة، اسم جديد، كلمة سر ...) #>
+    <# نافذة إدخال بعمود واحد: الليبل يمين الحقل، والأزرار تحت بعضها. #>
     param([string]$Title, [string]$Prompt, [string]$Default = "", [switch]$Password, [string]$Note = "")
     $dialog = New-Object System.Windows.Forms.Form
     $dialog.Text = $Title
-    $dialog.Size = New-Object System.Drawing.Size(520, $(if ($Note) { 230 } else { 190 }))
+    $dialog.ClientSize = New-Object System.Drawing.Size(604, $(if ($Note) { 224 } else { 176 }))
     $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
     $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $dialog.MaximizeBox = $false
     $dialog.MinimizeBox = $false
     $dialog.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
     $dialog.RightToLeftLayout = $true
-    $dialog.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $dialog.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
 
-    $dialog.Controls.Add((New-UiLabel -Text $Prompt -X 20 -Y 18 -W 460 -H 26))
-    $inputBox = New-UiTextBox -X 20 -Y 50 -W 460 -H 28 -Text $Default -Password:$Password
-    $dialog.Controls.Add($inputBox)
+    $layout = New-Object System.Windows.Forms.TableLayoutPanel
+    $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $layout.ColumnCount = 1
+    $layout.RowCount = $(if ($Note) { 4 } else { 3 })
+    $layout.Padding = New-Object System.Windows.Forms.Padding(16)
+    [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+
+    $inputBox = New-UiTextBox -X 0 -Y 0 -Text $Default -Password:$Password
+    $layout.Controls.Add((New-FormRow -Label $Prompt -InputBox $inputBox), 0, 0)
+    $row = 1
     if ($Note) {
-        $noteLabel = New-UiLabel -Text $Note -X 20 -Y 84 -W 460 -H 40 -Size 9 -Color "#555555"
-        $dialog.Controls.Add($noteLabel)
+        $noteLabel = New-UiLabel -Text $Note -X 0 -Y 0 -W 568 -H 40 -Size 9 -Color "#555555"
+        $noteLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $noteLabel.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+        $layout.Controls.Add($noteLabel, 0, $row)
+        $row++
     }
-    $ok = New-UiButton -Text "موافق" -X 300 -Y $(if ($Note) { 140 } else { 100 }) -W 180 -H 34
-    $cancel = New-UiButton -Text "إلغاء" -X 110 -Y $(if ($Note) { 140 } else { 100 }) -W 180 -H 34
     $script:__inputResult = $null
+    $ok = New-UiButton -Text "موافق" -X 0 -Y 0
+    $ok.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $ok.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
     $ok.Add_Click({ $script:__inputResult = $inputBox.Text; $dialog.Close() })
+    $layout.Controls.Add($ok, 0, $row)
+    $row++
+    $cancel = New-UiButton -Text "إلغاء" -X 0 -Y 0
+    $cancel.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $cancel.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
     $cancel.Add_Click({ $script:__inputResult = $null; $dialog.Close() })
-    $dialog.Controls.Add($ok)
-    $dialog.Controls.Add($cancel)
+    $layout.Controls.Add($cancel, 0, $row)
+    $dialog.Controls.Add($layout)
     $dialog.AcceptButton = $ok
     $dialog.CancelButton = $cancel
     [void]$dialog.ShowDialog($script:Form)
@@ -631,7 +745,7 @@ function Invoke-StopErp {
 function Set-SetupStatus([string]$Text, [string]$Color) {
     <# حالة الإعداد في تبويب «الإعداد»: جاهز أو الخطأ، بلون واضح #>
     if (-not $script:SetupStatusText) { return }
-    $script:SetupStatusText.Text = $Text
+    if ($script:SetupStatusText) { $script:SetupStatusText.Text = $Text }
     if ($Color) { $script:SetupStatusText.ForeColor = [System.Drawing.ColorTranslator]::FromHtml($Color) }
 }
 
@@ -663,6 +777,7 @@ function Invoke-FullSetupUi {
 }
 
 function Invoke-Doctor {
+    if (-not $script:DoctorGrid) { Write-ToolkitLog "جدول التشخيص غير جاهز — تخطي الفحص" "WARN"; return }
     Invoke-Ui {
         Write-Ui "بدء الفحص الشامل ..."
         $report = Get-ErpDoctorReport -OnLine { param($line) Write-Ui $line }
@@ -683,6 +798,7 @@ function Invoke-Doctor {
 }
 
 function Update-DbGrid {
+    if (-not $script:DbGrid) { Write-ToolkitLog "جدول القواعد غير جاهز — تخطي التحديث" "WARN"; return }
     Invoke-Ui {
         if (-not (Get-PgAdminFromUi)) { return }
         $active = Get-ActiveDatabaseName
@@ -699,6 +815,7 @@ function Update-DbGrid {
 }
 
 function Update-RoleGrid {
+    if (-not $script:RoleGrid) { Write-ToolkitLog "جدول الأدوار غير جاهز — تخطي التحديث" "WARN"; return }
     Invoke-Ui {
         if (-not (Get-PgAdminFromUi)) { return }
         $roles = Get-PgRoleList
@@ -714,6 +831,7 @@ function Update-RoleGrid {
 }
 
 function Update-BackupGrid {
+    if (-not $script:BackupGrid) { Write-ToolkitLog "جدول النسخ غير جاهز — تخطي التحديث" "WARN"; return }
     $list = Get-BackupFileList
     $script:BackupGrid.Rows.Clear()
     foreach ($file in $list) {
@@ -801,7 +919,7 @@ function Invoke-BuildPackageUi {
         $outDir = Show-InputDialog -Title "مكان حفظ الحزمة" -Prompt "مجلد حفظ الحزمة:" -Default $defaultOut -Note "سيُنشأ داخل هذا المجلد مجلد باسم العميل. لا يوضع داخل مجلد البرنامج."
         if ([string]::IsNullOrWhiteSpace($outDir)) { return }
         $dbPassword = New-StrongPassword -Length 24
-        Write-Ui ("كلمة سر مستخدم قاعدة البيانات لهذا العميل: " + $dbPassword)
+        Write-Ui ("كلمة سر مستخدم قاعدة البيانات لهذا العميل: " + (Hide-Secret $dbPassword) + " — الكاملة تظهر في نافذة النتيجة فقط.")
         $result = New-ErpClientPackage -BuildDir $buildDir -OutDir $outDir.Trim() -Customer $customer -DbPassword $dbPassword -Zip -OnLine { param($line) Write-Ui $line }
         $lines = @(
             ("الحزمة: " + $result.Path),
@@ -811,7 +929,7 @@ function Invoke-BuildPackageUi {
         )
         if ($result.Zip) { $lines += ("الملف المضغوط: " + $result.Zip) }
         if ($result.Problems -and $result.Problems.Count -gt 0) { $lines += ("مشاكل: " + ($result.Problems -join " | ")) }
-        Show-UiInfo ($lines -join [Environment]::NewLine) "حزمة العميل"
+        Show-UiInfo ($lines -join [Environment]::NewLine) "حزمة العميل" -NoLog
     }
 }
 
@@ -837,7 +955,7 @@ function Update-LicenseStatusText {
     if ($status.License) { $lines += ("ترخيص البرنامج: " + $status.License) } else { $lines += "ترخيص البرنامج: غير مسطّب على هذا الجهاز" }
     $lines += ""
     $lines += "المفتاح الخاص ميتطبعش ولا يتشارك. خليه على جهازك بس."
-    $script:LicenseStatusText.Text = ($lines -join [Environment]::NewLine)
+    if ($script:LicenseStatusText) { $script:LicenseStatusText.Text = ($lines -join [Environment]::NewLine) }
 }
 
 function Save-BackupDirFromUi {
@@ -871,6 +989,33 @@ function Save-KeyDirFromUi {
 
 function Build-ToolkitWindowCore {
     [System.Windows.Forms.Application]::EnableVisualStyles()
+    # أي خطأ غير متوقع داخل الواجهة يُلتقط هنا: يُسجّل ويُعرض بالعربي بدل نافذة ويندوز الإنجليزية.
+    try {
+        [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+        [System.Windows.Forms.Application]::add_ThreadException({
+            param($sender, $eventArgs)
+            $raw = ""
+            $where = ""
+            try { $raw = $eventArgs.Exception.Message } catch { }
+            try { $where = $eventArgs.Exception.ToString() } catch { }
+            try { if ($eventArgs.Exception.InnerException) { $where = $where + " | " + $eventArgs.Exception.InnerException.Message } } catch { }
+            # تتبّع PowerShell نفسه: يعطي اسم الملف ورقم السطر — أهم من تتبّع .NET
+            try {
+                $record = $eventArgs.Exception.ErrorRecord
+                if ($record) {
+                    $where = $where + " | السطر: " + $record.InvocationInfo.ScriptName + ":" + $record.InvocationInfo.ScriptLineNumber
+                    $where = $where + " | تتبّع: " + $record.ScriptStackTrace
+                }
+            } catch { }
+            try { Write-ToolkitLog ("خطأ غير متوقع في الواجهة: " + $raw + " | " + $where) "ERROR" } catch { }
+            $arabic = "حدث خطأ غير متوقع في الواجهة، لكن الأداة ما زالت تعمل."
+            try { $arabic = ConvertTo-ArabicError $raw } catch { }
+            try {
+                $shown = $arabic + [Environment]::NewLine + [Environment]::NewLine + "التفصيل التقني في السجل: " + $raw
+                [void][System.Windows.Forms.MessageBox]::Show($shown, "خطأ غير متوقع", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::RtlReading)
+            } catch { }
+        })
+    } catch { }
     $form = New-Object System.Windows.Forms.Form
     $form.Text = "Admrail ERP v3 — أداة المالك"
     # الحجم من الشاشة نفسها: لا نافذة أعرض من مساحة العمل، فمافيش عنصر يخرج برة.
@@ -878,41 +1023,46 @@ function Build-ToolkitWindowCore {
     $formHeight = 780
     try {
         $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-        $formWidth = [Math]::Min(1120, [Math]::Max(900, $workArea.Width - 80))
-        $formHeight = [Math]::Min(780, [Math]::Max(600, $workArea.Height - 80))
+        $formWidth = [Math]::Min(1120, [Math]::Max(640, $workArea.Width - 40))
+        $formHeight = [Math]::Min(780, [Math]::Max(520, $workArea.Height - 40))
     } catch { }
     $form.Size = New-Object System.Drawing.Size($formWidth, $formHeight)
-    $form.MinimumSize = New-Object System.Drawing.Size([Math]::Min(960, $formWidth), [Math]::Min(640, $formHeight))
+    $form.MinimumSize = New-Object System.Drawing.Size([Math]::Min(680, $formWidth), [Math]::Min(560, $formHeight))
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
     $form.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
     $form.RightToLeftLayout = $true
-    $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $form.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
     $form.BackColor = [System.Drawing.Color]::FromArgb(248, 249, 251)
     $script:Form = $form
 
-    $title = New-UiLabel -Text "أداة المالك — Admrail ERP v3" -X 20 -Y 12 -W 700 -H 34 -Size 15 -Bold
+    $title = New-UiLabel -Text "أداة المالك — Admrail ERP v3" -X 20 -Y 12 -W 700 -H 34 -Size (Get-UiScale "WindowTitleSize") -Bold
     $appLabel = New-UiLabel -Text "" -X 20 -Y 46 -W 900 -H 22 -Size 9 -Color "#555555"
     try { $appLabel.Text = "مجلد البرنامج: " + (Get-AppRoot) } catch { $appLabel.Text = "مجلد البرنامج: غير محدد" }
 
     $tabs = New-Object System.Windows.Forms.TabControl
     $tabs.Location = New-Object System.Drawing.Point(20, 74)
-    $tabs.Size = New-Object System.Drawing.Size(1120, 520)
-    $tabs.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $tabs.Size = New-Object System.Drawing.Size(640, 420)
+    [void](Set-UiProp $tabs 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+    $tabs.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
 
     # ---------------- تبويب 1: الحالة والتشغيل ----------------
     $tabRun = New-Object System.Windows.Forms.TabPage
     $tabRun.Text = "الحالة والتشغيل"
+    [void](Set-UiProp $tabRun 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+    
     $tabs.Controls.Add($tabRun)
     # عمود واحد: كل عنصر تحت الذي قبله، والعرض من الحاوية — مستحيل أن يتراكب عنصران.
     $stackRun = New-StackPanel -Key 'run'
     $tabRun.Controls.Add($stackRun)
     Reset-Stack 'run'
 
-    $script:StatusText = New-UiLabel -Text "الحالة: جارٍ الفحص ..." -X 20 -Y 20 -W 900 -H 30 -Size 12 -Bold
+    $script:StatusText = New-UiLabel -Text "الحالة: جارٍ الفحص ..." -X 20 -Y 20 -W 900 -H 30 -Size (Get-UiScale "FontSize") -Bold
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-GroupHeader -Text "الحالة"))
     Add-StackItem -Key 'run' -StackHost $stackRun -Control ($script:StatusText)
-    $script:UrlText = New-UiLabel -Text "" -X 20 -Y 54 -W 900 -H 26 -Size 10 -Color "#0b5ed7"
+    $script:UrlText = New-UiLabel -Text "" -X 20 -Y 54 -W 900 -H 26 -Size (Get-UiScale "FontSize") -Color "#0b5ed7"
     Add-StackItem -Key 'run' -StackHost $stackRun -Control ($script:UrlText)
 
+    Add-StackItem -Key 'run' -StackHost $stackRun -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "التشغيل"))
     Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "تشغيل البرنامج وفتح المتصفح" -X 880 -Y 100 -W 220 -H 46 -BackColor "#d8f0d8" -OnClick { Invoke-StartErp }))
     Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "إيقاف البرنامج" -X 660 -Y 100 -W 200 -H 46 -BackColor "#f6dcdc" -OnClick { Invoke-StopErp }))
     Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "فتح البرنامج في المتصفح" -X 880 -Y 156 -W 220 -H 40 -OnClick { Invoke-Ui { [void](Open-ErpBrowser) } }))
@@ -929,17 +1079,16 @@ function Build-ToolkitWindowCore {
     $note = New-UiLabel -Text ("البرنامج يعمل محليًا على هذا الجهاز، ويمكن لأي جهاز على نفس الشبكة فتحه من عنوان الجهاز.`nلا حاجة لإنترنت. إيقاف البرنامج لا يمسح أي بيانات.") -X 20 -Y 270 -W 620 -H 60 -Size 9 -Color "#555555"
     Add-StackItem -Key 'run' -StackHost $stackRun -Control ($note)
 
-    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiLabel -Text "منفذ الواجهة:" -X 500 -Y 340 -W 110 -H 24))
-    $runFrontPort = New-UiTextBox -X 380 -Y 338 -W 110 -Text ([string](Get-ToolkitConfig).FrontendPort)
-    Add-StackItem -Key 'run' -StackHost $stackRun -Control ($runFrontPort)
-    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiLabel -Text "منفذ الخلفية:" -X 500 -Y 376 -W 110 -H 24))
-    $runBackPort = New-UiTextBox -X 380 -Y 374 -W 110 -Text ([string](Get-ToolkitConfig).BackendPort)
-    Add-StackItem -Key 'run' -StackHost $stackRun -Control ($runBackPort)
+    Add-StackItem -Key 'run' -StackHost $stackRun -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "منافذ التشغيل"))
+    $script:runFrontPort = New-UiTextBox -X 0 -Y 0 -Text ([string](Get-ToolkitConfig).FrontendPort)
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-FormRow -Label "منفذ الواجهة:" -InputBox $script:runFrontPort))
+    $script:runBackPort = New-UiTextBox -X 0 -Y 0 -Text ([string](Get-ToolkitConfig).BackendPort)
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-FormRow -Label "منفذ الخلفية:" -InputBox $script:runBackPort))
     Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "حفظ المنافذ" -X 200 -Y 336 -W 160 -H 64 -OnClick {
         Invoke-Ui {
             $front = 0; $back = 0
-            if (-not [int]::TryParse($runFrontPort.Text.Trim(), [ref]$front) -or $front -lt 1 -or $front -gt 65535) { throw "منفذ الواجهة غير صالح." }
-            if (-not [int]::TryParse($runBackPort.Text.Trim(), [ref]$back) -or $back -lt 1 -or $back -gt 65535) { throw "منفذ الخلفية غير صالح." }
+            if (-not [int]::TryParse($script:runFrontPort.Text.Trim(), [ref]$front) -or $front -lt 1 -or $front -gt 65535) { throw "منفذ الواجهة غير صالح." }
+            if (-not [int]::TryParse($script:runBackPort.Text.Trim(), [ref]$back) -or $back -lt 1 -or $back -gt 65535) { throw "منفذ الخلفية غير صالح." }
             if ($front -eq $back) { throw "لا يمكن استخدام نفس المنفذ للواجهة والخلفية." }
             $config = Get-ToolkitConfig
             $config.FrontendPort = $front
@@ -953,6 +1102,7 @@ function Build-ToolkitWindowCore {
     # ---------------- تبويب 2: الإعداد الأول ----------------
     $tabSetup = New-Object System.Windows.Forms.TabPage
     $tabSetup.Text = "الإعداد الأول"
+    [void](Set-UiProp $tabSetup 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $tabs.Controls.Add($tabSetup)
     # عمود واحد: كل عنصر تحت الذي قبله، والعرض من الحاوية — مستحيل أن يتراكب عنصران.
     $stackSetup = New-StackPanel -Key 'setup'
@@ -962,37 +1112,43 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-UiLabel -Text "الإعداد الأول ينشئ مستخدم قاعدة البيانات وقاعدتها، ويولّد المفاتيح، ويكتب ملف الإعداد، ويجهّز الجداول — بلا أي أوامر." -X 0 -Y 0 -W 900 -H 26 -Size 9 -Color "#555555"))
 
     # ---- مجموعة 1: قاعدة البيانات ----
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-GroupHeader -Text "قاعدة البيانات"))
-    $setupDb = New-UiTextBox -X 0 -Y 0 -W 380 -Text "erp_v3"
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "اسم قاعدة البيانات:" -InputBox $setupDb)) -Width 594
-    $setupRole = New-UiTextBox -X 0 -Y 0 -W 380 -Text "erp"
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "مستخدم قاعدة البيانات:" -InputBox $setupRole)) -Width 594
-    $setupAdmin = New-UiTextBox -X 0 -Y 0 -W 380 -Password
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "كلمة سر مدير PostgreSQL:" -InputBox $setupAdmin)) -Width 594
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "قاعدة البيانات"))
+    $script:setupDb = New-UiTextBox -X 0 -Y 0  -Text "erp_v3"
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "اسم قاعدة البيانات:" -InputBox $script:setupDb))
+    $script:setupRole = New-UiTextBox -X 0 -Y 0  -Text "erp"
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "مستخدم قاعدة البيانات:" -InputBox $script:setupRole))
+    $script:setupAdmin = New-UiTextBox -X 0 -Y 0  -Password
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "كلمة سر مدير PostgreSQL:" -InputBox $script:setupAdmin))
 
     # ---- مجموعة 2: حساب المدير ----
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-GroupHeader -Text "حساب المدير"))
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "حساب المدير"))
 
-    $chkSuper = New-Object System.Windows.Forms.CheckBox
-    $chkSuper.Text = "إنشاء حساب مدير للنظام (للدخول إلى /admin/ ولإدارة المستخدمين)"
-    $chkSuper.Location = New-Object System.Drawing.Point(640, 152)
-    $chkSuper.Size = New-Object System.Drawing.Size(440, 26)
-    $chkSuper.Checked = $true
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($chkSuper)
+    $script:chkSuper = New-Object System.Windows.Forms.CheckBox
+    $script:chkSuper.Text = "إنشاء حساب مدير للنظام (للدخول إلى /admin/ ولإدارة المستخدمين)"
+    $script:chkSuper.Location = New-Object System.Drawing.Point(640, 152)
+    $script:chkSuper.Size = New-Object System.Drawing.Size(568, 28)
+    $script:chkSuper.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    [void](Set-UiProp $script:chkSuper 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+    [void](Set-UiProp $script:chkSuper 'TextAlign' ([System.Drawing.ContentAlignment]::MiddleRight))
+    $script:chkSuper.Checked = $true
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($script:chkSuper)
 
-    $setupUserName = New-UiTextBox -X 0 -Y 0 -W 380 -Text "owner"
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "اسم حساب المدير:" -InputBox $setupUserName)) -Width 594
-    $setupUserPass = New-UiTextBox -X 0 -Y 0 -W 380 -Password
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "كلمة سر حساب المدير:" -InputBox $setupUserPass)) -Width 594
-    $setupUserMail = New-UiTextBox -X 0 -Y 0 -W 380 -Text "owner@localhost"
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "بريد حساب المدير:" -InputBox $setupUserMail)) -Width 594
+    $script:setupUserName = New-UiTextBox -X 0 -Y 0  -Text "owner"
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "اسم حساب المدير:" -InputBox $script:setupUserName))
+    $script:setupUserPass = New-UiTextBox -X 0 -Y 0  -Password
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "كلمة سر حساب المدير:" -InputBox $script:setupUserPass))
+    $script:setupUserMail = New-UiTextBox -X 0 -Y 0  -Text "owner@localhost"
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-FormRow -Label "بريد حساب المدير:" -InputBox $script:setupUserMail))
 
-    $chkBuild = New-Object System.Windows.Forms.CheckBox
-    $chkBuild.Text = "بناء الواجهة بعد الإعداد (يحتاج Node.js)"
-    $chkBuild.Location = New-Object System.Drawing.Point(640, 286)
-    $chkBuild.Size = New-Object System.Drawing.Size(440, 26)
-    $chkBuild.Checked = $true
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($chkBuild)
+    $script:chkBuild = New-Object System.Windows.Forms.CheckBox
+    $script:chkBuild.Text = "بناء الواجهة بعد الإعداد (يحتاج Node.js)"
+    $script:chkBuild.Location = New-Object System.Drawing.Point(640, 286)
+    $script:chkBuild.Size = New-Object System.Drawing.Size(568, 28)
+    $script:chkBuild.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    [void](Set-UiProp $script:chkBuild 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+    [void](Set-UiProp $script:chkBuild 'TextAlign' ([System.Drawing.ContentAlignment]::MiddleRight))
+    $script:chkBuild.Checked = $true
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($script:chkBuild)
 
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-UiButton -Text "ابدأ الإعداد الأول" -X 640 -Y 322 -W 440 -H 48 -BackColor "#d8f0d8" -OnClick {
         $backupDir = ""
@@ -1008,63 +1164,81 @@ function Build-ToolkitWindowCore {
         $config.BackupDir = $backupDir
         $config.KeyDir = $keyDir
         if ([string]::IsNullOrWhiteSpace($config.CompanyName)) {
-            $company = Show-InputDialog -Title "اسم الشركة" -Prompt "اسم الشركة (لملف مفتاح النسخ):" -Default $setupDb.Text.Trim()
+            $company = Show-InputDialog -Title "اسم الشركة" -Prompt "اسم الشركة (لملف مفتاح النسخ):" -Default $script:setupDb.Text.Trim()
             if (-not [string]::IsNullOrWhiteSpace($company)) { $config.CompanyName = $company.Trim() }
         }
         Save-ToolkitConfig -Config $config
         $summary = "سيُنشأ مستخدم قاعدة بيانات وقاعدة جديدة ومفاتيح، ثم تُجهَّز الجداول. متابعة؟`n`nمجلد النسخ: " + $backupDir + "`nمجلد المفاتيح: " + $keyDir + "`nاسم الشركة: " + $config.CompanyName
         if (-not (Confirm-Ui $summary "الإعداد الأول")) { return }
         Invoke-Ui {
-            $result = Initialize-ErpInstallation -AdminPassword $setupAdmin.Text -DatabaseName $setupDb.Text.Trim() -RoleName $setupRole.Text.Trim() -CreateSuperuser:$chkSuper.Checked -SuperuserName $setupUserName.Text.Trim() -SuperuserEmail $setupUserMail.Text.Trim() -SuperuserPassword $setupUserPass.Text -BuildFrontend:$chkBuild.Checked -OnLine { param($line) Write-Ui $line }
-            $script:PgAdminPassword = $setupAdmin.Text
-            $setupAdmin.Text = ""
-            $setupUserPass.Text = ""
+            $result = Initialize-ErpInstallation -AdminPassword $script:setupAdmin.Text -DatabaseName $script:setupDb.Text.Trim() -RoleName $script:setupRole.Text.Trim() -CreateSuperuser:$script:chkSuper.Checked -SuperuserName $script:setupUserName.Text.Trim() -SuperuserEmail $script:setupUserMail.Text.Trim() -SuperuserPassword $script:setupUserPass.Text -BuildFrontend:$script:chkBuild.Checked -OnLine { param($line) Write-Ui $line }
+            $script:PgAdminPassword = $script:setupAdmin.Text
+            $script:setupAdmin.Text = ""
+            $script:setupUserPass.Text = ""
             Update-UiStatus
             Show-UiInfo ("الإعداد الأول اكتمل.`nقاعدة البيانات: " + $result.Database + "`nملف الإعداد: " + $result.EnvPath + "`n`nمهم: احفظ مفتاح النسخ الاحتياطي في مكان آمن خارج الجهاز.`n" + $result.BackupKey) "الإعداد الأول"
         }
     }))
 
     # ---- مجموعة 3: المتطلبات على هذا الجهاز ----
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-GroupHeader -Text "المتطلبات على هذا الجهاز"))
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "المتطلبات على هذا الجهاز"))
     $script:PrereqGrid = New-PrereqGrid -X 0 -Y 0 -W 900 -H 300
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($script:PrereqGrid)
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-UiButton -Text "فحص المتطلبات" -X 0 -Y 0 -W 360 -H 36 -OnClick { Invoke-Ui { Update-PrereqText } }))
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-UiButton -Text "تثبيت متطلبات بايثون" -X 0 -Y 0 -W 360 -H 36 -OnClick { Invoke-Ui { Install-ErpPythonRequirements -OnLine { param($line) Write-Ui $line } } }))
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-UiButton -Text "بناء الواجهة" -X 0 -Y 0 -W 360 -H 36 -OnClick { Invoke-Ui { Build-ErpFrontend -OnLine { param($line) Write-Ui $line }; Update-UiStatus } }))
-    Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ((New-UiButton -Text "إعداد كامل بضغطة واحدة" -X 0 -Y 0 -W 360 -H 44 -BackColor "#cfe4ff" -OnClick { Invoke-FullSetupUi }))
+    # الزر الأساسي في شريط سفلي ثابت: ظاهر دائمًا مهما طال المحتوى، ولا يُقصّ عند حد النافذة.
+    $setupBar = New-Object System.Windows.Forms.Panel
+    $setupBar.Dock = [System.Windows.Forms.DockStyle]::Bottom
+    $setupBar.Height = Get-UiScale "BottomBarHeight"
+    $setupBar.Padding = New-Object System.Windows.Forms.Padding((Get-UiScale "Margin"), (Get-UiScale "Gap"), (Get-UiScale "Margin"), (Get-UiScale "Gap"))
+    $setupBar.BackColor = [System.Drawing.Color]::FromArgb(244, 247, 252)
+    [void](Set-UiProp $setupBar 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+    $setupPrimary = New-UiButton -Text "إعداد كامل بضغطة واحدة" -X (Get-UiScale "Margin") -Y (Get-UiScale "Gap") -BackColor "#cfe4ff" -OnClick { Invoke-FullSetupUi }
+    $setupPrimary.Dock = [System.Windows.Forms.DockStyle]::Right
+    $setupBar.Controls.Add($setupPrimary)
+    $tabSetup.Controls.Add($setupBar)
 
     $script:SetupStatusText = New-Object System.Windows.Forms.Label
     $script:SetupStatusText.Location = New-Object System.Drawing.Point(12, 12)
-    $script:SetupStatusText.Size = New-Object System.Drawing.Size(1040, 24)
+    $script:SetupStatusText.Size = New-Object System.Drawing.Size(900, 24)
     [void](Set-UiProp $script:SetupStatusText 'AutoSize' $true)
-    $script:SetupStatusText.MaximumSize = New-Object System.Drawing.Size(1040, 0)
-    $script:SetupStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $script:SetupStatusText.MaximumSize = New-Object System.Drawing.Size(900, 0)
+    $script:SetupStatusText.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
     $script:SetupStatusText.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#555555")
     $script:SetupStatusText.Text = "اضغط «إعداد كامل بضغطة واحدة»: يثبّت Python والمكتبات ويتحقق من Django."
+    Add-StackItem -Key 'setup' -StackHost $stackSetup -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "حالة الإعداد وروابط التنزيل"))
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($script:SetupStatusText)
 
     $linkPython = New-Object System.Windows.Forms.LinkLabel
     $linkPython.Text = "تنزيل Python"
     $linkPython.Location = New-Object System.Drawing.Point(12, 12)
-    $linkPython.Size = New-Object System.Drawing.Size(200, 24)
+    $linkPython.Size = New-Object System.Drawing.Size(220, 28)
+    $linkPython.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    $linkPython.Tag = "natural"
     $linkPython.Add_LinkClicked({ Start-Process $script:DownloadLinks.Python | Out-Null })
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($linkPython)
     $linkPg = New-Object System.Windows.Forms.LinkLabel
     $linkPg.Text = "تنزيل PostgreSQL 19"
     $linkPg.Location = New-Object System.Drawing.Point(12, 12)
-    $linkPg.Size = New-Object System.Drawing.Size(200, 24)
+    $linkPg.Size = New-Object System.Drawing.Size(220, 28)
+    $linkPg.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    $linkPg.Tag = "natural"
     $linkPg.Add_LinkClicked({ Start-Process $script:DownloadLinks.PostgreSQL | Out-Null })
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($linkPg)
     $linkNode = New-Object System.Windows.Forms.LinkLabel
     $linkNode.Text = "تنزيل Node.js"
     $linkNode.Location = New-Object System.Drawing.Point(12, 12)
-    $linkNode.Size = New-Object System.Drawing.Size(200, 24)
+    $linkNode.Size = New-Object System.Drawing.Size(220, 28)
+    $linkNode.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    $linkNode.Tag = "natural"
     $linkNode.Add_LinkClicked({ Start-Process $script:DownloadLinks.Node | Out-Null })
     Add-StackItem -Key 'setup' -StackHost $stackSetup -Control ($linkNode)
 
     # ---------------- تبويب 3: المتطلبات والتثبيت التلقائي ----------------
     $tabInstall = New-Object System.Windows.Forms.TabPage
     $tabInstall.Text = "المتطلبات والتثبيت"
+    [void](Set-UiProp $tabInstall 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $tabs.Controls.Add($tabInstall)
     # عمود واحد: كل عنصر تحت الذي قبله، والعرض من الحاوية — مستحيل أن يتراكب عنصران.
     $stackInstall = New-StackPanel -Key 'install'
@@ -1073,6 +1247,7 @@ function Build-ToolkitWindowCore {
 
     Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiLabel -Text "بايثون وNode.js يُنزَّلان ويُثبَّتان من هنا بلا أي خطوة يدوية. PostgreSQL لا يُثبَّت تلقائيًا: يُستخدم الموجود، أو يُضبط خادم آخر في الشبكة." -X 20 -Y 12 -W 900 -H 30 -Size 9 -Color "#555555"))
 
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "التثبيت التلقائي"))
     Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiButton -Text "تثبيت Python تلقائيًا" -X 880 -Y 50 -W 220 -H 40 -BackColor "#d8f0d8" -OnClick {
         Invoke-Ui {
             $result = Install-PythonRuntime -OnLine { param($line) Write-Ui $line }
@@ -1099,41 +1274,37 @@ function Build-ToolkitWindowCore {
         }
     }))
 
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "PostgreSQL على هذا الجهاز"))
     Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiLabel -Text "PostgreSQL (اكتشاف فقط — بلا تثبيت)" -X 20 -Y 142 -W 560 -H 24 -Bold))
     $script:PgStatusText = New-Object System.Windows.Forms.TextBox
     $script:PgStatusText.Location = New-Object System.Drawing.Point(20, 168)
-    $script:PgStatusText.Size = New-Object System.Drawing.Size(1060, 54)
+    $script:PgStatusText.Size = New-Object System.Drawing.Size(900, 54)
     $script:PgStatusText.Multiline = $true
     $script:PgStatusText.ReadOnly = $true
     $script:PgStatusText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
     $script:PgStatusText.WordWrap = $true
-    $script:PgStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 11)
+    $script:PgStatusText.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
     Add-StackItem -Key 'install' -StackHost $stackInstall -Control ($script:PgStatusText)
 
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiLabel -Text "قاعدة البيانات على خادم آخر في الشبكة:" -X 20 -Y 230 -W 560 -H 24 -Bold))
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiLabel -Text "الخادم (اسم أو IP):" -X 880 -Y 258 -W 200 -H 22 -Size 9))
-    $pgHostBox = New-UiTextBox -X 660 -Y 256 -W 210 -Text ""
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ($pgHostBox)
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiLabel -Text "المنفذ:" -X 600 -Y 258 -W 60 -H 22 -Size 9))
-    $pgPortBox = New-UiTextBox -X 490 -Y 256 -W 100 -Text "5432"
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ($pgPortBox)
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiLabel -Text "المستخدم:" -X 380 -Y 258 -W 100 -H 22 -Size 9))
-    $pgUserBox = New-UiTextBox -X 250 -Y 256 -W 120 -Text "erp"
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ($pgUserBox)
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiLabel -Text "القاعدة:" -X 200 -Y 294 -W 60 -H 22 -Size 9))
-    $pgDbBox = New-UiTextBox -X 60 -Y 292 -W 130 -Text "erp_v3"
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ($pgDbBox)
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiLabel -Text "كلمة السر:" -X 500 -Y 294 -W 90 -H 22 -Size 9))
-    $pgPassBox = New-UiTextBox -X 300 -Y 292 -W 190 -Password
-    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ($pgPassBox)
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "قاعدة البيانات على خادم آخر في الشبكة"))
+    $script:pgHostBox = New-UiTextBox -X 0 -Y 0 -Text ""
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-FormRow -Label "الخادم (اسم أو IP):" -InputBox $script:pgHostBox))
+    $script:pgPortBox = New-UiTextBox -X 0 -Y 0 -Text "5432"
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-FormRow -Label "المنفذ:" -InputBox $script:pgPortBox))
+    $script:pgUserBox = New-UiTextBox -X 0 -Y 0 -Text "erp"
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-FormRow -Label "المستخدم:" -InputBox $script:pgUserBox))
+    $script:pgDbBox = New-UiTextBox -X 0 -Y 0 -Text "erp_v3"
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-FormRow -Label "القاعدة:" -InputBox $script:pgDbBox))
+    $script:pgPassBox = New-UiTextBox -X 0 -Y 0 -Password
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-FormRow -Label "كلمة السر:" -InputBox $script:pgPassBox))
 
     Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiButton -Text "اختبار الاتصال" -X 880 -Y 330 -W 220 -H 38 -OnClick {
         Invoke-Ui {
             $port = 0
-            if (-not [int]::TryParse($pgPortBox.Text.Trim(), [ref]$port)) { throw "منفذ غير صالح." }
-            $check = Test-ErpDatabaseConnection -HostName $pgHostBox.Text.Trim() -Port $port -User $pgUserBox.Text.Trim() -Password $pgPassBox.Text -Database $pgDbBox.Text.Trim()
+            if (-not [int]::TryParse($script:pgPortBox.Text.Trim(), [ref]$port)) { throw "منفذ غير صالح." }
+            $check = Test-ErpDatabaseConnection -HostName $script:pgHostBox.Text.Trim() -Port $port -User $script:pgUserBox.Text.Trim() -Password $script:pgPassBox.Text -Database $script:pgDbBox.Text.Trim()
             if ($check.Ok) {
-                Show-UiInfo ("الاتصال ناجح.`nالخادم: " + $pgHostBox.Text.Trim() + ":" + $port + "`nقاعدة: " + $check.Database + "`nالمستخدم: " + $check.Role + "`nPostgreSQL " + $check.ServerVersion) "اختبار الاتصال"
+                Show-UiInfo ("الاتصال ناجح.`nالخادم: " + $script:pgHostBox.Text.Trim() + ":" + $port + "`nقاعدة: " + $check.Database + "`nالمستخدم: " + $check.Role + "`nPostgreSQL " + $check.ServerVersion) "اختبار الاتصال"
             } else {
                 Show-UiError ("تعذّر الاتصال.`n" + $check.Detail) "اختبار الاتصال"
             }
@@ -1142,14 +1313,14 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'install' -StackHost $stackInstall -Control ((New-UiButton -Text "حفظ واستخدام هذا الخادم" -X 620 -Y 330 -W 250 -H 38 -BackColor "#cfe4ff" -OnClick {
         Invoke-Ui {
             $port = 0
-            if (-not [int]::TryParse($pgPortBox.Text.Trim(), [ref]$port)) { throw "منفذ غير صالح." }
-            $check = Test-ErpDatabaseConnection -HostName $pgHostBox.Text.Trim() -Port $port -User $pgUserBox.Text.Trim() -Password $pgPassBox.Text -Database $pgDbBox.Text.Trim()
+            if (-not [int]::TryParse($script:pgPortBox.Text.Trim(), [ref]$port)) { throw "منفذ غير صالح." }
+            $check = Test-ErpDatabaseConnection -HostName $script:pgHostBox.Text.Trim() -Port $port -User $script:pgUserBox.Text.Trim() -Password $script:pgPassBox.Text -Database $script:pgDbBox.Text.Trim()
             if (-not $check.Ok) {
                 Show-UiError ("لم يُحفظ شيء: الاتصال فشل أولًا.`n" + $check.Detail) "حفظ خادم قاعدة البيانات"
                 return
             }
-            $saved = Set-ErpDatabaseTarget -HostName $pgHostBox.Text.Trim() -Port $port -User $pgUserBox.Text.Trim() -Password $pgPassBox.Text -Database $pgDbBox.Text.Trim()
-            $pgPassBox.Text = ""
+            $saved = Set-ErpDatabaseTarget -HostName $script:pgHostBox.Text.Trim() -Port $port -User $script:pgUserBox.Text.Trim() -Password $script:pgPassBox.Text -Database $script:pgDbBox.Text.Trim()
+            $script:pgPassBox.Text = ""
             Show-UiInfo $saved.Message "خادم قاعدة البيانات"
             Update-UiStatus
             Update-InstallTabText
@@ -1169,21 +1340,25 @@ function Build-ToolkitWindowCore {
     }))
 
     $script:InstallGrid = New-PrereqGrid -X 20 -Y 376 -W 900 -H 110
+    Add-StackItem -Key 'install' -StackHost $stackInstall -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "فحص المتطلبات"))
     Add-StackItem -Key 'install' -StackHost $stackInstall -Control ($script:InstallGrid)
 
     # ---------------- تبويب 4: قاعدة البيانات ----------------
     $tabDb = New-Object System.Windows.Forms.TabPage
     $tabDb.Text = "قاعدة البيانات"
+    [void](Set-UiProp $tabDb 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $tabs.Controls.Add($tabDb)
     # عمود واحد: كل عنصر تحت الذي قبله، والعرض من الحاوية — مستحيل أن يتراكب عنصران.
     $stackDb = New-StackPanel -Key 'db'
     $tabDb.Controls.Add($stackDb)
     Reset-Stack 'db'
 
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-GroupHeader -Text "قواعد البيانات"))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiLabel -Text "قواعد البيانات على هذا الجهاز (يتطلب كلمة سر postgres):" -X 20 -Y 12 -W 700 -H 24))
     $script:DbGrid = New-UiGrid -X 20 -Y 40 -W 900 -H 240 -Columns @("القاعدة", "المالك", "الحجم", "ملاحظات")
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ($script:DbGrid)
 
+    Add-StackItem -Key 'db' -StackHost $stackDb -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "إجراءات قاعدة البيانات"))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "تحديث القائمة" -X 880 -Y 292 -W 200 -H 36 -OnClick { Update-DbGrid }))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "إنشاء قاعدة جديدة" -X 660 -Y 292 -W 200 -H 36 -OnClick {
         Invoke-Ui {
@@ -1266,20 +1441,24 @@ function Build-ToolkitWindowCore {
         }
     }))
 
+    Add-StackItem -Key 'db' -StackHost $stackDb -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "البيانات التجريبية"))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "املا البرنامج ببيانات تجريبية" -X 20 -Y 292 -W 320 -H 36 -OnClick { Invoke-SeedDemoUi }))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiLabel -Text "بيانات العرض تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء." -X 20 -Y 336 -W 420 -H 44 -Size 9 -Color "#555555"))
 
     # ---------------- تبويب 4: الأدوار ----------------
     $tabRoles = New-Object System.Windows.Forms.TabPage
     $tabRoles.Text = "الأدوار والصلاحيات"
+    [void](Set-UiProp $tabRoles 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $tabs.Controls.Add($tabRoles)
     # عمود واحد: كل عنصر تحت الذي قبله، والعرض من الحاوية — مستحيل أن يتراكب عنصران.
     $stackRoles = New-StackPanel -Key 'roles'
     $tabRoles.Controls.Add($stackRoles)
     Reset-Stack 'roles'
+    Add-StackItem -Key 'roles' -StackHost $stackRoles -Control ((New-GroupHeader -Text "الأدوار"))
     Add-StackItem -Key 'roles' -StackHost $stackRoles -Control ((New-UiLabel -Text "أدوار PostgreSQL (مستخدمون على مستوى قاعدة البيانات، غير مستخدمي البرنامج):" -X 20 -Y 12 -W 800 -H 24))
     $script:RoleGrid = New-UiGrid -X 20 -Y 40 -W 900 -H 240 -Columns @("الدور", "دخول", "خصائص", "اتصالات")
     Add-StackItem -Key 'roles' -StackHost $stackRoles -Control ($script:RoleGrid)
+    Add-StackItem -Key 'roles' -StackHost $stackRoles -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "إجراءات الأدوار"))
     Add-StackItem -Key 'roles' -StackHost $stackRoles -Control ((New-UiButton -Text "تحديث القائمة" -X 880 -Y 292 -W 200 -H 36 -OnClick { Update-RoleGrid }))
     Add-StackItem -Key 'roles' -StackHost $stackRoles -Control ((New-UiButton -Text "إنشاء دور جديد" -X 660 -Y 292 -W 200 -H 36 -OnClick {
         Invoke-Ui {
@@ -1331,33 +1510,35 @@ function Build-ToolkitWindowCore {
     # ---------------- تبويب 5: النسخ الاحتياطي ----------------
     $tabBackup = New-Object System.Windows.Forms.TabPage
     $tabBackup.Text = "النسخ الاحتياطي"
+    [void](Set-UiProp $tabBackup 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $tabs.Controls.Add($tabBackup)
     # عمود واحد: كل عنصر تحت الذي قبله، والعرض من الحاوية — مستحيل أن يتراكب عنصران.
     $stackBackup = New-StackPanel -Key 'backup'
     $tabBackup.Controls.Add($stackBackup)
     Reset-Stack 'backup'
-    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiLabel -Text "مجلد النسخ:" -X 920 -Y 14 -W 90 -H 24))
-    $backupDirBox = New-UiTextBox -X 560 -Y 12 -W 350 -Text (Get-BackupDirectory)
-    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ($backupDirBox)
+    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-GroupHeader -Text "المجلدات"))
+    $script:backupDirBox = New-UiTextBox -X 0 -Y 0 -Text (Get-BackupDirectory)
+    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-FormRow -Label "مجلد النسخ:" -InputBox $script:backupDirBox))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "استعراض" -X 440 -Y 10 -W 110 -H 30 -OnClick {
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
         $dialog.Description = "اختر مجلد حفظ النسخ الاحتياطية (درايف مختلف عن درايف البرنامج)"
-        if ($dialog.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) { $backupDirBox.Text = $dialog.SelectedPath }
+        if ($dialog.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) { $script:backupDirBox.Text = $dialog.SelectedPath }
     }))
-    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "حفظ مجلد النسخ" -X 310 -Y 10 -W 120 -H 30 -OnClick { Save-BackupDirFromUi -Box $backupDirBox }))
+    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "حفظ مجلد النسخ" -X 310 -Y 10 -W 120 -H 30 -OnClick { Save-BackupDirFromUi -Box $script:backupDirBox }))
 
-    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiLabel -Text "مجلد المفاتيح:" -X 920 -Y 52 -W 100 -H 24))
-    $keyDirBox = New-UiTextBox -X 560 -Y 50 -W 350 -Text (Get-KeyDirectory)
-    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ($keyDirBox)
+    $script:keyDirBox = New-UiTextBox -X 0 -Y 0 -Text (Get-KeyDirectory)
+    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-FormRow -Label "مجلد المفاتيح:" -InputBox $script:keyDirBox))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "استعراض" -X 440 -Y 48 -W 110 -H 30 -OnClick {
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
         $dialog.Description = "اختر مجلد مفاتيح النسخ (منفصل عن مجلد النسخ)"
-        if ($dialog.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) { $keyDirBox.Text = $dialog.SelectedPath }
+        if ($dialog.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) { $script:keyDirBox.Text = $dialog.SelectedPath }
     }))
-    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "حفظ مجلد المفاتيح" -X 310 -Y 48 -W 120 -H 30 -OnClick { Save-KeyDirFromUi -Box $keyDirBox }))
+    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "حفظ مجلد المفاتيح" -X 310 -Y 48 -W 120 -H 30 -OnClick { Save-KeyDirFromUi -Box $script:keyDirBox }))
 
     $script:BackupGrid = New-UiGrid -X 20 -Y 90 -W 900 -H 190 -Columns @("الملف", "التاريخ", "الحجم", "المسار")
+    Add-StackItem -Key 'backup' -StackHost $stackBackup -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "النسخ الموجودة"))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ($script:BackupGrid)
+    Add-StackItem -Key 'backup' -StackHost $stackBackup -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "إجراءات النسخ الاحتياطي"))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "نسخة الآن" -X 880 -Y 292 -W 200 -H 40 -BackColor "#d8f0d8" -OnClick { Invoke-BackupNow }))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "استعادة نسخة" -X 660 -Y 292 -W 200 -H 40 -OnClick { Invoke-RestoreBackup }))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "فحص مفتاح التشفير" -X 880 -Y 340 -W 200 -H 36 -OnClick {
@@ -1377,6 +1558,7 @@ function Build-ToolkitWindowCore {
     # ---------------- تبويب 6: التشخيص ----------------
     $tabDoctor = New-Object System.Windows.Forms.TabPage
     $tabDoctor.Text = "التشخيص"
+    [void](Set-UiProp $tabDoctor 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $tabs.Controls.Add($tabDoctor)
     # تخطيط جدولي: صف أزرار بارتفاع تلقائي، وصف الجدول يملأ الباقي (Dock=Fill).
     # لا إحداثيات يدوية هنا، فمستحيل أن يخرج الجدول أو نصه عن حدود التبويب.
@@ -1387,24 +1569,31 @@ function Build-ToolkitWindowCore {
         $doctorLayout.ColumnCount = 1
         $doctorLayout.RowCount = 3
         $doctorLayout.Padding = New-Object System.Windows.Forms.Padding(12, 10, 12, 10)
+        [void](Set-UiProp $doctorLayout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
         [void]$doctorLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
         [void]$doctorLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
         [void]$doctorLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
 
         # عنوان القسم: أكبر وأغمق، في صفّه، فالتسلسل البصري واضح من أول نظرة.
-        $doctorHeading = New-UiLabel -Text "الفحص الشامل" -X 0 -Y 0 -W 900 -H 30 -Size 13 -Bold -Grow
+        $doctorHeading = New-UiLabel -Text "الفحص الشامل" -X 0 -Y 0 -W 900 -H 30 -Size (Get-UiScale "GroupTitleSize") -Bold -Grow
         $doctorHeading.Dock = [System.Windows.Forms.DockStyle]::Fill
         $doctorHeading.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 6)
         $doctorLayout.Controls.Add($doctorHeading, 0, 0)
 
-        $doctorButtons = New-Object System.Windows.Forms.FlowLayoutPanel
+        $doctorButtons = New-Object System.Windows.Forms.TableLayoutPanel
         $doctorButtons.Dock = [System.Windows.Forms.DockStyle]::Fill
         [void](Set-UiProp $doctorButtons 'AutoSize' $true)
-        $doctorButtons.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
-        $doctorButtons.WrapContents = $true
+        $doctorButtons.ColumnCount = 1
+        $doctorButtons.RowCount = 2
+        [void](Set-UiProp $doctorButtons 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
         $doctorButtons.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 6)
-        $doctorButtons.Controls.Add((New-UiButton -Text "فحص شامل" -X 0 -Y 0 -W 200 -H 36 -OnClick { Invoke-Doctor }))
-        $doctorButtons.Controls.Add((New-UiButton -Text "فتح مجلد السجلات" -X 0 -Y 0 -W 200 -H 36 -OnClick { Invoke-Ui { Start-Process (Join-Path (Get-ToolkitStateRoot) "logs") | Out-Null } }))
+        $doctorRunButton = New-UiButton -Text "فحص شامل" -X 0 -Y 0 -OnClick { Invoke-Doctor }
+        $doctorRunButton.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+        $doctorRunButton.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, (Get-UiScale "Gap"))
+        $doctorButtons.Controls.Add($doctorRunButton, 0, 0)
+        $doctorLogsButton = New-UiButton -Text "فتح مجلد السجلات" -X 0 -Y 0 -OnClick { Invoke-Ui { Start-Process (Join-Path (Get-ToolkitStateRoot) "logs") | Out-Null } }
+        $doctorLogsButton.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+        $doctorButtons.Controls.Add($doctorLogsButton, 0, 1)
         $doctorLayout.Controls.Add($doctorButtons, 0, 1)
 
         $script:DoctorGrid = New-UiGrid -X 0 -Y 0 -W 900 -H 300 -Columns @("الفحص", "الحالة", "التفصيل", "ما يجب فعله")
@@ -1434,6 +1623,7 @@ function Build-ToolkitWindowCore {
     # ---------------- تبويب 7: الترخيص ----------------
     $tabLicense = New-Object System.Windows.Forms.TabPage
     $tabLicense.Text = "الترخيص"
+    [void](Set-UiProp $tabLicense 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
     $tabs.Controls.Add($tabLicense)
     # عمود واحد: كل عنصر تحت الذي قبله، والعرض من الحاوية — مستحيل أن يتراكب عنصران.
     $stackLicense = New-StackPanel -Key 'license'
@@ -1442,34 +1632,38 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiLabel -Text "نفس محرك الترخيص المستخدم في نسخة الأرقام (RSA-2048). الترخيص ملف، والمفتاح الخاص يفضل على جهازك." -X 20 -Y 12 -W 900 -H 26 -Size 9 -Color "#555555"))
     $script:LicenseStatusText = New-Object System.Windows.Forms.TextBox
     $script:LicenseStatusText.Location = New-Object System.Drawing.Point(20, 48)
-    $script:LicenseStatusText.Size = New-Object System.Drawing.Size(1060, 90)
+    $script:LicenseStatusText.Size = New-Object System.Drawing.Size(900, 90)
     $script:LicenseStatusText.Multiline = $true
     $script:LicenseStatusText.ReadOnly = $true
     $script:LicenseStatusText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
     $script:LicenseStatusText.WordWrap = $true
-    $script:LicenseStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $script:LicenseStatusText.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+    Add-StackItem -Key 'license' -StackHost $stackLicense -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "حالة الترخيص"))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ($script:LicenseStatusText)
+    Add-StackItem -Key 'license' -StackHost $stackLicense -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "إجراءات الترخيص"))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "اصنع مفتاح المرخّص" -X 860 -Y 160 -W 220 -H 44 -BackColor "#d8f0d8" -OnClick { Invoke-LicenseActionUi -Action Keygen -Title "مفتاح المرخّص" }))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "أصدر ترخيص لعميل" -X 860 -Y 216 -W 220 -H 44 -OnClick { Invoke-LicenseActionUi -Action Issue -Title "إصدار ترخيص" }))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "اقرا بصمة هذا الجهاز" -X 860 -Y 272 -W 220 -H 44 -OnClick { Invoke-LicenseActionUi -Action Fingerprint -Title "بصمة الجهاز" }))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "تحديث الحالة" -X 860 -Y 328 -W 220 -H 34 -OnClick { Invoke-Ui { Update-LicenseStatusText; Write-Ui "حُدّثت حالة الترخيص." } }))
-    Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiLabel -Text "المفتاح الخاص ميتطبعش ولا يتشارك. لو ضاع، مفيش ترخيص جديد يتعمل منه." -X 20 -Y 160 -W 800 -H 50 -Size 10 -Bold -Color "#a33"))
+    Add-StackItem -Key 'license' -StackHost $stackLicense -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تنبيه"))
+    Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiLabel -Text "المفتاح الخاص ميتطبعش ولا يتشارك. لو ضاع، مفيش ترخيص جديد يتعمل منه." -X 20 -Y 160 -W 800 -H 50 -Size (Get-UiScale "FontSize") -Bold -Color "#a33"))
 
     # ---------------- السجل السفلي: سطر واحد مقفول، وزر يفتحه ----------------
     $script:LogLast = New-Object System.Windows.Forms.Label
-    $script:LogLast.Location = New-Object System.Drawing.Point(20, 600)
-    $script:LogLast.Size = New-Object System.Drawing.Size(940, 24)
+    $script:LogLast.Location = New-Object System.Drawing.Point(0, 0)
+    $script:LogLast.Size = New-Object System.Drawing.Size(800, 24)
     [void](Set-UiProp $script:LogLast 'AutoSize' $false)
     $script:LogLast.AutoEllipsis = $true
-    $script:LogLast.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $script:LogLast.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
     $script:LogLast.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#555555")
-    $script:LogLast.Text = "السجل مقفول — آخر رسالة تظهر هنا."
+    $script:LogLast.Text = "آخر رسالة من السجل تظهر هنا."
 
     $script:LogGroup = New-Object System.Windows.Forms.GroupBox
     $script:LogGroup.Text = "سجل الأداة (كل ما يحدث يظهر هنا)"
-    $script:LogGroup.Location = New-Object System.Drawing.Point(20, 628)
-    $script:LogGroup.Size = New-Object System.Drawing.Size(1120, 132)
-    $script:LogGroup.Visible = $false
+    # داخل حدود الفورم دائمًا: المكان (0,0) والحجم من الحاوية، لا مقاس ثابت يتعدى الشاشة.
+    $script:LogGroup.Location = New-Object System.Drawing.Point(0, 0)
+    $script:LogGroup.Size = New-Object System.Drawing.Size(800, 120)
+    $script:LogGroup.Visible = $true
 
     $script:LogBox = New-Object System.Windows.Forms.TextBox
     $script:LogBox.Multiline = $true
@@ -1479,16 +1673,11 @@ function Build-ToolkitWindowCore {
     $script:LogBox.Dock = [System.Windows.Forms.DockStyle]::Fill
     # سجل الأداة من اليسار لليمين: السطور تبدأ بوقت ومسارات لاتينية
     $script:LogBox.RightToLeft = [System.Windows.Forms.RightToLeft]::No
-    $script:LogBox.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $script:LogBox.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
     $script:LogBox.BackColor = [System.Drawing.Color]::White
     $script:LogGroup.Controls.Add($script:LogBox)
 
-    $script:LogToggle = New-Object System.Windows.Forms.Button
-    $script:LogToggle.Text = "فتح السجل ▲"
-    $script:LogToggle.Location = New-Object System.Drawing.Point(980, 596)
-    $script:LogToggle.Size = New-Object System.Drawing.Size(160, 28)
-    $script:LogToggle.Font = New-Object System.Drawing.Font("Segoe UI", 9)
-    $script:LogToggle.UseVisualStyleBackColor = $true
+    $script:LogToggle = New-UiButton -Text "قفل السجل ▼" -X 0 -Y 0
     $script:LogToggle.Add_Click({
         $script:LogGroup.Visible = -not $script:LogGroup.Visible
         if ($script:LogGroup.Visible) {
@@ -1510,11 +1699,12 @@ function Build-ToolkitWindowCore {
         $rootLayout.ColumnCount = 1
         $rootLayout.RowCount = 5
         $rootLayout.Padding = New-Object System.Windows.Forms.Padding(14, 10, 14, 10)
+        [void](Set-UiProp $rootLayout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
         [void]$rootLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
         [void]$rootLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
+        [void]$rootLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
+        [void]$rootLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 140)))
         [void]$rootLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-        [void]$rootLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
-        [void]$rootLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 0)))
 
         $title.Dock = [System.Windows.Forms.DockStyle]::Fill
         $title.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
@@ -1526,29 +1716,29 @@ function Build-ToolkitWindowCore {
 
         $tabs.Dock = [System.Windows.Forms.DockStyle]::Fill
         $tabs.Margin = New-Object System.Windows.Forms.Padding(0)
-        $rootLayout.Controls.Add($tabs, 0, 2)
+        $rootLayout.Controls.Add($tabs, 0, 4)
 
         $logStrip = New-Object System.Windows.Forms.TableLayoutPanel
         $logStrip.Dock = [System.Windows.Forms.DockStyle]::Fill
         [void](Set-UiProp $logStrip 'AutoSize' $true)
-        $logStrip.ColumnCount = 2
-        $logStrip.RowCount = 1
+        $logStrip.ColumnCount = 1
+        $logStrip.RowCount = 2
         $logStrip.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 4)
+        [void](Set-UiProp $logStrip 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
         [void]$logStrip.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-        [void]$logStrip.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
         $script:LogLast.Dock = [System.Windows.Forms.DockStyle]::Fill
         $script:LogLast.Margin = New-Object System.Windows.Forms.Padding(0, 0, 6, 0)
-        $script:LogToggle.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $script:LogToggle.Anchor = [System.Windows.Forms.AnchorStyles]::Right
         $script:LogToggle.Margin = New-Object System.Windows.Forms.Padding(0)
         $logStrip.Controls.Add($script:LogLast, 0, 0)
-        $logStrip.Controls.Add($script:LogToggle, 1, 0)
-        $rootLayout.Controls.Add($logStrip, 0, 3)
+        $logStrip.Controls.Add($script:LogToggle, 0, 1)
+        $rootLayout.Controls.Add($logStrip, 0, 2)
 
-        $script:LogRowStyle = $rootLayout.RowStyles[4]
+        $script:LogRowStyle = $rootLayout.RowStyles[3]
         $script:LogGroup.Dock = [System.Windows.Forms.DockStyle]::Fill
         $script:LogGroup.Margin = New-Object System.Windows.Forms.Padding(0, 2, 0, 0)
-        $script:LogGroup.Visible = $false
-        $rootLayout.Controls.Add($script:LogGroup, 0, 4)
+        $script:LogGroup.Visible = $true
+        $rootLayout.Controls.Add($script:LogGroup, 0, 3)
 
         $form.Controls.Add($rootLayout)
         $shellDocked = $true
@@ -1556,6 +1746,16 @@ function Build-ToolkitWindowCore {
         Write-ToolkitLog ("تعذّر تخطيط النافذة الجديد — الرجوع للتخطيط القديم: " + $_.Exception.Message) "WARN"
     }
     if (-not $shellDocked) {
+        $fallbackWidth = [Math]::Max(320, $form.ClientSize.Width - 28)
+        $title.Size = New-Object System.Drawing.Size($fallbackWidth, 34)
+        $appLabel.Size = New-Object System.Drawing.Size($fallbackWidth, 22)
+        $script:LogLast.Location = New-Object System.Drawing.Point(14, 74)
+        $script:LogLast.Size = New-Object System.Drawing.Size($fallbackWidth, 24)
+        $script:LogToggle.Location = New-Object System.Drawing.Point(14, 102)
+        $script:LogGroup.Location = New-Object System.Drawing.Point(14, 146)
+        $script:LogGroup.Size = New-Object System.Drawing.Size($fallbackWidth, 120)
+        $tabs.Location = New-Object System.Drawing.Point(14, 274)
+        $tabs.Size = New-Object System.Drawing.Size($fallbackWidth, [Math]::Max(180, $form.ClientSize.Height - 288))
         $form.Controls.Add($title)
         $form.Controls.Add($appLabel)
         $form.Controls.Add($tabs)
@@ -1565,12 +1765,20 @@ function Build-ToolkitWindowCore {
     }
 
     $form.Add_Shown({
-        Write-Ui "أداة المالك جاهزة."
-        Update-UiStatus
-        try { Update-PrereqText } catch { }
-        try { Update-InstallTabText } catch { }
-        try { Update-BackupGrid } catch { }
-        try { Update-LicenseStatusText } catch { }
+        # كل خطوة معزولة: خطأ في واحدة لا يمنع الباقي، ويُسجَّل بتتبّع كامل يحدد السطر.
+        $steps = @(
+            @{ Name = "الحالة"; Action = { Update-UiStatus } },
+            @{ Name = "المتطلبات"; Action = { Update-PrereqText } },
+            @{ Name = "تبويب التثبيت"; Action = { Update-InstallTabText } },
+            @{ Name = "جدول النسخ"; Action = { Update-BackupGrid } },
+            @{ Name = "حالة الترخيص"; Action = { Update-LicenseStatusText } }
+        )
+        try { Write-Ui "أداة المالك جاهزة." } catch { }
+        foreach ($step in $steps) {
+            try { & $step.Action } catch {
+                try { Write-ToolkitLog ("خطأ عند بدء التشغيل — خطوة «" + $step.Name + "»: " + $_.Exception.Message + " | السطر: " + $_.InvocationInfo.ScriptName + ":" + $_.InvocationInfo.ScriptLineNumber + " | التتبّع: " + $_.ScriptStackTrace) "ERROR" } catch { }
+            }
+        }
     })
     # تشخيص بعد البناء: عدد عناصر كل تبويب وأبعاد حاويته — يُكتب في السجل دائمًا.
     try { Write-StackDiagnostics } catch { Write-ToolkitLog ("تعذّر تسجيل تشخيص التبويبات: " + $_.Exception.Message) "WARN" }
@@ -1583,7 +1791,14 @@ function New-FallbackWindow {
     param($ErrorRecord)
     $form = New-Object System.Windows.Forms.Form
     $form.Text = "Admrail ERP v3 — أداة المالك (وضع آمن)"
-    $form.Size = New-Object System.Drawing.Size(900, 520)
+    $fallbackWidth = 900
+    $fallbackHeight = 520
+    try {
+        $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $fallbackWidth = [Math]::Min(900, [Math]::Max(480, $workArea.Width - 40))
+        $fallbackHeight = [Math]::Min(520, [Math]::Max(360, $workArea.Height - 40))
+    } catch { }
+    $form.Size = New-Object System.Drawing.Size($fallbackWidth, $fallbackHeight)
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
     $form.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
     $form.RightToLeftLayout = $true
@@ -1593,7 +1808,7 @@ function New-FallbackWindow {
     $box.WordWrap = $true
     $box.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
     $box.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $box.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $box.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
     $reason = ""
     $technical = ""
     try {

@@ -113,10 +113,22 @@ function Invoke-ErpManage {
     # وضع العميل: الملف التنفيذي المترجم يقبل أوامر manage.py مباشرة بلا manage.py
     $backend = if ($isClient) { $appRoot } else { Join-Path $appRoot "backend" }
     $all = if ($isClient) { $Arguments } else { @("manage.py") + $Arguments }
+    $result = $null
     if ($OnLine) {
-        return Invoke-ProcessLive -FilePath $python -Arguments $all -WorkingDirectory $backend -Environment (Get-ErpEnvironment) -OnLine $OnLine -TimeoutSec $TimeoutSec
+        $result = Invoke-ProcessLive -FilePath $python -Arguments $all -WorkingDirectory $backend -Environment (Get-ErpEnvironment) -OnLine $OnLine -TimeoutSec $TimeoutSec
+    } else {
+        $result = Invoke-Process -FilePath $python -Arguments $all -WorkingDirectory $backend -Environment (Get-ErpEnvironment) -TimeoutSec $TimeoutSec
     }
-    return Invoke-Process -FilePath $python -Arguments $all -WorkingDirectory $backend -Environment (Get-ErpEnvironment) -TimeoutSec $TimeoutSec
+    if ($null -eq $result) {
+        return [pscustomobject]@{ ExitCode = -3; Output = ""; Error = "لم يرجع الأمر أي نتيجة — تحقق من مسار بايثون ومن مجلد المشروع." }
+    }
+    if ($null -eq $result.PSObject.Properties["Output"]) {
+        $result | Add-Member -NotePropertyName Output -NotePropertyValue "" -Force
+    }
+    if ($null -eq $result.PSObject.Properties["Error"]) {
+        $result | Add-Member -NotePropertyName Error -NotePropertyValue "" -Force
+    }
+    return $result
 }
 
 function Test-FrontendBuilt {

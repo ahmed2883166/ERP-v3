@@ -1,4 +1,4 @@
-<#
+﻿<#
   فحص التخطيط بلا شاشة: يقرأ نافذة الأداة ويحاكي عمودها الواحد.
   الهدف: إثبات أن كل تبويب عمود واحد (عنصر تحت عنصر)، وأن لا عنصرين جنب بعض،
   وأن لا تقاطع بين أي عنصرين، وأن العرض كله داخل حدود الصفحة، وأن التمرير مفعّل.
@@ -41,6 +41,39 @@ foreach ($m in [regex]::Matches($text, '\$(?:script:)?(\w+)\s*=\s*(New-(?:Ui(?:L
     $varCtors[$m.Groups[1].Value] = $m.Value
 }
 
+Write-Host "`n== حجم النص: كل النصوص على حجم نص الأزرار =="
+$fontAllowed = @(9, 11, 14)   # 9 = النص العادي، 11 = عنوان مجموعة، 14 = عنوان النافذة
+$badSizes = @()
+foreach ($m in [regex]::Matches($text, '-Size\s+(\d+)')) {
+    if ($fontAllowed -notcontains [int]$m.Groups[1].Value) { $badSizes += $m.Value }
+}
+Check "لا خط خارج {9 · 11 · 14}" ($badSizes.Count -eq 0) (($badSizes | Select-Object -First 5) -join " / ")
+$tabTextSizes = @()
+foreach ($m in [regex]::Matches($text, "-Control \(\(New-UiLabel[^\r\n]*-Size\s+(\d+)")) {
+    if ([int]$m.Groups[1].Value -ne 9) { $tabTextSizes += $m.Value }
+}
+Check "نص التبويبات والقوايم = 9 (نفس نص الأزرار)" ($tabTextSizes.Count -eq 0) (($tabTextSizes | Select-Object -First 3) -join " / ")
+Check "شبكة الجدول على حجم النص العادي" ($text.Contains('Font("Segoe UI", (Get-UiScale "FontSize"))'))
+
+Write-Host "`n== نظام مقاسات واحد =="
+$scale = @{ FieldHeight = 28; ButtonHeight = 36; RowHeight = 28; Gap = 8; GroupGap = 20; LabelWidth = 200; FieldWidth = 360; FontSize = 9; GroupTitleSize = 11; WindowTitleSize = 14; Margin = 16; BottomBarHeight = 56 }
+$scaleBlock = [regex]::Match($text, '\$script:UiScale = @\{[\s\S]*?\n\}').Value
+Check "كتلة الثوابت موجودة" ($scaleBlock.Length -gt 0)
+foreach ($name in $scale.Keys) {
+    $expected = $scale[$name]
+    $found = [regex]::Match($scaleBlock, $name + '\s*=\s*(\d+)')
+    $ok = $found.Success -and ([int]$found.Groups[1].Value -eq $expected)
+    Check ("ثابت " + $name + " = " + $expected) $ok
+}
+$btnFn = [regex]::Match($text, 'function New-UiButton \{[\s\S]*?\n\}').Value
+Check "ارتفاع الزر من الثابت" ($btnFn.Contains('Get-UiScale "ButtonHeight"'))
+Check "عرض الزر = النص + هامش كافٍ وبحد أدنى" ($btnFn.Contains('MeasureText') -and $btnFn.Contains('ButtonPadding') -and $btnFn.Contains('MinButtonWidth'))
+Check "خط الزر من الثابت" ($btnFn.Contains('Get-UiScale "FontSize"'))
+$boxFn = [regex]::Match($text, 'function New-UiTextBox \{[\s\S]*?\n\}').Value
+Check "ارتفاع الحقل من الثابت" ($boxFn.Contains('Get-UiScale "FieldHeight"'))
+Check "عرض الحقل من الثابت" ($boxFn.Contains('Get-UiScale "FieldWidth"'))
+Check "لا خط بمقاس مكتوب مباشرة" (-not ($text -match 'System\.Drawing\.Font\("Segoe UI", \d'))
+
 Write-Host "`n== عرض ثابت ممنوع فوق 900 =="
 $fixedWide = @()
 foreach ($m in [regex]::Matches($text, '(?:-W|-Width|MinimumSize = New-Object System.Drawing.Size\()\s*,?\s*(\d{3,})')) {
@@ -48,6 +81,12 @@ foreach ($m in [regex]::Matches($text, '(?:-W|-Width|MinimumSize = New-Object Sy
 }
 Check "لا Width ثابت أكبر من 900 في أي عنصر" ($fixedWide.Count -eq 0) (($fixedWide | Select-Object -First 4) -join " / ")
 Check "حجم النافذة من الشاشة (Min 1120)" ($text.Contains('[Math]::Min(1120'))
+Check "لا أزرار جنب بعض في التشخيص" (-not $text.Contains('FlowLayoutPanel'))
+Check "شريط السجل عمود واحد" ($text.Contains('$logStrip.ColumnCount = 1'))
+Check "السجل ظاهر داخل الشاشة من البداية" ($text.Contains('$script:LogGroup.Visible = $true') -and $text.Contains('SizeType]::Absolute, 140'))
+Check "لا عرض ثابت للسجل فوق 900" (-not ($text -match 'Log(?:Group|Last)\.Size = New-Object System.Drawing.Size\((9[0-9][0-9]|\d{4,})'))
+Check "الحقول داخل صفوف ليبل يمين" (([regex]::Matches($text, 'New-FormRow -Label')).Count -ge 14)
+Check "التمرير الأفقي داخل الحاوية عند الحاجة" ($text.Contains('AutoScrollMinSize'))
 Check "لا MinimumSize أكبر من الشاشة" (-not ($text -match 'MinimumSize = New-Object System.Drawing.Size\(\s*(9[1-9]\d|\d{4,})'))
 
 Write-Host "`n== عمود واحد لكل تبويب (عند 1024 و1366) =="
@@ -72,7 +111,9 @@ foreach ($key in $stackTabs) {
 
     # 1) الإضافة الوحيدة داخل التبويب هي الحاوية — كل ما بعدها عبر Add-StackItem
     $absolute = [regex]::Matches($block, '\$tab' + $tabName + '\.Controls\.Add\(').Count
-    Check ("تبويب " + $key + ": إضافة واحدة فقط (الحاوية)") ($absolute -eq 1) ("وجدت " + $absolute)
+    # مسموح: الحاوية مرة واحدة + شرائط سفلية ثابتة (Dock=Bottom). أي إضافة أخرى = عنصر بإحداثيات مطلقة.
+    $bottomBars = ([regex]::Matches($block, 'DockStyle\]::Bottom')).Count
+    Check ("تبويب " + $key + ": حاوية واحدة + شرائط سفلية فقط") (($absolute - 1) -le $bottomBars) ("إضافات: " + $absolute + " — شرائط: " + $bottomBars)
 
     # 2) محاكاة الترتيب الرأسي
     $y = 12
@@ -146,6 +187,9 @@ Check "دالة New-StackPanel موجودة" ($stackFn.Length -gt 0)
 Check "الحاوية تتمرر تلقائيًا (AutoScroll)" ($stackFn -like "*AutoScroll = `$true*")
 Check "الحاوية تملأ التبويب (Dock=Fill)" ($stackFn -like "*Dock*Fill*")
 Check "كل عنصر يُوضع بمؤشر رأسي (Add-StackItem)" ($text -like "*`$script:StackCursors*")
+Check "التمرير داخل حاوية المحتوى فقط" (([regex]::Matches($text, 'AutoScroll = \$true')).Count -eq 1)
+Check "كل تبويب له حاوية واحدة داخل الفورم" (([regex]::Matches($text, 'New-StackPanel -Key')).Count -eq $stackTabs.Count)
+Check "الشريط السفلي داخل التبويب لا يخرج عنه" ($text.Contains('$tabSetup.Controls.Add($setupBar)'))
 
 Write-Host "`n== تبويب التشخيص (جدول بملء الخلية) =="
 Check "طبقة TableLayoutPanel تملأ التبويب" ($text.Contains('$doctorLayout.Dock = [System.Windows.Forms.DockStyle]::Fill'))
@@ -161,6 +205,10 @@ Check "محاذاة الليبل من اليمين" ($formRowBody.Contains('[Sys
 Check "جداول RTL" ($text.Contains("[void](Set-UiProp `$grid 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))"))
 Check "النوافذ الفرعية RTL" (([regex]::Matches($text, '\$dialog\.RightToLeftLayout = \$true')).Count -ge 1)
 Check "كلمات الحالة عربية (جاهز/تحذير/مشكلة)" ($text.Contains('"OK" { return "جاهز"'))
+Check "شريط سفلي ثابت للزر الأساسي (لا يُقصّ)" ($text.Contains('$setupBar.Dock = [System.Windows.Forms.DockStyle]::Bottom') -and $text.Contains('$tabSetup.Controls.Add($setupBar)'))
+Check "معالج عام لأخطاء الواجهة (عربي + سجل)" ($text.Contains('add_ThreadException') -and $text.Contains('SetUnhandledExceptionMode'))
+Check "حارس null داخل الرصّ" ($text.Contains('if ($null -eq $control) { continue }'))
+Check "معالج Resize محصّن بـtry/catch" ($text.Contains('خطأ أثناء إعادة الرصّ'))
 Check "تشخيص عدد عناصر كل تبويب يُسجَّل بعد البناء" ($text.Contains('Write-StackDiagnostics') -and $text.Contains('$StackHost.Controls.Add($Control)'))
 
 Write-Host "`n== لوحة المتطلبات: صفوف حقيقية بخط واحد =="

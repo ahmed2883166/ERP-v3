@@ -55,14 +55,53 @@ function Get-ToolkitLogPath {
     return (Join-Path (Join-Path $root "logs") ("owner-toolkit-" + (Get-Date -Format "yyyyMMdd") + ".log"))
 }
 
-function Write-ToolkitLog {
-    param([string]$Message, [string]$Level = "INFO")
+function Hide-Secret {
+    <# أي سر يظهر في السجل يُقنَّع: أول 4 حروف وبعدها نجوم. لا يُكتب سر كامل في أي لوج. #>
+    param([string]$Value, [int]$Keep = 4)
+    if ([string]::IsNullOrEmpty($Value)) { return "" }
+    if ($Value.Length -le $Keep) { return ("*" * $Value.Length) }
+    return ($Value.Substring(0, $Keep) + ("*" * [Math]::Min(12, ($Value.Length - $Keep))))
+}
+
+function Remove-SecretsFromLogs {
+    <#
+      تنظيف السجلات القديمة: أي سطر فيه كلمة سر أو مفتاح صريح يُقنَّع في الملف نفسه.
+      يعمل مرة عند بدء التشغيل، وبصمت لو فشل (لا يوقف الأداة).
+    #>
+    param([string]$Directory)
     try {
-        $line = "[{0}] {1} {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Level, $Message
-        Add-Content -LiteralPath (Get-ToolkitLogPath) -Value $line -Encoding UTF8
-    } catch {
-        # السجل ليس حرجًا: فشل الكتابة لا يوقف الأداة
+        if (-not $Directory) { $Directory = Split-Path -Parent (Get-ToolkitLogPath) }
+        if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { return }
+        $patterns = @(
+            '(كلمة سر[^:]*:\s*)([^\s]+)',
+            '((?:password|PASSWORD|SECRET_KEY|BACKUP_ENCRYPTION_KEY|FIELD_ENCRYPTION_KEY)\s*=\s*)([^\s]+)'
+        )
+        foreach ($file in (Get-ChildItem -LiteralPath $Directory -Filter "*.log" -File -ErrorAction SilentlyContinue)) {
+            $content = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+            if ([string]::IsNullOrEmpty($content)) { continue }
+            $updated = $content
+            foreach ($pattern in $patterns) {
+                $updated = [regex]::Replace($updated, $pattern, { param($m) $m.Groups[1].Value + "****" })
+            }
+            if ($updated -ne $content) { Set-Content -LiteralPath $file.FullName -Value $updated -Encoding UTF8 -NoNewline }
+        }
+    } catch { }
+}
+
+function Write-ToolkitLog {
+    <# يكتب في مسار البداية، ثم المسار الافتراضي، ثم TEMP — فلا يضيع الأثر. #>
+    param([string]$Message, [string]$Level = "INFO")
+    $line = "[{0}] {1} {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Level, $Message
+    $targets = @()
+    if ($script:ToolkitLogPath) { $targets += $script:ToolkitLogPath }
+    try { $targets += (Get-ToolkitLogPath) } catch { }
+    foreach ($target in $targets) {
+        try { Add-Content -LiteralPath $target -Value $line -Encoding UTF8; return } catch { }
     }
+    try {
+        $fallback = Join-Path $env:TEMP ("owner-toolkit-" + (Get-Date -Format "yyyyMMdd") + ".log")
+        Add-Content -LiteralPath $fallback -Value $line -Encoding UTF8
+    } catch { }
 }
 
 function Get-ToolkitConfig {
@@ -388,8 +427,10 @@ function Invoke-ProcessLive {
         $process.WaitForExit()
         return [pscustomobject]@{ ExitCode = $process.ExitCode; Error = "" }
     } finally {
-        if (-not $process.HasExited) { try { $process.Kill() } catch { } }
-        $process.Dispose()
+        # الحماية هنا مقصودة: HasExited يرمي استثناءً لو العملية لم تبدأ أصلًا،
+        # وكان ذلك يظهر كخطأ «null» غامض بدل رسالة واضحة.
+        try { if ($process -and -not $process.HasExited) { $process.Kill() } } catch { }
+        try { if ($process) { $process.Dispose() } } catch { }
     }
 }
 

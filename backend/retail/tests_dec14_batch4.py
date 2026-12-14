@@ -11,7 +11,7 @@ from django.test import TestCase
 
 from core.models import Branch
 from retail.costing import receive_stock
-from retail.models import Product, ProductSerial, StockTransfer, StockTransferLine
+from retail.models import Product, ProductSerial, SalesInvoice, SalesInvoiceLine, StockTransfer, StockTransferLine
 from retail.services import post_stock_transfer
 from retail.tests import make_company
 from retail.tracking import create_serials
@@ -308,3 +308,79 @@ class ReturnOnDraftInvoiceTests(TestCase):
         self.assertIn("غير مرحّلة", str(ctx.exception))
         ret.refresh_from_db()
         self.assertEqual(ret.status, SalesReturn.Status.DRAFT)
+
+
+class PosSessionReceiptsTests(TestCase):
+    """مطابقة الوردية: إيصال قبض نقدي على الدرج يدخل في المتوقع."""
+
+    def setUp(self):
+        from accounting.services import get_account
+        from partners.services import create_customer_with_opening
+        from retail.models import PosSession, Stock
+        from treasury.models import TreasuryAccount
+
+        self.company, self.branch, self.user = make_company()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف",
+            sku="POS-1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="درج الكاشير",
+            kind="CASH",
+            account=get_account(self.company, "1000"),
+            opening_balance=Decimal("0"),
+            current_balance=Decimal("0"),
+        )
+        self.session = PosSession.objects.create(
+            company=self.company,
+            branch=self.branch,
+            treasury_account=self.cash,
+            opening_balance=Decimal("0"),
+        )
+
+    def test_cash_receipt_during_shift_counted_in_expected_cash(self):
+        from accounting.services import get_account
+        from retail.services import close_pos_session, post_sales_invoice
+        from treasury.services import post_treasury_transaction
+
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            invoice_date=datetime.date.today(),
+            payment_method=SalesInvoice.PaymentMethod.CASH,
+            treasury_account=self.cash,
+            status=SalesInvoice.Status.APPROVED,
+        )
+        SalesInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("5"),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        post_sales_invoice(invoice, created_by=self.user)
+
+        # إيصال قبض نقدي على نفس الدرج داخل الوردية (100).
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind="RECEIPT",
+            amount=Decimal("100"),
+            transaction_date=datetime.date.today(),
+            description="تحصيل نقدي على الدرج",
+            counterpart_account=get_account(self.company, "1100"),
+            created_by=self.user,
+        )
+
+        closed = close_pos_session(self.session, counted_cash=Decimal("600"), closed_by=self.user)
+        self.assertEqual(closed.expected_cash, Decimal("600.00"))
+        self.assertEqual(closed.cash_difference, Decimal("0.00"))

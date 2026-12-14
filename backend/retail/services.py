@@ -4297,7 +4297,22 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
         ),
         Decimal("0"),
     )
-    expected = session.opening_balance + cash_sales - cash_returns
+    # إيصالات نقدية أخرى على نفس الدرج خلال الوردية (سندات قبض عميل،
+    # دفعات مقدمة): نقد حقيقي دخل الدرج ولم يكن يُحتسب في المتوقع،
+    # فيظهر فرق وهمي (متوقع 500 والدرج 600). حركات القبض فقط — ردود
+    # المرتجعات نقدًا مطروحة أصلًا في cash_returns فلا تُخصم مرتين.
+    from django.db.models import Sum as _Sum
+
+    from treasury.models import TreasuryTransaction as _TreasuryTransaction
+
+    other_cash_receipts = _TreasuryTransaction.objects.filter(
+        company=session.company,
+        treasury_account=session.treasury_account,
+        kind=_TreasuryTransaction.Kind.RECEIPT,
+        created_at__gte=session.opened_at,
+        created_at__lte=now,
+    ).aggregate(total=_Sum("amount"))["total"] or Decimal("0")
+    expected = session.opening_balance + cash_sales + other_cash_receipts - cash_returns
     session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
     session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)
     session.cash_difference = (counted_cash - expected).quantize(CENT, rounding=ROUND_HALF_UP)

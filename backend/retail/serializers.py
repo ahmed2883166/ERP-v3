@@ -468,6 +468,11 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         كان يجعل صافي البند سالبًا فيمر إجمالي سالب إلى القيد.
         """
         product = attrs.get("product", getattr(self.instance, "product", None))
+        # صنف موقوف لا يُباع (بند محتمل من مراجعة 15 ديسمبر): الإيقاف يعني
+        # «لا مزيد من التعامل»، وبند فاتورة عليه يخرجه للمخزون والذمة رغمه.
+        # (المرتجع لا يُمنع: صنف أُوقف بعد بيعه يبقى قابلًا للرد.)
+        if product is not None and not product.is_active:
+            raise serializers.ValidationError({"product": f"الصنف {product.name} موقوف — لا يُضاف إلى فاتورة بيع."})
         tax_rate = attrs.get("tax_rate")
         if tax_rate is None and product is not None:
             tax_rate = product.tax_rate
@@ -759,6 +764,10 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             from django.utils import timezone
 
             invoice_date = timezone.localdate()
+        # عميل موقوف لا يُباع له (بند محتمل من مراجعة 15 ديسمبر).
+        customer_obj = attrs.get("customer", getattr(self.instance, "customer", None))
+        if customer_obj is not None and not customer_obj.is_active:
+            raise serializers.ValidationError({"customer": f"العميل {customer_obj.name} موقوف — لا تُصدر له فاتورة."})
         order = attrs.get("sales_order", getattr(self.instance, "sales_order", None))
         if order is not None:
             if order.company_id != company.pk:

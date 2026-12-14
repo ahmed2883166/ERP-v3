@@ -378,6 +378,12 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             from core.permissions import company_from_request
 
             company = company_from_request(self.context["request"])
+        # مورّد موقوف لا يُشترى منه (بند محتمل من مراجعة 15 ديسمبر).
+        supplier_obj = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        if supplier_obj is not None and not supplier_obj.is_active:
+            raise serializers.ValidationError(
+                {"supplier": f"المورّد {supplier_obj.name} موقوف — لا تُسجَّل له فاتورة شراء."}
+            )
         if company is not None:
             invoice_date = attrs.get("invoice_date")
             if invoice_date is None and self.instance is not None:

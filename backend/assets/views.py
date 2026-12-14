@@ -58,6 +58,7 @@ from .serializers import (
     AssetMovementSerializer,
     AssetPhysicalInventoryLineSerializer,
     AssetPhysicalInventorySerializer,
+    AssetProductionCreateSerializer,
     AssetProductionSerializer,
     AssetReplacementSerializer,
     AssetSerializer,
@@ -509,17 +510,15 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def record_production(self, request, pk=None):
         """تسجيل إنتاج فعلي (أصول وحدات الإنتاج فقط)."""
         asset = self.get_object()
-        component = None
-        component_id = request.data.get("component")
-        if component_id:
-            component = AssetComponent.objects.get(pk=component_id, asset=asset)
+        serializer = AssetProductionCreateSerializer(data=request.data, context={"asset": asset})
+        serializer.is_valid(raise_exception=True)
         production = record_production(
             asset,
-            units=request.data.get("units"),
-            production_date=request.data.get("production_date"),
+            units=serializer.validated_data["units"],
+            production_date=serializer.validated_data["production_date"],
             user=request.user,
-            component=component,
-            notes=request.data.get("notes") or "",
+            component=serializer.validated_data.get("component"),
+            notes=serializer.validated_data.get("notes") or "",
         )
         return Response(AssetProductionSerializer(production).data)
 

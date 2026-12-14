@@ -4,6 +4,7 @@ export { default as BoqPage } from "./Boq";
 export { default as SubcontractorsPage } from "./Subcontractors";
 export { default as SubContractsPage } from "./SubContracts";
 export { default as SubPaymentsPage } from "./SubPayments";
+export { default as CertificatesPage } from "./Certificates";
 export { default as BillingsPage } from "./Billings";
 export { default as MaterialIssuesPage } from "./MaterialIssues";
 export { default as ExpensesPage } from "./Expenses";

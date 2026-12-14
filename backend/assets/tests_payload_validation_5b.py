@@ -11,7 +11,7 @@ from assets.tests import AssetsTestBase
 class AssetInventoryPayloadTests(AssetsTestBase):
     def setUp(self):
         super().setUp()
-        self.asset_id = self._create_asset().data["id"]
+        self.asset_id = self._create_asset()["id"]
         self._fund(self.cash)
         self._acquire_cash(self.asset_id)
 

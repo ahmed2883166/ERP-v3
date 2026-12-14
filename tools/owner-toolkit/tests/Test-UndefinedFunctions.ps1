@@ -19,7 +19,8 @@ $windowsCommands = @(
     "write-output", "start-sleep", "invoke-webrequest", "invoke-restmethod", "expand-archive",
     "compress-archive", "convertfrom-json", "convertto-json", "add-type", "new-object",
     "set-location", "push-location", "pop-location", "get-date", "new-guid", "select-string",
-    "read-host", "set-clipboard", "add-content", "get-filehash", "get-itemproperty", "test-connection"
+    "read-host", "set-clipboard", "add-content", "get-filehash", "get-itemproperty", "test-connection",
+    "add-member", "invoke-command"
 )
 
 $files = Get-ChildItem -Path $Root -Recurse -Filter "*.ps1" -File

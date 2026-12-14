@@ -83,13 +83,13 @@ function Ask-Text([string]$Prompt, [string]$DefaultValue = "") {
     $box.Text = $DefaultValue
 
     $ok = New-Object System.Windows.Forms.Button
-    $ok.Text = "OK"
-    $ok.SetBounds(315, 130, 100, 32)
+    $ok.Text = "موافق"
+    $ok.SetBounds(315, 130, 100, 28)
     $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
 
     $cancel = New-Object System.Windows.Forms.Button
-    $cancel.Text = "Cancel"
-    $cancel.SetBounds(425, 130, 100, 32)
+    $cancel.Text = "إلغاء"
+    $cancel.SetBounds(425, 130, 100, 28)
     $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
 
     $form.Controls.AddRange(@($label, $box, $ok, $cancel))

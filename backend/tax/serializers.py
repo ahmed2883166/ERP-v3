@@ -23,7 +23,21 @@ class TaxCodeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         ]
         read_only_fields = ["company", "created_at"]
 
+    # الحقول التي تغيّر معالجة ضريبة الفواتير المرحّلة بأثر رجعي.
+    TREATMENT_FIELDS = ("category", "is_recoverable")
+
     def validate(self, attrs):
+        if self.instance is not None:
+            from .services import assert_tax_code_treatment_editable
+
+            treatment_changed = any(
+                field in attrs and attrs[field] != getattr(self.instance, field) for field in self.TREATMENT_FIELDS
+            )
+            if treatment_changed:
+                try:
+                    assert_tax_code_treatment_editable(self.instance, changes_treatment=True)
+                except ValueError as exc:
+                    raise serializers.ValidationError(str(exc)) from None
         # اتساق التصنيف: سعر صفر/معفاة نسبتها صفر حتمًا، والمعفاة
         # وضريبة الجدول ضريبة مدخلاتهما غير قابلة للخصم/الاسترداد —
         # تصنيف متناقض يفسد الإقرار بصمت.

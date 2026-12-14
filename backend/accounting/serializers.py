@@ -222,7 +222,7 @@ class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     account = serializers.IntegerField()
     debit = serializers.DecimalField(max_digits=15, decimal_places=2, default=0)
     credit = serializers.DecimalField(max_digits=15, decimal_places=2, default=0)
-    description = serializers.CharField(required=False, allow_blank=True, default="")
+    description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     # مركز التكلفة اختياري — يُعرض في نموذج القيد اليدوي لخطوط المصروفات.
     cost_center = serializers.IntegerField(required=False, allow_null=True, default=None)
 
@@ -230,7 +230,7 @@ class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
 class JournalCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     company = serializers.IntegerField()
     entry_date = serializers.DateField()
-    description = serializers.CharField(required=False, allow_blank=True, default="")
+    description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     # لا source_type/source_id من العميل: القيد اليدوي لا ينتحل
     # مصدرًا نظاميًا (closing/revaluation/...) فيتجاوز قفل الإقرار
     # أو يُستبعد من قائمة الدخل (CF-01).

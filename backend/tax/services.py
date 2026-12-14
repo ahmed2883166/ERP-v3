@@ -859,6 +859,44 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     return vat_return
 
 
+def tax_code_usage(code):
+    """استخدام الكود في مستندات مرحّلة وأصناف — أساس حارس تعديله/حذفه.
+
+    نسبة الضريبة المخزنة على سطر الفاتورة هي مصدر حساب الضريبة، لكن
+    «قابلية الاسترداد» تُقرأ من بطاقة الكود الحية عند إعداد الإقرار
+    (reports._purchase_tax_split). فتغييرها — أو حذف الكود (SET_NULL
+    على سطور الشراء) — يعيد تصنيف ضريبة فواتير مرحّلة ويغيّر إقرارات
+    شهور أُعدّت، بلا قيد ولا أثر.
+    """
+    from purchasing.models import PurchaseInvoiceLine
+    from retail.models import Product, SalesInvoiceLine
+
+    return {
+        "purchase_lines": PurchaseInvoiceLine.objects.filter(tax_code=code, invoice__status="POSTED").count(),
+        "sales_lines": SalesInvoiceLine.objects.filter(tax_code=code, invoice__status="POSTED").count(),
+        "products": Product.objects.filter(tax_code=code).count(),
+    }
+
+
+def assert_tax_code_treatment_editable(code, *, changes_treatment):
+    """يمنع تغيير معالجة كود مستخدم، أو حذفه، بأثر رجعي على إقرارات سابقة."""
+    usage = tax_code_usage(code)
+    used = usage["purchase_lines"] + usage["sales_lines"] + usage["products"]
+    if not used:
+        return
+    where = f"{usage['purchase_lines']} سطر شراء و{usage['sales_lines']} سطر بيع مرحّل و{usage['products']} صنف"
+    if changes_treatment:
+        raise ValueError(
+            f"الكود مستخدم في {where} — تغيير «قابلية الاسترداد» أو «الفئة» يعيد تصنيف ضريبة "
+            "فواتير مرحّلة ويغيّر إقرارات شهور سابقة. أوقف الكود (سريان ينتهي) وأنشئ كودًا جديدًا "
+            "بالمعالجة الجديدة."
+        )
+    raise ValueError(
+        f"الكود مستخدم في {where} — لا يُحذف، وإلا فقدت سطور الفواتير مرجعها وتغيّر تصنيف ضريبتها. "
+        "أوقفه (أوقف التنشيط أو أنهِ سريانه) بدل الحذف."
+    )
+
+
 def vat_account_balance(company):
     """رصيد حساب ضريبة القيمة المضافة 2100 من القيود الفعّالة.
 

@@ -167,6 +167,9 @@ def _assert_count_date_valid(fund, count_date):
         )
     if fund.counts.filter(count_date=count_date).exists():
         raise ValidationError(f"يوجد جرد للصندوق بتاريخ {count_date} بالفعل — جرد واحد لكل يوم.")
+    # جرد بتاريخ مستقبلي يقارن نقدًا عُدّ اليوم برصيد لم يتحقق بعد.
+    if count_date > timezone.localdate():
+        raise ValidationError("تاريخ الجرد لا يكون في المستقبل.")
 
 
 def assert_fund_in_branch(fund, branch, label="صندوق النثريات"):
@@ -339,6 +342,15 @@ def add_expense(
         raise ValidationError(
             f"المصروف ({amount}) يتجاوز رصيد الصندوق في {expense_date} ({balance}) — أعد تعبئة الصندوق أولًا."
         )
+    # مصروف مؤرخ قبل جرد/تسوية لاحقة يمرّ من فحص تاريخه (الرصيد حينها
+    # كافٍ) لكنه يجعل رصيد الصندوق الحالي سالبًا: عجز الجرد اللاحق
+    # سُجّل بالفعل على النقد، فيُخصم المصروف مرة أخرى. الرصيد الحالي
+    # هو ما يقابل 1020 في الأستاذ الآن، فلا يُسمح بإنزاله تحت الصفر.
+    if amount > locked.current_balance:
+        raise ValidationError(
+            f"المصروف ({amount}) يتجاوز رصيد الصندوق الحالي ({locked.current_balance}) — "
+            "المصروف مؤرخ قبل حركة لاحقة (جرد/تسوية) استهلكت الرصيد؛ أعد تعبئة الصندوق أولًا."
+        )
     # المستند أولًا ثم قيده: source_id يشير للمصروف نفسه (كان يشير
     # للصندوق فتتشابه كل مصروفات الصندوق في مصدرها)، والقيد يُرحَّل
     # على فرع الصندوق لا على مستوى الشركة.
@@ -440,6 +452,22 @@ def settle_fund(
     _validate_treasury_account(locked.company, treasury_account)
     _assert_treasury_on_fund_branch(locked, treasury_account)
     settlement_date = settlement_date or timezone.localdate()
+    if isinstance(settlement_date, str):
+        settlement_date = _parse_date(settlement_date)
+    if settlement_date is None:
+        raise ValidationError("تاريخ التسوية غير صحيح (YYYY-MM-DD).")
+    # تاريخ التسوية هو تاريخ خروج النقد من الخزينة: تسوية بتاريخ مستقبلي
+    # كانت تُرحّل الآن وترفع رصيد الصندوق «اليوم» وتخفض ما يلزم إعادة
+    # تعبئته قبل أن يحدث الصرف فعلًا.
+    if settlement_date > timezone.localdate():
+        raise ValidationError("تاريخ التسوية لا يكون في المستقبل — سجّلها بتاريخ الصرف الفعلي.")
+    funding_date = None
+    if locked.funding_transaction_id is not None:
+        funding_date = locked.funding_transaction.transaction_date
+    if funding_date is None:
+        funding_date = locked.created_at.date()
+    if settlement_date < funding_date:
+        raise ValidationError(f"تاريخ التسوية ({settlement_date}) أقدم من تاريخ تمويل الصندوق ({funding_date}).")
     txn = post_treasury_transaction(
         company=locked.company,
         treasury_account=treasury_account,
@@ -625,6 +653,8 @@ def handover_fund(
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(handover_date)
     handover_date = explicit_date or timezone.localdate()
+    if handover_date > timezone.localdate():
+        raise ValidationError("تاريخ التسليم لا يكون في المستقبل.")
     # بتاريخ صريح: المتوقع كما في تاريخ التسليم. بلا تاريخ: الرصيد الحالي.
     expected = locked.balance_as_of(handover_date) if explicit_date else locked.current_balance
     handover = PettyCashCustodianHandover.objects.create(
@@ -661,6 +691,12 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
     if locked.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("الصندوق مغلق بالفعل.")
     remaining = locked.current_balance
+    # رصيد سالب = 1020 مدين بلا نقد يقابله (مصروف/جرد سابق تجاوز النقد):
+    # الإغلاق كان يتركه معلقًا في الأستاذ بلا صندوق. يُطلب تصحيحه أولًا.
+    if remaining < 0:
+        raise ValidationError(
+            f"رصيد الصندوق سالب ({remaining}) — لا يُغلق صندوق برصيد سالب. صحّح الفرق (جرد أو تسوية) ثم أعد الإغلاق."
+        )
     if remaining > 0:
         _validate_treasury_account(locked.company, treasury_account)
         _assert_treasury_on_fund_branch(locked, treasury_account)

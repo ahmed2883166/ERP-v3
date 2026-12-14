@@ -102,6 +102,28 @@ class DeactivatedUserCredentialTests(TestCase):
         self.assertIsNotNone(entry)
         self.assertEqual(entry.details.get("event"), "credentials_revoked")
         self.assertEqual(entry.details.get("reason"), "user_deactivated")
+        self.assertGreaterEqual(entry.details.get("tokens_revoked", 0), 1)
+
+    def test_deactivation_through_any_path_revokes_tokens(self):
+        """إيقاف من لوحة الإدارة أو سكربت (حفظ مباشر) يُلغي الرمز أيضًا.
+
+        الحل ليس في واجهة المستخدمين وحدها: الانتقال True ← False على
+        النموذج نفسه يُلغي الاعتماد، فأي مسار إيقاف يغطّى.
+        """
+        self.assertEqual(self._me(self.token.key).status_code, 200)
+        self.target.is_active = False
+        self.target.save(update_fields=["is_active"])
+        self.assertEqual(Token.objects.filter(user=self.target).count(), 0)
+        self.target.is_active = True
+        self.target.save(update_fields=["is_active"])
+        self.assertEqual(self._me(self.token.key).status_code, 401)
+
+    def test_ordinary_profile_edit_does_not_revoke(self):
+        """تعديل عادي في البطاقة لا يقطع اعتماد المستخدم."""
+        self.target.first_name = "اسم جديد"
+        self.target.save(update_fields=["first_name"])
+        self.assertTrue(Token.objects.filter(user=self.target).exists())
+        self.assertEqual(self._me(self.token.key).status_code, 200)
 
     def test_another_company_admin_cannot_deactivate_this_user(self):
         other_company, other_branch, other_user = make_second_company()

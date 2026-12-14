@@ -140,7 +140,49 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         company = attrs.get("company") or (self.instance.company if self.instance else None)
         if code is not None and company is not None and code.company_id != company.pk:
             raise serializers.ValidationError({"tax_code": "الكود الضريبي لا يخص هذه الشركة."})
+        if self.instance is not None:
+            self._guard_stock_settings(attrs)
         return attrs
+
+    def _guard_stock_settings(self, attrs):
+        """طريقة التكلفة/التتبع/كونه خدمة لا تتغير بعد وجود مخزون (A7).
+
+        دفتر المخزون (الطبقات/المتوسط) بُني بطريقة معينة وقيمته هي
+        رصيد 1200. تغيير الطريقة بعده يجعل الحركات التالية تُقيَّم
+        بقاعدة أخرى على نفس الرصيد فينفصل الدفتر عن 1200 بلا قيد،
+        وتحويل منتج إلى «خدمة» يُخرجه من التقييم ورصيده باقٍ في الدفتر،
+        وإدخال تتبع تشغيلة/سيريال على مخزون قائم يتركه بلا تشغيلة.
+        التغيير مسموح على منتج بلا مخزون ولا طبقات.
+        """
+        product = self.instance
+        has_stock = (
+            Stock.objects.filter(product=product).exclude(quantity=0).exists()
+            or StockCostLayer.objects.filter(product=product, quantity__gt=0).exists()
+        )
+        if not has_stock:
+            return
+        if "cost_method" in attrs and attrs["cost_method"] != product.cost_method:
+            raise serializers.ValidationError(
+                {
+                    "cost_method": (
+                        "لا يمكن تغيير طريقة تقييم صنف له مخزون قائم — دفتر المخزون بُني بالطريقة "
+                        "الحالية وقيمته هي رصيد 1200. صفّر مخزون الصنف أولًا أو أنشئ صنفًا جديدًا."
+                    )
+                }
+            )
+        if "is_service" in attrs and attrs["is_service"] and not product.is_service:
+            raise serializers.ValidationError(
+                {"is_service": "لا يمكن تحويل صنف له مخزون إلى منتج خدمة — رصيده وطبقاته باقية في دفتر المخزون."}
+            )
+        if "tracking_mode" in attrs and attrs["tracking_mode"] != product.tracking_mode:
+            raise serializers.ValidationError(
+                {
+                    "tracking_mode": (
+                        "لا يمكن تغيير وضع تتبع صنف له مخزون قائم — المخزون الحالي بلا تشغيلة/سيريال، "
+                        "فتبقى حركاته غير متتبعة."
+                    )
+                }
+            )
 
     def validate_tax_rate(self, value):
         # نسبة الصنف هي الافتراضي الذي يورثه كل بند فاتورة، فسالبها أو

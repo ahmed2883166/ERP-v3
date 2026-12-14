@@ -384,3 +384,77 @@ class PosSessionReceiptsTests(TestCase):
         closed = close_pos_session(self.session, counted_cash=Decimal("600"), closed_by=self.user)
         self.assertEqual(closed.expected_cash, Decimal("600.00"))
         self.assertEqual(closed.cash_difference, Decimal("0.00"))
+
+
+class OpeningStockTrackingTests(TestCase):
+    """الرصيد الافتتاحي لمنتج متتبع ينشئ تشغيلته/سيريالاته."""
+
+    def setUp(self):
+
+        self.company, self.branch, self.user = make_company()
+        self.product = Product.objects.create(
+            company=self.company,
+            name="جهاز",
+            sku="OPEN-SER",
+            purchase_price=Decimal("100"),
+            sale_price=Decimal("150"),
+            tracking_mode=Product.TrackingMode.SERIAL,
+        )
+
+    def test_serial_opening_creates_serials(self):
+        from retail.models import ProductSerial
+        from retail.services import create_opening_stock
+
+        create_opening_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("2"),
+            unit_cost=Decimal("100"),
+            opening_date=datetime.date.today(),
+            serial_numbers=["OP-1", "OP-2"],
+            created_by=self.user,
+        )
+        self.assertEqual(
+            ProductSerial.objects.filter(product=self.product, status=ProductSerial.Status.AVAILABLE).count(), 2
+        )
+
+    def test_tracked_opening_without_tracking_data_refused(self):
+        from retail.services import create_opening_stock
+
+        with self.assertRaises(ValueError) as ctx:
+            create_opening_stock(
+                company=self.company,
+                branch=self.branch,
+                product=self.product,
+                quantity=Decimal("2"),
+                unit_cost=Decimal("100"),
+                opening_date=datetime.date.today(),
+                created_by=self.user,
+            )
+        self.assertIn("سيريال", str(ctx.exception))
+
+    def test_batch_opening_creates_batch(self):
+        from retail.models import ProductBatch
+        from retail.services import create_opening_stock
+
+        product = Product.objects.create(
+            company=self.company,
+            name="دواء",
+            sku="OPEN-BAT",
+            purchase_price=Decimal("10"),
+            sale_price=Decimal("20"),
+            tracking_mode=Product.TrackingMode.BATCH,
+        )
+        create_opening_stock(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("10"),
+            opening_date=datetime.date.today(),
+            batch_number="OPEN-B1",
+            created_by=self.user,
+        )
+        batch = ProductBatch.objects.get(product=product, batch_number="OPEN-B1")
+        self.assertEqual(batch.quantity, Decimal("5"))

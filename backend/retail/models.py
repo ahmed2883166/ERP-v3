@@ -375,6 +375,13 @@ class OpeningStock(models.Model):
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
     value = models.DecimalField("القيمة", max_digits=14, decimal_places=2, default=Decimal("0"))
     opening_date = models.DateField("تاريخ الافتتاح")
+    # أثر التتبع للرصيد الافتتاحي: منتج متتبع بالتشغيلة يُفتتح برقم تشغيلة
+    # (وتاريخ صلاحية اختياري)، والمتتبع بالسيريال بأرقام سيريالاته. بلا
+    # هذه الحقول كان الرصيد الافتتاحي يدخل Stock وحده، فتبقى تشغيلات/سيريالات
+    # المنتج صفرًا ولا يقدر البيع يخرج منه.
+    batch_number = models.CharField("رقم التشغيلة الافتتاحية", max_length=64, blank=True)
+    expiry_date = models.DateField("تاريخ صلاحية التشغيلة", null=True, blank=True)
+    serial_numbers = models.JSONField("أرقام سيريال الافتتاح", default=list, blank=True)
     status = models.CharField("الحالة", max_length=10, choices=Status.choices, default=Status.POSTED)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",

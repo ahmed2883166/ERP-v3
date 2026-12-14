@@ -293,6 +293,9 @@ class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
                 warehouse=data.get("warehouse"),
                 notes=data.get("notes", ""),
                 created_by=request.user,
+                batch_number=data.get("batch_number", ""),
+                expiry_date=data.get("expiry_date"),
+                serial_numbers=data.get("serial_numbers") or [],
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

@@ -3733,7 +3733,19 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
 
 @transaction.atomic
 def create_opening_stock(
-    *, company, branch, product, quantity, unit_cost, opening_date, warehouse=None, notes="", created_by=None
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    unit_cost,
+    opening_date,
+    warehouse=None,
+    notes="",
+    created_by=None,
+    batch_number="",
+    expiry_date=None,
+    serial_numbers=None,
 ):
     """افتتاح مخزون ذري: رصيد + حركة OPENING + طبقة/متوسط + قيد 1200/3100."""
     try:
@@ -3759,6 +3771,17 @@ def create_opening_stock(
 
         assert_period_not_filed(company, opening_date)
     _check_period_open(company, opening_date)
+    # منتج متتبع يُفتتح بأثر تتبعه: رصيد بلا تشغيلة/سيريال لا يُباع لاحقًا
+    # (البيع يشترط تشغيلة غير منتهية أو سيريال متاح)، فيبقى الرصيد عالقًا.
+    serial_numbers = [str(s).strip() for s in (serial_numbers or []) if str(s).strip()]
+    if product.tracking_mode == Product.TrackingMode.BATCH:
+        if not (batch_number or "").strip():
+            raise ValueError(f"المنتج {product.name} متتبع بالتشغيلة — أدخل رقم التشغيلة الافتتاحية.")
+    elif product.tracking_mode == Product.TrackingMode.SERIAL:
+        if not serial_numbers:
+            raise ValueError(f"المنتج {product.name} متتبع بالسيريال — أدخل أرقام سيريال الرصيد الافتتاحي.")
+        if Decimal(len(serial_numbers)) != quantity:
+            raise ValueError("عدد أرقام السيريال يجب أن يساوي كمية الرصيد الافتتاحي.")
     entry = OpeningStock.objects.create(
         company=company,
         branch=branch,
@@ -3768,6 +3791,9 @@ def create_opening_stock(
         unit_cost=unit_cost,
         opening_date=opening_date,
         notes=notes or "",
+        batch_number=(batch_number or "").strip(),
+        expiry_date=expiry_date,
+        serial_numbers=serial_numbers,
         created_by=created_by,
     )
     result = receive_stock(
@@ -3782,6 +3808,30 @@ def create_opening_stock(
         created_by=created_by,
         warehouse=warehouse,
     )
+    # أثر التتبع بعد نجاح حركة المخزون (نفس المعاملة الذرية): تشغيلة
+    # بالكمية والتكلفة، أو سيريالات متاحة بعدد الوحدات.
+    if product.tracking_mode == Product.TrackingMode.BATCH:
+        from .tracking import receive_batch
+
+        receive_batch(
+            company=company,
+            branch=branch,
+            product=product,
+            batch_number=entry.batch_number,
+            expiry_date=expiry_date,
+            quantity=quantity,
+            unit_cost=unit_cost,
+            created_by=created_by,
+        )
+    elif product.tracking_mode == Product.TrackingMode.SERIAL:
+        from .tracking import create_serials
+
+        create_serials(
+            company=company,
+            branch=branch,
+            product=product,
+            serial_numbers=serial_numbers,
+        )
     # المخزن المحلول فعليًا (الافتراضي عند عدم التحديد) من الحركة.
     movement = StockMovement.objects.get(
         company=company, source_type="opening_stock", source_id=str(entry.pk), kind=StockMovement.Kind.OPENING

@@ -2181,6 +2181,25 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
     return (owed - returns - stored - consumed).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _supplier_opening_left(company, supplier, as_of_date):
+    """الرصيد الافتتاحي المتبقي للمورّد حتى تاريخ الدفع (بلا فرع).
+
+    الرصيد الافتتاحي دين قديم لا يخص فرعًا، ويُستهلك من المدفوعات غير
+    المخصَّصة — نفس قاعدة ``_invoice_carrying_remaining``.
+    """
+    from reports.services import _opening_balance_as_of
+
+    if as_of_date is None:
+        return Decimal("0")
+    opening_balance = _opening_balance_as_of(company, "supplier", supplier, as_of_date)
+    if opening_balance <= 0:
+        return Decimal("0")
+    carrying = _invoice_carrying_remaining(company, supplier, as_of_date=as_of_date, opening_balance=opening_balance)
+    consumed = carrying.pop("_opening_consumed", Decimal("0"))
+    left = opening_balance - consumed
+    return left if left > 0 else Decimal("0")
+
+
 def _validate_payment_allocations(company, branch, supplier, allocations, amount, payment_date=None):
     """تحقق من تخصيصات دفعة مورّد — مجموعها يساوي مبلغ الدفعة تمامًا.
 
@@ -2193,7 +2212,44 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
 
     allocations = list(allocations or [])
     if not allocations:
-        return []
+        # تخصيص تلقائي FIFO: سند الدفعة بلا تخصيص صريح كان يُرحَّل بلا ربط
+        # بأي فاتورة، فيظهر عمود «الفواتير المسددة» «—» وتبقى الفاتورة
+        # غير مسددة في نظر المستخدم رغم أن المبلغ = إجماليها. التوزيع هنا
+        # على أقدم الفواتير المرحّلة غير المسددة — نفس ترتيب أعمار الذمم.
+        auto = []
+        left = Decimal(str(amount))
+        # الرصيد الافتتاحي أقدم دين على المورّد، فتُستهلك منه أولًا قبل أي
+        # تخصيص لفاتورة — نفس قاعدة أعمار الذمم. بلا هذا السطر تُخصَّص
+        # الدفعة على الفاتورة ويبقى الافتتاحي كاملًا في شريحة 90+.
+        opening_left = _supplier_opening_left(company, supplier, payment_date)
+        if opening_left > 0:
+            left -= min(opening_left, left)
+        for invoice in (
+            PurchaseInvoice.objects.filter(
+                company=company,
+                supplier=supplier,
+                branch=branch,
+                status=PurchaseInvoice.Status.POSTED,
+            )
+            .filter(effective_linked_journal_q("journal_entry"))
+            .order_by("invoice_date", "id")
+        ):
+            if left <= 0:
+                break
+            try:
+                remaining = purchase_invoice_remaining_for_allocation(company, invoice)
+            except ValueError:
+                continue
+            if remaining <= 0:
+                continue
+            take = min(remaining, left)
+            auto.append({"invoice": invoice.pk, "amount": take})
+            left -= take
+        # لا نُخصّص جزئيًا: دفعة أكبر من المستحق تبقى غير مخصَّصة (سلفة)
+        # كما كانت، ودفعة تساوي فاتورة أو فواتير بعينها تُخصَّص بالكامل.
+        allocations = auto if auto and left == 0 else []
+        if not allocations:
+            return []
     total = Decimal("0")
     seen = set()
     checked = []

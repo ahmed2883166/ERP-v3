@@ -160,7 +160,9 @@ class SalesFlexAdjustmentTests(TestCase):
         resp = self._create()
         invoice_id = resp.data["id"]
         self._post(invoice_id)
-        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/reverse/", {}, format="json")
+        resp = self.client.post(
+            f"/api/retail/invoices/{invoice_id}/reverse/", {"reason": "إلغاء الفاتورة"}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         resp = self._create()
         self.assertEqual(resp.status_code, 201, resp.content)

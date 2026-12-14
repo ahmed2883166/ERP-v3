@@ -777,6 +777,8 @@ export interface Partner {
   discount_percent?: number | string;
   discount_fixed?: number | string;
   payment_term?: number | null;
+  /** مهلة السداد بالأيام على الشريك — تسبق شرط السداد وإعداد الشركة. */
+  payment_terms_days?: number | null;
   outstanding?: number | string;
   credit_status?: "ok" | "near" | "over";
 }
@@ -898,6 +900,8 @@ export interface InvoiceLine {
   product?: number;
   product_name?: string;
   quantity: number;
+  /** سعر الوحدة كما يرجعه الخادم (unit_price). price للطلب فقط (write-only). */
+  unit_price?: number;
   price: number;
   total?: number;
 }
@@ -940,6 +944,10 @@ export interface Invoice {
   einvoice_status?: string | null;
   paid_amount?: string | number;
   remaining_amount?: string | number;
+  /** المرتجع المرحّل على الفاتورة (يخفّض المستحق). */
+  returned_amount?: string | number;
+  /** ما دُفع فوق المستحق بعد المرتجع = رصيد دائن للعميل. */
+  excess_amount?: string | number;
 }
 
 export interface AuditLogChange {
@@ -1131,6 +1139,8 @@ export interface SalesInvoice {
   payment_status?: string | null;
   paid_amount?: string | number;
   remaining_amount?: string | number;
+  /** المرتجع المرحّل على الفاتورة (يخفّض المستحق). */
+  returned_amount?: string | number;
 }
 
 export interface PurchaseOrderLine {

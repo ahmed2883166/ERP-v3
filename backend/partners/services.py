@@ -55,6 +55,21 @@ def default_payment_term(company: Company):
     return term
 
 
+DEFAULT_TERMS_DAYS = 30
+
+
+def company_default_terms_days(company):
+    """مهلة السداد الافتراضية للشركة بالأيام — 30 يومًا إن لم تُضبط."""
+    if company is None:
+        return DEFAULT_TERMS_DAYS
+    from accounting.models import AccountingSettings
+
+    days = (
+        AccountingSettings.objects.filter(company=company).values_list("default_payment_terms_days", flat=True).first()
+    )
+    return DEFAULT_TERMS_DAYS if days is None else int(days)
+
+
 def due_date_for(partner, invoice_date):
     """تاريخ استحقاق فاتورة: تاريخها + أيام شرط سداد الشريك.
 
@@ -62,14 +77,21 @@ def due_date_for(partner, invoice_date):
     """
     if invoice_date is None:
         invoice_date = timezone.localdate()
+    if partner is None:
+        # بلا شريك لا مهلة: تاريخ الاستحقاق هو تاريخ الفاتورة.
+        return invoice_date
+    # مهلة صريحة على العميل/المورّد تسبق شرط السداد والافتراضي العام.
+    own_days = getattr(partner, "payment_terms_days", None)
+    if own_days is not None:
+        return invoice_date + datetime.timedelta(days=int(own_days))
     term = getattr(partner, "payment_term", None)
     if term is not None and partner is not None and term.company_id != partner.company_id:
         # شرط تابع لشركة أخرى (بيانات قديمة/خاطئة) لا يُستخدم.
         term = None
-    if term is None and partner is not None:
-        term = default_payment_term(partner.company)
-    days = term.days if term is not None else 0
-    return invoice_date + datetime.timedelta(days=days)
+    if term is not None:
+        return invoice_date + datetime.timedelta(days=term.days)
+    # لا شرط محفوظ على الشريك: مهلة الشركة الافتراضية بالأيام (30 ما لم تُغيَّر).
+    return invoice_date + datetime.timedelta(days=company_default_terms_days(getattr(partner, "company", None)))
 
 
 def customer_discount_amount(customer, subtotal: Decimal) -> Decimal:

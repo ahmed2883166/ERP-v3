@@ -116,7 +116,7 @@ def pre_close_check(company, fiscal_year):
     start, end = fiscal_year.start_date, fiscal_year.end_date
     blockers = []
 
-    def _block(kind, title, path, rows, label_fn):
+    def _block(kind, title, path, rows, label_fn, hint=""):
         if not rows:
             return
         blockers.append(
@@ -126,6 +126,9 @@ def pre_close_check(company, fiscal_year):
                 "path": path,
                 "count": len(rows),
                 "items": [label_fn(r) for r in rows[:10]],
+                # hint: ما يفعله العميل بالضبط لهذا المانع — المانع بلا حل
+                # مكتوب يترك المستخدم أمام «لا يمكن الإقفال» بلا مخرج.
+                "hint": hint,
             }
         )
 
@@ -199,6 +202,10 @@ def pre_close_check(company, fiscal_year):
             "date": str(i.invoice_date),
             "detail": f"{i.supplier.name if i.supplier else ''} — {i.total}",
         },
+        hint=(
+            "افتح الفاتورة من «المشتريات ← فواتير الشراء» واعمل لها ترحيل، أو احذفها من صفحة الفاتورة "
+            "لو مش هتترحّل — المسودة المتروكة تمنع إقفال السنة."
+        ),
     )
 
     sret = list(

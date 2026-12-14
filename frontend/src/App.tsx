@@ -41,6 +41,7 @@ const PartnersPage = lazy(() => import("./pages/Partners"));
 const PosPage = lazy(() => import("./pages/Pos"));
 const ProductsPage = lazy(() => import("./pages/Products"));
 const PurchaseInvoicesPage = lazy(() => import("./pages/PurchaseInvoices"));
+const PurchaseInvoiceDetailPage = lazy(() => import("./pages/PurchaseInvoiceDetail"));
 const PurchaseOrdersPage = lazy(() => import("./pages/PurchaseOrders"));
 const PurchaseReturnsPage = lazy(() => import("./pages/PurchaseReturns"));
 const QuotationsPage = lazy(() => import("./pages/Quotations"));
@@ -686,6 +687,7 @@ export default function App() {
                   <Route path="/purchasing/orders/new" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/invoices/new" element={<PurchaseInvoicesPage />} />
+                  <Route path="/purchasing/invoices/:id" element={<PurchaseInvoiceDetailPage />} />
                   <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/returns/new" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />

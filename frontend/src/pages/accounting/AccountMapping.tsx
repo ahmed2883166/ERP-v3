@@ -13,6 +13,8 @@ export type AccountSettings = {
   owner_payable_account: number | null;
   accrued_expense_account: number | null;
   trip_expense_account: number | null;
+  /** مهلة السداد الافتراضية بالأيام (تاريخ الاستحقاق = تاريخ الفاتورة + المهلة). */
+  default_payment_terms_days?: number;
 };
 
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
@@ -40,6 +42,7 @@ export default function AccountMappingPage() {
     [companyId],
   );
   const [links, setLinks] = useState<Record<string, string>>({});
+  const [termsDays, setTermsDays] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [saveError, setSaveError] = useState("");
   const linkValue = (key: string) =>
@@ -57,11 +60,13 @@ export default function AccountMappingPage() {
         const value = links[field.key];
         if (value !== undefined) body[field.key] = value === "" ? null : Number(value);
       }
+      if (termsDays !== null) body.default_payment_terms_days = Number(termsDays);
       await apiPatch("/accounting/account-settings/", body);
       settings.setData(
         await apiGet<AccountSettings>(`/accounting/account-settings/?company=${companyId}`),
       );
       setLinks({});
+      setTermsDays(null);
       setSaved("تم حفظ الربط");
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : "تعذّر حفظ الربط");
@@ -111,6 +116,25 @@ export default function AccountMappingPage() {
                 </select>
               </div>
             ))}
+            <div className="col-md-4">
+              <label className="form-label" htmlFor="terms-days">
+                مهلة السداد الافتراضية (أيام)
+              </label>
+              <input
+                id="terms-days"
+                type="number"
+                min="0"
+                step="1"
+                className="form-control"
+                disabled={!canEditSettings}
+                value={termsDays ?? String(settings.data?.default_payment_terms_days ?? 30)}
+                onChange={(e) => setTermsDays(e.target.value)}
+                title="تُستخدم في تاريخ استحقاق فواتير البيع والشراء التي لا تحمل شرط سداد ولا مهلة على الشريك."
+              />
+              <small className="muted">
+                تاريخ الاستحقاق = تاريخ الفاتورة + المهلة. مهلة الشريك تسبق هذا الإعداد.
+              </small>
+            </div>
             <div className="col-12">
               <button
                 type="button"

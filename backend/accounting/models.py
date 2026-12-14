@@ -391,6 +391,11 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروفات الرحلات",
         related_name="settings_trip_expense",
     )
+    default_payment_terms_days = models.PositiveIntegerField(
+        "مهلة السداد الافتراضية (أيام)",
+        default=30,
+        help_text="تُستخدم في تاريخ استحقاق الفواتير التي لا تحمل شرط سداد ولا مهلة على الشريك.",
+    )
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     # نوع الحساب المتوقع لكل ربط — يُفحص عند الحفظ وعند الربط من الواجهة.

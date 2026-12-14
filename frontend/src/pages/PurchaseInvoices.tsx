@@ -618,6 +618,12 @@ export default function PurchaseInvoicesPage() {
                           )}
                           <button
                             className="btn btn-sm btn-outline-secondary"
+                            onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
+                          >
+                            تفاصيل
+                          </button>
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
                             onClick={() => void openPrintSheet(inv)}
                           >
                             طباعة

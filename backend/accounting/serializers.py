@@ -142,6 +142,7 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "trip_expense_account",
             "trip_expense_account_code",
             "trip_expense_account_name",
+            "default_payment_terms_days",
             "updated_at",
         ]
         read_only_fields = ["company", "updated_at"]

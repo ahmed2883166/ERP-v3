@@ -736,9 +736,17 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
+        # العكس قرار خطير: سبب مكتوب مطلوب ويُسجَّل في التدقيق (الترحيل
+        # نفسه يطلب تأكيدًا؛ العكس كان يمرّ بلا سبب ولا أثر في السجل).
+        reason = str(request.data.get("reason") or "").strip()
+        if not reason:
+            return Response(
+                {"detail": "عكس الفاتورة يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         invoice = self.get_object()
         try:
-            reverse_sales_invoice(invoice, created_by=request.user)
+            reverse_sales_invoice(invoice, created_by=request.user, reason=reason)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)

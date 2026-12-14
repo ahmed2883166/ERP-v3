@@ -158,7 +158,9 @@ class RetailInvoiceTests(TestCase):
         invoice_id = resp.data["id"]
         self._post_approved(invoice_id)
         self.assertEqual(self._stock(), Decimal("8"))
-        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/reverse/", {}, format="json")
+        resp = self.client.post(
+            f"/api/retail/invoices/{invoice_id}/reverse/", {"reason": "مرتجع كامل بعد الرفض"}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         self.assertEqual(self._stock(), Decimal("10"))

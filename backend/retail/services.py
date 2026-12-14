@@ -2740,6 +2740,48 @@ def _validate_return_tracking(sales_return: SalesReturn, lines) -> dict:
 
 
 @transaction.atomic
+def _inherit_invoice_document_discount(sales_return, lines) -> None:
+    """بند المرتجع يرث حصته من خصم مستند الفاتورة (A11).
+
+    خصم المستند يوزَّع على بنود الفاتورة بنسبة كل بند عند الترحيل،
+    فسعر البند الصافي أقل من سعره الظاهر. مرتجع بسعر البند الكامل
+    يرد للعميل أكثر مما دفع فعلًا. هنا يُضبط خصم بند المرتجع بحيث
+    يكون صافيه = صافي بند الفاتورة × (كمية المرتجع ÷ كمية البند).
+    """
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    if invoice is None:
+        return
+    doc_discount = Decimal(str(invoice.discount_total_fc or "0"))
+    if doc_discount <= 0:
+        return
+    invoice_lines = list(invoice.lines.all())
+    subtotal = sum((Decimal(str(line.line_total or "0")) for line in invoice_lines), Decimal("0"))
+    if subtotal <= 0:
+        return
+    by_pk = {line.pk: line for line in invoice_lines}
+    for line in lines:
+        if not line.invoice_line_id:
+            continue
+        invoice_line = by_pk.get(line.invoice_line_id)
+        if invoice_line is None or invoice_line.quantity <= 0:
+            continue
+        share = (Decimal(str(invoice_line.line_total or "0")) / subtotal * doc_discount).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        net_invoice_line = Decimal(str(invoice_line.line_total or "0")) - share
+        target_net = (net_invoice_line * Decimal(str(line.quantity)) / Decimal(str(invoice_line.quantity))).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        gross = (Decimal(str(line.quantity)) * Decimal(str(line.unit_price))).quantize(CENT, rounding=ROUND_HALF_UP)
+        inherited = gross - target_net
+        if inherited > 0:
+            line.discount_amount = inherited
+            # line_total مخزَّن على البند (ليس محسوبًا وقت الترحيل)،
+            # فيُعاد حسابه مع الخصم الموروث وإلا بقي الإجمالي على سعره.
+            line.line_total = (gross - inherited).quantize(CENT, rounding=ROUND_HALF_UP)
+            line.save(update_fields=["discount_amount", "line_total"])
+
+
 def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=None, branch=None) -> SalesReturn:
     """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع.
 
@@ -2831,6 +2873,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         exclude_pk=sales_return.pk,
     )
     assign_number(sales_return, "sales_return_counter", "SR")
+    _inherit_invoice_document_discount(sales_return, lines)
     compute_return_totals(sales_return)
 
     # لا يمكن رد كمية أكبر مما بِيع في بند الفاتورة الأصلي.

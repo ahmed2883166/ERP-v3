@@ -421,9 +421,6 @@ def clear_cheque(
     # شهر قادم قبل نهايته — يُرفض.
     if clear_date > timezone.localdate():
         raise ValueError("تاريخ التحصيل/الصرف لا يمكن أن يكون في المستقبل.")
-    # لا تحصيل/صرف قبل إصدار الشيك أصلًا.
-    if clear_date < cheque.issue_date:
-        raise ValueError(f"تاريخ التحصيل/الصرف ({clear_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
     # الشيك الصادر مؤجل السداد: صرفه قبل تاريخ استحقاقه يخرج من البنك
     # قبل أن يحق للمورّد تحصيله.
     if cheque.kind == Cheque.Kind.ISSUED and clear_date < cheque.due_date:
@@ -434,6 +431,9 @@ def clear_cheque(
     # تحصيل قبل الإيداع غير ممكن: الشيك لم يكن في البنك بعد.
     if cheque.deposit_date is not None and clear_date < cheque.deposit_date:
         raise ValueError(f"تاريخ التحصيل/الصرف ({clear_date}) يسبق تاريخ إيداع الشيك ({cheque.deposit_date}).")
+    # لا تحصيل/صرف قبل إصدار الشيك أصلًا.
+    if clear_date < cheque.issue_date:
+        raise ValueError(f"تاريخ التحصيل/الصرف ({clear_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
     if cheque.kind == Cheque.Kind.RECEIVED:
         from retail.services import create_customer_receipt
 

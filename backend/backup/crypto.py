@@ -64,10 +64,12 @@ class TamperedFileError(BackupCryptoError):
 # ---------------------------------------------------------------------------
 
 
-GENERATE_KEY_COMMAND = 'python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())"'
+GENERATE_KEY_COMMAND = 'python -c "import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())"'
 GENERATE_KEY_HELP = (
     "ولّد مفتاحًا صحيحًا بهذا الأمر ثم ضعه في .env (وعلى ويندوز PowerShell: "
-    '$env:BACKUP_ENCRYPTION_KEY = "<المفتاح>"): ' + GENERATE_KEY_COMMAND
+    '$env:BACKUP_ENCRYPTION_KEY = "<المفتاح>"): '
+    + GENERATE_KEY_COMMAND
+    + " — التفاصيل في README، قسم BACKUP_ENCRYPTION_KEY."
 )
 
 

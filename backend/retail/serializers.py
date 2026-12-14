@@ -2380,12 +2380,21 @@ class OpeningStockReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
 
 class PosItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """بند سلة نقطة البيع: الصنف والكمية والخصم فقط (السعر من الكتالوج)."""
+    """بند سلة نقطة البيع: الصنف والكمية والخصم فقط (السعر من الكتالوج).
+
+    التشغيلة والسيريالات تصلان من الشاشة كرقم/قائمة ويحلهما المستودع
+    داخل الخدمة (company، branch، product) — بلا تصريحهما هنا كان
+    المسلسل يرفضهما كحقلين مجهولين فيفشل بيع أي صنف متتبع.
+    """
 
     product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
     discount_amount = serializers.DecimalField(
         max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+    batch = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    serial_numbers = serializers.ListField(
+        child=serializers.CharField(max_length=120, allow_blank=True), required=False, allow_null=True
     )
 
 

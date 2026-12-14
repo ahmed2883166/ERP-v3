@@ -428,6 +428,10 @@ class BackupRestoreDataTests(TransactionTestCase):
     def tearDown(self):
         _drop_scratch()
 
+    # الاستعادة إلى قاعدة مسودة تختبر آلية النسخ/الاستعادة نفسها، لا سياسة
+    # رفض النسخ غير المشفرة: النسخة هنا يولّدها pg_dump غير مشفرة، فنسمح بها
+    # صراحة كما يفعل مسار الاستعادة القديم الموثّق.
+    @override_settings(BACKUP_ALLOW_UNENCRYPTED_RESTORE=True)
     def test_restore_to_scratch_database(self):
         tmp = Path(tempfile.gettempdir()) / "erp-v3-test-backup.dump"
         try:

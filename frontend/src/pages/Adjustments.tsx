@@ -201,6 +201,10 @@ export default function AdjustmentsPage() {
             >
               + إضافة سطر
             </button>
+            <p className="muted small">
+              رصيد النظام المعروض هنا = إجمالي رصيد الفرع في كل مخازنه، والتسوية من هذه الشاشة تُطبَّق على
+              الفرع. التسوية المرتبطة بمخزن بعينه تُقارن برصيد ذلك المخزن وحده، لا بإجمالي الفرع.
+            </p>
             <p className="muted small">عند الترحيل يُرفض إذا تغيّر رصيد المخزون منذ إنشاء التسوية.</p>
             <ErrorBox message={formError} />
             <div className="form-actions">

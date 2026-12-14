@@ -1148,5 +1148,21 @@ class AssetPhysicalLineResolveSerializer(CompanyScopedRelatedFieldsMixin, serial
 class AssetDepreciationRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تشغيل الإهلاك الشهري: سنة وشهر صحيحان."""
 
-    year = serializers.IntegerField(min_value=2000, max_value=2200)
-    month = serializers.IntegerField(min_value=1, max_value=12)
+    year = serializers.IntegerField(
+        min_value=2000,
+        max_value=2200,
+        error_messages={
+            "min_value": "السنة غير صحيحة.",
+            "max_value": "السنة غير صحيحة.",
+            "invalid": "السنة غير صحيحة.",
+        },
+    )
+    month = serializers.IntegerField(
+        min_value=1,
+        max_value=12,
+        error_messages={
+            "min_value": "الشهر غير صحيح.",
+            "max_value": "الشهر غير صحيح.",
+            "invalid": "الشهر غير صحيح.",
+        },
+    )

@@ -961,7 +961,8 @@ export default function InvoicesPage() {
               <p className="muted">لا توجد فواتير مطابقة.</p>
             ) : (
               <div className="table-wrap">
-                <table className="table">
+                {/* تثبيت عمود الإجراءات وعمود الحالة معًا (sticky-actions). */}
+                <table className={`table${showActions ? " sticky-actions table-dense" : ""}`}>
                   <thead>
                     <tr>
                       <th>الرقم</th>

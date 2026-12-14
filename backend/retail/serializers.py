@@ -326,6 +326,20 @@ class StockMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         read_only_fields = ["company"]
 
 
+def _max_line_discount_pct(company) -> Decimal:
+    """حد خصم بند البيع من إعدادات الشركة (افتراضي 10%).
+
+    إعداد لكل شركة في AccountingSettings.max_line_discount_pct بدل رقم
+    محفور في الكود؛ غياب صف الإعدادات = الافتراضي.
+    """
+    from accounting.models import AccountingSettings
+
+    if company is None:
+        return Decimal("10")
+    value = AccountingSettings.objects.filter(company=company).values_list("max_line_discount_pct", flat=True).first()
+    return Decimal(str(value)) if value is not None else Decimal("10")
+
+
 class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
@@ -794,10 +808,11 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                     )
                 )
                 gross = Decimal(str(line.get("quantity") or 0)) * price_for_check
-                if gross > 0 and discount_value > (gross * Decimal("0.10")):
+                limit_pct = _max_line_discount_pct(company)
+                if gross > 0 and discount_value > (gross * limit_pct / Decimal("100")):
                     differs = True
                     reason = (
-                        "خصم بند يتجاوز 10% من قيمته يحتاج صلاحية الاعتماد (retail:approve) — "
+                        f"خصم بند يتجاوز {limit_pct.normalize():f}% من قيمته يحتاج صلاحية الاعتماد (retail:approve) — "
                         "للخصم العام استخدم خصم الفاتورة."
                     )
                     break

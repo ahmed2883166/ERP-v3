@@ -2315,6 +2315,23 @@ export interface SubcontractorContract {
   outstanding?: number | string;
 }
 
+export interface SubcontractorRetentionRelease {
+  id: number;
+  company?: number;
+  branch?: number;
+  contract: number;
+  contract_number?: string;
+  subcontractor_name?: string;
+  treasury_account: number;
+  treasury_transaction?: number | null;
+  number?: string;
+  release_date: string;
+  amount: string | number;
+  retention_held?: string | number;
+  notes?: string;
+  created_at?: string;
+}
+
 export interface SubcontractorPayment {
   id: number;
   company?: number;
@@ -2538,6 +2555,17 @@ export const contractingApi = {
       apiPost<SubcontractorPayment>("/contracting/subcontractor-payments/", body),
     reverse: (id: number) =>
       apiPostNoBody<SubcontractorPayment>(`/contracting/subcontractor-payments/${id}/reverse/`),
+  },
+  subRetentionReleases: {
+    list: (company: number, opts?: { contract?: number }) =>
+      apiGet<SubcontractorRetentionRelease[]>(
+        `/contracting/subcontractor-retention-releases/${qs({ company, contract: opts?.contract })}`,
+      ),
+    create: (body: unknown) =>
+      apiPost<SubcontractorRetentionRelease>(
+        "/contracting/subcontractor-retention-releases/",
+        body,
+      ),
   },
   certificates: {
     list: (company: number, opts?: { contract?: number }) =>

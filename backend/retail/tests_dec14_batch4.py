@@ -458,3 +458,67 @@ class OpeningStockTrackingTests(TestCase):
         )
         batch = ProductBatch.objects.get(product=product, batch_number="OPEN-B1")
         self.assertEqual(batch.quantity, Decimal("5"))
+
+
+class LineDiscountLimitSettingTests(TestCase):
+    """حد خصم بند البيع إعداد على الشركة لا رقم محفور في الكود."""
+
+    def setUp(self):
+        from accounting.services import accounting_settings
+        from core.models import User
+        from partners.services import create_customer_with_opening
+        from permissions.services import assign_role, seed_default_roles
+        from rest_framework.test import APIClient
+
+        from retail.models import Stock
+
+        self.company, self.branch, self.admin = make_company()
+        roles = seed_default_roles(self.company)
+        self.sales_user = User.objects.create_user(
+            username="sales-limit", password="x", role=User.Role.SALES, company=self.company, branch=self.branch
+        )
+        assign_role(self.sales_user, roles["sales"], self.company, self.branch)
+        self.client = APIClient()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف",
+            sku="LIM-1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("50"))
+        self.settings = accounting_settings(self.company)
+        self.today = str(datetime.date.today())
+
+    def _post(self, discount):
+        self.client.force_authenticate(user=self.sales_user)
+        return self.client.post(
+            "/api/retail/invoices/",
+            {
+                "branch": self.branch.pk,
+                "customer": self.customer.pk,
+                "payment_method": "CREDIT",
+                "invoice_date": self.today,
+                "lines": [{"product": self.product.pk, "quantity": "10", "price": "100", "discount_amount": discount}],
+            },
+            format="json",
+        )
+
+    def test_default_limit_is_ten_percent(self):
+        self.assertEqual(self.settings.max_line_discount_pct, Decimal("10.00"))
+        self.assertEqual(self._post("100").status_code, 201)  # 10% من 1000
+        self.assertEqual(self._post("100.01").status_code, 400)
+
+    def test_company_limit_is_used(self):
+        self.settings.max_line_discount_pct = Decimal("25")
+        self.settings.save(update_fields=["max_line_discount_pct", "updated_at"])
+        self.assertEqual(self._post("250").status_code, 201)  # 25% مسموح بالإعداد الجديد
+        self.assertEqual(self._post("251").status_code, 400)
+
+    def test_zero_limit_needs_approval_for_any_line_discount(self):
+        self.settings.max_line_discount_pct = Decimal("0")
+        self.settings.save(update_fields=["max_line_discount_pct", "updated_at"])
+        resp = self._post("1")
+        self.assertEqual(resp.status_code, 400, resp.content)

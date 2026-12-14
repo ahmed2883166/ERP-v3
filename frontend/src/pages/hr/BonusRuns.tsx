@@ -42,6 +42,8 @@ export default function BonusRunsPage() {
   const canCreate = hasPerm("hr:create");
   const canEdit = hasPerm("hr:edit");
   const canApprove = hasPerm("hr:approve");
+  // حذف بند يحتاج hr:delete في الخادم، والتعديل hr:edit — الزر يظهر بصلاحيته.
+  const canDeleteLine = hasPerm("hr:delete");
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -244,16 +246,18 @@ export default function BonusRunsPage() {
                             >
                               حفظ
                             </button>{" "}
-                            <button
-                              className="btn btn-sm btn-outline-danger"
-                              disabled={busy}
-                              onClick={() => {
-                                if (!window.confirm(`حذف بند ${l.employee_name} من دورة «${run.title}»؟`)) return;
-                                void performRun(() => apiDelete(`/hr/bonus-lines/${l.id}/`));
-                              }}
-                            >
-                              حذف
-                            </button>
+                            {canDeleteLine && (
+                              <button
+                                className="btn btn-sm btn-outline-danger"
+                                disabled={busy}
+                                onClick={() => {
+                                  if (!window.confirm(`حذف بند ${l.employee_name} من دورة «${run.title}»؟`)) return;
+                                  void performRun(() => apiDelete(`/hr/bonus-lines/${l.id}/`));
+                                }}
+                              >
+                                حذف
+                              </button>
+                            )}
                           </td>
                         )}
                       </tr>

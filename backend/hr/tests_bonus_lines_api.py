@@ -71,8 +71,9 @@ class BonusLinesApiTests(TestCase):
         self.assertEqual(BonusLine.objects.get(pk=line_id).amount, Decimal("750"))
 
     def test_line_can_be_deleted_in_draft(self):
+        # الحذف صلاحية hr:delete وحدها (مستخدم hr هنا بلا حذف) — يُنفَّذ بمدير.
         line_id = self._add_line(self.emp, "500").data["id"]
-        resp = self.client.delete(f"/api/hr/bonus-lines/{line_id}/")
+        resp = self.approver_client.delete(f"/api/hr/bonus-lines/{line_id}/")
         self.assertEqual(resp.status_code, 204, resp.content)
         self.assertFalse(BonusLine.objects.filter(pk=line_id).exists())
 

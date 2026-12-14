@@ -26,6 +26,8 @@ ZERO = Decimal("0")
 CENT = Decimal("0.01")
 # أقصى فرق تقريب مسموح عند تحويل العملات الأجنبية (قرشان).
 FX_DUST = Decimal("0.05")
+# خانات سعر الصرف كما في العمود (JournalEntry.exchange_rate).
+RATE_PLACES = Decimal("0.000001")
 
 
 def money(value) -> Decimal:
@@ -832,7 +834,10 @@ def post_journal(
         rate = Decimal("1")
     else:
         if exchange_rate is not None:
-            rate = Decimal(str(exchange_rate))
+            # السعر يُقرَّب لخانات العمود (6) قبل أي حساب: سعر بأكثر من
+            # 6 منازل كان يُحسب بالكامل ويُحفظ مقرَّبًا، فترفض إعادة
+            # فحص الاتساق عند العكس ويصير القيد غير قابل للعكس.
+            rate = Decimal(str(exchange_rate)).quantize(RATE_PLACES, rounding=ROUND_HALF_UP)
         else:
             # استيراد كسول: currency يعتمد على accounting في إعادة التقييم.
             from currency.services import get_rate_for_date
@@ -988,14 +993,25 @@ def post_journal(
         # في أكبر سطر على الجانب الناقص؛ غير ذلك القيد مرفوض.
         diff = total_debit - total_credit
         if derived_base and diff != 0 and abs(diff) <= FX_DUST:
+            # الامتصاص في أكبر سطر على الجانب الناقص فقط: سطر بلا مبلغ
+            # على هذا الجانب كان يصير مدينًا ودائنًا معًا فيرفضه قيد
+            # القاعدة بـIntegrityError (500) بدل رسالة توازن واضحة.
             if diff > 0:
-                target = max(prepared, key=lambda p: p[2])
-                target[2] += diff
-                total_credit += diff
+                candidates = [p for p in prepared if p[2] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[2])
+                    target[2] += diff
+                    total_credit += diff
+                else:
+                    raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
             else:
-                target = max(prepared, key=lambda p: p[1])
-                target[1] += -diff
-                total_debit += -diff
+                candidates = [p for p in prepared if p[1] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[1])
+                    target[1] += -diff
+                    total_debit += -diff
+                else:
+                    raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
         else:
             raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
 

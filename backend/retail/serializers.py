@@ -4,11 +4,14 @@ from django.db import transaction
 from django.db.models import F, Sum
 from rest_framework import serializers
 
+from core.models import Branch
 from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin, NonNegativeLineMixin
 
 from core.permissions import default_branch_for_create
 from core.validation import line_tax_rate_error
+from partners.models import Customer
 from permissions.services import user_has_permission_in_request
+from treasury.models import TreasuryAccount
 
 from .models import (
     Category,
@@ -2372,5 +2375,155 @@ class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serial
 
 class OpeningStockReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """عكس افتتاح مخزون: سبب موثّق اختياري بطول محدود."""
+
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+class PosItemSerializer(serializers.Serializer):
+    """بند سلة نقطة البيع: الصنف والكمية والخصم فقط (السعر من الكتالوج)."""
+
+    product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+    discount_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+
+
+class PosPriceOverrideSerializer(serializers.Serializer):
+    """تعديل سعر معتمد لصنف في السلة (يحتاج صلاحية الاعتماد في الخدمة)."""
+
+    product = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    tax_rate = serializers.DecimalField(
+        max_digits=6, decimal_places=3, min_value=Decimal("0"), required=False, allow_null=True
+    )
+
+
+class PosPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """سطر دفع مختلط: طريقة الدفع وحساب الخزينة والمبلغ."""
+
+    method = serializers.CharField(max_length=20)
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """بيع سريع: الحمولة تُفحص كمسلسل قبل الخدمة.
+
+    كان الـView يقرأ `request.data` مباشرة: بنود السلة تُمرَّر كما وردت
+    (كمية نصية أو سالبة تصل إلى الخدمة)، والدفعات كذلك، والحقول المجهولة
+    تُسقَط بصمت.
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all())
+    payment_method = serializers.ChoiceField(
+        choices=SalesInvoice.PaymentMethod.choices, required=False, default=SalesInvoice.PaymentMethod.CASH
+    )
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all(), required=False, allow_null=True)
+    items = PosItemSerializer(many=True)
+    payments = PosPaymentSerializer(many=True, required=False, allow_null=True)
+    invoice_discount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+    price_overrides = PosPriceOverrideSerializer(many=True, required=False, allow_null=True)
+
+    def validate_items(self, value):
+        if not value:
+            raise serializers.ValidationError("لا توجد أصناف للبيع.")
+        return value
+
+
+class PosPreviewSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """إجماليات السلة قبل البيع: نفس بنود البيع بلا فرع ولا دفع."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all(), required=False, allow_null=True)
+    items = PosItemSerializer(many=True)
+    invoice_discount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+    price_overrides = PosPriceOverrideSerializer(many=True, required=False, allow_null=True)
+
+    def validate_items(self, value):
+        if not value:
+            raise serializers.ValidationError("لا توجد أصناف.")
+        return value
+
+
+class PosSessionCloseSerializer(serializers.Serializer):
+    """إغلاق وردية: النقدية المعدودة رقم غير سالب."""
+
+    counted_cash = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0"))
+
+
+class StockTransferShipSerializer(serializers.Serializer):
+    """شحن تحويل مخزون: تاريخ الشحن اختياري ويقبل ""."""
+
+    shipped_date = BlankableDateField()
+
+
+class StockTransferReceiveLineSerializer(serializers.Serializer):
+    """سطر استلام: بند التحويل والكمية المستلمة (وسيريالاتها إن وُجدت)."""
+
+    transfer_line = serializers.IntegerField(min_value=1)
+    quantity_received = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0"))
+    serial_numbers = serializers.ListField(child=serializers.CharField(max_length=100), required=False)
+
+
+class StockTransferReceiveSerializer(serializers.Serializer):
+    """استلام تحويل مخزون: كميات الوجهة وتاريخ الاستلام ومن استلم."""
+
+    receipt_date = BlankableDateField()
+    received_by_name = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    close_transfer = serializers.BooleanField(required=False, default=False)
+    notes = serializers.CharField(max_length=1000, required=False, allow_blank=True, default="")
+    lines = StockTransferReceiveLineSerializer(many=True)
+
+
+class StockTransferPostSerializer(serializers.Serializer):
+    """ترحيل تحويل مخزون: مخزن المصدر والوجهة اختياريان (الافتراضي للفرع)."""
+
+    from_warehouse = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    to_warehouse = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+class StockAdjustmentPostSerializer(serializers.Serializer):
+    """ترحيل تسوية مخزون: المخزن والموقع اختياريان وتُتحقق منهما الخدمة."""
+
+    warehouse = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    location = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+class StockCountAddLineSerializer(serializers.Serializer):
+    """بند جلسة جرد: المنتج والكمية المعدودة والتشغيلة إن لزمت."""
+
+    product = serializers.IntegerField(min_value=1)
+    batch = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    counted_quantity = serializers.DecimalField(
+        max_digits=14, decimal_places=3, min_value=Decimal("0"), required=False, allow_null=True
+    )
+
+
+class StockCountEntrySerializer(serializers.Serializer):
+    """سطر إدخال عدّ: معرّف السطر والكمية المعدودة."""
+
+    line_id = serializers.IntegerField(min_value=1)
+    counted_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0"))
+
+
+class StockCountSubmitSerializer(serializers.Serializer):
+    """إدخال كميات العدّ الأعمى ثم نقل الجلسة للمراجعة."""
+
+    counts = StockCountEntrySerializer(many=True)
+
+
+class StockCountApproveSerializer(serializers.Serializer):
+    """اعتماد جلسة جرد: سبب مكتوب اختياري."""
 
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")

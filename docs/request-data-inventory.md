@@ -4,13 +4,16 @@
 لا تحقق على مستوى الحقل، حقل مجهول يمرّ صامتًا، ورسالة خدمة بدل رسالة حقل.
 
 - إجمالي المواضع: **183** (في 32 موديول)
-- مُصلَحة: **9**
-- باقية: **174** — منها **98** تلمس فلوسًا أو أرصدة (أولوية أولى)
+- مُصلَحة: **12**
+- باقية: **171** — منها **95** تلمس فلوسًا أو أرصدة (أولوية أولى)
 
 ## مُصلَحة
 
 | الموديول | الـViewSet | الإجراء |
 |---|---|---|
+| treasury | TreasuryTransferViewSet | create |
+| treasury | TreasuryTransactionViewSet | create |
+| treasury | TreasuryFxTransactionViewSet | create |
 | assets | AssetViewSet | record_production |
 | cash_commitments | CashCommitmentViewSet | cancel |
 | cash_commitments | CashCommitmentViewSet | create |
@@ -116,13 +119,10 @@
 | retail | StockTransferViewSet | receive |
 | retail | StockTransferViewSet | ship |
 | treasury | TreasuryAccountViewSet | perform_create |
-| treasury | TreasuryFxTransactionViewSet | create |
 | treasury | TreasuryFxTransactionViewSet | post |
 | treasury | TreasuryFxTransactionViewSet | post_unrealized |
 | treasury | TreasuryFxTransactionViewSet | preview |
 | treasury | TreasuryFxTransactionViewSet | reverse |
-| treasury | TreasuryTransactionViewSet | create |
-| treasury | TreasuryTransferViewSet | create |
 
 ## باقية — بقية الموديولات
 

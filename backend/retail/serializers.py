@@ -2573,6 +2573,10 @@ class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serial
     recognition_date = BlankableDateField()
     revenue_account_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="4000")
     notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+    # الفاتورة المستند إليها: بلا ربط يُعترف بإيراد بلا بيع يقابله.
+    sales_invoice = serializers.PrimaryKeyRelatedField(
+        queryset=SalesInvoice.objects.all(), required=False, allow_null=True
+    )
 
 
 class OpeningStockReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

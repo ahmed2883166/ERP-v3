@@ -5941,8 +5941,15 @@ def recognize_customer_advance(
     revenue_account_code="4000",
     notes="",
     created_by=None,
+    sales_invoice=None,
+    allow_unlinked=True,
 ) -> CustomerAdvanceRecognition:
-    """نقل جزء/كل الالتزام إلى الإيراد عند استحقاقه: مدين 2140 / دائن إيراد."""
+    """نقل جزء/كل الالتزام إلى الإيراد عند استحقاقه: مدين 2140 / دائن إيراد.
+
+    sales_invoice: الفاتورة المستند إليها — تُفحص شركتها وعميلها، ولا
+    يزيد الاعتراف على إجماليها. الاعتراف بلا فاتورة يبقى ممكنًا (مسار
+    قائم) لكن بصلاحية أعلى: allow_unlinked.
+    """
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("مبلغ الاعتراف يجب أن يكون أكبر من صفر.")
@@ -5955,6 +5962,22 @@ def recognize_customer_advance(
     recognition_date = recognition_date or timezone.localdate()
     if recognition_date < advance.advance_date:
         raise ValueError("تاريخ الاعتراف بالإيراد لا يسبق تاريخ الدفعة المقدمة.")
+    # الاعتراف يستند إلى فاتورة: بلا ربط يُعترف بإيراد بلا بيع يقابله
+    # فيتضاعف الإيراد عند إصدار الفاتورة (بند محتمل من مراجعة 15 ديسمبر).
+    if sales_invoice is not None:
+        if sales_invoice.company_id != advance.company_id:
+            raise ValueError("فاتورة الاعتراف لا تنتمي إلى شركة الدفعة المقدمة.")
+        if sales_invoice.customer_id != advance.customer_id:
+            raise ValueError("فاتورة الاعتراف لعميل آخر غير عميل الدفعة المقدمة.")
+        if amount > Decimal(str(sales_invoice.total)):
+            raise ValueError(
+                f"مبلغ الاعتراف ({amount}) أكبر من إجمالي الفاتورة المستند إليها ({sales_invoice.total})."
+            )
+    elif not allow_unlinked:
+        raise ValueError(
+            "الاعتراف بإيراد دفعة مقدمة يحتاج فاتورة مستندًا إليها — "
+            "الاعتراف بلا فاتورة صلاحية أعلى (allow_unlinked)."
+        )
     revenue_account = get_or_create_account(advance.company, revenue_account_code)
     if revenue_account.kind != revenue_account.Kind.REVENUE:
         raise ValueError(f"الحساب {revenue_account_code} ليس حساب إيراد.")
@@ -5979,6 +6002,7 @@ def recognize_customer_advance(
         advance=advance,
         amount=amount,
         recognition_date=recognition_date,
+        sales_invoice=sales_invoice,
         revenue_account_code=revenue_account_code,
         journal_entry=entry,
         notes=notes,

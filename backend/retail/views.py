@@ -20,7 +20,7 @@ from core.permissions import (
     company_from_request,
     fill_branch,
 )
-from permissions.services import user_has_permission
+from permissions.services import user_has_permission, user_has_permission_in_request
 from reports.exporting import export_response
 from reports.invoice_export import invoice_export_response
 
@@ -2214,6 +2214,10 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         advance = self.get_object()
         try:
             payload = _validated(CustomerAdvanceRecognizeSerializer, request, context=self.get_serializer_context())
+            # الاعتراف بلا فاتورة مستند إليها يحتاج صلاحية «اعتماد»،
+            # ومع الفاتورة يكفي صلاحية الإنشاء (المسار القديم شغال).
+            invoice = payload.get("sales_invoice")
+            allow_unlinked = user_has_permission_in_request(request, advance.company, "retail", "approve")
             recognize_customer_advance(
                 advance,
                 amount=payload["amount"],
@@ -2221,6 +2225,8 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 revenue_account_code=payload.get("revenue_account_code") or "4000",
                 notes=payload.get("notes") or "",
                 created_by=request.user,
+                sales_invoice=invoice,
+                allow_unlinked=allow_unlinked,
             )
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

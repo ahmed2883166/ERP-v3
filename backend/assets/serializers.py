@@ -4,7 +4,11 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.models import Branch
+from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
+from hr.models import Employee
+from partners.models import Supplier
+from treasury.models import TreasuryAccount
 
 from .models import (
     Asset,
@@ -859,3 +863,162 @@ class AssetInsuranceClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
     def get_entitlement_journal_number(self, obj):
         return obj.entitlement_journal.number if obj.entitlement_journal_id else None
+
+
+class AssetTreasuryActionSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """اقتناء نقدي: حساب خزينة نشط من شركة الطلب.
+
+    كان الـView يمرّر رقم الحساب كما وصل؛ رقم نصي أو حساب شركة أخرى كان
+    يصل إلى الخدمة ويُرفض برسالة خدمة لا برسالة حقل.
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+
+
+class AssetAcquireInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """اقتناء بفاتورة مورّد: المورّد من شركة الطلب والمبلغ موجب."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all())
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    invoice_date = BlankableDateField()
+    invoice_number = serializers.CharField(max_length=64, required=False, allow_blank=True, allow_null=True)
+
+
+class AssetDisposeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """استبعاد أصل: تاريخ الاستبعاد مطلوب، والعائد لا يكون سالبًا،
+    وحساب الخزينة اختياري ومن شركة الطلب."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    disposal_date = serializers.DateField()
+    proceeds = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+
+
+class AssetDisposeComponentSerializer(AssetDisposeSerializer):
+    """استبعاد مكوّن: نفس حقول الاستبعاد مع المكوّن داخل الأصل."""
+
+    component = serializers.PrimaryKeyRelatedField(queryset=AssetComponent.objects.all())
+
+    def validate_component(self, value):
+        asset = self.context.get("asset")
+        if asset is not None and value.asset_id != asset.pk:
+            raise serializers.ValidationError("المكوّن لا ينتمي إلى هذا الأصل.")
+        return value
+
+
+class AssetReplaceComponentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """استبدال مكوّن: المكوّن القديم داخل الأصل، والتكلفة والعمر موجبان."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    old_component = serializers.PrimaryKeyRelatedField(queryset=AssetComponent.objects.all())
+    replacement_date = serializers.DateField()
+    new_code = serializers.CharField(max_length=64)
+    new_name = serializers.CharField(max_length=255)
+    # استبدال الضمان قد يكون بلا تكلفة (قيمته من valuation_amount) — الصفر مسموح.
+    new_cost = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0"))
+    new_life_months = serializers.IntegerField(min_value=1)
+    new_salvage = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+    purchase_source = serializers.ChoiceField(choices=AssetReplacement.PurchaseSource.choices)
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False, allow_null=True)
+    invoice_number = serializers.CharField(max_length=64, required=False, allow_blank=True, allow_null=True)
+    is_warranty = serializers.BooleanField(required=False, default=False)
+    valuation_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
+    )
+
+    def validate_old_component(self, value):
+        asset = self.context.get("asset")
+        if asset is not None and value.asset_id != asset.pk:
+            raise serializers.ValidationError("المكوّن القديم لا ينتمي إلى هذا الأصل.")
+        return value
+
+
+class AssetChangeEstimateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تغيير تقدير إهلاك مؤرخ: التاريخ والسبب إلزاميان، والقيم الجديدة أعداد
+    موجبة إن أُرسلت."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    component = serializers.PrimaryKeyRelatedField(
+        queryset=AssetComponent.objects.all(), required=False, allow_null=True
+    )
+    effective_date = serializers.DateField()
+    reason = serializers.CharField(max_length=500)
+    new_salvage_value = serializers.DecimalField(
+        max_digits=18, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0")
+    )
+    new_remaining_life_months = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    new_declining_rate = serializers.DecimalField(
+        max_digits=9, decimal_places=4, required=False, allow_null=True, min_value=Decimal("0.0001")
+    )
+    new_remaining_units = serializers.DecimalField(
+        max_digits=14, decimal_places=3, required=False, allow_null=True, min_value=Decimal("0.001")
+    )
+
+    def validate_component(self, value):
+        if value is None:
+            return value
+        asset = self.context.get("asset")
+        if asset is not None and value.asset_id != asset.pk:
+            raise serializers.ValidationError("المكوّن لا ينتمي إلى هذا الأصل.")
+        return value
+
+
+class _AssetAdjustmentInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """أساس مشترك لانخفاض القيمة وإعادة التقييم: المكوّن داخل الأصل والتاريخ
+    مطلوبان، والقيمة المالية في المسلسلين الفرعيين."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    component = serializers.PrimaryKeyRelatedField(
+        queryset=AssetComponent.objects.all(), required=False, allow_null=True
+    )
+    event_date = serializers.DateField()
+    notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+
+    def validate_component(self, value):
+        if value is None:
+            return value
+        asset = self.context.get("asset")
+        if asset is not None and value.asset_id != asset.pk:
+            raise serializers.ValidationError("المكوّن لا ينتمي إلى هذا الأصل.")
+        return value
+
+
+class AssetImpairSerializer(_AssetAdjustmentInputSerializer):
+    """انخفاض قيمة: المبلغ موجب."""
+
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class AssetRevalueSerializer(_AssetAdjustmentInputSerializer):
+    """إعادة تقييم: القيمة الدفترية الجديدة موجبة بدل المبلغ."""
+
+    new_book_value = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class AssetMovementCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """نقل أصل: الأصل والوجهة من شركة الطلب، وتاريخ النقل مطلوب.
+
+    كان الـView يقرأ `request.data` مباشرة: معرّفات نصية تُمرَّر إلى
+    استعلامات، وتاريخ نصي يصل إلى الخدمة، وحقول مجهولة تُسقَط بصمت.
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    asset = serializers.PrimaryKeyRelatedField(queryset=Asset.objects.all())
+    movement_date = serializers.DateField()
+    to_branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    to_employee = serializers.PrimaryKeyRelatedField(queryset=Employee.objects.all(), required=False, allow_null=True)
+    to_custodian = serializers.CharField(max_length=255, required=False, allow_blank=True, allow_null=True)
+    to_location = serializers.CharField(max_length=255, required=False, allow_blank=True, allow_null=True)
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")

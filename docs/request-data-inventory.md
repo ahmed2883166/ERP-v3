@@ -4,13 +4,22 @@
 لا تحقق على مستوى الحقل، حقل مجهول يمرّ صامتًا، ورسالة خدمة بدل رسالة حقل.
 
 - إجمالي المواضع: **183** (في 32 موديول)
-- مُصلَحة: **26**
-- باقية: **157** — منها **81** تلمس فلوسًا أو أرصدة (أولوية أولى)
+- مُصلَحة: **35**
+- باقية: **148** — منها **74** تلمس فلوسًا أو أرصدة (أولوية أولى)
 
 ## مُصلَحة
 
 | الموديول | الـViewSet | الإجراء |
 |---|---|---|
+| assets | AssetMovementViewSet | create |
+| assets | AssetViewSet | acquire_cash |
+| assets | AssetViewSet | acquire_invoice |
+| assets | AssetViewSet | change_estimate |
+| assets | AssetViewSet | dispose |
+| assets | AssetViewSet | dispose_component |
+| assets | AssetViewSet | impair |
+| assets | AssetViewSet | replace_component |
+| assets | AssetViewSet | revalue |
 | accruals | - | _expense_account |
 | accruals | - | _treasury_account |
 | accruals | AccrualViewSet | create |
@@ -54,18 +63,9 @@
 | assets | AssetInsuranceClaimViewSet | create |
 | assets | AssetInsuranceClaimViewSet | reverse_collection |
 | assets | AssetInsuranceClaimViewSet | settle |
-| assets | AssetMovementViewSet | create |
 | assets | AssetPhysicalInventoryViewSet | create |
 | assets | AssetPhysicalInventoryViewSet | mark_line |
 | assets | AssetPhysicalInventoryViewSet | resolve_line |
-| assets | AssetViewSet | acquire_cash |
-| assets | AssetViewSet | acquire_invoice |
-| assets | AssetViewSet | change_estimate |
-| assets | AssetViewSet | dispose |
-| assets | AssetViewSet | dispose_component |
-| assets | AssetViewSet | impair |
-| assets | AssetViewSet | replace_component |
-| assets | AssetViewSet | revalue |
 | assets | DepreciationRunView | post |
 | contracting | BillingCollectionViewSet | create |
 | contracting | ContractingInvoiceAdjustmentViewSet | perform_create |

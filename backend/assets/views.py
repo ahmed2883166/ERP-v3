@@ -45,23 +45,32 @@ from .models import (
     AssetReplacement,
 )
 from .serializers import (
+    AssetAcquireInvoiceSerializer,
     AssetAdjustmentSerializer,
     AssetCategorySerializer,
+    AssetChangeEstimateSerializer,
     AssetComponentSerializer,
     AssetCountLineSerializer,
     AssetCountSerializer,
     AssetDepreciationSerializer,
+    AssetDisposeComponentSerializer,
+    AssetDisposeSerializer,
     AssetEstimateChangeSerializer,
     AssetDisposalSerializer,
+    AssetImpairSerializer,
     AssetImpairmentReversalSerializer,
     AssetInsuranceClaimSerializer,
+    AssetMovementCreateSerializer,
     AssetMovementSerializer,
     AssetPhysicalInventoryLineSerializer,
     AssetPhysicalInventorySerializer,
     AssetProductionCreateSerializer,
     AssetProductionSerializer,
+    AssetReplaceComponentSerializer,
     AssetReplacementSerializer,
+    AssetRevalueSerializer,
     AssetSerializer,
+    AssetTreasuryActionSerializer,
 )
 from .services import (
     acquire_asset_cash,
@@ -360,28 +369,27 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def acquire_cash(self, request, pk=None):
         """اقتناء نقدي من أي حساب خزينة/بنك نشط."""
         asset = self.get_object()
-        _assert_treasury_branch(self, request.data.get("treasury_account"))
-        asset = acquire_asset_cash(asset, request.data.get("treasury_account"), user=request.user)
+        serializer = AssetTreasuryActionSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        account = serializer.validated_data["treasury_account"]
+        _assert_treasury_branch(self, account.pk)
+        asset = acquire_asset_cash(asset, account.pk, user=request.user)
         return Response(self.get_serializer(asset).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def acquire_invoice(self, request, pk=None):
         """اقتناء بفاتورة مورّد (تُنشأ الفاتورة وتُرحّل: مدين الأصل / دائن 2000)."""
-        from partners.models import Supplier
-
         asset = self.get_object()
-        company = self.get_company()
-        try:
-            supplier = Supplier.objects.get(pk=request.data.get("supplier"), company=company)
-        except (Supplier.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "المورّد غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetAcquireInvoiceSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         invoice = acquire_asset_via_invoice(
             asset,
-            supplier=supplier,
-            invoice_number=request.data.get("invoice_number") or None,
-            invoice_date=request.data.get("invoice_date") or None,
-            amount=request.data.get("amount"),
+            supplier=data["supplier"],
+            invoice_number=data.get("invoice_number") or None,
+            invoice_date=data.get("invoice_date"),
+            amount=data["amount"],
             user=request.user,
         )
         return Response(
@@ -393,12 +401,16 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def dispose(self, request, pk=None):
         """استبعاد الأصل كله (قسط جزئي حتى التاريخ + قيد بربح/خسارة)."""
         asset = self.get_object()
-        _assert_treasury_branch(self, request.data.get("treasury_account"))
+        serializer = AssetDisposeSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data.get("treasury_account")
+        _assert_treasury_branch(self, account.pk if account else None)
         disposal = dispose_asset(
             asset,
-            disposal_date=request.data.get("disposal_date"),
-            proceeds=request.data.get("proceeds") or "0",
-            treasury_account_id=request.data.get("treasury_account"),
+            disposal_date=data["disposal_date"],
+            proceeds=data.get("proceeds") or "0",
+            treasury_account_id=account.pk if account else None,
             user=request.user,
         )
         return Response(AssetDisposalSerializer(disposal).data)
@@ -408,17 +420,19 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def dispose_component(self, request, pk=None):
         """استبعاد مكوّن واحد (جزئيه + قيد تقاعده + مزامنة تكلفة الأصل)."""
         asset = self.get_object()
-        try:
-            component = AssetComponent.objects.get(pk=request.data.get("component"), asset=asset)
-        except (AssetComponent.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "المكوّن غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
-        _assert_treasury_branch(self, request.data.get("treasury_account"))
+        serializer = AssetDisposeComponentSerializer(
+            data=request.data, context={**self.get_serializer_context(), "asset": asset}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data.get("treasury_account")
+        _assert_treasury_branch(self, account.pk if account else None)
         disposal = dispose_component(
             asset,
-            component,
-            disposal_date=request.data.get("disposal_date"),
-            proceeds=request.data.get("proceeds") or "0",
-            treasury_account_id=request.data.get("treasury_account"),
+            data["component"],
+            disposal_date=data["disposal_date"],
+            proceeds=data.get("proceeds") or "0",
+            treasury_account_id=account.pk if account else None,
             user=request.user,
         )
         return Response(AssetDisposalSerializer(disposal).data)
@@ -427,36 +441,29 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     @action(detail=True, methods=["post"])
     def replace_component(self, request, pk=None):
         """استبدال مكوّن — يرحّل رجل الشراء (نقدي/فاتورة/ضمان) ثم التقاعد."""
-        from partners.models import Supplier
-
         asset = self.get_object()
-        try:
-            old_component = AssetComponent.objects.get(pk=request.data.get("old_component"), asset=asset)
-        except (AssetComponent.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "المكوّن القديم غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
-        _assert_treasury_branch(self, request.data.get("treasury_account"))
-        supplier = None
-        supplier_id = request.data.get("supplier")
-        if supplier_id:
-            try:
-                supplier = Supplier.objects.get(pk=supplier_id, company=self.get_company())
-            except (Supplier.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "المورّد غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetReplaceComponentSerializer(
+            data=request.data, context={**self.get_serializer_context(), "asset": asset}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data.get("treasury_account")
+        _assert_treasury_branch(self, account.pk if account else None)
         replacement = replace_component(
             asset,
-            old_component,
-            replacement_date=request.data.get("replacement_date"),
-            new_code=request.data.get("new_code"),
-            new_name=request.data.get("new_name"),
-            new_cost=request.data.get("new_cost"),
-            new_life_months=int(request.data.get("new_life_months") or 0),
-            new_salvage=request.data.get("new_salvage") or "0",
-            purchase_source=request.data.get("purchase_source"),
-            treasury_account_id=request.data.get("treasury_account"),
-            supplier=supplier,
-            invoice_number=request.data.get("invoice_number") or None,
-            warranty=bool(request.data.get("is_warranty")),
-            valuation_amount=request.data.get("valuation_amount") or None,
+            data["old_component"],
+            replacement_date=data["replacement_date"],
+            new_code=data["new_code"],
+            new_name=data["new_name"],
+            new_cost=data["new_cost"],
+            new_life_months=data["new_life_months"],
+            new_salvage=data.get("new_salvage") or "0",
+            purchase_source=data["purchase_source"],
+            treasury_account_id=account.pk if account else None,
+            supplier=data.get("supplier"),
+            invoice_number=data.get("invoice_number") or None,
+            warranty=bool(data.get("is_warranty")),
+            valuation_amount=data.get("valuation_amount"),
             user=request.user,
         )
         return Response(AssetReplacementSerializer(replacement).data)
@@ -473,22 +480,20 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def change_estimate(self, request, pk=None):
         """تغيير تقدير إهلاك مؤرخ بسبب إلزامي — أثره مستقبلي فقط."""
         asset = self.get_object()
-        component = None
-        component_id = request.data.get("component")
-        if component_id:
-            try:
-                component = AssetComponent.objects.get(pk=component_id, asset=asset)
-            except (AssetComponent.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "المكوّن غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetChangeEstimateSerializer(
+            data=request.data, context={**self.get_serializer_context(), "asset": asset}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         record = change_asset_estimate(
             asset,
-            component=component,
-            effective_date=request.data.get("effective_date"),
-            reason=request.data.get("reason"),
-            new_salvage_value=request.data.get("new_salvage_value"),
-            new_remaining_life_months=request.data.get("new_remaining_life_months"),
-            new_declining_rate=request.data.get("new_declining_rate"),
-            new_remaining_units=request.data.get("new_remaining_units"),
+            component=data.get("component"),
+            effective_date=data["effective_date"],
+            reason=data["reason"],
+            new_salvage_value=data.get("new_salvage_value"),
+            new_remaining_life_months=data.get("new_remaining_life_months"),
+            new_declining_rate=data.get("new_declining_rate"),
+            new_remaining_units=data.get("new_remaining_units"),
             user=request.user,
         )
         return Response(AssetEstimateChangeSerializer(record).data, status=status.HTTP_201_CREATED)
@@ -527,17 +532,16 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def impair(self, request, pk=None):
         """انخفاض قيمة (اضمحلال) — قيد مدين مصروف / دائن مجمع."""
         asset = self.get_object()
-        component = None
-        component_id = request.data.get("component")
-        if component_id:
-            component = AssetComponent.objects.get(pk=component_id, asset=asset)
+        serializer = AssetImpairSerializer(data=request.data, context={**self.get_serializer_context(), "asset": asset})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         adjustment = record_impairment(
             asset,
-            amount=request.data.get("amount"),
-            event_date=request.data.get("event_date"),
+            amount=data["amount"],
+            event_date=data["event_date"],
             user=request.user,
-            component=component,
-            notes=request.data.get("notes") or "",
+            component=data.get("component"),
+            notes=data.get("notes") or "",
         )
         return Response(AssetAdjustmentSerializer(adjustment).data)
 
@@ -546,17 +550,18 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def revalue(self, request, pk=None):
         """إعادة تقييم إلى قيمة دفترية جديدة."""
         asset = self.get_object()
-        component = None
-        component_id = request.data.get("component")
-        if component_id:
-            component = AssetComponent.objects.get(pk=component_id, asset=asset)
+        serializer = AssetRevalueSerializer(
+            data=request.data, context={**self.get_serializer_context(), "asset": asset}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         adjustment = record_revaluation(
             asset,
-            new_book_value=request.data.get("new_book_value"),
-            event_date=request.data.get("event_date"),
+            new_book_value=data["new_book_value"],
+            event_date=data["event_date"],
             user=request.user,
-            component=component,
-            notes=request.data.get("notes") or "",
+            component=data.get("component"),
+            notes=data.get("notes") or "",
         )
         return Response(AssetAdjustmentSerializer(adjustment).data)
 
@@ -938,38 +943,20 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        from core.models import Branch
-        from hr.models import Employee
-
         company = self.get_company()
-        try:
-            asset = Asset.objects.get(pk=request.data.get("asset"), company=company)
-        except (Asset.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "الأصل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        to_branch = None
-        branch_id = request.data.get("to_branch")
-        if branch_id:
-            try:
-                to_branch = Branch.objects.get(pk=branch_id, company=company)
-            except (Branch.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "فرع الوجهة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        to_employee = None
-        employee_id = request.data.get("to_employee")
-        if employee_id:
-            try:
-                to_employee = Employee.objects.get(pk=employee_id, company=company)
-            except (Employee.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "موظف الوجهة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetMovementCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         movement = create_asset_movement(
             company,
-            asset,
-            to_branch=to_branch,
-            to_employee=to_employee,
-            to_custodian=request.data.get("to_custodian") or None,
-            to_location=request.data.get("to_location") or None,
-            movement_date=request.data.get("movement_date"),
-            reason=request.data.get("reason") or "",
-            notes=request.data.get("notes") or "",
+            data["asset"],
+            to_branch=data.get("to_branch"),
+            to_employee=data.get("to_employee"),
+            to_custodian=data.get("to_custodian") or None,
+            to_location=data.get("to_location") or None,
+            movement_date=data["movement_date"],
+            reason=data.get("reason") or "",
+            notes=data.get("notes") or "",
             user=request.user,
             branch=write_branch_from_request(request),
         )

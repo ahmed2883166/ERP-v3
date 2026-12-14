@@ -27,6 +27,8 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -231,13 +233,9 @@ export default function PurchaseReturnsPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={saving}
-              >
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ المرتجع"}
-              </button>
+              </Button>
               <Link
                 className="btn btn-outline-secondary"
                 to="/purchasing/returns"
@@ -281,7 +279,7 @@ export default function PurchaseReturnsPage() {
             ) : returns.error ? (
               <ErrorBox message={returns.error} />
             ) : (returns.data ?? []).length === 0 ? (
-              <p className="muted">لا توجد مرتجعات بعد.</p>
+              <EmptyState title="لا توجد مرتجعات بعد." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -319,26 +317,20 @@ export default function PurchaseReturnsPage() {
                         {showActions && (
                           <td className="row-actions">
                             {canPost && r.status === "DRAFT" && (
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                disabled={actions.busy(r.id)}
-                                onClick={() =>
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
                                   void actions.act(r.id, "post", r.number)
                                 }
                               >
                                 ترحيل
-                              </button>
+                              </Button>
                             )}
                             {canReverse && r.status === "POSTED" && (
-                              <button
-                                className="btn btn-sm btn-outline-danger"
-                                disabled={actions.busy(r.id)}
-                                onClick={() =>
+                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
                                   void actions.act(r.id, "reverse", r.number)
                                 }
                               >
                                 عكس
-                              </button>
+                              </Button>
                             )}
                           </td>
                         )}
@@ -355,9 +347,9 @@ export default function PurchaseReturnsPage() {
         <Card title={`سجل مرتجع الشراء رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/purchasing/returns/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

@@ -16,6 +16,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface WhtRate {
   id: number;
@@ -155,15 +157,15 @@ export function WithholdingPage() {
                   />
                 </label>
                 <div className="form-actions">
-                  <button className="btn btn-primary" type="submit" disabled={!canManage || saving}>
+                  <Button variant="primary" type="submit" disabled={!canManage || saving}>
                     {saving ? "جارٍ الحفظ…" : "إضافة نسبة"}
-                  </button>
+                  </Button>
                 </div>
               </div>
               {formError && <ErrorBox message={formError} />}
             </form>
             {!rates.data || rates.data.length === 0 ? (
-              <p className="muted">لا توجد نسب بعد — النسب المصرية القياسية (1% / 3% / 5%) تُبذَر تلقائيًا عند أول فتح للصفحة.</p>
+              <EmptyState title="لا توجد نسب بعد — النسب المصرية القياسية (1% / 3% / 5%) تُبذَر تلقائيًا عند أول فتح للصفحة." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -213,13 +215,10 @@ export function WithholdingPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setApplied({ from: dateFrom, to: dateTo })}
+            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo })}
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
         {report.loading ? (
@@ -227,12 +226,12 @@ export function WithholdingPage() {
         ) : report.error ? (
           <ErrorBox message={report.error} />
         ) : !report.data ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             <h4>مورّدون (خصمناه من المستحق لهم)</h4>
             {report.data.suppliers.length === 0 ? (
-              <p className="muted">لا توجد فواتير شراء بخصم منبع في هذه الفترة.</p>
+              <EmptyState title="لا توجد فواتير شراء بخصم منبع في هذه الفترة." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -268,7 +267,7 @@ export function WithholdingPage() {
             )}
             <h4>عملاء (خصموه منا في فواتير آجلة)</h4>
             {report.data.customers.length === 0 ? (
-              <p className="muted">لا توجد فواتير بيع بخصم منبع في هذه الفترة.</p>
+              <EmptyState title="لا توجد فواتير بيع بخصم منبع في هذه الفترة." />
             ) : (
               <div className="table-wrap">
                 <table className="table">

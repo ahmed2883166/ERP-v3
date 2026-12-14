@@ -8,6 +8,8 @@ import {
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { useContractingLookups } from "./shared";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface BoqForm {
   code: string;
@@ -178,14 +180,14 @@ export default function BoqPage() {
               <input type="number" step="0.01" min="0" value={form.unit_price} onChange={(e) => setF("unit_price", e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ البند"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/boq">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -206,7 +208,7 @@ export default function BoqPage() {
         ) : items.error ? (
           <ErrorBox message={items.error} />
         ) : (items.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد بنود مقايسة لهذا المشروع بعد.</p>
+          <EmptyState title="لا توجد بنود مقايسة لهذا المشروع بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -232,14 +234,14 @@ export default function BoqPage() {
                     <td className="num">{fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0))}</td>
                     <td>
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(it)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(it)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}{" "}
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(it)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(it)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

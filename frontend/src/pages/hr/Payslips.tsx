@@ -20,6 +20,8 @@ import { useAuth } from "../../auth";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, type DataTableColumn } from "../../components/ui";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -125,11 +127,7 @@ export default function PayslipsPage() {
       key: "payslip",
       header: "القسيمة",
       render: (p) => (
-        <button
-          type="button"
-          className="btn btn-sm btn-outline-secondary"
-          title="عرض قسيمة الموظف"
-          onClick={() =>
+        <Button variant="outline-secondary" size="sm" type="button" title="عرض قسيمة الموظف" onClick={() =>
             window.open(
               apiUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/?employee=${p.employee.id}`),
               "_blank",
@@ -138,7 +136,7 @@ export default function PayslipsPage() {
           }
         >
           عرض
-        </button>
+        </Button>
       ),
     },
   ];
@@ -178,7 +176,7 @@ export default function PayslipsPage() {
         ) : cycles.error ? (
           <ErrorBox message={cycles.error} />
         ) : (cycles.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد دورات مرتبات بعد — أنشئ دورة واحسبها من صفحة دورات المرتبات.</p>
+          <EmptyState title="لا توجد دورات مرتبات بعد — أنشئ دورة واحسبها من صفحة دورات المرتبات." />
         ) : (
           <div className="form-grid">
             <label>
@@ -218,17 +216,14 @@ export default function PayslipsPage() {
           ) : (
             <>
               <div className="form-actions">
-                <button type="button" className="btn btn-primary" onClick={() => setPreviewOpen(true)}>
+                <Button variant="primary" type="button" onClick={() => setPreviewOpen(true)}>
                   معاينة القسائم
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary"
-                  onClick={() => window.open(printUrl, "_blank", "noopener")}
+                </Button>
+                <Button variant="outline-secondary" type="button" onClick={() => window.open(printUrl, "_blank", "noopener")}
                   title="من نافذة الطباعة اختر «حفظ كملف PDF»"
                 >
                   طباعة / حفظ PDF
-                </button>
+                </Button>
               </div>
               <p className="muted small">
                 عدد القسائم: {payslips.data?.payslips.length ?? 0} — العملة: {currency || "—"} — كل قسيمة في صفحة مستقلة
@@ -238,13 +233,10 @@ export default function PayslipsPage() {
               {previewOpen && (
                 <div style={{ marginTop: 12 }}>
                   <div className="form-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline-secondary"
-                      onClick={() => setPreviewOpen(false)}
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setPreviewOpen(false)}
                     >
                       إغلاق المعاينة ✕
-                    </button>
+                    </Button>
                   </div>
                   <iframe
                     title="معاينة قسائم الرواتب"
@@ -280,24 +272,16 @@ export default function PayslipsPage() {
           ) : (
             <>
               <div className="form-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!bankReady || busy !== null}
-                  onClick={() => void downloadBankFile("xlsx")}
+                <Button variant="primary" type="button" disabled={!bankReady || busy !== null} onClick={() => void downloadBankFile("xlsx")}
                   title={bankReady ? "" : "يُنزّل بعد اعتماد الدورة"}
                 >
                   {busy === "xlsx" ? "جارٍ التنزيل…" : "تنزيل Excel"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary"
-                  disabled={!bankReady || busy !== null}
-                  onClick={() => void downloadBankFile("csv")}
+                </Button>
+                <Button variant="outline-secondary" type="button" disabled={!bankReady || busy !== null} onClick={() => void downloadBankFile("csv")}
                   title={bankReady ? "" : "يُنزّل بعد اعتماد الدورة"}
                 >
                   {busy === "csv" ? "جارٍ التنزيل…" : "تنزيل CSV"}
-                </button>
+                </Button>
               </div>
               {!bankReady && (
                 <p className="muted small">

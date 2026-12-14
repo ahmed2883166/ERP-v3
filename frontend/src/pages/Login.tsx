@@ -4,6 +4,7 @@ import { apiPost } from "../api";
 import { useAuth } from "../auth";
 import MfaEnrollment, { type MfaEnableResult } from "../components/MfaEnrollment";
 import { Card, ErrorBox, PageHeader } from "../components/ui";
+import { Button } from "../components/Button";
 
 type Step =
   | { kind: "credentials" }
@@ -117,9 +118,9 @@ export default function LoginPage() {
               />
             </label>
             <ErrorBox message={error} />
-            <button className="btn btn-primary w-100" type="submit" disabled={busy || !code.trim()}>
+            <Button variant="primary" className="w-100" type="submit" disabled={busy || !code.trim()}>
               {busy ? "جارٍ التحقق…" : "تحقق ودخول"}
-            </button>
+            </Button>
             <p className="muted center">
               <a
                 href="/login"
@@ -162,9 +163,9 @@ export default function LoginPage() {
             </label>
             {forgotMsg && <div className="success-box">{forgotMsg}</div>}
             <ErrorBox message={error} />
-            <button className="btn btn-primary w-100" type="submit" disabled={busy}>
+            <Button variant="primary" className="w-100" type="submit" disabled={busy}>
               {busy ? "جارٍ الإرسال…" : "إرسال رابط إعادة التعيين"}
-            </button>
+            </Button>
             <p className="muted center">
               <a
                 href="/login"
@@ -202,9 +203,9 @@ export default function LoginPage() {
               />
             </label>
             <ErrorBox message={error} />
-            <button className="btn btn-primary w-100" type="submit" disabled={busy}>
+            <Button variant="primary" className="w-100" type="submit" disabled={busy}>
               {busy ? "جارٍ تسجيل الدخول…" : "دخول"}
-            </button>
+            </Button>
             <p className="muted center">
               <a
                 href="/login"

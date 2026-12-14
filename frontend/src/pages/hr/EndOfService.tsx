@@ -6,6 +6,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 // تسوية نهاية خدمة مسجلة ومُرحَّلة بخطوات صريحة (فجوة HR 7).
 
@@ -105,7 +107,7 @@ export default function EndOfServicePage() {
           <Link className="btn btn-primary" to="/hr/end-of-service/new">+ جديد</Link>
         </div>
         {settlements.loading ? <Loading /> : settlements.error ? <ErrorBox message={settlements.error} /> : (settlements.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد تسويات نهاية خدمة بعد.</p>
+          <EmptyState title="لا توجد تسويات نهاية خدمة بعد." />
         ) : (
           <div className="table-wrap"><table className="table dense">
             <thead><tr><th>الموظف</th><th>الانتهاء</th><th>الخدمة</th><th>المكافأة</th><th>بدل إجازات</th><th>خصم سلف</th><th>الصافي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
@@ -122,22 +124,19 @@ export default function EndOfServicePage() {
                   <td>{STATUS[s.status] ?? s.status}</td>
                   <td>
                     {s.status === "draft" && canPost && (
-                      <button className="btn btn-sm btn-primary" disabled={busy}
-                        onClick={() => { if (window.confirm("ترحيل التسوية ينهي خدمة الموظف ويصفّي سلفه ويرحّل القيد. متابعة؟")) void run(() => apiPost(`/hr/eos-settlements/${s.id}/post/`, {})); }}>
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("ترحيل التسوية ينهي خدمة الموظف ويصفّي سلفه ويرحّل القيد. متابعة؟")) void run(() => apiPost(`/hr/eos-settlements/${s.id}/post/`, {})); }}>
                         ترحيل
-                      </button>
+                      </Button>
                     )}{" "}
                     {s.status === "posted" && canPost && payFor !== s.id && (
-                      <button className="btn btn-sm btn-primary" disabled={busy}
-                        onClick={() => { setTreasuryAccount(""); setPayFor(s.id); }}>
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { setTreasuryAccount(""); setPayFor(s.id); }}>
                         صرف الصافي
-                      </button>
+                      </Button>
                     )}{" "}
                     {(s.status === "posted" || s.status === "paid") && canReverse && (
-                      <button className="btn btn-sm" disabled={busy}
-                        onClick={() => { if (window.confirm("عكس آخر مرحلة (الصرف ثم الترحيل)؟")) void run(() => apiPost(`/hr/eos-settlements/${s.id}/reverse/`, {})); }}>
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("عكس آخر مرحلة (الصرف ثم الترحيل)؟")) void run(() => apiPost(`/hr/eos-settlements/${s.id}/reverse/`, {})); }}>
                         عكس
-                      </button>
+                      </Button>
                     )}
                   </td>
                 </tr>
@@ -158,11 +157,7 @@ export default function EndOfServicePage() {
                         </select>
                       </label>
                       <div className="form-actions">
-                        <button
-                          className="btn btn-primary"
-                          type="button"
-                          disabled={busy || !treasuryAccount}
-                          onClick={() => {
+                        <Button variant="primary" type="button" disabled={busy || !treasuryAccount} onClick={() => {
                             const id = payFor;
                             void run(async () => {
                               await apiPost(`/hr/eos-settlements/${id}/pay/`, { treasury_account: Number(treasuryAccount) });
@@ -172,10 +167,10 @@ export default function EndOfServicePage() {
                           }}
                         >
                           تأكيد الصرف
-                        </button>
-                        <button className="btn btn-outline-secondary" type="button" onClick={() => { setPayFor(null); setTreasuryAccount(""); }}>
+                        </Button>
+                        <Button variant="outline-secondary" type="button" onClick={() => { setPayFor(null); setTreasuryAccount(""); }}>
                           إلغاء
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   </td>

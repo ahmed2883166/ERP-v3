@@ -17,6 +17,8 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 export default function CustomerReceiptsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
@@ -200,7 +202,7 @@ export default function CustomerReceiptsPage() {
                 {openInvoices.loading ? (
                   <Loading />
                 ) : openList.length === 0 ? (
-                  <p className="muted">لا توجد فواتير مرحّلة مفتوحة لهذا العميل.</p>
+                  <EmptyState title="لا توجد فواتير مرحّلة مفتوحة لهذا العميل." />
                 ) : (
                   <div className="table-wrap">
                     <table className="table">
@@ -257,22 +259,19 @@ export default function CustomerReceiptsPage() {
                 {hasAllocations && (
                   <p>
                     مجموع التخصيصات: <strong>{fmtMoney(allocatedTotal)}</strong>{" "}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setAmount(String(allocatedTotal))}
+                    <Button variant="primary" size="sm" type="button" onClick={() => setAmount(String(allocatedTotal))}
                     >
                       تعبئة المبلغ من التخصيصات
-                    </button>
+                    </Button>
                   </p>
                 )}
               </>
             )}
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الإيصال"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/retail/receipts">رجوع للقائمة</Link>
             </div>
           </form>
@@ -306,7 +305,7 @@ export default function CustomerReceiptsPage() {
         ) : receipts.error ? (
           <ErrorBox message={receipts.error} />
         ) : (receipts.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد إيصالات بعد.</p>
+          <EmptyState title="لا توجد إيصالات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -346,9 +345,9 @@ export default function CustomerReceiptsPage() {
         <Card title={`سجل إيصال القبض رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/retail/customer-receipts/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

@@ -7,6 +7,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateTimeDMY } from "../../dates";
+import { TableEmpty } from "../../components/TableEmpty";
 
 interface Preview {
   total: number;
@@ -180,7 +181,7 @@ export function FingerprintPage() {
             </div>
             {canEdit && (
               <div className="col-md-3">
-                <button className="btn btn-primary" onClick={() => void saveSettings()}>حفظ القواعد</button>
+                <button type="button" className="btn btn-primary" onClick={() => void saveSettings()}>حفظ القواعد</button>
               </div>
             )}
           </div>
@@ -191,8 +192,8 @@ export function FingerprintPage() {
         <textarea className="form-control" dir="ltr" rows={8} value={csvText} onChange={(e) => setCsvText(e.target.value)} />
         {canEdit && (
           <div className="mt-3">
-            <button className="btn btn-outline-primary me-2" onClick={() => void run("/integrations/punches/preview/")}>معاينة</button>
-            <button className="btn btn-primary" onClick={() => void run("/integrations/punches/commit/")}>حفظ وتجميع الحضور</button>
+            <button type="button" className="btn btn-outline-primary me-2" onClick={() => void run("/integrations/punches/preview/")}>معاينة</button>
+            <button type="button" className="btn btn-primary" onClick={() => void run("/integrations/punches/commit/")}>حفظ وتجميع الحضور</button>
           </div>
         )}
         {preview && (
@@ -231,7 +232,7 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
                 onChange={(e) => setTokenForm({ ...tokenForm, serial_number: e.target.value })} />
             </div>
             <div className="col-md-3">
-              <button className="btn btn-primary" onClick={() => void createToken()}>إنشاء توكن</button>
+              <button type="button" className="btn btn-primary" onClick={() => void createToken()}>إنشاء توكن</button>
             </div>
           </div>
         )}
@@ -249,7 +250,7 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
             <tbody>
               {tokenList.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
                 </tr>
               )}
               {tokenList.map((token) => (
@@ -262,7 +263,7 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
                   <td>{token.active ? "مفعّل" : "ملغى"}</td>
                   <td>
                     {canEdit && token.active && (
-                      <button className="btn btn-sm btn-outline-danger" onClick={() => void revokeToken(token.id)}>إلغاء</button>
+                      <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void revokeToken(token.id)}>إلغاء</button>
                     )}
                   </td>
                 </tr>
@@ -280,7 +281,7 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
             <tbody>
               {employeeList.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={5} text="لا توجد بيانات بعد." />
                 </tr>
               )}
               {(unmatchedRows.data?.rows ?? []).map((row) => (
@@ -299,7 +300,7 @@ ZKTeco: GET/POST /api/integrations/iclock/cdata/?SN=<serial>&token=<token>`}
                         ))}
                       </select>
                       {canEdit && (
-                        <button className="btn btn-sm btn-primary" onClick={() => void matchPunch(row)}>ربط</button>
+                        <button type="button" className="btn btn-sm btn-primary" onClick={() => void matchPunch(row)}>ربط</button>
                       )}
                     </div>
                   </td>

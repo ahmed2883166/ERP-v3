@@ -17,6 +17,8 @@ import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface TaxVersion {
   code: string;
@@ -101,13 +103,10 @@ export function PayrollTaxPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setApplied({ from: dateFrom, to: dateTo })}
+            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo })}
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
@@ -124,7 +123,7 @@ export function PayrollTaxPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !report ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : !report.has_income_tax ? (
           <>
             <div className="success-box">

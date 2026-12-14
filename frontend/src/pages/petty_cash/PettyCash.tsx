@@ -16,6 +16,8 @@ import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { pettyCashApi, type PettyCashFund } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
@@ -347,9 +349,9 @@ export default function PettyCashPage() {
                 ))}
               </select>
             </label>
-            <button type="submit" className="btn-primary" disabled={saving}>
+            <Button plain type="submit" disabled={saving}>
               {saving ? "جارٍ الإنشاء…" : "إنشاء الصندوق وتمويله"}
-            </button>
+            </Button>
           </form>
         </Card>
       )}
@@ -398,11 +400,11 @@ export default function PettyCashPage() {
                 <td>{fmtMoney(f.replenishment_needed)}</td>
                 <td>{STATUS_LABELS[f.status] ?? f.status}</td>
                 <td>
-                  <button className="btn-small" onClick={() => setSelectedId(f.id)}>
+                  <button type="button" className="btn-small" onClick={() => setSelectedId(f.id)}>
                     التفاصيل
                   </button>{" "}
                   {canPost && f.status === "ACTIVE" && (
-                    <button className="btn-small btn-danger" onClick={() => closeFund(f)}>
+                    <button type="button" className="btn-small btn-danger" onClick={() => closeFund(f)}>
                       إغلاق
                     </button>
                   )}
@@ -412,7 +414,7 @@ export default function PettyCashPage() {
           </tbody>
         </table>
         </div>
-        {(funds.data ?? []).length === 0 && <p className="muted">لا توجد صناديق نثريات بعد.</p>}
+        {(funds.data ?? []).length === 0 && <EmptyState title="لا توجد صناديق نثريات بعد." />}
       </Card>
 
       {selected && (
@@ -450,9 +452,9 @@ export default function PettyCashPage() {
                   التاريخ
                   <DateInput value={expenseDate} onChange={setExpenseDate} required />
                 </label>
-                <button type="submit" className="btn-primary" disabled={saving}>
+                <Button plain type="submit" disabled={saving}>
                   ترحيل المصروف
-                </button>
+                </Button>
               </form>
 
               <form onSubmit={submitSettle} className="form-grid" style={{ marginTop: "1rem" }}>
@@ -472,9 +474,9 @@ export default function PettyCashPage() {
                     ))}
                   </select>
                 </label>
-                <button type="submit" className="btn-primary" disabled={saving}>
+                <Button plain type="submit" disabled={saving}>
                   تسوية (إعادة تعبئة)
-                </button>
+                </Button>
               </form>
 
               <form onSubmit={submitCount} className="form-grid" style={{ marginTop: "1rem" }}>
@@ -483,9 +485,9 @@ export default function PettyCashPage() {
                   <input type="number" min="0" step="0.01" value={countedAmount}
                     onChange={(e) => setCountedAmount(e.target.value)} required />
                 </label>
-                <button type="submit" className="btn-primary" disabled={saving}>
+                <Button plain type="submit" disabled={saving}>
                   جرد
-                </button>
+                </Button>
               </form>
 
               <form onSubmit={submitHandover} className="form-grid" style={{ marginTop: "1rem" }}>
@@ -507,9 +509,9 @@ export default function PettyCashPage() {
                   <input type="number" min="0" step="0.01" value={handoverCounted}
                     onChange={(e) => setHandoverCounted(e.target.value)} required />
                 </label>
-                <button type="submit" className="btn-primary" disabled={saving}>
+                <Button plain type="submit" disabled={saving}>
                   تسليم الصندوق
-                </button>
+                </Button>
               </form>
             </>
           )}
@@ -536,7 +538,7 @@ export default function PettyCashPage() {
                   <td>{ex.status === "POSTED" ? "مرحّل" : "معكوس"}</td>
                   <td>
                     {canReverse && ex.status === "POSTED" && (
-                      <button className="btn-small btn-danger" onClick={() => reverseExpense(ex.id)}>
+                      <button type="button" className="btn-small btn-danger" onClick={() => reverseExpense(ex.id)}>
                         عكس
                       </button>
                     )}
@@ -565,7 +567,7 @@ export default function PettyCashPage() {
                   <td>{s.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>
                     {canReverse && s.status === "POSTED" && (
-                      <button className="btn-small btn-danger" onClick={() => reverseSettlement(s.id)}>
+                      <button type="button" className="btn-small btn-danger" onClick={() => reverseSettlement(s.id)}>
                         عكس
                       </button>
                     )}

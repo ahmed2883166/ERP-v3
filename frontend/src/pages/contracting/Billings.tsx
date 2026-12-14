@@ -23,6 +23,8 @@ import {
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface BillingLineDraft {
   boq_item: string;
@@ -362,9 +364,9 @@ export default function BillingsPage() {
               <input type="number" step="0.01" min="0" max="100" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving || !project}>
+              <Button variant="primary" type="submit" disabled={saving || !project}>
                 {saving ? "جارٍ الحفظ…" : "حفظ المستخلص"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/billings">رجوع للقائمة</Link>
             </div>
           </form>
@@ -403,23 +405,17 @@ export default function BillingsPage() {
                   <span className="line-total">
                     {fmtMoney(Number(l.executed_quantity || 0) * Number(l.unit_price || 0))}
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline-secondary"
-                    onClick={() => setLines(lines.filter((_, idx) => idx !== i))}
+                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => setLines(lines.filter((_, idx) => idx !== i))}
                     disabled={lines.length === 1}
                   >
                     حذف
-                  </button>
+                  </Button>
                 </div>
               ))}
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={() => setLines([...lines, EMPTY_LINE])}
+              <Button variant="outline-secondary" type="button" onClick={() => setLines([...lines, EMPTY_LINE])}
               >
                 + إضافة سطر
-              </button>
+              </Button>
               <div className="total-bar">
                 إجمالي المنفَّذ: <strong>{fmtMoney(linesGross)}</strong>
               </div>
@@ -482,7 +478,7 @@ export default function BillingsPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مستخلصات بعد.</p>
+          <EmptyState title="لا توجد مستخلصات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -513,9 +509,9 @@ export default function BillingsPage() {
                     <td className="num">{fmtMoney(b.outstanding)}</td>
                     <td><StatusPill status={b.status} labels={BILLING_STATUS_AR} /></td>
                     <td>
-                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelected(b)}>
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelected(b)}>
                         التفاصيل
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -540,7 +536,7 @@ export default function BillingsPage() {
 
           <h3 className="card-subtitle">سطور المستخلص</h3>
           {(selected.lines ?? []).length === 0 ? (
-            <p className="muted">لا توجد سطور.</p>
+            <EmptyState title="لا توجد سطور." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -597,9 +593,9 @@ export default function BillingsPage() {
                   <input value={collectNotes} onChange={(e) => setCollectNotes(e.target.value)} />
                 </label>
                 <div className="form-actions">
-                  <button className="btn btn-primary" type="submit" disabled={busy(selected.id, "collect")}>
+                  <Button variant="primary" type="submit" disabled={busy(selected.id, "collect")}>
                     {busy(selected.id, "collect") ? "جارٍ…" : "تسجيل التحصيل"}
-                  </button>
+                  </Button>
                 </div>
               </form>
 
@@ -614,9 +610,9 @@ export default function BillingsPage() {
                   <DateInput value={releaseDate} onChange={(v) => setReleaseDate(v)} />
                 </label>
                 <div className="form-actions">
-                  <button className="btn btn-primary" type="submit" disabled={busy(selected.id, "release")}>
+                  <Button variant="primary" type="submit" disabled={busy(selected.id, "release")}>
                     {busy(selected.id, "release") ? "جارٍ…" : "إفراج عن المحجوز"}
-                  </button>
+                  </Button>
                 </div>
               </form>
             </>
@@ -626,7 +622,7 @@ export default function BillingsPage() {
           {collections.loading ? (
             <Loading />
           ) : (collections.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد تحصيلات بعد.</p>
+            <EmptyState title="لا توجد تحصيلات بعد." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -642,9 +638,9 @@ export default function BillingsPage() {
                       <td><StatusPill status={c.status} labels={POSTED_STATUS_AR} /></td>
                       <td>
                         {canReverse && c.status === "POSTED" && (
-                          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void reverseCollection(c)}>
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void reverseCollection(c)}>
                             عكس
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -658,7 +654,7 @@ export default function BillingsPage() {
           {releases.loading ? (
             <Loading />
           ) : (releases.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد إفراجات بعد.</p>
+            <EmptyState title="لا توجد إفراجات بعد." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -673,9 +669,9 @@ export default function BillingsPage() {
                       <td><StatusPill status={r.status} labels={POSTED_STATUS_AR} /></td>
                       <td>
                         {canReverse && r.status === "POSTED" && (
-                          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void reverseRelease(r)}>
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void reverseRelease(r)}>
                             عكس
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -688,43 +684,31 @@ export default function BillingsPage() {
           <DocumentHistoryPanel endpoint={`/contracting/billings/${selected.id}/history/`} title="سجل المستخلص" />
           <div className="form-actions">
             {selected.status === "DRAFT" && canPost && (
-              <button
-                type="button"
-                className="btn btn-outline-primary"
-                disabled={busy(selected.id, "submit")}
-                onClick={() => void act(selected, "submit")}
+              <Button variant="outline-primary" type="button" disabled={busy(selected.id, "submit")} onClick={() => void act(selected, "submit")}
               >
                 {busy(selected.id, "submit") ? "جارٍ…" : "تقديم"}
-              </button>
+              </Button>
             )}
             {(selected.status === "DRAFT" || selected.status === "SUBMITTED") && canApprove && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy(selected.id, "approve")}
-                onClick={() => void act(selected, "approve")}
+              <Button variant="primary" type="button" disabled={busy(selected.id, "approve")} onClick={() => void act(selected, "approve")}
               >
                 {busy(selected.id, "approve") ? "جارٍ…" : "اعتماد"}
-              </button>
+              </Button>
             )}
             {selected.status === "APPROVED" && canReverse && (
-              <button
-                type="button"
-                className="btn btn-outline-danger"
-                disabled={busy(selected.id, "reverse")}
-                onClick={() => void act(selected, "reverse")}
+              <Button variant="outline-danger" type="button" disabled={busy(selected.id, "reverse")} onClick={() => void act(selected, "reverse")}
               >
                 {busy(selected.id, "reverse") ? "جارٍ…" : "عكس"}
-              </button>
+              </Button>
             )}
             {selected.status === "DRAFT" && canDelete && (
-              <button type="button" className="btn btn-outline-danger" onClick={() => void remove(selected)}>
+              <Button variant="outline-danger" type="button" onClick={() => void remove(selected)}>
                 حذف
-              </button>
+              </Button>
             )}
-            <button type="button" className="btn btn-outline-secondary" onClick={() => setSelected(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setSelected(null)}>
               إغلاق التفاصيل
-            </button>
+            </Button>
           </div>
         </Card>
       )}

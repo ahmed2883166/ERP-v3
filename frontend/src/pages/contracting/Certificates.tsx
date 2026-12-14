@@ -14,6 +14,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { fmtDateDMY } from "../../dates";
 import { StatusPill, today, useContractingLookups } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 const CERT_STATUS_AR: Record<string, string> = {
   DRAFT: "مسودة",
@@ -167,9 +169,9 @@ export default function CertificatesPage() {
             </p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الشهادة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/sub-certificates">
                 رجوع للقائمة
               </Link>
@@ -191,7 +193,7 @@ export default function CertificatesPage() {
           ) : list.error ? (
             <ErrorBox message={list.error} />
           ) : (list.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد شهادات بعد.</p>
+            <EmptyState title="لا توجد شهادات بعد." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -220,13 +222,10 @@ export default function CertificatesPage() {
                       {canApprove && (
                         <td className="row-actions">
                           {c.status === "DRAFT" && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              disabled={busyId === c.id}
-                              onClick={() => void approve(c)}
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === c.id} onClick={() => void approve(c)}
                             >
                               {busyId === c.id ? "جارٍ…" : "اعتماد"}
-                            </button>
+                            </Button>
                           )}
                         </td>
                       )}

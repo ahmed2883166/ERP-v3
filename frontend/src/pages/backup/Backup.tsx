@@ -29,6 +29,7 @@ import {
 } from "../../components/ui";
 
 import { fmtDateTimeDMY } from "../../dates";
+import { Button } from "../../components/Button";
 
 function fmtSize(bytes: number | null | undefined): string {
   if (bytes == null) return "—";
@@ -328,13 +329,10 @@ export default function BackupPage() {
             النسخة الاحتياطية التلقائية محفوظة: {resetDone.backup.filename} (
             {fmtSize(resetDone.backup.size)}) — حمّلها من الأسفل إن احتجتها.
           </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => navigate("/setup", { replace: true })}
+          <Button variant="primary" type="button" onClick={() => navigate("/setup", { replace: true })}
           >
             إنشاء شركة جديدة
-          </button>
+          </Button>
         </Card>
       ) : (
         <>
@@ -349,14 +347,9 @@ export default function BackupPage() {
             ) : null}
             {isSystemAdmin ? (
               <div className="row-between">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={dlBusy || !st?.pg_tools.pg_dump}
-                  onClick={downloadBackup}
-                >
+                <Button variant="primary" type="button" disabled={dlBusy || !st?.pg_tools.pg_dump} onClick={downloadBackup}>
                   {dlBusy ? "جارٍ إنشاء النسخة…" : "تحميل نسخة احتياطية"}
-                </button>
+                </Button>
                 {dlInfo ? (
                   <span className="muted small">
                     آخر نسخة: {dlInfo.filename} ({fmtSize(dlInfo.size)})
@@ -384,15 +377,12 @@ export default function BackupPage() {
                         <td>{fmtSize(b.size)}</td>
                         <td className="nowrap">{fmtDateTimeDMY(b.created_at)}</td>
                         <td>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() =>
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
                               apiDownload(b.download_url, b.filename)
                             }
                           >
                             تحميل
-                          </button>
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -420,9 +410,9 @@ export default function BackupPage() {
                   />
                 </label>
                 <div className="form-actions">
-                  <button type="submit" className="btn btn-primary" disabled={secondaryBusy}>
+                  <Button variant="primary" type="submit" disabled={secondaryBusy}>
                     {secondaryBusy ? "جارٍ الحفظ…" : "حفظ الوجهة الثانية"}
-                  </button>
+                  </Button>
                 </div>
               </form>
             ) : null}
@@ -509,9 +499,9 @@ export default function BackupPage() {
                   />
                 </label>
                 <div className="form-actions">
-                  <button type="submit" className="btn btn-primary" disabled={schedBusy}>
+                  <Button variant="primary" type="submit" disabled={schedBusy}>
                     {schedBusy ? "جارٍ الحفظ…" : "إضافة جدول"}
-                  </button>
+                  </Button>
                 </div>
               </form>
             ) : null}
@@ -553,16 +543,13 @@ export default function BackupPage() {
                       <td>
                         {isSystemAdmin ? (
                           <div className="row-actions">
-                            <button type="button" className="btn btn-sm" onClick={() => toggleSchedule(s)}>
+                            <Button variant="primary" size="sm" type="button" onClick={() => toggleSchedule(s)}>
                               {s.is_active ? "إيقاف" : "تفعيل"}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              onClick={() => deleteSchedule(s)}
+                            </Button>
+                            <Button variant="danger" size="sm" type="button" onClick={() => deleteSchedule(s)}
                             >
                               حذف
-                            </button>
+                            </Button>
                           </div>
                         ) : null}
                       </td>
@@ -626,13 +613,9 @@ export default function BackupPage() {
                       onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
                     />
                   </label>
-                  <button
-                    type="submit"
-                    className="btn btn-warning"
-                    disabled={restoreBusy || !restoreFile}
-                  >
+                  <Button variant="primary" className="btn-warning" type="submit" disabled={restoreBusy || !restoreFile}>
                     {restoreBusy ? "جارٍ رفع الملف والتحقق منه…" : "رفع الملف ومتابعة التأكيد"}
-                  </button>
+                  </Button>
                 </form>
               ) : (
                 <div className="form-col">
@@ -660,30 +643,17 @@ export default function BackupPage() {
                       placeholder={restoreTicket.confirmation}
                     />
                   </label>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    disabled={
-                      restoreConfirmBusy ||
-                      !restorePassword ||
-                      restoreTyped.trim() !== restoreTicket.confirmation
-                    }
-                    onClick={confirmRestore}
-                  >
+                  <Button variant="danger" type="button" disabled={ restoreConfirmBusy || !restorePassword || restoreTyped.trim() !== restoreTicket.confirmation } onClick={confirmRestore}>
                     {restoreConfirmBusy ? "جارٍ الاستعادة…" : "تنفيذ الاستعادة"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-outline-secondary"
-                    disabled={restoreConfirmBusy}
-                    onClick={() => {
+                  </Button>
+                  <Button variant="outline-secondary" type="button" disabled={restoreConfirmBusy} onClick={() => {
                       setRestoreTicket(null);
                       setRestorePassword("");
                       setRestoreTyped("");
                     }}
                   >
                     إلغاء
-                  </button>
+                  </Button>
                 </div>
               )}
               <ErrorBox message={restoreError} />
@@ -709,14 +679,9 @@ export default function BackupPage() {
               </p>
               {!resetReq ? (
                 <>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    disabled={reqBusy}
-                    onClick={requestReset}
-                  >
+                  <Button variant="danger" type="button" disabled={reqBusy} onClick={requestReset}>
                     {reqBusy ? "جارٍ إنشاء النسخة الاحتياطية…" : "طلب التصفير"}
-                  </button>
+                  </Button>
                   <ErrorBox message={reqError} />
                 </>
               ) : (
@@ -726,10 +691,7 @@ export default function BackupPage() {
                     {resetReq.backup.filename} ({fmtSize(resetReq.backup.size)}،{" "}
                     {fmtDateTimeDMY(resetReq.backup.created_at)})
                   </p>
-                  <button
-                    type="button"
-                    className="btn btn-outline-secondary"
-                    onClick={() =>
+                  <Button variant="outline-secondary" type="button" onClick={() =>
                       apiDownload(
                         resetReq.backup.download_url,
                         resetReq.backup.filename,
@@ -737,7 +699,7 @@ export default function BackupPage() {
                     }
                   >
                     حمّل النسخة الاحتياطية قبل التصفير
-                  </button>
+                  </Button>
                   <p className="muted">
                     سيُمسح {resetReq.counts.total_rows} صفًا من الشركة «
                     {resetReq.company_name}»
@@ -764,25 +726,13 @@ export default function BackupPage() {
                     />
                   </label>
                   <div className="row-between">
-                    <button
-                      type="button"
-                      className="btn btn-outline-secondary"
-                      onClick={() => setResetReq(null)}
+                    <Button variant="outline-secondary" type="button" onClick={() => setResetReq(null)}
                     >
                       إلغاء
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      disabled={
-                        confirmBusy ||
-                        !managerPassword ||
-                        typedName.trim() !== resetReq.company_name
-                      }
-                      onClick={confirmReset}
-                    >
+                    </Button>
+                    <Button variant="danger" type="button" disabled={ confirmBusy || !managerPassword || typedName.trim() !== resetReq.company_name } onClick={confirmReset}>
                       {confirmBusy ? "جارٍ التصفير…" : "تأكيد التصفير نهائيًا"}
-                    </button>
+                    </Button>
                   </div>
                   <ErrorBox message={confirmError} />
                 </>

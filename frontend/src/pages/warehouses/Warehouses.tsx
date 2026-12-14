@@ -17,6 +17,8 @@ import {
   type StorageLocation,
   type Warehouse,
 } from "./api";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function WarehousesPage() {
   const { user } = useAuth();
@@ -181,9 +183,9 @@ export default function WarehousesPage() {
               </label>
             </div>
             {formError && <ErrorBox message={formError} />}
-            <button className="btn btn-primary" type="submit" disabled={saving}>
+            <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "إنشاء المخزن"}
-            </button>
+            </Button>
               <Link className="btn btn-outline-secondary" to="/warehouses/warehouses">رجوع للقائمة</Link>
           </form>
         </Card>
@@ -222,7 +224,7 @@ export default function WarehousesPage() {
         ) : warehouses.error ? (
           <ErrorBox message={warehouses.error} />
         ) : (warehouses.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مخازن بعد — أنشئ المخزن الرئيسي لكل فرع.</p>
+          <EmptyState title="لا توجد مخازن بعد — أنشئ المخزن الرئيسي لكل فرع." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -248,37 +250,28 @@ export default function WarehousesPage() {
                       <td>{w.is_default ? "افتراضي" : "—"}</td>
                       <td>{w.locations_count ?? 0}</td>
                       <td>
-                        <button
-                          className="btn btn-sm"
-                          type="button"
-                          onClick={() => setExpandedId(expandedId === w.id ? null : w.id)}
+                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === w.id ? null : w.id)}
                         >
                           {expandedId === w.id ? "إخفاء المواقع" : "المواقع"}
-                        </button>{" "}
+                        </Button>{" "}
                         {canEdit && !w.is_default && (
-                          <button
-                            className="btn btn-sm"
-                            type="button"
-                            onClick={async () => {
+                          <Button variant="primary" size="sm" type="button" onClick={async () => {
                               await warehousesApi.setDefault(w.id);
                               await reload();
                             }}
                           >
                             تعيين افتراضيًا
-                          </button>
+                          </Button>
                         )}{" "}
                         {canDelete && (
-                          <button
-                            className="btn btn-sm btn-danger"
-                            type="button"
-                            onClick={async () => {
+                          <Button variant="danger" size="sm" type="button" onClick={async () => {
                               if (!window.confirm(`حذف المخزن ${w.name}؟`)) return;
                               await warehousesApi.remove(w.id);
                               await reload();
                             }}
                           >
                             حذف
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -291,7 +284,7 @@ export default function WarehousesPage() {
                           ) : locations.error ? (
                             <ErrorBox message={locations.error} />
                           ) : (locations.data ?? []).length === 0 ? (
-                            <p className="muted">لا توجد مواقع بعد.</p>
+                            <EmptyState title="لا توجد مواقع بعد." />
                           ) : (
                             <ul>
                               {(locations.data ?? []).map((loc) => (
@@ -339,9 +332,9 @@ export default function WarehousesPage() {
                                 </label>
                               </div>
                               {locError && <ErrorBox message={locError} />}
-                              <button className="btn btn-primary" type="submit">
+                              <Button variant="primary" type="submit">
                                 إضافة الموقع
-                              </button>
+                              </Button>
                             </form>
                           )}
                         </td>

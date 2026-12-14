@@ -16,6 +16,8 @@ import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AccrualInstallmentsPanel } from "./AccrualInstallmentsPanel";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوح",
@@ -219,9 +221,9 @@ export default function AccrualsPage() {
               <DateInput value={recordDate} onChange={setRecordDate} required />
             </label>
             <div className="form-actions">
-              <button type="submit" className="btn-primary" disabled={saving}>
+              <Button plain type="submit" disabled={saving}>
                 {saving ? "جارٍ التسجيل…" : "تسجيل الاستحقاق"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/accruals">رجوع للقائمة</Link>
             </div>
           </form>
@@ -280,15 +282,15 @@ export default function AccrualsPage() {
                 <td>{STATUS_LABELS[a.status] ?? a.status}</td>
                 <td>
                   {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
-                    <button className="btn-small" onClick={() => setPayId(a.id)}>
+                    <button type="button" className="btn-small" onClick={() => setPayId(a.id)}>
                       دفع
                     </button>
                   )}{" "}
-                  <button className="btn-small" onClick={() => setScheduleId(a.id)}>
+                  <button type="button" className="btn-small" onClick={() => setScheduleId(a.id)}>
                     الأقساط
                   </button>{" "}
                   {canReverse && a.status === "OPEN" && (
-                    <button className="btn-small btn-danger" onClick={() => reverseAccrual(a.id)}>
+                    <button type="button" className="btn-small btn-danger" onClick={() => reverseAccrual(a.id)}>
                       عكس
                     </button>
                   )}
@@ -298,7 +300,7 @@ export default function AccrualsPage() {
           </tbody>
         </table>
         </div>
-        {(accruals.data ?? []).length === 0 && <p className="muted">لا توجد استحقاقات بعد.</p>}
+        {(accruals.data ?? []).length === 0 && <EmptyState title="لا توجد استحقاقات بعد." />}
       </Card>
 
       {scheduleId !== null && accruals.data?.find((a) => a.id === scheduleId) && (
@@ -333,9 +335,9 @@ export default function AccrualsPage() {
               تاريخ الدفع
               <DateInput value={payDate} onChange={setPayDate} required />
             </label>
-            <button type="submit" className="btn-primary" disabled={paying}>
+            <Button plain type="submit" disabled={paying}>
               {paying ? "جارٍ الدفع…" : "دفع"}
-            </button>
+            </Button>
           </form>
           {payTarget.payments.length > 0 && (
             <table className="table">
@@ -355,7 +357,7 @@ export default function AccrualsPage() {
                     <td>{p.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && p.status !== "REVERSED" && (
-                        <button className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
+                        <button type="button" className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
                           عكس
                         </button>
                       )}

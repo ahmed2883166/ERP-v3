@@ -31,6 +31,8 @@ import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 type Money = string | number | null | undefined;
 
@@ -579,14 +581,14 @@ export function ServiceContractsPage() {
               <textarea value={form.notes} onChange={(e) => setF("notes", e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء العقد"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/services/contracts">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={resetForm}>
+                <Button variant="outline-secondary" type="button" onClick={resetForm}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -602,9 +604,9 @@ export function ServiceContractsPage() {
               <span>حتى تاريخ</span>
               <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
             </label>
-            <button type="button" className="btn btn-primary" onClick={() => void generateDue()}>
+            <Button variant="primary" type="button" onClick={() => void generateDue()}>
               توليد الفواتير المستحقة
-            </button>
+            </Button>
             <span className="muted">تتولد كمسودات فقط، وتكرار التوليد لنفس الفترة لا يكرر الفاتورة.</span>
           </div>
         </Card>
@@ -639,7 +641,7 @@ export function ServiceContractsPage() {
         ) : contracts.error ? (
           <ErrorBox message={contracts.error} />
         ) : (contracts.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد عقود خدمات بعد.</p>
+          <EmptyState title="لا توجد عقود خدمات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -663,33 +665,33 @@ export function ServiceContractsPage() {
                     <td><ServiceStatus status={contract.status} label={contract.status_display} /></td>
                     <td>
                       <div className="d-flex flex-wrap gap-1">
-                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => setSelected(contract)}>
+                        <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(contract)}>
                           التفاصيل
-                        </button>
+                        </Button>
                         {canEdit && !["COMPLETED", "CANCELLED"].includes(contract.status) && (
-                          <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(contract)}>
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(contract)}>
                             تعديل
-                          </button>
+                          </Button>
                         )}
                         {canEdit && contract.status === "DRAFT" && (
-                          <button type="button" className="btn btn-sm btn-success" onClick={() => void action(contract, "activate")}>
+                          <Button variant="primary" size="sm" className="btn-success" type="button" onClick={() => void action(contract, "activate")}>
                             تفعيل
-                          </button>
+                          </Button>
                         )}
                         {canEdit && contract.status === "ACTIVE" && (
-                          <button type="button" className="btn btn-sm btn-outline-success" onClick={() => void action(contract, "complete")}>
+                          <Button variant="primary" size="sm" className="btn-outline-success" type="button" onClick={() => void action(contract, "complete")}>
                             إكمال
-                          </button>
+                          </Button>
                         )}
                         {canEdit && ["DRAFT", "ACTIVE"].includes(contract.status) && (
-                          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void action(contract, "cancel")}>
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void action(contract, "cancel")}>
                             إلغاء
-                          </button>
+                          </Button>
                         )}
                         {canDelete && contract.status === "DRAFT" && (
-                          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(contract)}>
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(contract)}>
                             حذف
-                          </button>
+                          </Button>
                         )}
                       </div>
                     </td>
@@ -710,15 +712,15 @@ export function ServiceContractsPage() {
                   <span>أي يوم داخل شهر الدورة</span>
                   <DateInput value={cyclePeriod} onChange={(v) => setCyclePeriod(v)} />
                 </label>
-                <button type="button" className="btn btn-primary" onClick={() => void generateCycle()}>
+                <Button variant="primary" type="button" onClick={() => void generateCycle()}>
                   توليد دورة الشهر
-                </button>
+                </Button>
               </div>
             )}
             {cycles.loading ? (
               <Loading />
             ) : (cycles.data ?? []).length === 0 ? (
-              <p className="muted">لا توجد دورات فوترة لهذا العقد.</p>
+              <EmptyState title="لا توجد دورات فوترة لهذا العقد." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -1146,14 +1148,14 @@ export function ServiceOrdersPage() {
               </label>
             )}
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء أمر الشغل"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/services/orders">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={resetForm}>
+                <Button variant="outline-secondary" type="button" onClick={resetForm}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -1188,14 +1190,10 @@ export function ServiceOrdersPage() {
         />
         {canPost && invoiceSelection.length > 0 && (
           <div className="d-flex flex-wrap gap-2 align-items-center mb-3">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={pending === "create-invoice"}
-              onClick={() => void createInvoice()}
+            <Button variant="primary" type="button" disabled={pending === "create-invoice"} onClick={() => void createInvoice()}
             >
               إنشاء فاتورة مسودة للأوامر المحددة ({invoiceSelection.length})
-            </button>
+            </Button>
             <span className="muted">أوامر الاشتراك الشهري تُفوتر من دورة العقد، لا من هنا.</span>
           </div>
         )}
@@ -1204,7 +1202,7 @@ export function ServiceOrdersPage() {
         ) : orders.error ? (
           <ErrorBox message={orders.error} />
         ) : (orders.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أوامر شغل بعد.</p>
+          <EmptyState title="لا توجد أوامر شغل بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -1249,18 +1247,18 @@ export function ServiceOrdersPage() {
                       </td>
                       <td>
                         <div className="d-flex flex-wrap gap-1">
-                          <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => selectOrder(order)}>
+                          <Button variant="outline-primary" size="sm" type="button" onClick={() => selectOrder(order)}>
                             التنفيذ
-                          </button>
+                          </Button>
                           {canEdit && !["INVOICED", "CANCELLED"].includes(order.status) && (
-                            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(order)}>
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(order)}>
                               تعديل
-                            </button>
+                            </Button>
                           )}
                           {canDelete && order.status === "DRAFT" && (
-                            <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(order)}>
+                            <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(order)}>
                               حذف
-                            </button>
+                            </Button>
                           )}
                         </div>
                       </td>
@@ -1291,7 +1289,7 @@ export function ServiceOrdersPage() {
               <div className="col-md-4">
                 <h3 className="h6">قائمة المهام</h3>
                 {selected.checklist.length === 0 ? (
-                  <p className="muted">لا توجد مهام مسجلة.</p>
+                  <EmptyState title="لا توجد مهام مسجلة." />
                 ) : (
                   selected.checklist.map((item, index) => (
                     <label key={`${item.title}-${index}`} className="d-flex gap-2 align-items-center mb-2">
@@ -1329,25 +1327,18 @@ export function ServiceOrdersPage() {
 
             <div className="d-flex flex-wrap gap-2 mt-3">
               {canEdit && ["DRAFT", "ASSIGNED"].includes(selected.status) && (
-                <button
-                  type="button"
-                  className="btn btn-outline-primary"
-                  disabled={!assignTechnician}
-                  onClick={() => void runAction(selected, "assign", { technician: Number(assignTechnician) })}
+                <Button variant="outline-primary" type="button" disabled={!assignTechnician} onClick={() => void runAction(selected, "assign", { technician: Number(assignTechnician) })}
                 >
                   إسناد الفني
-                </button>
+                </Button>
               )}
               {canEdit && selected.status === "ASSIGNED" && (
-                <button type="button" className="btn btn-primary" onClick={() => void runAction(selected, "start")}>
+                <Button variant="primary" type="button" onClick={() => void runAction(selected, "start")}>
                   بدء التنفيذ
-                </button>
+                </Button>
               )}
               {canEdit && selected.status === "IN_PROGRESS" && (
-                <button
-                  type="button"
-                  className="btn btn-success"
-                  onClick={() =>
+                <Button variant="primary" className="btn-success" type="button" onClick={() =>
                     void runAction(selected, "complete", {
                       actual_hours: actualHours || "0",
                       completion_notes: completionNotes,
@@ -1355,10 +1346,10 @@ export function ServiceOrdersPage() {
                   }
                 >
                   إنجاز وصرف الخامات
-                </button>
+                </Button>
               )}
               {canPost && ["ASSIGNED", "IN_PROGRESS"].includes(selected.status) && selected.materials.some((m) => !m.consumed) && (
-                <button type="button" className="btn btn-outline-warning" onClick={() => {
+                <Button variant="primary" className="btn-outline-warning" type="button" onClick={() => {
                   if (
                     !window.confirm(
                       `صرف خامات أمر الشغل «${selected.title}» من المخزون؟ سيُخصم المخزون وتُسجّل تكلفة المواد على الأمر.`,
@@ -1368,15 +1359,15 @@ export function ServiceOrdersPage() {
                   void runAction(selected, "consume-materials");
                 }}>
                   صرف الخامات الآن
-                </button>
+                </Button>
               )}
               {canEdit && selected.status === "DONE" && (
-                <button type="button" className="btn btn-outline-secondary" onClick={() => void runAction(selected, "reopen")}>
+                <Button variant="outline-secondary" type="button" onClick={() => void runAction(selected, "reopen")}>
                   إعادة فتح
-                </button>
+                </Button>
               )}
               {canEdit && ["DRAFT", "ASSIGNED", "IN_PROGRESS"].includes(selected.status) && (
-                <button type="button" className="btn btn-outline-danger" onClick={() => {
+                <Button variant="outline-danger" type="button" onClick={() => {
                   if (
                     !window.confirm(
                       `إلغاء أمر الشغل «${selected.title}»؟ الأمر الملغى لا يُنفّذ ولا يُفوتر، ولا يمكن إعادته إلا بإعادة فتح.`,
@@ -1386,10 +1377,10 @@ export function ServiceOrdersPage() {
                   void runAction(selected, "cancel");
                 }}>
                   إلغاء الأمر
-                </button>
+                </Button>
               )}
               {canPost && selected.status === "INVOICED" && (
-                <button type="button" className="btn btn-outline-warning" onClick={() => {
+                <Button variant="primary" className="btn-outline-warning" type="button" onClick={() => {
                   if (
                     !window.confirm(
                       `فك فوترة أمر الشغل «${selected.title}»؟ سيعود الأمر غير مفوتر وتُعكس الفاتورة المرتبطة به.`,
@@ -1399,7 +1390,7 @@ export function ServiceOrdersPage() {
                   void runAction(selected, "release-invoice");
                 }}>
                   فك الفوترة بعد حذف/عكس الفاتورة
-                </button>
+                </Button>
               )}
             </div>
           </Card>
@@ -1473,7 +1464,7 @@ export function ServiceOrdersPage() {
               </form>
             )}
             {selected.materials.length === 0 ? (
-              <p className="muted">لا توجد خامات على هذا الأمر.</p>
+              <EmptyState title="لا توجد خامات على هذا الأمر." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -1496,9 +1487,9 @@ export function ServiceOrdersPage() {
                         </td>
                         <td>
                           {canDelete && !material.consumed && (
-                            <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void removeMaterial(material)}>
+                            <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeMaterial(material)}>
                               حذف
-                            </button>
+                            </Button>
                           )}
                         </td>
                       </tr>
@@ -1672,16 +1663,13 @@ export function ServiceReportsPage() {
         />
         <div className="form-actions">
           {(dateFrom || dateTo) && (
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              onClick={() => {
+            <Button variant="outline-secondary" type="button" onClick={() => {
                 setDateFrom("");
                 setDateTo("");
               }}
             >
               كل الفترات
-            </button>
+            </Button>
           )}
         </div>
       </Card>

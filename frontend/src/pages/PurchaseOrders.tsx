@@ -27,6 +27,8 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -179,9 +181,9 @@ export default function PurchaseOrdersPage() {
             </p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ أمر الشراء"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/purchasing/orders">رجوع للقائمة</Link>
             </div>
           </form>
@@ -220,7 +222,7 @@ export default function PurchaseOrdersPage() {
         ) : orders.error ? (
           <ErrorBox message={orders.error} />
         ) : (orders.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أوامر شراء بعد.</p>
+          <EmptyState title="لا توجد أوامر شراء بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -250,14 +252,14 @@ export default function PurchaseOrdersPage() {
                     {canApprove && (
                       <td className="row-actions">
                         {status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "approve", o.number)}>
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "approve", o.number)}>
                             اعتماد
-                          </button>
+                          </Button>
                         )}
                         {(status === "DRAFT" || status === "APPROVED") && (
-                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>
+                          <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>
                             إلغاء
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}
@@ -275,9 +277,9 @@ export default function PurchaseOrdersPage() {
         <Card title={`سجل أمر الشراء رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/purchasing/orders/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

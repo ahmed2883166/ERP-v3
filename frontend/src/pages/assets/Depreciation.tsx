@@ -9,6 +9,8 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function DepreciationPage() {
   const { user } = useAuth();
@@ -108,9 +110,9 @@ export default function DepreciationPage() {
                 required
               />
             </label>
-            <button className="btn btn-primary" type="submit" disabled={running}>
+            <Button variant="primary" type="submit" disabled={running}>
               {running ? "جارٍ التشغيل…" : "تشغيل الإهلاك"}
-            </button>
+            </Button>
           </form>
           {result && (
             <p>
@@ -162,7 +164,7 @@ export default function DepreciationPage() {
         ) : depreciations.error ? (
           <ErrorBox message={depreciations.error} />
         ) : (depreciations.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أقساط مرحّلة بعد.</p>
+          <EmptyState title="لا توجد أقساط مرحّلة بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">

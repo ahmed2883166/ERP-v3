@@ -26,6 +26,8 @@ import { readInput } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import { COST_METHOD_AR, labelOf } from "../../labels";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface CostLineDraft {
   kind: string;
@@ -236,32 +238,23 @@ export default function LandedCostsPage() {
                   value={l.amount || ""}
                   onChange={(e) => setCostLine(i, { amount: readInput(e.target.value) })}
                 />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
+                <Button variant="primary" size="sm" type="button" onClick={() =>
                     setCostLines((p) => [...p, { kind: "OTHER", description: "", amount: 0 }])
                   }
                 >
                   +
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label="حذف السطر"
-                  title="حذف السطر"
-                  disabled={setCostLines.length === 1}
-                  onClick={() => setCostLines((p) => p.filter((_, idx) => idx !== i))}
+                </Button>
+                <Button variant="primary" size="sm" type="button" aria-label="حذف السطر" title="حذف السطر" disabled={setCostLines.length === 1} onClick={() => setCostLines((p) => p.filter((_, idx) => idx !== i))}
                 >
                   ×
-                </button>
+                </Button>
               </div>
             ))}
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء المستند (مسودة)"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/procurement/landed-costs">رجوع للقائمة</Link>
             </div>
           </form>
@@ -297,7 +290,7 @@ export default function LandedCostsPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مستندات تكاليف إضافية بعد.</p>
+          <EmptyState title="لا توجد مستندات تكاليف إضافية بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -325,29 +318,21 @@ export default function LandedCostsPage() {
                       <td>{fmtMoney(d.total_amount)}</td>
                       <td>{procStatusAr(d.status)}</td>
                       <td>
-                        <button
-                          className="btn btn-sm"
-                          onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
+                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
                         >
                           {expandedId === d.id ? "إخفاء" : "التوزيع"}
-                        </button>{" "}
+                        </Button>{" "}
                         {d.status === "DRAFT" && canPost && (
-                          <button
-                            className="btn btn-sm btn-primary"
-                            disabled={actions.busy(d.id, "post")}
-                            onClick={() => void doPost(d)}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(d.id, "post")} onClick={() => void doPost(d)}
                           >
                             ترحيل
-                          </button>
+                          </Button>
                         )}{" "}
                         {d.status === "POSTED" && canReverse && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={actions.busy(d.id, "reverse")}
-                            onClick={() => actions.act(d.id, "reverse", d.number)}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(d.id, "reverse")} onClick={() => actions.act(d.id, "reverse", d.number)}
                           >
                             عكس
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>

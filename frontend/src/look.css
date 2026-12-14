@@ -819,3 +819,23 @@ textarea:focus,
   text-align: center;
   padding: 2rem 1rem;
 }
+
+/* حالة فراغ موحّدة — كل شاشة بتستخدم EmptyState، مفيش نص فراغ مكتوب بالإيد. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 26px 16px;
+  text-align: center;
+}
+.empty-state-title {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+.empty-state .muted {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}

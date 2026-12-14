@@ -21,6 +21,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { today } from "../commercial";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface OpeningStatus {
   already_posted: boolean;
@@ -170,7 +172,7 @@ export function OpeningEntryPage() {
         ) : status.error ? (
           <ErrorBox message={status.error} />
         ) : !covered ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             <div className="table-wrap">
@@ -298,9 +300,9 @@ export function OpeningEntryPage() {
               {error && <ErrorBox message={error} />}
               {note && <div className="success-box">{note}</div>}
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={!canPost || saving}>
+                <Button variant="primary" type="submit" disabled={!canPost || saving}>
                   {saving ? "جارٍ الترحيل…" : "ترحيل القيد الافتتاحي"}
-                </button>
+                </Button>
               </div>
               <p className="muted">
                 القيد متوازن دائمًا بسطر 3100 كفرق موازِن؛ الخادم يرفض الحفظ إن

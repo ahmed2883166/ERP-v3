@@ -11,6 +11,8 @@ import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface RatioItem {
   key: string;
@@ -111,13 +113,10 @@ export default function RatiosPage() {
             />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
+            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
@@ -133,7 +132,7 @@ export default function RatiosPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !rep.data ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             <p className="muted">

@@ -13,6 +13,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Button } from "../../components/Button";
 
 /** اقتراح تلقائي للمطابقة: عنوان العمود يحوي اسم الحقل أو العكس. */
 function suggestMapping(
@@ -186,20 +187,14 @@ export default function ImportExportPage() {
           <div className="field">
             <span>تصدير وقوالب</span>
             <div style={{ display: "flex", gap: "0.5rem" }}>
-              <button
-                className="btn btn-secondary"
-                type="button"
-                onClick={() => handleDownload("export")}
+              <Button variant="secondary" type="button" onClick={() => handleDownload("export")}
               >
                 تصدير البيانات الحالية
-              </button>
-              <button
-                className="btn btn-secondary"
-                type="button"
-                onClick={() => handleDownload("template")}
+              </Button>
+              <Button variant="secondary" type="button" onClick={() => handleDownload("template")}
               >
                 تنزيل قالب فارغ
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -293,22 +288,16 @@ export default function ImportExportPage() {
                 </table>
               </div>
               <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.75rem" }}>
-                <button
-                  className="btn btn-secondary"
-                  type="button"
-                  onClick={() => void handlePreview()}
+                <Button variant="secondary" type="button" onClick={() => void handlePreview()}
                   disabled={busy}
                 >
                   معاينة قبل الاستيراد
-                </button>
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  onClick={() => void handleImport()}
+                </Button>
+                <Button variant="primary" type="button" onClick={() => void handleImport()}
                   disabled={busy}
                 >
                   استيراد الصفوف الصالحة
-                </button>
+                </Button>
               </div>
             </Card>
           )}

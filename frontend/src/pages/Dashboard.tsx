@@ -11,6 +11,7 @@ import {
 import { useAuth } from "../auth";
 import { Link } from "react-router-dom";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { EmptyState } from "../components/EmptyState";
 
 /** رقم آمن من قيمة قد تكون نصًا (المبالغ من الـAPI نصوص). */
 function num(v: number | string | null | undefined): number {
@@ -178,7 +179,7 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
         </span>
       </div>
       {allZero ? (
-        <p className="muted">لا توجد بيانات في آخر 6 أشهر.</p>
+        <EmptyState title="لا توجد بيانات في آخر 6 أشهر." />
       ) : (
         <div className="dash-chart-scroll">
           <svg
@@ -515,7 +516,7 @@ export default function DashboardPage() {
                 {data.topProducts === null ? (
                   <p className="muted">تعذّر تحميل المبيعات.</p>
                 ) : data.topProducts.length === 0 ? (
-                  <p className="muted">لا توجد مبيعات مرحّلة في هذا الشهر.</p>
+                  <EmptyState title="لا توجد مبيعات مرحّلة في هذا الشهر." />
                 ) : (
                   <div className="table-wrap">
                     <table className="table">
@@ -547,7 +548,7 @@ export default function DashboardPage() {
               {data.arBuckets === null || data.arTotal === null ? (
                 <p className="muted">تعذّر تحميل أعمار الذمم.</p>
               ) : data.arTotal === 0 ? (
-                <p className="muted">لا توجد ذمم مدينة مستحقة.</p>
+                <EmptyState title="لا توجد ذمم مدينة مستحقة." />
               ) : (
                 <div>
                   {AR_BUCKETS.map((b) => {
@@ -605,7 +606,7 @@ export default function DashboardPage() {
               {data.lowStock === null ? (
                 <p className="muted">تعذّر تحميل المخزون.</p>
               ) : data.lowStock.length === 0 ? (
-                <p className="muted">لا توجد أصناف عند حد إعادة الطلب أو دونه.</p>
+                <EmptyState title="لا توجد أصناف عند حد إعادة الطلب أو دونه." />
               ) : (
                 <>
                   <div className="table-wrap">

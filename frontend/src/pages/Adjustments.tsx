@@ -18,6 +18,8 @@ import {
   useLookups,
 } from "./commercial";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 interface AdjLineDraft {
   product: string;
@@ -183,24 +185,18 @@ export default function AdjustmentsPage() {
                       <> — الفرق: <strong>{diff > 0 ? `+${diff}` : diff}</strong></>
                     )}
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline-secondary"
-                    onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== i))}
+                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== i))}
                     disabled={lines.length === 1}
                   >
                     حذف
-                  </button>
+                  </Button>
                 </div>
               );
             })}
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              onClick={() => setLines((prev) => [...prev, { product: "", counted_quantity: "" }])}
+            <Button variant="outline-secondary" type="button" onClick={() => setLines((prev) => [...prev, { product: "", counted_quantity: "" }])}
             >
               + إضافة سطر
-            </button>
+            </Button>
             <p className="muted small">
               رصيد النظام المعروض هنا = إجمالي رصيد الفرع في كل مخازنه، والتسوية من هذه الشاشة تُطبَّق على
               الفرع. التسوية المرتبطة بمخزن بعينه تُقارن برصيد ذلك المخزن وحده، لا بإجمالي الفرع.
@@ -208,9 +204,9 @@ export default function AdjustmentsPage() {
             <p className="muted small">عند الترحيل يُرفض إذا تغيّر رصيد المخزون منذ إنشاء التسوية.</p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ التسوية"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/retail/adjustments">رجوع للقائمة</Link>
             </div>
           </form>
@@ -229,7 +225,7 @@ export default function AdjustmentsPage() {
         ) : adjustments.error ? (
           <ErrorBox message={adjustments.error} />
         ) : (adjustments.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد تسويات بعد.</p>
+          <EmptyState title="لا توجد تسويات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -256,9 +252,9 @@ export default function AdjustmentsPage() {
                     {canPost && (
                       <td className="row-actions">
                         {a.status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}>
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}>
                             ترحيل
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}

@@ -214,9 +214,9 @@ export function EInvoicePage() {
                 onChange={(e) => setOtp(e.target.value)} />
             </div>
             <div className="col-md-8">
-              <button className="btn btn-outline-primary me-2" disabled={!canEditSettings || csidBusy}
+              <button type="button" className="btn btn-outline-primary me-2" disabled={!canEditSettings || csidBusy}
                 onClick={() => void registerCsid(true)}>تسجيل شهادة الامتثال</button>
-              <button className="btn btn-outline-secondary" disabled={!canEditSettings || csidBusy}
+              <button type="button" className="btn btn-outline-secondary" disabled={!canEditSettings || csidBusy}
                 onClick={() => void registerCsid(false)}>تسجيل شهادة الإنتاج</button>
             </div>
           </div>
@@ -229,8 +229,8 @@ export function EInvoicePage() {
             <input className="form-control" inputMode="numeric" value={invoiceId} onChange={(e) => setInvoiceId(e.target.value)} />
           </div>
           <div className="col-md-8">
-            <button className="btn btn-outline-primary me-2" onClick={() => void preview()} disabled={!invoiceId}>معاينة الحمولة</button>
-            {canManage && <button className="btn btn-outline-secondary" onClick={() => void queue()} disabled={!invoiceId}>إضافة لصندوق الصادر</button>}
+            <button type="button" className="btn btn-outline-primary me-2" onClick={() => void preview()} disabled={!invoiceId}>معاينة الحمولة</button>
+            {canManage && <button type="button" className="btn btn-outline-secondary" onClick={() => void queue()} disabled={!invoiceId}>إضافة لصندوق الصادر</button>}
           </div>
         </div>
         {payload && <pre dir="ltr" style={{ maxHeight: 320, overflow: "auto", textAlign: "left" }}>{payload}</pre>}

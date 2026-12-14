@@ -12,6 +12,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
+import { EmptyState } from "../components/EmptyState";
 
 const KIND_LABEL: Record<string, string> = {
   AVAILABLE: "متاح",
@@ -107,7 +108,7 @@ export default function BatchesPage() {
         ) : batches.error ? (
           <ErrorBox message={batches.error} />
         ) : (batches.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد تشغيلات مطابقة.</p>
+          <EmptyState title="لا توجد تشغيلات مطابقة." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -167,7 +168,7 @@ export default function BatchesPage() {
         ) : serials.error ? (
           <ErrorBox message={serials.error} />
         ) : (serials.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد سيريالات مطابقة.</p>
+          <EmptyState title="لا توجد سيريالات مطابقة." />
         ) : (
           <div className="table-wrap">
             <table className="table">

@@ -3,6 +3,7 @@ import { Link, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPut, companyIdOf, type LeavePolicy } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Button } from "../../components/Button";
 
 // سياسة الإجازات شاشة مستقلة: عرض للسياسة الحالية، وشاشة تعديل لوحدها،
 // وبعد الحفظ رجوع للقائمة مع رسالة نجاح — نفس نمط باقي الشاشات.
@@ -99,9 +100,9 @@ export function LeavePolicyPage() {
               <input type="number" min="0" value={emergency} onChange={(e) => setEmergency(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ السياسة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/hr/leave-policy">رجوع للقائمة</Link>
             </div>
           </form>

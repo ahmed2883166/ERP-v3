@@ -17,6 +17,7 @@ import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { EmptyState } from "../../components/EmptyState";
 
 type Tab = "supplier" | "product" | "variance" | "ontime" | "top";
 
@@ -87,7 +88,7 @@ export default function PurchaseAnalyticsPage() {
 
 <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
           {TABS.map((t) => (
-            <button
+            <button type="button"
               key={t.key}
               className={`btn ${tab === t.key ? "btn-primary" : ""}`}
               onClick={() => setTab(t.key)}
@@ -227,7 +228,7 @@ function SummaryTable({ data, tab, from, to }: { data?: PurchaseAnalytics | null
 
 function VarianceTable({ data }: { data?: PurchaseAnalytics | null }) {
   const rows = data?.rows ?? [];
-  if (rows.length === 0) return <p className="muted">لا توجد بنود أوامر شراء بمرجع سعر سابق في هذه الفترة.</p>;
+  if (rows.length === 0) return <EmptyState title="لا توجد بنود أوامر شراء بمرجع سعر سابق في هذه الفترة." />;
   return (
     <div className="table-wrap">
       <table className="table">
@@ -277,7 +278,7 @@ function OnTimeTable({ data }: { data?: PurchaseAnalytics | null }) {
         <strong>{data?.avg_days_to_receive ?? "—"} يوم</strong>
       </p>
       {rows.length === 0 ? (
-        <p className="muted">لا توجد أوامر مستلمة في هذه الفترة.</p>
+        <EmptyState title="لا توجد أوامر مستلمة في هذه الفترة." />
       ) : (
         <div className="table-wrap">
           <table className="table">

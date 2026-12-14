@@ -37,6 +37,8 @@ import {
 } from "./commercial";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 // إذن استلام مرحّل يمكن ربط الفاتورة به (بلا استلام مخزون ثانٍ).
 interface GoodsReceiptOption {
@@ -465,13 +467,9 @@ export default function PurchaseInvoicesPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={saving}
-              >
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ فاتورة الشراء"}
-              </button>
+              </Button>
               <Link
                 className="btn btn-outline-secondary"
                 to="/purchasing/invoices"
@@ -525,7 +523,7 @@ export default function PurchaseInvoicesPage() {
           ) : invoices.error ? (
             <ErrorBox message={invoices.error} />
           ) : (invoices.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد فواتير شراء بعد.</p>
+            <EmptyState title="لا توجد فواتير شراء بعد." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -586,68 +584,50 @@ export default function PurchaseInvoicesPage() {
                       {showActions && (
                         <td className="row-actions">
                           {canPost && inv.status === "DRAFT" && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              disabled={actions.busy(inv.id)}
-                              onClick={() =>
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
                                 void actions.act(inv.id, "post", inv.number)
                               }
                             >
                               ترحيل
-                            </button>
+                            </Button>
                           )}
                           {canReverse && inv.status === "POSTED" && (
-                            <button
-                              className="btn btn-sm btn-outline-danger"
-                              disabled={actions.busy(inv.id)}
-                              onClick={() =>
+                            <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
                                 void actions.act(inv.id, "reverse", inv.number)
                               }
                             >
                               عكس
-                            </button>
+                            </Button>
                           )}
                           {canDelete && inv.status === "DRAFT" && (
-                            <button
-                              className="btn btn-sm btn-outline-danger"
-                              disabled={deletingId === inv.id}
-                              onClick={() => void deleteDraft(inv)}
+                            <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
                             >
                               {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
-                            </button>
+                            </Button>
                           )}
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
                           >
                             تفاصيل
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => void openPrintSheet(inv)}
+                          </Button>
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}
                           >
                             طباعة
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() =>
+                          </Button>
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
                               setAttachInvoice(
                                 attachInvoice?.id === inv.id ? null : inv,
                               )
                             }
                           >
                             مرفقات
-                          </button>
+                          </Button>
                         </td>
                       )}
                       <td>
-<button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        onClick={() => setHistoryDoc(historyDoc?.id === inv.id ? null : inv)}
+<Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === inv.id ? null : inv)}
                       >
                         سجل
-                      </button>
+                      </Button>
                       </td>
                     </tr>
                   ))}
@@ -666,12 +646,10 @@ export default function PurchaseInvoicesPage() {
             objectId={attachInvoice.id}
           />
           <div className="form-actions">
-            <button
-              className="btn btn-outline-secondary"
-              onClick={() => setAttachInvoice(null)}
+            <Button variant="outline-secondary" type="button" onClick={() => setAttachInvoice(null)}
             >
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}
@@ -679,9 +657,9 @@ export default function PurchaseInvoicesPage() {
         <Card title={`سجل فاتورة الشراء رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/purchasing/invoices/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

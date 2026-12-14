@@ -21,6 +21,7 @@ import {
   type DataTableColumn,
 } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
 
 type Row = Record<string, unknown>;
 const asRows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : (((v as { results?: Row[] } | null)?.results) ?? []));
@@ -157,9 +158,9 @@ const TRIP_COLUMNS = (onSelect: (row: Row) => void): DataTableColumn<Row>[] => [
     key: "actions",
     label: "مصروفات الرحلة",
     render: (t) => (
-      <button className="btn btn-sm btn-outline-primary" onClick={() => onSelect(t)}>
+      <Button variant="outline-primary" size="sm" type="button" onClick={() => onSelect(t)}>
         المصروفات
-      </button>
+      </Button>
     ),
   },
 ];
@@ -192,9 +193,9 @@ const EXPENSE_COLUMNS = (
     label: "عكس",
     render: (row) =>
       canReverse && row.status === "POSTED" ? (
-        <button className="btn btn-sm btn-outline-danger" onClick={() => onReverse(row)}>
+        <Button variant="outline-danger" size="sm" type="button" onClick={() => onReverse(row)}>
           عكس
-        </button>
+        </Button>
       ) : null,
   },
 ];
@@ -510,9 +511,9 @@ export function TripsPage() {
               value={tripForm.distance_km}
               onChange={(v) => setTripForm({ ...tripForm, distance_km: v })}
             />
-            <button className="btn btn-primary" disabled={busy}>
+            <Button variant="primary" type="submit" disabled={busy}>
               حفظ الرحلة
-            </button>
+            </Button>
           </form>
         </Card>
       )}
@@ -596,9 +597,9 @@ export function TripsPage() {
                 value={expenseForm.odometer_km}
                 onChange={(v) => setExpenseForm({ ...expenseForm, odometer_km: v })}
               />
-              <button className="btn btn-primary" disabled={busy}>
+              <Button variant="primary" type="submit" disabled={busy}>
                 تسجيل المصروف
-              </button>
+              </Button>
               <p className="muted">
                 يُرحَّل على {defaultAccount ? `${defaultAccount.code} — ${defaultAccount.name}` : "الحساب المختار"}؛ وغياب ربط
                 «مصروفات الرحلات» يوقف الحفظ برسالة تسمّي الربط الناقص.

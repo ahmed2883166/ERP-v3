@@ -24,6 +24,8 @@ import { ReportEmpty } from "../components/ReportEmpty";
 import { ReportPrint } from "../components/ReportPrint";
 import { fmtPeriodArLong } from "../datesAr";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 function ReportShell({
   title,
@@ -93,9 +95,9 @@ function PeriodFilters({
         <DateInput value={dateTo} onChange={setDateTo} />
       </label>
       <div className="form-actions">
-        <button className="btn btn-primary" type="button" onClick={onApply}>
+        <Button variant="primary" type="button" onClick={onApply}>
           عرض
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -143,7 +145,7 @@ export function IncomeStatementPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : !rep.data ? (
-        <p className="muted">لا توجد بيانات.</p>
+        <EmptyState title="لا توجد بيانات." />
       ) : (
         <div className="table-wrap">
           <table className="table table--compact">
@@ -212,9 +214,9 @@ export function BalanceSheetPage() {
             <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
+            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       }
@@ -224,7 +226,7 @@ export function BalanceSheetPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : !rep.data ? (
-        <p className="muted">لا توجد بيانات.</p>
+        <EmptyState title="لا توجد بيانات." />
       ) : (
         <>
           {!rep.data.balanced && (
@@ -309,7 +311,7 @@ export function EquityStatementPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : !rep.data ? (
-        <p className="muted">لا توجد بيانات.</p>
+        <EmptyState title="لا توجد بيانات." />
       ) : (
         <>
           {Number(rep.data.check_difference) !== 0 ? (
@@ -391,9 +393,9 @@ export function ArAgingPage() {
             <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
+            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       }
@@ -403,7 +405,7 @@ export function ArAgingPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : !rep.data ? (
-        <p className="muted">لا توجد بيانات.</p>
+        <EmptyState title="لا توجد بيانات." />
       ) : (
         <>
           <div className="table-wrap">
@@ -425,7 +427,7 @@ export function ArAgingPage() {
           </div>
           <h3 className="sub-title">حسب العميل</h3>
           {(rep.data.customers ?? []).length === 0 ? (
-            <p className="muted">لا توجد مستحقات.</p>
+            <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
               <table className="table table--sticky-first">
@@ -526,7 +528,7 @@ type MedicalReceivablesAging = {
 };
 
 function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: string }) {
-  if (!rows || rows.length === 0) return <p className="muted">لا توجد مستحقات.</p>;
+  if (!rows || rows.length === 0) return <EmptyState title="لا توجد مستحقات." />;
   return (
     <div className="table-wrap">
       <table className="table table--sticky-first">
@@ -575,9 +577,9 @@ export function MedicalReceivablesAgingPage() {
             <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
+            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       }
@@ -587,7 +589,7 @@ export function MedicalReceivablesAgingPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : !rep.data ? (
-        <p className="muted">لا توجد بيانات.</p>
+        <EmptyState title="لا توجد بيانات." />
       ) : (
         <>
           <div className="table-wrap">
@@ -648,9 +650,9 @@ export function ApAgingPage() {
             <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
+            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       }
@@ -660,7 +662,7 @@ export function ApAgingPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : !rep.data ? (
-        <p className="muted">لا توجد بيانات.</p>
+        <EmptyState title="لا توجد بيانات." />
       ) : (
         <>
           <div className="table-wrap">
@@ -683,7 +685,7 @@ export function ApAgingPage() {
           </div>
           <h3 className="sub-title">حسب المورد</h3>
           {(rep.data.suppliers ?? []).length === 0 ? (
-            <p className="muted">لا توجد مستحقات.</p>
+            <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
               <table className="table table--sticky-first">
@@ -893,9 +895,9 @@ export function SalesByPeriodPage() {
             </select>
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" onClick={() => { p.apply(); setAppliedGroup(group); }}>
+            <Button variant="primary" type="button" onClick={() => { p.apply(); setAppliedGroup(group); }}>
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       }
@@ -975,9 +977,9 @@ export function StockReportPage() {
             </select>
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" onClick={() => setAppliedBranch(branch)}>
+            <Button variant="primary" type="button" onClick={() => setAppliedBranch(branch)}>
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       }
@@ -987,7 +989,7 @@ export function StockReportPage() {
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
       ) : (rep.data?.rows ?? []).length === 0 ? (
-        <p className="muted">لا توجد أرصدة مخزون.</p>
+        <EmptyState title="لا توجد أرصدة مخزون." />
       ) : (
         <>
           <div className="total-bar">

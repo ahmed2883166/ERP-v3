@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { apiPost } from "../api";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
+import { Button } from "../components/Button";
 
 // الجلسة في sessionStorage: تنجو من إعادة تحميل الصفحة داخل نفس التبويب،
 // وتنتهي وحدها على السيرفر بعد دقائق.
@@ -134,9 +135,9 @@ export default function ResetPasswordPage() {
               />
             </label>
             <ErrorBox message={error} />
-            <button className="btn btn-primary w-100" type="submit" disabled={busy || !resetSession}>
+            <Button variant="primary" className="w-100" type="submit" disabled={busy || !resetSession}>
               {busy ? "جارٍ الحفظ…" : "حفظ كلمة المرور"}
-            </button>
+            </Button>
           </form>
         )}
       </Card>

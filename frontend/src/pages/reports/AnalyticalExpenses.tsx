@@ -15,6 +15,8 @@ import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface AnalyticalAccount {
   code: string;
@@ -98,15 +100,12 @@ export function AnalyticalExpensesPage() {
             </select>
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() =>
+            <Button variant="primary" type="button" onClick={() =>
                 setApplied({ from: dateFrom, to: dateTo, center: centerId })
               }
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
@@ -124,7 +123,7 @@ export function AnalyticalExpensesPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !report ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             <div className="kpi-row">

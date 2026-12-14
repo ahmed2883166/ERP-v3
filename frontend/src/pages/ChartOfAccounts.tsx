@@ -3,6 +3,7 @@ import { apiGet, apiPatch, apiPost, companyIdOf, type Account } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { Button } from "../components/Button";
 
 type AccountSettings = {
   id: number;
@@ -294,9 +295,9 @@ function AccountForm({
         ) : null}
       </div>
       <div className="mt-3 d-flex gap-2 align-items-center">
-        <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>
+        <Button variant="primary" type="button" disabled={saving} onClick={() => void submit()}>
           {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إضافة الحساب"}
-        </button>
+        </Button>
         <button type="button" className="btn btn-outline-secondary" onClick={onClose}>إلغاء</button>
         {error ? <span className="text-danger">{error}</span> : null}
       </div>
@@ -501,20 +502,17 @@ export default function ChartOfAccountsPage() {
             </select>
           </div>
           <div className="col-md-4 d-flex gap-2 justify-content-md-end">
-            <button type="button" className="btn btn-outline-secondary" onClick={() => setCollapsed(new Set())}>
+            <Button variant="outline-secondary" type="button" onClick={() => setCollapsed(new Set())}>
               توسيع الكل
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              onClick={() => setCollapsed(new Set(parentIds))}
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={() => setCollapsed(new Set(parentIds))}
             >
               طي الكل
-            </button>
+            </Button>
             {canCreate ? (
-              <button type="button" className="btn btn-primary" onClick={() => setForm({ kind: "create", parentId: null })}>
+              <Button variant="primary" type="button" onClick={() => setForm({ kind: "create", parentId: null })}>
                 + حساب
-              </button>
+              </Button>
             ) : null}
           </div>
         </div>
@@ -576,22 +574,16 @@ export default function ChartOfAccountsPage() {
                       <td>
                         <div className="d-flex gap-2">
                           {canCreate ? (
-                            <button
-                              type="button"
-                              className="btn btn-outline-secondary btn-sm"
-                              onClick={() => setForm({ kind: "create", parentId: a.id })}
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "create", parentId: a.id })}
                             >
                               + فرعي
-                            </button>
+                            </Button>
                           ) : null}
                           {canEdit ? (
-                            <button
-                              type="button"
-                              className="btn btn-outline-secondary btn-sm"
-                              onClick={() => setForm({ kind: "edit", account: a })}
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "edit", account: a })}
                             >
                               تعديل
-                            </button>
+                            </Button>
                           ) : null}
                         </div>
                       </td>

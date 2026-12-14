@@ -32,6 +32,8 @@ import {
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -215,13 +217,9 @@ export default function SalesOrdersPage() {
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={saving}
-              >
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ أمر البيع"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/retail/orders">
                 رجوع للقائمة
               </Link>
@@ -266,7 +264,7 @@ export default function SalesOrdersPage() {
           ) : orders.error ? (
             <ErrorBox message={orders.error} />
           ) : (orders.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد أوامر بيع بعد.</p>
+            <EmptyState title="لا توجد أوامر بيع بعد." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -297,22 +295,16 @@ export default function SalesOrdersPage() {
                             id={o.id}
                           />
                           {canEdit && o.status === "DRAFT" && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              disabled={actions.busy(o.id)}
-                              onClick={() => void actions.act(o.id, "confirm")}
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "confirm")}
                             >
                               تأكيد
-                            </button>
+                            </Button>
                           )}
                           {canCreate && o.status === "CONFIRMED" && (
-                            <button
-                              className="btn btn-sm btn-outline-secondary"
-                              disabled={actions.busy(o.id)}
-                              onClick={() => void convert(o)}
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void convert(o)}
                             >
                               تحويل لفاتورة
-                            </button>
+                            </Button>
                           )}
                           {canCreate && o.status === "CONFIRMED" && (
                             <Link
@@ -325,13 +317,10 @@ export default function SalesOrdersPage() {
                           {canEdit &&
                             (o.status === "DRAFT" ||
                               o.status === "CONFIRMED") && (
-                              <button
-                                className="btn btn-sm btn-outline-danger"
-                                disabled={actions.busy(o.id)}
-                                onClick={() => void actions.act(o.id, "cancel")}
+                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}
                               >
                                 إلغاء
-                              </button>
+                              </Button>
                             )}
                         </td>
                       )}

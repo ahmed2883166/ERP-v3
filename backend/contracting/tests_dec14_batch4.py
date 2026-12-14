@@ -24,6 +24,7 @@ from retail.tracking import create_serials
 from .models import (
     Contract,
     MaterialIssue,
+    ProgressBilling,
     Project,
     Subcontractor,
     SubcontractorContract,
@@ -243,3 +244,67 @@ class SubcontractorRetentionReleaseApiTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertFalse(SubcontractorRetentionRelease.objects.filter(contract=self.contract).exists())
+
+
+class ContractAmountBelowApprovedTests(TestCase):
+    """تخفيض قيمة العقد تحت المعتمد من المستخلصات مرفوض."""
+
+    def setUp(self):
+        from accounting.services import seed_default_chart
+        from partners.services import create_customer_with_opening
+        from rest_framework.test import APIClient
+
+        company = create_company_with_setup(name="شركة العقد")
+        seed_default_chart(company)
+        activate_core_modules(company)
+        activate_activity(company, "contracting")
+        activate_activity(company, "retail")
+        roles = seed_default_roles(company)
+        branch = company.branches.filter(is_main=True).first()
+        self.user = User.objects.create_user(
+            username="admin-ctr", password="x", role=User.Role.ADMIN, company=company, branch=branch
+        )
+        assign_role(self.user, roles["admin"], company, branch)
+        self.company, self.branch = company, branch
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        customer = create_customer_with_opening(company=company, name="عميل", opening_balance=0)
+        self.project = Project.objects.create(
+            company=company, branch=branch, name="مشروع", client=customer, status=Project.Status.ACTIVE
+        )
+        self.contract = Contract.objects.create(
+            company=company,
+            project=self.project,
+            number="C-AMT",
+            title="عقد",
+            amount=Decimal("100000"),
+            retention_rate=Decimal("10"),
+            status=Contract.Status.ACTIVE,
+        )
+        ProgressBilling.objects.create(
+            company=company,
+            project=self.project,
+            contract=self.contract,
+            number="PB-AMT",
+            billing_date=timezone.localdate(),
+            retention_rate=Decimal("10"),
+            amount=Decimal("40000"),
+            net_amount=Decimal("36000"),
+            status=ProgressBilling.Status.APPROVED,
+        )
+
+    def test_amount_cannot_drop_below_approved_billing(self):
+        resp = self.client.patch(
+            f"/api/contracting/contracts/{self.contract.pk}/", {"amount": "30000"}, format="json"
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.contract.refresh_from_db()
+        self.assertEqual(self.contract.amount, Decimal("100000"))
+
+    def test_amount_above_approved_still_allowed(self):
+        resp = self.client.patch(
+            f"/api/contracting/contracts/{self.contract.pk}/", {"amount": "120000"}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.contract.refresh_from_db()
+        self.assertEqual(self.contract.amount, Decimal("120000"))

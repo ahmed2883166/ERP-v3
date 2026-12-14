@@ -1,5 +1,7 @@
 from decimal import Decimal, InvalidOperation
 
+from django.db.models import Sum
+
 from rest_framework import serializers
 
 from core.numbering import number_on_draft_exit
@@ -237,6 +239,21 @@ class ContractSerializer(
         return contract
 
     def update(self, instance, validated_data):
+        # قيمة العقد لا تنزل تحت ما اعتُمد من مستخلصات: تخفيض عقد 100,000
+        # إلى 30,000 بعد اعتماد مستخلص 40,000 يجعل المعتمد يتجاوز قيمة
+        # العقد ويفصل المستندات المرحّلة عن سندها بلا أثر.
+        if "amount" in validated_data and validated_data["amount"] != instance.amount:
+            approved = ProgressBilling.objects.filter(contract=instance).exclude(
+                status__in=(ProgressBilling.Status.DRAFT, ProgressBilling.Status.REVERSED)
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+            if validated_data["amount"] < approved:
+                raise serializers.ValidationError(
+                    {
+                        "amount": (
+                            f"قيمة العقد لا تنزل تحت المعتمد من المستخلصات ({approved}) — اعكس المستخلص أو ارفع القيمة."
+                        )
+                    }
+                )
         contract = super().update(instance, validated_data)
         number_on_draft_exit(contract, "contract_counter", "CT")
         return contract

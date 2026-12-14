@@ -158,7 +158,8 @@ class CustomerOpeningTests(OpeningAdjustmentTestBase):
         )
         self.assertIsNotNone(log)
         self.assertEqual(log.details["old_opening_balance"], "50000.00")
-        self.assertEqual(log.details["new_opening_balance"], "70000")
+        # المسلسل يحوّل المبلغ إلى Decimal بمنزلتين، فالتفصيل يخزّن "70000.00".
+        self.assertEqual(Decimal(str(log.details["new_opening_balance"])), Decimal("70000"))
         self.assertEqual(log.details["difference"], "20000.00")
         self.assertEqual(log.details["reason"], "تصحيح رصيد أول المدة")
 

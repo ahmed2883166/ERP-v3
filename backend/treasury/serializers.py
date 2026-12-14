@@ -4,7 +4,7 @@ from rest_framework import serializers
 
 from accounting.models import ChartOfAccount
 from core.models import Currency
-from core.serializers import CompanyScopedRelatedFieldsMixin, OptionalTextFieldsMixin
+from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin, OptionalTextFieldsMixin
 
 from core.permissions import company_from_request
 
@@ -175,7 +175,8 @@ class TreasuryTransactionCreateSerializer(CompanyScopedRelatedFieldsMixin, seria
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     kind = serializers.ChoiceField(choices=TreasuryTransaction.Kind.choices)
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
-    transaction_date = serializers.DateField()
+    # اختياري: الخدمة تعتمد تاريخ اليوم عند غيابه (سلوك قائم لا نغيّره).
+    transaction_date = BlankableDateField()
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     counterpart_account = serializers.PrimaryKeyRelatedField(
         queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
@@ -211,6 +212,43 @@ class TreasuryFxCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all())
     amount_fc = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     exchange_rate = serializers.DecimalField(max_digits=18, decimal_places=6, min_value=Decimal("0.000001"))
-    transaction_date = serializers.DateField()
+    # اختياري: الخدمة تعتمد تاريخ اليوم عند غيابه.
+    transaction_date = BlankableDateField()
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     counterpart_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+
+
+class TreasuryAccountOpeningDateSerializer(serializers.Serializer):
+    # مسلسل «حقل إضافي»: يقرأ opening_date من جسم إنشاء الحساب نفسه (فيه
+    # name/kind/account...)، فرفض الحقول المجهولة هنا يكسر الإنشاء كله.
+
+    """تاريخ الرصيد الافتتاحي: تاريخ حقيقي أو "" (يُترك للخدمة)."""
+
+    opening_date = BlankableDateField()
+
+
+class ConfirmNegativeTreasurySerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    # يقرأ علم التأكيد من جسم فيه company — تُقبل كصدى للقراءة فقط.
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+
+    """تأكيد الرصيد السالب Boolean صريح — نص "false" ماكانش يعني رفضًا."""
+
+    confirm_negative_treasury = serializers.BooleanField(required=False, allow_null=True, default=None)
+
+
+class TreasuryFxPreviewSerializer(TreasuryFxCreateSerializer):
+    """معاينة حركة عملة أجنبية: نفس حقول الإنشاء بلا الحساب المقابل الإلزامي."""
+
+    counterpart_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
+
+
+class UnrealizedAsOfSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    # يقرأ التاريخ من جسم فيه company — تُقبل كصدى ويُرفض أي حقل مجهول آخر.
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+
+    """تاريخ الفروق غير المحققة — as_of أو date، يقبل ""."""
+
+    as_of = BlankableDateField()
+    date = BlankableDateField()

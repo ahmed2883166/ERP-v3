@@ -1081,3 +1081,15 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             notes=validated_data.get("notes", ""),
             user=self.context["request"].user,
         )
+
+
+class SupplierPaymentPostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """ترحيل دفعة مورّد: تأكيد الرصيد السالب Boolean صريح لا نص."""
+
+    confirm_negative_treasury = serializers.BooleanField(required=False, allow_null=True, default=None)
+
+
+class RFQAwardSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """ترسية عرض على طلب عرض سعر: معرّف العرض مطلوب."""
+
+    quote = serializers.IntegerField(min_value=1)

@@ -835,7 +835,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     tax_code=line_data.get("tax_code"),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
-                    batch=batch,
+                    batch=line_data.get("batch"),
                 )
                 if serial_numbers:
                     from .tracking import validate_serials_for_sale

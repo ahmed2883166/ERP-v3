@@ -724,9 +724,17 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     component.Method.PERCENT_BASIC,
                     component.Method.MANUAL,
                 )
-                and payable_days < daily_divisor
             ):
-                amount = money(amount * payable_days / daily_divisor) if daily_divisor else Decimal("0.00")
+                # التناسب بأيام الاستحقاق وبأيام سريان العنصر معًا: بدل يبدأ
+                # في 16 من الشهر كان يُدفع كاملًا لأن أيام العمل 30.
+                component_days = payable_days
+                if assignment.effective_from or assignment.effective_to:
+                    span_start = max(cycle.period_start, assignment.effective_from or cycle.period_start)
+                    span_end = min(cycle.period_end, assignment.effective_to or cycle.period_end)
+                    span_days = Decimal(max(0, (span_end - span_start).days + 1))
+                    component_days = min(component_days, span_days)
+                if component_days < daily_divisor:
+                    amount = money(amount * component_days / daily_divisor) if daily_divisor else Decimal("0.00")
             if component.kind == component.Kind.EARNING:
                 earnings += amount
                 if component.affects_taxable_base:
@@ -1292,7 +1300,9 @@ def post_payroll_cycle(cycle_id, actor=None):
                             "account": accounts["insurance_receivable"],
                             "debit": Decimal("0"),
                             "credit": line.amount,
-                            "description": f"{line.name_snapshot} — {result.employee.full_name_ar}",
+                            "description": (
+                                f"{line.name_snapshot} — {result.employee.full_name_ar} [EMP-{result.employee_id}]"
+                            ),
                         }
                     )
                 elif line.code_snapshot == "INS-RECV" and not line.display_only:
@@ -1306,9 +1316,11 @@ def post_payroll_cycle(cycle_id, actor=None):
                             "account": accounts["insurance_receivable"],
                             "debit": line.amount,
                             "credit": Decimal("0"),
-                            # اسم الموظف في البيان: به يُحدَّد رصيد المديونية
-                            # المفتوح لكل موظف عند الاسترداد في دورة تالية.
-                            "description": f"{line.name_snapshot} — {result.employee.full_name_ar}",
+                            # العلامة [EMP-<id>] هي مفتاح المديونية: الاسم
+                            # وحده يخلط الموظفين عند تشابه الأسماء.
+                            "description": (
+                                f"{line.name_snapshot} — {result.employee.full_name_ar} [EMP-{result.employee_id}]"
+                            ),
                         }
                     )
                     lines.append(
@@ -2002,12 +2014,21 @@ def _open_insurance_debt(company, employee):
 
     from accounting.models import JournalLine
 
-    rows = JournalLine.objects.filter(
-        entry__company=company,
-        entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
-        account__code="1156",
-        description__contains=employee.full_name_ar,
-    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    # المديونية تُربط بالموظف لا باسمه: تشابه الأسماء يخلط الاسترداد،
+    # وإعادة التسمية تجعل المديونية يتيمة. السطور الجديدة تحمل علامة
+    # [EMP-<id>] في بيانها، والقديمة (بلا علامة) تُطابق بالاسم فقط.
+    rows = (
+        JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+            account__code="1156",
+        )
+        .filter(
+            Q(description__contains=f"[EMP-{employee.pk}]")
+            | (Q(description__contains=employee.full_name_ar) & ~Q(description__contains="[EMP-"))
+        )
+        .aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    )
     return money((rows["debit"] or Decimal("0")) - (rows["credit"] or Decimal("0")))
 
 
@@ -2753,6 +2774,16 @@ def decide_recruitment_offer(offer_id, *, accept, employee_code=None, actor=None
         raise ValidationError("هذا العرض حُسم من قبل.")
     if accept and offer.candidate.status == RecruitmentCandidate.Status.HIRED:
         raise ValidationError("المرشح معيّن بالفعل من عرض آخر؛ لا تعيين ثانٍ لنفس المرشح.")
+    if accept:
+        # عرض منتهٍ أو مرشح مرفوض أو وظيفة اتشغلت: القبول كان يفتح تعيينًا
+        # على وظيفة مغلقة أو لمرشح انسحب.
+        if offer.expires_on is not None and offer.expires_on < timezone.localdate():
+            raise ValidationError(f"انتهت صلاحية العرض بتاريخ {offer.expires_on}؛ أصدر عرضًا جديدًا.")
+        if offer.candidate.status == RecruitmentCandidate.Status.REJECTED:
+            raise ValidationError("المرشح مرفوض — لا يُقبل عرضه؛ أعده للمقابلة أولًا.")
+        request_now = offer.candidate.request
+        if request_now.status == RecruitmentRequest.Status.FILLED:
+            raise ValidationError("الوظيفة اكتمل عددها (FILLED)؛ لا تعيين جديد عليها.")
     # القبول ينشئ موظفًا في فرع العرض: مستخدم محدود بفرع لا يحسم عرض فرع آخر.
     if branch_scope is not None and offer.branch_id != branch_scope.pk:
         raise ValidationError("هذا العرض يخص فرعًا آخر خارج نطاقك.")
@@ -3512,6 +3543,8 @@ def approve_bonus_run(run_id, actor=None, branch=None):
         employees=run.employees,
         document="دورة المكافآت",
     )
+    if branch is not None and run.lines.exclude(employee__branch=branch).exists():
+        raise ValidationError("دورة المكافآت تضم سطورًا لموظفين من فرع آخر خارج نطاقك.")
     if not run.lines.exists():
         if run.value <= 0:
             raise ValidationError("أدخل سطور المكافآت يدويًا أو قيمة موجبة لتوليدها من النطاق.")

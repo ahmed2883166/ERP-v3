@@ -335,10 +335,14 @@ def _pre_period_outstanding(company, treasury_account, period_start):
                 }
             )
         return rows
-    lines = effective_journal_lines(company).filter(
-        account=treasury_account.account,
-        entry__entry_date__lte=before,
-    ).exclude(entry__source_type="treasury_opening")
+    lines = (
+        effective_journal_lines(company)
+        .filter(
+            account=treasury_account.account,
+            entry__entry_date__lte=before,
+        )
+        .exclude(entry__source_type="treasury_opening")
+    )
     sibling_ids = _sibling_entry_ids(company, treasury_account)
     if sibling_ids:
         lines = lines.exclude(entry_id__in=sibling_ids)
@@ -1160,9 +1164,7 @@ def parse_statement_csv(
             # مطابقة مارس يشوّه الأرصدة والمطابقة معًا.
             if period_start is not None and period_end is not None:
                 if not (period_start <= line_date <= period_end):
-                    raise ValueError(
-                        f"التاريخ {line_date} خارج فترة المطابقة ({period_start} — {period_end})."
-                    )
+                    raise ValueError(f"التاريخ {line_date} خارج فترة المطابقة ({period_start} — {period_end}).")
             if idx.get("amount") is not None:
                 amount = _parse_csv_amount(cell("amount"))
             else:

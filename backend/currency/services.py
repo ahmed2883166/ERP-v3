@@ -40,9 +40,7 @@ def revaluable_account_codes(company) -> list:
 
     codes = set(REVALUABLE_ACCOUNTS)
     codes |= set(
-        TreasuryAccount.objects.filter(company=company, account__isnull=False).values_list(
-            "account__code", flat=True
-        )
+        TreasuryAccount.objects.filter(company=company, account__isnull=False).values_list("account__code", flat=True)
     )
     return sorted(codes)
 

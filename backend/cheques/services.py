@@ -425,8 +425,7 @@ def clear_cheque(
     # قبل أن يحق للمورّد تحصيله.
     if cheque.kind == Cheque.Kind.ISSUED and clear_date < cheque.due_date:
         raise ValueError(
-            f"لا يمكن صرف شيك صادر قبل تاريخ استحقاقه ({cheque.due_date}) — "
-            f"تاريخ الصرف المطلوب {clear_date}."
+            f"لا يمكن صرف شيك صادر قبل تاريخ استحقاقه ({cheque.due_date}) — تاريخ الصرف المطلوب {clear_date}."
         )
     # تحصيل قبل الإيداع غير ممكن: الشيك لم يكن في البنك بعد.
     if cheque.deposit_date is not None and clear_date < cheque.deposit_date:

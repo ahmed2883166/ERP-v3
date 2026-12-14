@@ -4,23 +4,28 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('price_lists', '0002_alter_pricelistline_min_quantity_and_more'),
-        ('retail', '0033_product_tax_code'),
+        ("price_lists", "0002_alter_pricelistline_min_quantity_and_more"),
+        ("retail", "0033_product_tax_code"),
     ]
 
     operations = [
         migrations.AlterUniqueTogether(
-            name='pricelistline',
+            name="pricelistline",
             unique_together=set(),
         ),
         migrations.AddConstraint(
-            model_name='pricelistline',
-            constraint=models.UniqueConstraint(condition=models.Q(('valid_from__isnull', True)), fields=('price_list', 'product', 'min_quantity'), name='uq_price_line_base'),
+            model_name="pricelistline",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("valid_from__isnull", True)),
+                fields=("price_list", "product", "min_quantity"),
+                name="uq_price_line_base",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='pricelistline',
-            constraint=models.UniqueConstraint(fields=('price_list', 'product', 'min_quantity', 'valid_from'), name='uq_price_line_scheduled'),
+            model_name="pricelistline",
+            constraint=models.UniqueConstraint(
+                fields=("price_list", "product", "min_quantity", "valid_from"), name="uq_price_line_scheduled"
+            ),
         ),
     ]

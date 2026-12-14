@@ -4,15 +4,14 @@ from django.db import migrations
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('cheques', '0003_cheque_deposit_date_alter_cheque_status'),
-        ('core', '0025_company_sales_invoice_approval_required'),
+        ("cheques", "0003_cheque_deposit_date_alter_cheque_status"),
+        ("core", "0025_company_sales_invoice_approval_required"),
     ]
 
     operations = [
         migrations.AlterUniqueTogether(
-            name='cheque',
-            unique_together={('company', 'kind', 'bank_name', 'cheque_number')},
+            name="cheque",
+            unique_together={("company", "kind", "bank_name", "cheque_number")},
         ),
     ]

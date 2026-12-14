@@ -21,7 +21,6 @@ from treasury.services import post_treasury_opening
 
 from .models import BankReconciliation
 from .services import (
-    add_statement_line,
     book_balance,
     complete_reconciliation,
     compute_summary,
@@ -126,7 +125,9 @@ class CsvPeriodTests(TestCase):
         return "\n".join(lines)
 
     def test_preview_flags_out_of_period_rows(self):
-        preview = preview_statement_import(self.recon, self._csv("2026-01-10", "2026-03-10", "2026-04-02"), mapping=MAPPING)
+        preview = preview_statement_import(
+            self.recon, self._csv("2026-01-10", "2026-03-10", "2026-04-02"), mapping=MAPPING
+        )
         self.assertEqual(len(preview["rows"]), 1)
         self.assertEqual(preview["error_rows"], 2)
         joined = " ".join(e["error"] for e in preview["errors"])
@@ -190,6 +191,7 @@ class ForeignOpeningBalanceTests(TestCase):
         summary = compute_summary(recon)
         self.assertEqual(summary["book_balance"], Decimal("150.00"))
         self.assertEqual(summary["difference"], Decimal("0.00"))
+
 
 class CompletedReconciliationProtectsItsMonthTests(TestCase):
     """(11) مطابقة مكتملة تحمي شهرها من قيد رجعي."""

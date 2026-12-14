@@ -8,7 +8,7 @@ from django.test import TestCase
 from core.services import create_fiscal_year
 from partners.services import create_supplier_with_opening
 from procurement.models import LandedCostDocument, LandedCostLine
-from procurement.services import compute_landed_allocations, post_landed_cost
+from procurement.services import compute_landed_allocations
 from procurement.tests import make_company
 from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine, PurchaseOrder, PurchaseOrderLine
 from purchasing.services import post_purchase_invoice

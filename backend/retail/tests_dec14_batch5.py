@@ -6,8 +6,8 @@ from decimal import Decimal
 from django.test import TestCase
 
 from partners.services import create_customer_with_opening
-from retail.models import Product, SalesInvoice, SalesInvoiceLine, SalesOrder, SalesOrderLine
-from retail.services import check_credit_limit, convert_order_to_invoice, post_sales_invoice
+from retail.models import Product, SalesInvoice, SalesOrder, SalesOrderLine
+from retail.services import check_credit_limit, convert_order_to_invoice
 from retail.tests import make_company
 
 
@@ -15,9 +15,7 @@ class CreditLimitWithholdingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.today = datetime.date.today()
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل حد", opening_balance=Decimal("0")
-        )
+        self.customer = create_customer_with_opening(company=self.company, name="عميل حد", opening_balance=Decimal("0"))
         self.customer.credit_limit = Decimal("950")
         self.customer.save(update_fields=["credit_limit"])
 

@@ -38,9 +38,7 @@ class TrialBalanceExportTests(TestCase):
     def test_xlsx_export_returns_a_spreadsheet(self):
         res = self.client.get(self._url("xlsx"))
         self.assertEqual(res.status_code, 200, res.content[:200])
-        self.assertEqual(
-            res["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
+        self.assertEqual(res["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         # ملف xlsx يبدأ بحرفي ZIP.
         self.assertEqual(res.content[:2], b"PK")
         self.assertIn("attachment", res["Content-Disposition"])

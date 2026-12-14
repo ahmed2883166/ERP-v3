@@ -44,7 +44,9 @@ class ChequeBatch5Tests(TestCase):
         )
         self.today = datetime.date.today()
 
-    def _cheque(self, *, kind=Cheque.Kind.RECEIVED, number="B5-1", bank_name="بنك مصر", issue_days_ago=0, due_in_days=30):
+    def _cheque(
+        self, *, kind=Cheque.Kind.RECEIVED, number="B5-1", bank_name="بنك مصر", issue_days_ago=0, due_in_days=30
+    ):
         return create_cheque(
             company=self.company,
             kind=kind,

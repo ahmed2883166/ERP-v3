@@ -109,13 +109,16 @@ class CustodyCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
     issue_date = serializers.DateField()
 
 
-class CustodySettlementLineInputSerializer(serializers.Serializer):
+class CustodySettlementLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     receipt_ref = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
     # لا حقل «ملاحظة» هنا: الموديل بلا عمود لها، وقبولها صامتًا يعني كتابة
     # المستخدم تضيع وهو يظنها محفوظة. الشاشة أُزيل منها الحقل، وأي عميل
-    # يرسله يُرفض بحقل مجهول بدل أن يفقده بصمت.
+    # يرسله يُرفض بحقل مجهول بدل أن يفقده بصمت — ولهذا يرث هذا المسلسل
+    # CompanyScopedRelatedFieldsMixin: مسلسل DRF العادي يتجاهل الحقول
+    # المجهولة بصمت، فيمرّ «note» بلا رفض. المزيج يرفضها ويضيّق حساب
+    # المصروف على شركة الطلب.
 
 
 class CustodySettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

@@ -96,6 +96,7 @@ class LandedCostServiceLineTests(TestCase):
             total_amount=Decimal("100"),
         )
         LandedCostLine.objects.create(document=doc, kind="FREIGHT", description="شحن", amount=Decimal("100"))
+        self.assertEqual(invoice.lines.count(), 2)
         rows = compute_landed_allocations(doc)
         self.assertEqual([r["invoice_line"].pk for r in rows], [goods_inv.pk])
         self.assertEqual(rows[0]["allocated_amount"], Decimal("100.00"))

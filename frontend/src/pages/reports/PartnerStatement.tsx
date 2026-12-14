@@ -19,6 +19,7 @@ import { DOC_TYPE_AR, labelOf } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
+import { Button } from "../../components/Button";
 function StatementTable({ lines }: { lines: StatementLine[] }) {
   return (
     <table>
@@ -155,11 +156,7 @@ export function PartnerStatementPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              disabled={!partnerId}
-              onClick={() =>
+            <Button variant="primary" type="button" disabled={!partnerId} onClick={() =>
                 setApplied({
                   from: dateFrom,
                   to: dateTo,
@@ -169,7 +166,7 @@ export function PartnerStatementPage() {
               }
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>

@@ -5,6 +5,8 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { useLookups } from "../commercial";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 // سياسة شراء لكل فرع: تعطيل الشراء في الفرع أو حصر مورديه المسموحين.
 // فرع بلا سياسة = شراء غير مقيد. تُفرض السياسة عند إنشاء أمر الشراء
@@ -160,9 +162,9 @@ export default function BranchPurchasePoliciesPage() {
             </p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ السياسة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/purchasing/branch-policies">رجوع للقائمة</Link>
             </div>
           </form>
@@ -180,7 +182,7 @@ export default function BranchPurchasePoliciesPage() {
         ) : policies.error ? (
           <ErrorBox message={policies.error} />
         ) : (policies.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد سياسات — شراء كل الفروع غير مقيد.</p>
+          <EmptyState title="لا توجد سياسات — شراء كل الفروع غير مقيد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -203,20 +205,16 @@ export default function BranchPurchasePoliciesPage() {
                     {(canEdit || canDelete) && (
                       <td className="row-actions">
                         {canEdit && (
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => void toggleEnabled(p)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleEnabled(p)}
                           >
                             {p.purchasing_enabled ? "تعطيل الشراء" : "تفعيل الشراء"}
-                          </button>
+                          </Button>
                         )}
                         {canDelete && (
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => void remove(p)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => void remove(p)}
                           >
                             حذف السياسة
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}

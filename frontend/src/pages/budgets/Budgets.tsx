@@ -23,6 +23,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface BudgetRow {
   account_code: string;
@@ -354,18 +356,13 @@ export function BudgetsPage() {
                     </select>
                   </label>
                   <div className="form-actions">
-                    <button
-                      className="btn"
-                      type="button"
-                      onClick={addAccount}
-                      disabled={!canManage || !accountId}
-                    >
+                    <Button variant="primary" type="button" onClick={addAccount} disabled={!canManage || !accountId}>
                       إضافة
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 {allRows.length === 0 ? (
-                  <p className="muted">لا توجد سطور موازنة بعد — أضف حسابًا من القائمة أعلاه.</p>
+                  <EmptyState title="لا توجد سطور موازنة بعد — أضف حسابًا من القائمة أعلاه." />
                 ) : (
                   <div className="table-wrap">
                     <table className="table sticky-first grid-months">
@@ -418,13 +415,9 @@ export function BudgetsPage() {
                 </p>
                 {formError && <ErrorBox message={formError} />}
                 <div className="form-actions">
-                  <button
-                    className="btn btn-primary"
-                    type="submit"
-                    disabled={!canManage || saving}
-                  >
+                  <Button variant="primary" type="submit" disabled={!canManage || saving}>
                     {saving ? "جارٍ الحفظ…" : "حفظ الموازنة"}
-                  </button>
+                  </Button>
                   <Link
                     className="btn btn-outline-secondary"
                     to={fyId ? `/budgets?fy=${fyId}` : "/budgets"}
@@ -491,7 +484,7 @@ export function BudgetsPage() {
           ) : report.error ? (
             <ErrorBox message={report.error} />
           ) : !report.data || report.data.rows.length === 0 ? (
-            <p className="muted">لا توجد سطور موازنة لهذه السنة.</p>
+            <EmptyState title="لا توجد سطور موازنة لهذه السنة." />
           ) : (
             <>
               <p className="muted">

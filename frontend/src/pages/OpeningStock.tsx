@@ -6,6 +6,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, PageHeader, useLoad } from "../components/ui";
 import { todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
 
 // رصيد المخزون الافتتاحي — شاشة مستقلة (كانت ملتصقة أسفل شاشة الأرصدة).
 type OpeningStockRow = {
@@ -204,9 +205,9 @@ export default function OpeningStockPage() {
                 />
               </label>
             </div>
-            <button className="btn" onClick={submitOpening}>
+            <Button variant="primary" type="button" onClick={submitOpening}>
               إنشاء الرصيد الافتتاحي
-            </button>
+            </Button>
           </>
         )}
         {(openings.data ?? []).length ? (
@@ -241,13 +242,11 @@ export default function OpeningStockPage() {
                     </td>
                     <td>
                       {o.status !== "REVERSED" ? (
-                        <button
-                          className="btn"
-                          onClick={() => reverseOpening(o.id)}
+                        <Button variant="primary" type="button" onClick={() => reverseOpening(o.id)}
                           disabled={!canReverseOpening}
                         >
                           عكس
-                        </button>
+                        </Button>
                       ) : null}
                     </td>
                   </tr>

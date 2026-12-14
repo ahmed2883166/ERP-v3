@@ -15,6 +15,8 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 const STATUS_BADGE: Record<CustomerAdvance["status"], { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
@@ -218,9 +220,9 @@ export default function CustomerAdvancesPage() {
             </p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الدفعة المقدمة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/retail/customer-advances">رجوع للقائمة</Link>
             </div>
           </form>
@@ -255,7 +257,7 @@ export default function CustomerAdvancesPage() {
         ) : advances.error ? (
           <ErrorBox message={advances.error} />
         ) : (advances.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد دفعات مقدمة بعد.</p>
+          <EmptyState title="لا توجد دفعات مقدمة بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -283,16 +285,14 @@ export default function CustomerAdvancesPage() {
                         <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
                         <td>
                           {canPost && adv.status !== "REVERSED" && remaining > 0 && (
-                            <button type="button" className="btn btn-sm" disabled={busy}
-                              onClick={() => (recognizingId === adv.id ? setRecognizingId(null) : openRecognize(adv))}>
+                            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => (recognizingId === adv.id ? setRecognizingId(null) : openRecognize(adv))}>
                               اعتراف بالإيراد
-                            </button>
+                            </Button>
                           )}{" "}
                           {canPost && adv.status !== "REVERSED" && (
-                            <button type="button" className="btn btn-sm" disabled={busy}
-                              onClick={() => reverseAdvance(adv)}>
+                            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => reverseAdvance(adv)}>
                               عكس الدفعة
-                            </button>
+                            </Button>
                           )}
                         </td>
                       </tr>
@@ -319,14 +319,12 @@ export default function CustomerAdvancesPage() {
                               </label>
                             </div>
                             <div className="form-actions">
-                              <button type="button" className="btn btn-primary" disabled={busy}
-                                onClick={() => submitRecognize(adv)}>
+                              <Button variant="primary" type="button" disabled={busy} onClick={() => submitRecognize(adv)}>
                                 {busy ? "جارٍ الاعتراف…" : "تأكيد الاعتراف"}
-                              </button>
-                              <button type="button" className="btn" disabled={busy}
-                                onClick={() => setRecognizingId(null)}>
+                              </Button>
+                              <Button variant="primary" type="button" disabled={busy} onClick={() => setRecognizingId(null)}>
                                 إلغاء
-                              </button>
+                              </Button>
                             </div>
                           </td>
                         </tr>
@@ -342,10 +340,9 @@ export default function CustomerAdvancesPage() {
                                 {canPost && !rec.reversed && adv.status !== "REVERSED" && (
                                   <>
                                     {" "}
-                                    <button type="button" className="btn btn-sm" disabled={busy}
-                                      onClick={() => reverseRecognition(adv, rec.id)}>
+                                    <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => reverseRecognition(adv, rec.id)}>
                                       عكس الاعتراف
-                                    </button>
+                                    </Button>
                                   </>
                                 )}
                                 {"؛ "}

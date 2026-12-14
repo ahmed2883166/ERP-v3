@@ -11,6 +11,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Button } from "../components/Button";
 
 function asList<T>(data: T[] | { results?: T[] } | null): T[] {
   if (!data) return [];
@@ -305,9 +306,9 @@ export default function UsersPage() {
       {notice && <div className="alert alert-success">{notice}</div>}
 
       <div className="tabs">
-        <button type="button" className="tab active">
+        <Button plain type="button">
           المستخدمون <span className="tab-count">{list.length}</span>
-        </button>
+        </Button>
         <Link className="tab" to="/permissions/roles">
           الأدوار
         </Link>
@@ -372,63 +373,43 @@ export default function UsersPage() {
                   </td>
                   <td className="actions-cell">
                     <div className="row-menu-wrap">
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label="إجراءات"
-                        aria-haspopup="menu"
-                        aria-expanded={menuFor === u.id}
-                        onClick={() => setMenuFor(menuFor === u.id ? null : u.id)}
+                      <Button plain type="button" aria-label="إجراءات" aria-haspopup="menu" aria-expanded={menuFor === u.id} onClick={() => setMenuFor(menuFor === u.id ? null : u.id)}
                       >
                         ⋯
-                      </button>
+                      </Button>
                       {menuFor === u.id && (
                         <div className="row-menu" role="menu">
-                          <button
-                            type="button"
-                            className="menu-item"
-                            onClick={() => {
+                          <Button plain type="button" onClick={() => {
                               startEdit(u);
                               setMenuFor(null);
                             }}
                           >
                             تعديل
-                          </button>
-                          <button
-                            type="button"
-                            className="menu-item"
-                            disabled={busyId === u.id}
-                            onClick={() => {
+                          </Button>
+                          <Button plain type="button" disabled={busyId === u.id} onClick={() => {
                               void toggleActive(u);
                               setMenuFor(null);
                             }}
                           >
                             {u.is_active === false ? "تفعيل" : "إيقاف"}
-                          </button>
+                          </Button>
                           {u.pending_email && (
-                            <button
-                              type="button"
-                              className="menu-item"
-                              disabled={busyId === u.id}
-                              onClick={() => {
+                            <Button plain type="button" disabled={busyId === u.id} onClick={() => {
                                 setMenuFor(null);
                                 void onCancelEmailChange(u);
                               }}
                             >
                               إلغاء البريد المعلّق
-                            </button>
+                            </Button>
                           )}
-                          <button
-                            type="button"
-                            className="menu-item"
-                            onClick={() => {
+                          <Button plain type="button" onClick={() => {
                               setResetFor(u.id);
                               setTempPassword("");
                               setFormError(null);
                             }}
                           >
                             كلمة مرور
-                          </button>
+                          </Button>
                           {resetFor === u.id && (
                             <div className="menu-reset">
                               <input
@@ -439,36 +420,25 @@ export default function UsersPage() {
                                 autoComplete="new-password"
                               />
                               <div className="menu-reset-actions">
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-primary"
-                                  disabled={busyId === u.id}
-                                  onClick={() => void onResetPassword(u)}
+                                <Button variant="primary" size="sm" type="button" disabled={busyId === u.id} onClick={() => void onResetPassword(u)}
                                 >
                                   تأكيد
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  onClick={() => setResetFor(null)}
+                                </Button>
+                                <Button variant="primary" size="sm" type="button" onClick={() => setResetFor(null)}
                                 >
                                   إلغاء
-                                </button>
+                                </Button>
                               </div>
                             </div>
                           )}
                           {u.id !== user?.id && (
-                            <button
-                              type="button"
-                              className="menu-item danger"
-                              disabled={busyId === u.id}
-                              onClick={() => {
+                            <Button plain type="button" disabled={busyId === u.id} onClick={() => {
                                 setMenuFor(null);
                                 void onDelete(u);
                               }}
                             >
                               حذف
-                            </button>
+                            </Button>
                           )}
                         </div>
                       )}
@@ -492,9 +462,9 @@ export default function UsersPage() {
           <div className="side-panel-head">
             <h3>{editing ? `تعديل: ${editing.username}` : "مستخدم جديد"}</h3>
             {editing ? (
-              <button type="button" className="btn btn-sm" onClick={startCreate}>
+              <Button variant="primary" size="sm" type="button" onClick={startCreate}>
                 جديد
-              </button>
+              </Button>
             ) : (
               <span className="chip-soft">مسودة</span>
             )}
@@ -565,13 +535,13 @@ export default function UsersPage() {
               </select>
             </label>
             <div className="form-actions field-wide">
-              <button type="submit" className="btn btn-primary" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء المستخدم"}
-              </button>
+              </Button>
               {editing && (
-                <button type="button" className="btn" onClick={startCreate}>
+                <Button variant="primary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>

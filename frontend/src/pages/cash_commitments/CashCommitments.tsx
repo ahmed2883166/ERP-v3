@@ -18,6 +18,8 @@ import {
 } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 const TYPE_LABELS: Record<string, string> = {
   TAX: "ضرائب",
@@ -283,9 +285,9 @@ export default function CashCommitmentsPage() {
                 ))}
               </select>
             </label>
-            <button type="submit" className="btn-primary" disabled={saving}>
+            <Button plain type="submit" disabled={saving}>
               {saving ? "جارٍ التسجيل…" : "تسجيل الالتزام"}
-            </button>
+            </Button>
           </form>
         </Card>
       )}
@@ -312,7 +314,7 @@ export default function CashCommitmentsPage() {
         />
         <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem", flexWrap: "wrap" }}>
           {(["", ...Object.keys(TYPE_LABELS)] as string[]).map((t) => (
-            <button
+            <button type="button"
               key={t || "all"}
               className={filterType === t ? "btn-small btn-primary" : "btn-small"}
               onClick={() => setFilterType(t)}
@@ -347,7 +349,7 @@ export default function CashCommitmentsPage() {
                 <td>{STATUS_LABELS[c.status] ?? c.status}</td>
                 <td>
                   {canPost && c.status !== "PAID" && (
-                    <button className="btn-small" onClick={() => setSelectedId(c.id)}>
+                    <button type="button" className="btn-small" onClick={() => setSelectedId(c.id)}>
                       دفع
                     </button>
                   )}
@@ -357,7 +359,7 @@ export default function CashCommitmentsPage() {
           </tbody>
         </table>
         </div>
-        {(commitments.data ?? []).length === 0 && <p className="muted">لا توجد التزامات نقدية بعد.</p>}
+        {(commitments.data ?? []).length === 0 && <EmptyState title="لا توجد التزامات نقدية بعد." />}
       </Card>
 
       {selected && canPost && (
@@ -390,9 +392,9 @@ export default function CashCommitmentsPage() {
               تاريخ الدفع
               <DateInput value={payDate} onChange={setPayDate} required />
             </label>
-            <button type="submit" className="btn-primary" disabled={saving}>
+            <Button plain type="submit" disabled={saving}>
               ترحيل الدفعة
-            </button>
+            </Button>
           </form>
 
           <h4 style={{ marginTop: "1rem" }}>الدفعات</h4>
@@ -415,7 +417,7 @@ export default function CashCommitmentsPage() {
                   <td>{p.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>
                     {canReverse && p.status === "POSTED" && (
-                      <button className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
+                      <button type="button" className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
                         عكس
                       </button>
                     )}

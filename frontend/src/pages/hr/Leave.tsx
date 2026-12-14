@@ -11,6 +11,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 // أنواع الإجازة في النظام: سنوية / مرضية / عارضة / بدون راتب.
 const KIND_LABELS: Record<string, string> = {
@@ -170,9 +172,9 @@ export default function LeavePage() {
               <input value={reason} onChange={(e) => setReason(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "تقديم الطلب"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/hr/leave">رجوع للقائمة</Link>
             </div>
           </form>
@@ -222,7 +224,7 @@ export default function LeavePage() {
         ) : requests.error ? (
           <ErrorBox message={requests.error} />
         ) : (requests.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد طلبات إجازات.</p>
+          <EmptyState title="لا توجد طلبات إجازات." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -251,34 +253,26 @@ export default function LeavePage() {
                     <td>
                       {r.status === "pending" && canApprove && (
                         <>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            disabled={acting === r.id}
-                            onClick={() => {
+                          <Button variant="primary" size="sm" type="button" disabled={acting === r.id} onClick={() => {
                               if (!window.confirm(`اعتماد إجازة ${r.employee_name ?? "الموظف"}؟ تُخصم من رصيده ولا تُعدَّل بعد الاعتماد.`)) return;
                               void act(r.id, "approve");
                             }}
                           >
                             اعتماد
-                          </button>{" "}
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-danger"
-                            disabled={acting === r.id}
-                            onClick={() => {
+                          </Button>{" "}
+                          <Button variant="outline-danger" size="sm" type="button" disabled={acting === r.id} onClick={() => {
                               if (!window.confirm(`رفض إجازة ${r.employee_name ?? "الموظف"}؟`)) return;
                               void act(r.id, "reject");
                             }}
                           >
                             رفض
-                          </button>{" "}
+                          </Button>{" "}
                         </>
                       )}
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(r)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

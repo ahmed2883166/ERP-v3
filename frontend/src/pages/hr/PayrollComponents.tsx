@@ -31,6 +31,8 @@ import {
   kindLabel,
   methodLabel,
 } from "./payrollComponentOptions";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 /** تطبيع البحث العربي: بلا تشكيل، واختلافات الألف والياء والتاء المربوطة. */
 function normalize(value: string): string {
@@ -234,13 +236,9 @@ export default function PayrollComponentsPage() {
             </select>
           </label>
           {filtering && (
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              onClick={resetFilters}
-            >
+            <Button variant="outline-secondary" type="button" onClick={resetFilters}>
               مسح الفلاتر
-            </button>
+            </Button>
           )}
           <span style={{ color: "var(--muted)" }}>
             عدد النتائج: {filtering ? `${rows.length} من ${total}` : total}
@@ -252,9 +250,9 @@ export default function PayrollComponentsPage() {
         ) : components.error ? (
           <ErrorBox message={components.error} />
         ) : total === 0 ? (
-          <p className="muted">لا توجد بنود مرتب بعد.</p>
+          <EmptyState title="لا توجد بنود مرتب بعد." />
         ) : rows.length === 0 ? (
-          <p className="muted">لا توجد بنود مطابقة للبحث أو الفلاتر.</p>
+          <EmptyState title="لا توجد بنود مطابقة للبحث أو الفلاتر." />
         ) : (
           <>
             <div className="table-wrap">
@@ -325,14 +323,10 @@ export default function PayrollComponentsPage() {
                             </Link>
                           )}{" "}
                           {canDelete && (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-danger"
-                              disabled={busyId === component.id}
-                              onClick={() => void remove(component)}
+                            <Button variant="outline-danger" size="sm" type="button" disabled={busyId === component.id} onClick={() => void remove(component)}
                             >
                               حذف
-                            </button>
+                            </Button>
                           )}
                         </td>
                       </tr>

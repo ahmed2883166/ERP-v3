@@ -11,6 +11,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { BLOOD_TYPES, useMedicalLookups } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
 
 interface PatientForm {
   name: string;
@@ -243,14 +244,14 @@ export default function PatientsPage() {
               <input value={form.emergency_contact_phone} onChange={(e) => setF("emergency_contact_phone", e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ المريض"}
-              </button>
+              </Button>
           <Link className="btn btn-outline-secondary" to="/medical/patients">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -302,14 +303,14 @@ export default function PatientsPage() {
                     <td>{p.emergency_contact_phone || "—"}</td>
                     <td>
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(p)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}{" "}
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(p)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

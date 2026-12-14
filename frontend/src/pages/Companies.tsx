@@ -13,6 +13,8 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 /** العملات المعروضة في نموذج الشركة — نفس قائمة الإعداد الأولي. */
 const CURRENCIES = [
@@ -268,9 +270,9 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
         <span className="muted small">
           الإنشاء يبني الشركة كاملة: فرع رئيسي، سنة مالية، دليل حسابات، موديولات، وأدوار.
         </span>
-        <button type="submit" className="btn btn-primary" disabled={busy || !name.trim() || !managerReady}>
+        <Button variant="primary" type="submit" disabled={busy || !name.trim() || !managerReady}>
           {busy ? "جارٍ الإنشاء…" : "إنشاء الشركة كاملة"}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -417,13 +419,10 @@ export default function CompaniesPage() {
                 <>
                   <CreatedSummary result={created} />
                   <div className="form-actions">
-                    <button
-                      type="button"
-                      className="btn btn-outline-secondary"
-                      onClick={() => setCreated(null)}
+                    <Button variant="outline-secondary" type="button" onClick={() => setCreated(null)}
                     >
                       إضافة شركة أخرى
-                    </button>
+                    </Button>
                   </div>
                 </>
               ) : showNewCompany ? (
@@ -441,13 +440,10 @@ export default function CompaniesPage() {
                     حسابات، موديولات النواة والأنشطة، مدير الشركة وأدواره.
                   </p>
                   <div className="form-actions">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => setShowNewCompany(true)}
+                    <Button variant="primary" type="button" onClick={() => setShowNewCompany(true)}
                     >
                       + شركة جديدة
-                    </button>
+                    </Button>
                   </div>
                 </>
               )}
@@ -455,7 +451,7 @@ export default function CompaniesPage() {
           ) : null}
           <Card title={`الشركات (${(companies.data ?? []).length})`}>
             {(companies.data ?? []).length === 0 ? (
-              <p className="muted">لا توجد شركات.</p>
+              <EmptyState title="لا توجد شركات." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -547,24 +543,21 @@ export default function CompaniesPage() {
                   <input value={branchForm.address} onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })} />
                 </label>
                 <div className="form-actions">
-                  <button className="btn btn-primary" type="submit" disabled={branchSaving}>
+                  <Button variant="primary" type="submit" disabled={branchSaving}>
                     {branchSaving ? "جارٍ الحفظ…" : branchForm.id ? "حفظ تعديل الفرع" : "+ إضافة فرع"}
-                  </button>
+                  </Button>
                   {branchForm.id ? (
-                    <button
-                      type="button"
-                      className="btn btn-outline-secondary"
-                      onClick={() => setBranchForm({ id: 0, name: "", phone: "", address: "" })}
+                    <Button variant="outline-secondary" type="button" onClick={() => setBranchForm({ id: 0, name: "", phone: "", address: "" })}
                     >
                       إلغاء التعديل
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
                 <ErrorBox message={branchError} />
               </form>
             )}
             {(branches.data ?? []).length === 0 ? (
-              <p className="muted">لا توجد فروع للشركة الحالية.</p>
+              <EmptyState title="لا توجد فروع للشركة الحالية." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -590,10 +583,7 @@ export default function CompaniesPage() {
                         {showBranchAddress ? <td>{b.address || "—"}</td> : null}
                         {canManageBranches ? (
                           <td>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-secondary"
-                              onClick={() =>
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
                                 setBranchForm({
                                   id: b.id,
                                   name: b.name ?? "",
@@ -603,7 +593,7 @@ export default function CompaniesPage() {
                               }
                             >
                               تعديل
-                            </button>
+                            </Button>
                           </td>
                         ) : null}
                       </tr>

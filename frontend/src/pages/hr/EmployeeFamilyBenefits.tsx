@@ -3,6 +3,7 @@ import { apiDelete, apiGet, apiPost, fmtMoney, type Employee } from "../../api";
 import { ErrorBox, Loading, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { TableEmpty } from "../../components/TableEmpty";
 
 // أفراد الأسرة + الأحداث التأمينية + المزايا — داخل ملف الموظف (فجوة HR 10).
 
@@ -119,14 +120,14 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
           <tbody>
               {(family.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
                 </tr>
               )}
             {(family.data ?? []).map((m) => (
               <tr key={m.id}>
                 <td>{m.full_name}</td><td>{RELATIONSHIPS[m.relationship] ?? m.relationship}</td>
                 <td className="nowrap">{fmtDateDMY(m.birth_date)}</td><td>{m.is_dependent ? "نعم" : "لا"}</td><td>{m.national_id || "—"}</td>
-                {canEdit && <td><button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف فرد الأسرة؟ لا يمكن التراجع.")) void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`)); }}>حذف</button></td>}
+                {canEdit && <td><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف فرد الأسرة؟ لا يمكن التراجع.")) void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`)); }}>حذف</button></td>}
               </tr>
             ))}
           </tbody>
@@ -153,7 +154,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
           <tbody>
               {(events.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={3} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={3} text="لا توجد بيانات بعد." />
                 </tr>
               )}
             {(events.data ?? []).map((ev) => (
@@ -181,14 +182,14 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
           <tbody>
               {(benefits.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
                 </tr>
               )}
             {(benefits.data ?? []).map((b) => (
               <tr key={b.id}>
                 <td>{BENEFIT_TYPES[b.benefit_type] ?? b.benefit_type}</td><td>{b.provider || "—"}</td>
                 <td>{fmtMoney(b.monthly_cost)}</td><td>{fmtMoney(b.employee_share)}</td><td>{b.is_active ? "نعم" : "لا"}</td>
-                {canEdit && <td><button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف المزية؟ لا يمكن التراجع، والمزايا تدخل في حساب المرتب.")) void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`)); }}>حذف</button></td>}
+                {canEdit && <td><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف المزية؟ لا يمكن التراجع، والمزايا تدخل في حساب المرتب.")) void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`)); }}>حذف</button></td>}
               </tr>
             ))}
           </tbody>

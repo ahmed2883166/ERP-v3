@@ -16,6 +16,8 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface TaxCode {
   id: number;
@@ -214,9 +216,9 @@ export function TaxCodesPage() {
               <DateInput value={validTo} onChange={setValidTo} disabled={!canManage} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={!canManage || saving}>
+              <Button variant="primary" type="submit" disabled={!canManage || saving}>
                 {saving ? "جارٍ الحفظ…" : "إضافة كود"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/tax/tax-codes">رجوع للقائمة</Link>
             </div>
           </div>
@@ -236,13 +238,10 @@ export function TaxCodesPage() {
             <DateInput value={effectiveOn} onChange={setEffectiveOn} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setAppliedEffective(effectiveOn)}
+            <Button variant="primary" type="button" onClick={() => setAppliedEffective(effectiveOn)}
             >
               عرض
-            </button>
+            </Button>
             <button
               className="btn btn-ghost"
               type="button"
@@ -260,7 +259,7 @@ export function TaxCodesPage() {
         ) : codes.error ? (
           <ErrorBox message={codes.error} />
         ) : !codes.data || codes.data.length === 0 ? (
-          <p className="muted">لا توجد أكواد بعد — الأكواد المصرية القياسية (14% / صفر تصدير / صفر معفاة / 5% جدول) تُبذَر تلقائيًا عند أول فتح للصفحة.</p>
+          <EmptyState title="لا توجد أكواد بعد — الأكواد المصرية القياسية (14% / صفر تصدير / صفر معفاة / 5% جدول) تُبذَر تلقائيًا عند أول فتح للصفحة." />
         ) : (
           <div className="table-wrap">
             <table className="table">

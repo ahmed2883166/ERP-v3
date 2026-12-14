@@ -63,9 +63,9 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
               <td>{item.account_name}</td><td>{item.tax_rate}</td>
               <td>{item.apply_by_default ? "نعم" : "لا"}</td><td>{item.is_active ? "نعم" : "لا"}</td>
               <td style={{ whiteSpace: "nowrap" }}>
-                <button className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>{" "}
-                <button className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>{" "}
-                <button className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}»؟`)) void run(() => apiDelete(`/contracting/invoice-adjustment-items/${item.id}/`)); }}>حذف</button>
+                <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>{" "}
+                <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>{" "}
+                <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}»؟`)) void run(() => apiDelete(`/contracting/invoice-adjustment-items/${item.id}/`)); }}>حذف</button>
               </td>
             </tr>
           ))}

@@ -13,6 +13,8 @@ import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 
 import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 interface ComparisonLine {
   current: string;
   prior: string;
@@ -188,13 +190,10 @@ export function IncomeStatementComparisonPage() {
           </label>
           <YearInput label="سنة المقارنة" value={compareYear} onChange={setCompareYear} />
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
+            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
@@ -210,7 +209,7 @@ export function IncomeStatementComparisonPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !rep.data ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             <p className="muted">
@@ -274,13 +273,10 @@ export function BalanceSheetComparisonPage() {
           </label>
           <YearInput label="سنة المقارنة" value={compareYear} onChange={setCompareYear} />
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => setApplied({ asOf, year: compareYear })}
+            <Button variant="primary" type="button" onClick={() => setApplied({ asOf, year: compareYear })}
             >
               عرض
-            </button>
+            </Button>
           </div>
         </div>
       </Card>
@@ -296,7 +292,7 @@ export function BalanceSheetComparisonPage() {
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
         ) : !rep.data ? (
-          <p className="muted">لا توجد بيانات.</p>
+          <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
             {!rep.data.current.balanced && (

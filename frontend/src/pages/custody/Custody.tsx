@@ -17,6 +17,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوحة",
@@ -253,9 +255,9 @@ export default function CustodyPage() {
               <DateInput value={issueDate} onChange={setIssueDate} required />
             </label>
             <div className="form-actions">
-              <button type="submit" className="btn-primary" disabled={saving}>
+              <Button plain type="submit" disabled={saving}>
                 {saving ? "جارٍ الصرف…" : "صرف العهدة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/custody">رجوع للقائمة</Link>
             </div>
           </form>
@@ -320,12 +322,12 @@ export default function CustodyPage() {
                 <td className="nowrap">{fmtDateDMY(c.issue_date)}</td>
                 <td>
                   {canPost && (c.status === "OPEN" || c.status === "PARTIALLY_SETTLED") && (
-                    <button className="btn-small" onClick={() => setSettleId(c.id)}>
+                    <button type="button" className="btn-small" onClick={() => setSettleId(c.id)}>
                       تسوية
                     </button>
                   )}{" "}
                   {canReverse && c.status === "OPEN" && c.settlements.length === 0 && (
-                    <button className="btn-small btn-danger" onClick={() => reverseIssue(c.id)}>
+                    <button type="button" className="btn-small btn-danger" onClick={() => reverseIssue(c.id)}>
                       عكس الصرف
                     </button>
                   )}
@@ -335,7 +337,7 @@ export default function CustodyPage() {
           </tbody>
         </table>
         </div>
-        {(custodies.data ?? []).length === 0 && <p className="muted">لا توجد عهد بعد.</p>}
+        {(custodies.data ?? []).length === 0 && <EmptyState title="لا توجد عهد بعد." />}
       </Card>
 
       {settleTarget && (
@@ -405,9 +407,9 @@ export default function CustodyPage() {
               </label>
             </div>
             <div className="form-actions">
-              <button type="submit" className="btn-primary" disabled={settling}>
+              <Button plain type="submit" disabled={settling}>
                 {settling ? "جارٍ التسوية…" : "حفظ التسوية"}
-              </button>
+              </Button>
               <button type="button" className="btn-ghost" onClick={() => setSettleId(null)}>
                 إلغاء
               </button>
@@ -437,7 +439,7 @@ export default function CustodyPage() {
                     <td>{s.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && s.status !== "REVERSED" && (
-                        <button className="btn-small btn-danger" onClick={() => reverseSettlement(s.id)}>
+                        <button type="button" className="btn-small btn-danger" onClick={() => reverseSettlement(s.id)}>
                           عكس
                         </button>
                       )}

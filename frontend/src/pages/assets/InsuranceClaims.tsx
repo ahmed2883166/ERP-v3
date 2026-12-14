@@ -17,6 +17,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { today } from "../commercial";
 import { insuranceClaimsApi, type AssetInsuranceClaim } from "./api";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function InsuranceClaimsPage() {
   const { user } = useAuth();
@@ -152,7 +154,7 @@ export default function InsuranceClaimsPage() {
               <input type="checkbox" checked={postDamage} onChange={(e) => setPostDamage(e.target.checked)} />{" "}
               ترحيل خسارة التلف الآن (انخفاض قيمة يخفض القيمة الدفترية)
             </label>
-            <button className="btn btn-primary">تسجيل المطالبة</button>
+            <button type="submit" className="btn btn-primary">تسجيل المطالبة</button>
           </form>
         </Card>
       )}
@@ -187,9 +189,9 @@ export default function InsuranceClaimsPage() {
                     <td>{fmtMoney(c.outstanding_amount)}</td>
                     <td>{c.status_label}</td>
                     <td>
-                      <button className="btn btn-sm btn-outline-primary" onClick={() => setSelected(c)}>
+                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>
                         إجراءات
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -197,7 +199,7 @@ export default function InsuranceClaimsPage() {
             </table>
           </div>
         )}
-        {(list.data ?? []).length === 0 && <p className="muted">لا توجد مطالبات بعد — اضغط «+ مطالبة جديدة» لتسجيل أول حادث ومطالبة.</p>}
+        {(list.data ?? []).length === 0 && <EmptyState title="لا توجد مطالبات بعد — اضغط «+ مطالبة جديدة» لتسجيل أول حادث ومطالبة." />}
       </Card>
         </>
       )}
@@ -214,9 +216,7 @@ export default function InsuranceClaimsPage() {
                 تاريخ الاعتماد
                 <DateInput value={approvalDate} onChange={setApprovalDate} />
               </label>
-              <button
-                className="btn btn-success"
-                onClick={() => {
+              <Button variant="primary" className="btn-success" type="button" onClick={() => {
                   if (
                     !window.confirm(
                       `اعتماد تعويض تأمين بمبلغ ${fmtMoney(Number(approvedAmount) || 0)}` +
@@ -235,26 +235,22 @@ export default function InsuranceClaimsPage() {
                 }}
               >
                 اعتماد التعويض
-              </button>
-              <button
-                className="btn btn-outline-danger"
-                onClick={() => void run(() => insuranceClaimsApi.reject(selected.id), "رُفضت المطالبة")}
+              </Button>
+              <Button variant="outline-danger" type="button" onClick={() => void run(() => insuranceClaimsApi.reject(selected.id), "رُفضت المطالبة")}
               >
                 رفض المطالبة
-              </button>
+              </Button>
             </div>
           )}
           {selected.status === "REJECTED" && (
             <div className="form-actions">
-              <button
-                className="btn btn-outline-primary"
-                onClick={() => {
+              <Button variant="outline-primary" type="button" onClick={() => {
                   if (!window.confirm("فتح منازعة على المطالبة المرفوضة؟ تُفتح للتسوية مع شركة التأمين بلا قيد.")) return;
                   void run(() => insuranceClaimsApi.dispute(selected.id), "فُتحت منازعة على المطالبة");
                 }}
               >
                 فتح منازعة
-              </button>
+              </Button>
             </div>
           )}
           {selected.status === "DISPUTED" && (
@@ -267,9 +263,7 @@ export default function InsuranceClaimsPage() {
                 تاريخ التسوية
                 <DateInput value={settleDate} onChange={setSettleDate} />
               </label>
-              <button
-                className="btn btn-success"
-                onClick={() => {
+              <Button variant="primary" className="btn-success" type="button" onClick={() => {
                   if (!window.confirm(`تسوية المطالبة بمبلغ ${fmtMoney(Number(settleAmount) || 0)}؟ سيُثبت الاستحقاق بقيد محاسبي مرة واحدة.`)) return;
                   void run(
                     () => insuranceClaimsApi.settle(selected.id, {
@@ -281,7 +275,7 @@ export default function InsuranceClaimsPage() {
                 }}
               >
                 تسوية المطالبة
-              </button>
+              </Button>
             </div>
           )}
           {(selected.status === "APPROVED" || selected.status === "PARTIALLY_COLLECTED" || selected.status === "SETTLED_PARTIAL" || selected.status === "SETTLED_FULL") && (
@@ -303,9 +297,7 @@ export default function InsuranceClaimsPage() {
                   ))}
                 </select>
               </label>
-              <button
-                className="btn btn-success"
-                onClick={() =>
+              <Button variant="primary" className="btn-success" type="button" onClick={() =>
                   void run(
                     () => insuranceClaimsApi.collect(selected.id, {
                       amount: Number(collectAmount),
@@ -317,13 +309,11 @@ export default function InsuranceClaimsPage() {
                 }
               >
                 تحصيل
-              </button>
+              </Button>
             </div>
           )}
           {selected.status === "APPROVED" && (
-            <button
-              className="btn btn-outline-danger"
-              onClick={() => {
+            <Button variant="outline-danger" type="button" onClick={() => {
                 if (
                   !window.confirm(
                     `عكس اعتماد التعويض ${fmtMoney(Number(selected.approved_amount) || 0)}` +
@@ -338,7 +328,7 @@ export default function InsuranceClaimsPage() {
               }}
             >
               عكس الاعتماد
-            </button>
+            </Button>
           )}
           {selected.collections.length > 0 && (
             <div>
@@ -350,9 +340,7 @@ export default function InsuranceClaimsPage() {
                     {x.is_reversed ? (
                       " — معكوس"
                     ) : (
-                      <button
-                        className="btn btn-sm btn-outline-danger"
-                        onClick={() => {
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => {
                           if (
                             !window.confirm(
                               `عكس تحصيل ${fmtMoney(Number(x.amount) || 0)} بتاريخ ${fmtDateDMY(x.collection_date)}` +
@@ -368,7 +356,7 @@ export default function InsuranceClaimsPage() {
                         }}
                       >
                         عكس التحصيل
-                      </button>
+                      </Button>
                     )}
                   </li>
                 ))}

@@ -9,6 +9,8 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Button } from "../../components/Button";
+import { TableEmpty } from "../../components/TableEmpty";
 
 // شاشات الهيكل التنظيمي: الإدارات، الدرجات، المسميات الوظيفية.
 // كل واحدة بنمط واحد: قائمة + شاشة إنشاء/تعديل مستقلة، وبعد الحفظ رجوع
@@ -130,9 +132,9 @@ export function DepartmentsPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/hr/departments">رجوع للقائمة</Link>
             </div>
           </form>
@@ -159,7 +161,7 @@ export function DepartmentsPage() {
                 <tbody>
                   {rows.length === 0 && (
                     <tr>
-                      <td colSpan={4} className="muted">لا توجد إدارات بعد.</td>
+                      <TableEmpty colSpan={4} text="لا توجد إدارات بعد." />
                     </tr>
                   )}
                   {rows.map((row) => (
@@ -305,9 +307,9 @@ export function JobGradesPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/hr/job-grades">رجوع للقائمة</Link>
             </div>
           </form>
@@ -336,7 +338,7 @@ export function JobGradesPage() {
                 <tbody>
                   {rows.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="muted">لا توجد درجات بعد.</td>
+                      <TableEmpty colSpan={6} text="لا توجد درجات بعد." />
                     </tr>
                   )}
                   {rows.map((row) => (
@@ -508,9 +510,9 @@ export function JobPositionsPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/hr/job-positions">رجوع للقائمة</Link>
             </div>
           </form>
@@ -539,7 +541,7 @@ export function JobPositionsPage() {
                 <tbody>
                   {rows.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="muted">لا توجد مسميات بعد.</td>
+                      <TableEmpty colSpan={6} text="لا توجد مسميات بعد." />
                     </tr>
                   )}
                   {rows.map((row) => (

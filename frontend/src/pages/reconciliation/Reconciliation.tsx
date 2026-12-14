@@ -23,6 +23,8 @@ import {
 } from "../../components/ui";
 import { StatementImportPanel } from "./StatementImportPanel";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 /**
  * مطابقة البنك:
@@ -336,9 +338,9 @@ export default function ReconciliationPage() {
               placeholder="كما في كشف البنك"
             />
           </label>
-          <button className="btn btn-primary" disabled={busy || !canEdit} onClick={createRecon}>
+          <Button variant="primary" type="button" disabled={busy || !canEdit} onClick={createRecon}>
             إنشاء المطابقة
-          </button>
+          </Button>
         </div>
       </Card>
       )}
@@ -350,7 +352,7 @@ export default function ReconciliationPage() {
           <Link className="btn btn-primary" to="/reconciliation/new">+ مطابقة</Link>
         </div>
         {(recons.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مطابقات بعد.</p>
+          <EmptyState title="لا توجد مطابقات بعد." />
         ) : (
           <div className="table-wrap">
           <table className="table">
@@ -375,16 +377,14 @@ export default function ReconciliationPage() {
                     <DocumentStatusBadge status={r.status} />
                   </td>
                   <td>
-                    <button
-                      className="btn btn-sm btn-outline-secondary"
-                      onClick={() => {
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
                         setSelectedId(r.id);
                         setError(null);
                         setMsg(null);
                       }}
                     >
                       فتح
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -468,13 +468,9 @@ export default function ReconciliationPage() {
                         placeholder={String(selected.statement_balance)}
                       />
                     </label>
-                    <button
-                      className="btn btn-sm btn-outline-secondary"
-                      disabled={busy || !editBalance}
-                      onClick={saveBalance}
-                    >
+                    <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !editBalance} onClick={saveBalance}>
                       حفظ الرصيد
-                    </button>
+                    </Button>
                   </div>
                 )}
                 {summary.blockers.length > 0 && (
@@ -508,21 +504,13 @@ export default function ReconciliationPage() {
                 )}
                 <div className="form-grid">
                   {selected.status === "DRAFT" ? (
-                    <button
-                      className="btn btn-primary"
-                      disabled={busy || !canManage || !summary.can_complete}
-                      onClick={doComplete}
-                    >
+                    <Button variant="primary" type="button" disabled={busy || !canManage || !summary.can_complete} onClick={doComplete}>
                       إكمال المطابقة
-                    </button>
+                    </Button>
                   ) : (
-                    <button
-                      className="btn btn-primary"
-                      disabled={busy || !canManage}
-                      onClick={doReopen}
-                    >
+                    <Button variant="primary" type="button" disabled={busy || !canManage} onClick={doReopen}>
                       إعادة فتح المطابقة
-                    </button>
+                    </Button>
                   )}
                   {!summary.can_complete && selected.status === "DRAFT" && (
                     <span className="muted">
@@ -581,20 +569,16 @@ export default function ReconciliationPage() {
                     onChange={(e) => setLineAmount(e.target.value)}
                   />
                 </label>
-                <button
-                  className="btn btn-primary"
-                  disabled={busy || !lineAmount}
-                  onClick={addLine}
-                >
+                <Button variant="primary" type="button" disabled={busy || !lineAmount} onClick={addLine}>
                   إضافة البند
-                </button>
+                </Button>
               </div>
             </Card>
           )}
 
           <Card title="بنود الكشف">
             {(summary?.statement_lines ?? []).length === 0 ? (
-              <p className="muted">لا توجد بنود كشف بعد — أضف بنود الكشف يدويًا.</p>
+              <EmptyState title="لا توجد بنود كشف بعد — أضف بنود الكشف يدويًا." />
             ) : (
               <div className="table-wrap">
           <table className="table">
@@ -618,21 +602,15 @@ export default function ReconciliationPage() {
                         {selected.status === "DRAFT" && (
                           <>
                             {l.matched_entry ? (
-                              <button
-                                className="btn btn-sm btn-outline-secondary"
-                                disabled={busy}
-                                onClick={() => doUnmatch(l.id)}
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => doUnmatch(l.id)}
                               >
                                 فك المطابقة
-                              </button>
+                              </Button>
                             ) : (
-                              <button
-                                className="btn btn-sm btn-outline-danger"
-                                disabled={busy}
-                                onClick={() => deleteLine(l.id)}
+                              <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => deleteLine(l.id)}
                               >
                                 حذف
-                              </button>
+                              </Button>
                             )}
                           </>
                         )}
@@ -679,20 +657,16 @@ export default function ReconciliationPage() {
                     ))}
                   </select>
                 </label>
-                <button
-                  className="btn btn-primary"
-                  disabled={busy || !matchLineId || !matchEntryId}
-                  onClick={doMatch}
-                >
+                <Button variant="primary" type="button" disabled={busy || !matchLineId || !matchEntryId} onClick={doMatch}>
                   طابِق
-                </button>
+                </Button>
               </div>
             )}
           </Card>
 
           <Card title="القيود الدفترية على حساب البنك">
             {(summary?.book_items ?? []).length === 0 ? (
-              <p className="muted">لا توجد قيود دفترية على الحساب في هذه الفترة.</p>
+              <EmptyState title="لا توجد قيود دفترية على الحساب في هذه الفترة." />
             ) : (
               <div className="table-wrap">
           <table className="table">

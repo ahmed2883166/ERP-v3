@@ -69,7 +69,7 @@ export default function ModulesPage() {
               <div className="muted small">
                 {m.activity ? `النشاط: ${m.activity}` : ""} {m.version ? `• الإصدار: ${m.version}` : ""}
               </div>
-              <button
+              <button type="button"
                 className={`btn ${m.is_active ? "btn-outline-danger" : "btn-primary"}`}
                 disabled={m.is_core || busyCode === m.code}
                 onClick={() => void toggle(m)}

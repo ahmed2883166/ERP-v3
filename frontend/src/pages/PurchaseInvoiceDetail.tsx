@@ -15,6 +15,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
+import { Button } from "../components/Button";
 
 export default function PurchaseInvoiceDetailPage() {
   const { id } = useParams();
@@ -119,14 +120,14 @@ export default function PurchaseInvoiceDetailPage() {
           <ErrorBox message={error} />
           <div className="form-actions">
             {doc.status === "DRAFT" && canPost && (
-              <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void post()}>
+              <Button variant="primary" type="button" disabled={busy} onClick={() => void post()}>
                 {busy ? "جارٍ التنفيذ…" : "ترحيل الفاتورة"}
-              </button>
+              </Button>
             )}
             {doc.status === "DRAFT" && canDelete && (
-              <button className="btn btn-outline-danger" type="button" disabled={busy} onClick={() => void remove()}>
+              <Button variant="outline-danger" type="button" disabled={busy} onClick={() => void remove()}>
                 حذف المسودة
-              </button>
+              </Button>
             )}
             {doc.status !== "DRAFT" && (
               <p className="muted">الفاتورة مرحّلة — تُعكس من زر «عكس» في قائمة فواتير الشراء، لا تُحذف.</p>

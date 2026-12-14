@@ -9,6 +9,8 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateTimeDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 const ACTIONS = [
   { value: "create", label: "إنشاء" },
@@ -161,12 +163,12 @@ export default function AuditLogPage() {
           </label>
         </div>
         <div className="form-actions">
-          <button className="btn btn-primary" type="button" onClick={search}>
+          <Button variant="primary" type="button" onClick={search}>
             بحث
-          </button>
-          <button className="btn btn-outline-secondary" type="button" onClick={clear}>
+          </Button>
+          <Button variant="outline-secondary" type="button" onClick={clear}>
             مسح التصفية
-          </button>
+          </Button>
         </div>
       </Card>
 
@@ -176,7 +178,7 @@ export default function AuditLogPage() {
         ) : logs.error ? (
           <ErrorBox message={logs.error} />
         ) : (logs.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أحداث مطابقة.</p>
+          <EmptyState title="لا توجد أحداث مطابقة." />
         ) : (
           <div className="table-wrap">
             <table className="table">

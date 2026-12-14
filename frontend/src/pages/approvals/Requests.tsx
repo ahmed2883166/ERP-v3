@@ -21,6 +21,8 @@ import {
   StatusBadge,
   useLoad,
 } from "../../components/ui";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface ApprovalRequest {
   id: number;
@@ -219,9 +221,9 @@ export function RequestsPage() {
                 />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={saving}>
+                <Button variant="primary" type="submit" disabled={saving}>
                   {saving ? "جارٍ الحفظ…" : "إنشاء الطلب"}
-                </button>
+                </Button>
                 <Link className="btn btn-outline-secondary" to="/approvals/requests">رجوع للقائمة</Link>
               </div>
             </div>
@@ -265,7 +267,7 @@ export function RequestsPage() {
         ) : requests.error ? (
           <ErrorBox message={requests.error} />
         ) : !requests.data || requests.data.length === 0 ? (
-          <p className="muted">لا توجد طلبات اعتماد بعد.</p>
+          <EmptyState title="لا توجد طلبات اعتماد بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -322,17 +324,14 @@ export function RequestsPage() {
                         )}
                         {r.status === "PENDING" && canApprove && (
                           <>
-                            <button
-                              className="btn btn-primary"
-                              type="button"
-                              onClick={() =>
+                            <Button variant="primary" type="button" onClick={() =>
                                 void act(r.id, "approve", {
                                   confirmText: approveConfirmText(r),
                                 })
                               }
                             >
                               اعتماد
-                            </button>{" "}
+                            </Button>{" "}
                             <button
                               className="btn btn-ghost"
                               type="button"
@@ -374,9 +373,9 @@ export function RequestsPage() {
                 />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit">
+                <Button variant="primary" type="submit">
                   تأكيد الرفض
-                </button>
+                </Button>
               </div>
             </div>
           </form>

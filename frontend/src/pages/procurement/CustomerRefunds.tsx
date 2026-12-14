@@ -22,6 +22,8 @@ import {
   type CustomerRefund,
 } from "./api";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function CustomerRefundsPage() {
   const { user } = useAuth();
@@ -226,9 +228,9 @@ export default function CustomerRefundsPage() {
             )}
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الاسترداد (مسودة)"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/procurement/customer-refunds">رجوع للقائمة</Link>
             </div>
           </form>
@@ -264,7 +266,7 @@ export default function CustomerRefundsPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد استردادات للعملاء بعد.</p>
+          <EmptyState title="لا توجد استردادات للعملاء بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -294,22 +296,16 @@ export default function CustomerRefundsPage() {
                     <td>{procStatusAr(r.status)}</td>
                     <td>
                       {r.status === "DRAFT" && canPost && (
-                        <button
-                          className="btn btn-sm btn-primary"
-                          disabled={actions.busy(r.id, "post")}
-                          onClick={() => void doPost(r)}
+                        <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "post")} onClick={() => void doPost(r)}
                         >
                           ترحيل
-                        </button>
+                        </Button>
                       )}{" "}
                       {r.status === "POSTED" && canReverse && (
-                        <button
-                          className="btn btn-sm"
-                          disabled={actions.busy(r.id, "reverse")}
-                          onClick={() => actions.act(r.id, "reverse", r.number)}
+                        <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "reverse")} onClick={() => actions.act(r.id, "reverse", r.number)}
                         >
                           عكس
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

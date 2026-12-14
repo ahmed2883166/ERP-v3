@@ -5,6 +5,8 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
+import { Button } from "../../components/Button";
+import { TableEmpty } from "../../components/TableEmpty";
 
 // قرارات زيادة الراتب الجماعية (فجوة HR 6).
 
@@ -141,7 +143,7 @@ export default function SalaryIncreasesPage() {
             <tbody>
               {(decisions.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={7} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
                 </tr>
               )}
               {(decisions.data ?? []).map((d) => (
@@ -153,13 +155,12 @@ export default function SalaryIncreasesPage() {
                   <td>{STATUS[d.status] ?? d.status}</td>
                   <td>
                     {d.status === "draft" && canApprove && (
-                      <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/approve/`, {}))}>اعتماد</button>
+                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/approve/`, {}))}>اعتماد</button>
                     )}{" "}
                     {d.status === "approved" && canPost && (
-                      <button className="btn btn-sm btn-primary" disabled={busy}
-                        onClick={() => { if (window.confirm("تطبيق القرار يحدّث رواتب المشمولين من شهر السريان ولا يُعاد. متابعة؟")) void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/apply/`, {})); }}>
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("تطبيق القرار يحدّث رواتب المشمولين من شهر السريان ولا يُعاد. متابعة؟")) void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/apply/`, {})); }}>
                         تطبيق
-                      </button>
+                      </Button>
                     )}
                     {d.lines.length > 0 && (
                       <div className="small muted">
@@ -182,9 +183,9 @@ export default function SalaryIncreasesPage() {
         <Card title={`سجل قرار الزيادة رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/hr/salary-increase-decisions/${historyDoc.id}/history/`} />
           <div className="form-actions">
-            <button className="btn btn-outline-secondary" onClick={() => setHistoryDoc(null)}>
+            <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق
-            </button>
+            </Button>
           </div>
         </Card>
       )}

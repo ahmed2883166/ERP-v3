@@ -19,6 +19,8 @@ import { today } from "../commercial";
 import { InvoiceFxRevaluationPanel } from "./InvoiceFxRevaluationPanel";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface CurrencyInfo {
   id: number;
@@ -238,9 +240,9 @@ export function CurrencyPage() {
                 />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={!canManage || saving}>
+                <Button variant="primary" type="submit" disabled={!canManage || saving}>
                   {saving ? "جارٍ الحفظ…" : "حفظ السعر"}
-                </button>
+                </Button>
               </div>
             </div>
             {formError && <ErrorBox message={formError} />}
@@ -257,7 +259,7 @@ export function CurrencyPage() {
         {data.loading ? (
           <Loading />
         ) : !data.data || data.data.rates.length === 0 ? (
-          <p className="muted">لا توجد أسعار صرف بعد — أدخل سعر كل عملة أجنبية تتعامل بها.</p>
+          <EmptyState title="لا توجد أسعار صرف بعد — أدخل سعر كل عملة أجنبية تتعامل بها." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -318,22 +320,12 @@ export function CurrencyPage() {
             <DateInput value={revalDate} onChange={setRevalDate} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn"
-              type="button"
-              onClick={loadPreview}
-              disabled={!revalCurrency || revalBusy}
-            >
+            <Button variant="primary" type="button" onClick={loadPreview} disabled={!revalCurrency || revalBusy}>
               معاينة
-            </button>
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={postRevaluation}
-              disabled={!revalCurrency || !canManage || revalBusy}
-            >
+            </Button>
+            <Button variant="primary" type="button" onClick={postRevaluation} disabled={!revalCurrency || !canManage || revalBusy}>
               ترحيل إعادة التقييم
-            </button>
+            </Button>
           </div>
         </div>
         {revalError && <ErrorBox message={revalError} />}

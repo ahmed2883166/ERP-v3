@@ -12,6 +12,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { monthStart, today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { EmptyState } from "../components/EmptyState";
 
 // أنواع حركة المخزون كما يعرّفها الخادم (retail.StockMovement.Kind) — كانت
 // القائمة تحتوي ADJUSTMENT/COUNT/POS_SALE/MANUFACTURING وهي أنواع غير موجودة
@@ -131,7 +132,7 @@ export default function StockMovementsPage() {
             عدد الحركات: <strong>{ledger.data?.count ?? (ledger.data?.rows ?? []).length}</strong>
           </p>
           {(ledger.data?.rows ?? []).length === 0 ? (
-            <p className="muted">لا توجد حركات في هذه الفترة.</p>
+            <EmptyState title="لا توجد حركات في هذه الفترة." />
           ) : (
             <div className="table-wrap">
               <table className="table">

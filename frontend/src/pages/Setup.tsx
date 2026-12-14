@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { apiGet, apiPost, type Activity, type User } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Button } from "../components/Button";
 
 interface SetupResponse {
   /** في وضع الجلسة لا يُرسل الخادم رمزًا إطلاقًا. */
@@ -134,14 +135,10 @@ export default function SetupPage() {
                 قانون 7 لسنة 2024 للضريبة + التأمينات الاجتماعية، السعودية:
                 لا ضريبة دخل على الرواتب، التأمينات الاجتماعية (GOSI) فقط.
               </p>
-              <button
-                type="button"
-                className="btn btn-primary w-100"
-                disabled={!companyName.trim()}
-                onClick={() => setStep(2)}
+              <Button variant="primary" className="w-100" type="button" disabled={!companyName.trim()} onClick={() => setStep(2)}
               >
                 التالي
-              </button>
+              </Button>
             </>
           )}
           {step === 2 && (
@@ -188,17 +185,13 @@ export default function SetupPage() {
                   : "بإيقافه يستطيع منشئ المستند اعتماده بنفسه، وهو مناسب إن كان المحاسب واحدًا. يمكنك تفعيله لاحقًا من صفحة الشركات والفروع."}
               </p>
               <div className="row-between">
-                <button type="button" className="btn btn-outline-secondary" onClick={() => setStep(1)}>
+                <Button variant="outline-secondary" type="button" onClick={() => setStep(1)}>
                   رجوع
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!currentUser && (!adminUsername.trim() || !adminPassword)}
-                  onClick={() => setStep(3)}
+                </Button>
+                <Button variant="primary" type="button" disabled={!currentUser && (!adminUsername.trim() || !adminPassword)} onClick={() => setStep(3)}
                 >
                   التالي
-                </button>
+                </Button>
               </div>
             </>
           )}
@@ -227,12 +220,12 @@ export default function SetupPage() {
               )}
               <ErrorBox message={error} />
               <div className="row-between">
-                <button type="button" className="btn btn-outline-secondary" onClick={() => setStep(2)}>
+                <Button variant="outline-secondary" type="button" onClick={() => setStep(2)}>
                   رجوع
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={busy}>
+                </Button>
+                <Button variant="primary" type="submit" disabled={busy}>
                   {busy ? "جارٍ الإنشاء…" : "إنشاء الشركة وبدء العمل"}
-                </button>
+                </Button>
               </div>
             </>
           )}

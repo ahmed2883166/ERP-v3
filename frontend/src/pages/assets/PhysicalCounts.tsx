@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { DateInput } from "../../components/DateInput";
 import { AssetCountCard } from "./Assets";
+import { Button } from "../../components/Button";
 
 interface LineDraft {
   counted_branch: string;
@@ -284,9 +285,9 @@ export default function PhysicalCountsPage() {
               </label>
             </div>
             <ScopePreview assets={assets.data ?? []} branch={branch} />
-            <button type="submit" className="btn btn-primary" disabled={saving} style={{ marginTop: 12 }}>
+            <Button variant="primary" type="submit" disabled={saving} style={{ marginTop: 12 }}>
               {saving ? "جارٍ الإنشاء…" : "إنشاء الجرد (مسودة)"}
-            </button>
+            </Button>
           </form>
         </Card>
       )}
@@ -322,11 +323,11 @@ export default function PhysicalCountsPage() {
               {inv.branch_name ?? "كل الفروع"} — {inv.status_label} — موجود{" "}
               {inv.found_count ?? 0} / مفقود {inv.missing_count ?? 0} / منقول{" "}
               {inv.moved_count ?? 0} / بلا تسوية {inv.unresolved_count ?? 0}{" "}
-              <button onClick={() => expand(inv)}>
+              <button type="button" onClick={() => expand(inv)}>
                 {expandedId === inv.id ? "إخفاء الأسطر" : "عرض الأسطر"}
               </button>{" "}
               {inv.status === "DRAFT" && canPost && (
-                <button onClick={() => complete(inv)}>إتمام الجرد</button>
+                <button type="button" onClick={() => complete(inv)}>إتمام الجرد</button>
               )}
             </div>
             {expandedId === inv.id && (
@@ -421,7 +422,7 @@ export default function PhysicalCountsPage() {
                         <td>{COUNT_RESULT_LABELS[line.result] ?? line.result}</td>
                         <td>
                           {inv.status === "DRAFT" ? (
-                            <button onClick={() => saveLine(inv, line)}>
+                            <button type="button" onClick={() => saveLine(inv, line)}>
                               حفظ العدّ
                             </button>
                           ) : line.resolved ? (
@@ -436,14 +437,14 @@ export default function PhysicalCountsPage() {
                               <>
                                 {line.result === "MOVED" && (
                                   <>
-                                    <button
+                                    <button type="button"
                                       onClick={() =>
                                         resolve(inv, line, "CONFIRM_MOVE")
                                       }
                                     >
                                       تأكيد النقل
                                     </button>{" "}
-                                    <button
+                                    <button type="button"
                                       onClick={() =>
                                         resolve(inv, line, "CORRECT_COUNT")
                                       }
@@ -466,7 +467,7 @@ export default function PhysicalCountsPage() {
                                       placeholder="ملاحظة الفقدان (إلزامية)"
                                       size={18}
                                     />{" "}
-                                    <button
+                                    <button type="button"
                                       onClick={() =>
                                         resolve(inv, line, "MARK_MISSING")
                                       }

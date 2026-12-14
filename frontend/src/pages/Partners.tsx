@@ -4,6 +4,8 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 const CREDIT_BADGE: Record<string, { label: string; tone: "green" | "amber" | "red" }> = {
   ok: { label: "ضمن الحد", tone: "green" },
@@ -265,13 +267,13 @@ function PartnerSection({
           </>
         )}
         <div className="form-actions">
-          <button className="btn btn-primary" type="submit" disabled={saving}>
+          <Button variant="primary" type="submit" disabled={saving}>
             {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "إضافة"}
-          </button>
+          </Button>
           {editingId && (
-            <button className="btn btn-outline-secondary" type="button" onClick={resetForm}>
+            <Button variant="outline-secondary" type="button" onClick={resetForm}>
               إلغاء التعديل
-            </button>
+            </Button>
           )}
         </div>
         {editingId && canEdit && (
@@ -295,14 +297,10 @@ function PartnerSection({
               />
             </label>
             <div className="form-actions">
-              <button
-                className="btn btn-outline-secondary"
-                type="button"
-                disabled={adjusting || !newOpeningBalance || !adjustReason.trim()}
-                onClick={() => void adjustOpeningBalance()}
+              <Button variant="outline-secondary" type="button" disabled={adjusting || !newOpeningBalance || !adjustReason.trim()} onClick={() => void adjustOpeningBalance()}
               >
                 {adjusting ? "جارٍ التعديل…" : "تعديل الرصيد الافتتاحي"}
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -321,7 +319,7 @@ function PartnerSection({
       ) : list.error ? (
         <ErrorBox message={list.error} />
       ) : (list.data ?? []).length === 0 ? (
-        <p className="muted">لا توجد بيانات بعد.</p>
+        <EmptyState title="لا توجد بيانات بعد." />
       ) : (
         <div className="table-wrap">
           {/* عمود الإجراءات مثبت وحده (sticky-actions-solo): الجار هنا «الخصم»
@@ -373,18 +371,15 @@ function PartnerSection({
                   {(canEdit || canDelete) && (
                     <td className="row-actions">
                       {canEdit && (
-                        <button className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(p)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}
                       {canDelete && (
-                        <button
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={deletingId === p.id}
-                          onClick={() => void removePartner(p)}
+                        <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void removePartner(p)}
                         >
                           {deletingId === p.id ? "جارٍ…" : "حذف"}
-                        </button>
+                        </Button>
                       )}
                     </td>
                   )}
@@ -454,9 +449,9 @@ function PaymentTermsCard({ companyId, terms, reload }: {
             <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" type="submit" disabled={saving}>
+            <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "إضافة شرط"}
-            </button>
+            </Button>
           </div>
         </form>
       )}

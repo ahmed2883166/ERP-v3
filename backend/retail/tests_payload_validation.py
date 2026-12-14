@@ -124,3 +124,71 @@ class RetailPayloadTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("invoice_date", resp.data)
+
+
+class PosPayloadTests(TestCase):
+    """نقطة البيع وإغلاق الوردية بمسلسل."""
+
+    def setUp(self):
+        self.company = create_company_with_setup(name="شركة نقطة بيع")
+        seed_default_chart(self.company)
+        activate_core_modules(self.company)
+        activate_activity(self.company, "retail")
+        roles = seed_default_roles(self.company)
+        self.branch = self.company.branches.filter(is_main=True).first()
+        self.user = User.objects.create_user(
+            username="pos_admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+        )
+        assign_role(self.user, roles["admin"], self.company, self.branch)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="درج",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        self.product = Product.objects.create(
+            company=self.company, name="صنف نقاط", sku="P1", purchase_price=10, sale_price=20, tax_rate=0
+        )
+        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=5)
+
+    def _items(self, **overrides):
+        row = {"product": self.product.pk, "quantity": "1"}
+        row.update(overrides)
+        return [row]
+
+    def test_preview_rejects_non_numeric_quantity(self):
+        resp = self.client.post("/api/retail/pos-preview/", {"items": self._items(quantity="كثير")}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("items", resp.data)
+
+    def test_preview_rejects_unknown_field(self):
+        resp = self.client.post("/api/retail/pos-preview/", {"items": self._items(), "bogus": 1}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("bogus", resp.data)
+
+    def test_sale_rejects_empty_items(self):
+        resp = self.client.post("/api/retail/pos-sale/", {"branch": self.branch.pk, "items": []}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("items", resp.data)
+
+    def test_sale_rejects_non_positive_quantity(self):
+        resp = self.client.post(
+            "/api/retail/pos-sale/",
+            {"branch": self.branch.pk, "items": self._items(quantity="0")},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("items", resp.data)
+
+    def test_session_close_rejects_missing_counted_cash(self):
+        session = self.client.post(
+            "/api/retail/pos-sessions/",
+            {"branch": self.branch.pk, "treasury_account": self.cash.pk},
+            format="json",
+        )
+        self.assertEqual(session.status_code, 201, session.content)
+        resp = self.client.post(f"/api/retail/pos-sessions/{session.data['id']}/close/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("counted_cash", resp.data)

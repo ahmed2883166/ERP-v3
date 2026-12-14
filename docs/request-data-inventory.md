@@ -5,13 +5,32 @@
 
 - إجمالي المواضع المرشَّحة: **183** (في 32 موديول) — منها **23** تمرّر الحمولة لمسلسل أصلًا (ليست عيوبًا)
 - عيوب حقيقية: **160**
-- مُصلَحة: **67**
-- باقية: **93** — منها **40** تلمس فلوسًا أو أرصدة (أولوية أولى)
+- مُصلَحة: **78**
+- باقية: **82** — منها **29** تلمس فلوسًا أو أرصدة (أولوية أولى)
+
+## السبب الجذري
+
+مسلسل DRF العادي **يتجاهل الحقول المجهولة بصمت**، فالتحقق الحقيقي لا يبدأ
+إلا بمسلسل يرفضها. في هذا المشروع ذلك عبر `CompanyScopedRelatedFieldsMixin`
+(يرفض المجهول، ويضيّق كل مرجع على شركة الطلب، ويقبل صدى `company` المطابق).
+كل مسلسل إدخال جديد هنا يجب أن يرثه، وإلا فـ«مسلسل موجود» لا يعني «تحقق
+موجود» — وهذا سبب معظم المواضع الـ160.
 
 ## مُصلَحة
 
 | الموديول | الـViewSet | الإجراء |
 |---|---|---|
+| retail | CustomerAdvanceViewSet | recognize |
+| retail | PosPreviewView | post |
+| retail | PosSaleView | post |
+| retail | PosSessionViewSet | close |
+| retail | StockAdjustmentViewSet | post |
+| retail | StockCountSessionViewSet | add_line |
+| retail | StockCountSessionViewSet | approve |
+| retail | StockCountSessionViewSet | submit_count |
+| retail | StockTransferViewSet | explicit_warehouse |
+| retail | StockTransferViewSet | receive |
+| retail | StockTransferViewSet | ship |
 | retail | OpeningStockViewSet | reverse |
 | retail | SalesInvoiceViewSet | cancel |
 | retail | SalesInvoiceViewSet | post |
@@ -19,7 +38,6 @@
 | retail | SalesInvoiceViewSet | return_to_draft |
 | retail | SalesInvoiceViewSet | reverse |
 | retail | SalesOrderViewSet | convert_to_invoice |
-| retail | CustomerAdvanceViewSet | recognize |
 | treasury | TreasuryAccountViewSet | perform_create |
 | treasury | TreasuryFxTransactionViewSet | post |
 | treasury | TreasuryFxTransactionViewSet | post_unrealized |
@@ -101,16 +119,6 @@
 | petty_cash | PettyCashFundViewSet | expense |
 | petty_cash | PettyCashFundViewSet | handover |
 | petty_cash | PettyCashFundViewSet | settle |
-| retail | PosPreviewView | post |
-| retail | PosSaleView | post |
-| retail | PosSessionViewSet | close |
-| retail | StockAdjustmentViewSet | post |
-| retail | StockCountSessionViewSet | add_line |
-| retail | StockCountSessionViewSet | approve |
-| retail | StockCountSessionViewSet | submit_count |
-| retail | StockTransferViewSet | explicit_warehouse |
-| retail | StockTransferViewSet | receive |
-| retail | StockTransferViewSet | ship |
 
 ## باقية — بقية الموديولات
 

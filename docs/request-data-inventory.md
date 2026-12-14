@@ -4,13 +4,23 @@
 لا تحقق على مستوى الحقل، حقل مجهول يمرّ صامتًا، ورسالة خدمة بدل رسالة حقل.
 
 - إجمالي المواضع: **183** (في 32 موديول)
-- مُصلَحة: **16**
-- باقية: **167** — منها **91** تلمس فلوسًا أو أرصدة (أولوية أولى)
+- مُصلَحة: **26**
+- باقية: **157** — منها **81** تلمس فلوسًا أو أرصدة (أولوية أولى)
 
 ## مُصلَحة
 
 | الموديول | الـViewSet | الإجراء |
 |---|---|---|
+| accruals | - | _expense_account |
+| accruals | - | _treasury_account |
+| accruals | AccrualViewSet | create |
+| accruals | AccrualViewSet | installments |
+| accruals | AccrualViewSet | pay |
+| accruals | AccrualViewSet | reverse |
+| accruals | AmortizationRunView | post |
+| accruals | AmortizationViewSet | reverse |
+| accruals | PrepaymentViewSet | amortize |
+| accruals | PrepaymentViewSet | create |
 | cheques | ChequeViewSet | clear |
 | cheques | ChequeViewSet | create |
 | cheques | ChequeViewSet | deposit |
@@ -35,16 +45,6 @@
 | accounting | AccountingSettingsView | patch |
 | accounting | JournalEntryViewSet | create |
 | accounting | OpeningEntryView | post |
-| accruals | - | _expense_account |
-| accruals | - | _treasury_account |
-| accruals | AccrualViewSet | create |
-| accruals | AccrualViewSet | installments |
-| accruals | AccrualViewSet | pay |
-| accruals | AccrualViewSet | reverse |
-| accruals | AmortizationRunView | post |
-| accruals | AmortizationViewSet | reverse |
-| accruals | PrepaymentViewSet | amortize |
-| accruals | PrepaymentViewSet | create |
 | assets | AssetCountViewSet | create |
 | assets | AssetCountViewSet | mark_line |
 | assets | AssetImpairmentReversalViewSet | create |

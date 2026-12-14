@@ -1,8 +1,12 @@
 """مسلسلات المصروفات المستحقة والمقدمة."""
 
+from decimal import Decimal
+
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from accounting.models import ChartOfAccount
+from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
+from treasury.models import TreasuryAccount
 
 from .models import Accrual, AccrualInstallment, AccrualPayment, Amortization, Prepayment
 
@@ -137,3 +141,79 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "created_at",
         ]
         read_only_fields = ["company", "branch", "status", "record_transaction", "created_at"]
+
+
+class AccrualCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تسجيل مصروف مستحق: الحمولة تُفحص كمسلسل قبل الخدمة.
+
+    كان الـView يقرأ `request.data` مباشرة: مبلغ نصي أو سالب يصل إلى الخدمة،
+    وحساب المصروف يُقرأ بـget بلا تضييق على الشركة، والحقول المجهولة تُسقَط
+    بصمت. الفرع إلزامي ويُحسب من الطلب في الـView.
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=1000)
+    due_date = BlankableDateField()
+    record_date = BlankableDateField()
+
+    def validate(self, attrs):
+        if attrs.get("due_date") is None:
+            raise serializers.ValidationError({"due_date": "تاريخ الاستحقاق مطلوب."})
+        return attrs
+
+
+class AccrualPaySerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """دفعة على استحقاق: مبلغ موجب وحساب خزينة من شركة الطلب."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    payment_date = BlankableDateField()
+
+
+class AccrualReverseSerializer(serializers.Serializer):
+    """عكس استحقاق أو قسط: تاريخ العكس اختياري (وإلا تاريخ اليوم)."""
+
+    reversal_date = BlankableDateField()
+    # الشاشات القديمة ترسل entry_date؛ يُقبل كبديل صريح لا كحقل مجهول.
+    entry_date = BlankableDateField()
+
+
+class AccrualInstallmentInputSerializer(serializers.Serializer):
+    """قسط واحد في جدول أقساط الاستحقاق."""
+
+    due_date = serializers.DateField()
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class AccrualInstallmentsSerializer(serializers.Serializer):
+    """ضبط جدول أقساط استحقاق — مجموعه يساوي مبلغ الاستحقاق (قاعدة الخدمة)."""
+
+    installments = AccrualInstallmentInputSerializer(many=True)
+
+    def validate_installments(self, value):
+        if not value:
+            raise serializers.ValidationError("أدخل قسطًا واحدًا على الأقل.")
+        return value
+
+
+class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تسجيل مصروف مقدم: المبلغ والمدة والشهر الأول وحسابا المصروف والخزينة."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    total_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    months = serializers.IntegerField(min_value=1, max_value=120)
+    start_month = serializers.DateField()
+    description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=1000)
+    record_date = BlankableDateField()
+
+
+class AmortizeMonthSerializer(serializers.Serializer):
+    """شهر الاستهلاك: سنة وشهر صحيحان (1-12)."""
+
+    year = serializers.IntegerField(min_value=2000, max_value=2200)
+    month = serializers.IntegerField(min_value=1, max_value=12)

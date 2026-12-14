@@ -20,6 +20,25 @@ class DisplayNumberMixin:
         return fields
 
 
+class BlankableDateField(serializers.DateField):
+    """تاريخ اختياري يقبل "" كما ترسله الشاشات.
+
+    حقول التاريخ في شاشات الإضافة تُرسل نصًا فارغًا حين لا يُملأ الحقل،
+    وDRF يرفض "" بـ«صيغة التاريخ غير صحيحة». هنا "" وnull يعنيان «لا
+    تاريخ» بلا خطأ، والقيمة غير الصحيحة تبقى مرفوضة.
+    """
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_null", True)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, value):
+        if isinstance(value, str) and not value.strip():
+            return None
+        return super().to_internal_value(value)
+
+
 class NonNegativeLineMixin:
     """بنود المستندات: لا كمية ولا سعر ولا ضريبة ولا خصم سالب.
 

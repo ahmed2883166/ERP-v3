@@ -54,10 +54,10 @@ try {
             (($config.migrate_args -join " ") -eq "migrate --noinput")
     }
     Check "قراءة client.json تكتب فوق الافتراضي" {
-        $payload = [ordered]@{ exe = "erp-backend.exe"; port = 8100; db_name = "erp_client"; customer = "شركة النور" }
+        $payload = [ordered]@{ exe = "erp-backend.exe"; port = 8100; db_name = "erp_client"; customer = "شركة تجريبية للعرض" }
         ($payload | ConvertTo-Json) | Set-Content -LiteralPath (Get-ClientConfigPath -Root $root) -Encoding UTF8
         $config = Get-ClientConfig -Root $root
-        ([int]$config.port -eq 8100) -and ($config.db_name -eq "erp_client") -and ($config.customer -eq "شركة النور")
+        ([int]$config.port -eq 8100) -and ($config.db_name -eq "erp_client") -and ($config.customer -eq "شركة تجريبية للعرض")
     }
 
     Write-Host "2) كتابة .env لأول تشغيل"

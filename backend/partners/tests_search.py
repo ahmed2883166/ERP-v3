@@ -45,7 +45,7 @@ class PartnersSearchTests(TestCase):
         )
         self.sup_a = create_supplier_with_opening(
             company=self.company,
-            name="شركة النور للتوريدات",
+            name="شركة تجريبية للعرض",
             phone="01133333333",
             tax_number="TAX-300",
             opening_balance=0,
@@ -86,7 +86,7 @@ class PartnersSearchTests(TestCase):
 
     def test_supplier_search_by_phone(self):
         rows = self._list(f"/api/partners/suppliers/{self.qs}&search=01133333333")
-        self.assertEqual(self._names(rows), {"شركة النور للتوريدات"})
+        self.assertEqual(self._names(rows), {"شركة تجريبية للعرض"})
 
     def test_supplier_search_by_tax_number(self):
         rows = self._list(f"/api/partners/suppliers/{self.qs}&search=TAX-400")

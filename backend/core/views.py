@@ -1061,7 +1061,10 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         instance = serializer.instance
         # نفس حارس الحساب العام: تعديل بطاقة حساب على مستوى الشركة
         # (بياناته/أدواره) من مستخدم مقيّد بفرع استيلاء مثل تصفير كلمة المرور.
-        self._assert_admin_account_guard(instance, verb="تعديله", closing_account=False)
+        # استثناء مقصود: ربط الحساب العام بفرع المدير نفسه وحده (استكمال
+        # التعيين) — ينظّمه assert_user_branch_within_actor أدناه.
+        if set(serializer.validated_data) != {"branch"}:
+            self._assert_admin_account_guard(instance, verb="تعديله", closing_account=False)
         # فرع المستخدم: نفس شروط إجراء set-branch، فلا يكون تعديل البطاقة
         # طريقًا لتجاوز حارس مبدّل الفروع (نقل النفس أو مستخدم لفرع آخر).
         if "branch" in serializer.validated_data and serializer.validated_data["branch"] != instance.branch:

@@ -224,12 +224,15 @@ def create_cheque(
             raise ValueError("حساب البنك لا ينتمي إلى هذه الشركة.")
     if branch is not None and branch.company_id != company.pk:
         raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
+    # التكرار في نطاق البنك المسحوب عليه: رقمان متطابقان من بنكين
+    # مختلفين شيكان مختلفان ولا يصح رفض الثاني.
     if Cheque.objects.filter(
         company=company,
         kind=kind,
+        bank_name=bank_name,
         cheque_number=cheque_number,
     ).exists():
-        raise ValueError("رقم الشيك مكرر لنفس النوع في هذه الشركة.")
+        raise ValueError("رقم الشيك مكرر لنفس النوع والبنك في هذه الشركة.")
     if related_invoice_id is not None:
         _validate_invoice_link(kind, related_invoice_id, company=company)
     # فحص التكرار أعلاه ليس حصريًا: طلبان متزامنان يمرّان معًا ثم يرفض
@@ -302,7 +305,13 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
     _assert_cheque_in_scope(cheque, active_branch)
-    if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
+    # الإيداع للتحصيل خاص بالشيكات الواردة: الشيك الصادر يخرج من درجنا
+    # بمجرد تسليمه للمورّد، ولا معنى لإيداعه في البنك.
+    if cheque.kind != Cheque.Kind.RECEIVED:
+        raise ValueError("الشيك الصادر لا يُودَع للتحصيل — الإيداع لشيكات العملاء الواردة فقط.")
+    # المرتد يُقدَّم من جديد: البنك يرفضه مرة ويعود للمحاسب، فإيداعه ثانية
+    # مسار طبيعي (وكان مقفولًا نهائيًا بحالة BOUNCED).
+    if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.BOUNCED):
         raise ValueError(f"لا يمكن إيداع شيك حالته {cheque.get_status_display()}.")
     deposit_date = deposit_date or timezone.localdate()
     if isinstance(deposit_date, str):
@@ -380,6 +389,8 @@ def clear_cheque(
         Cheque.Status.PENDING,
         Cheque.Status.UNDER_COLLECTION,
         Cheque.Status.DUE,
+        # المرتد يُقدَّم من جديد ويُحصَّل بعد إعادة التقديم.
+        Cheque.Status.BOUNCED,
     ):
         raise ValueError(f"لا يمكن تحصيل/صرف شيك حالته {cheque.get_status_display()}.")
     account = treasury_account or cheque.treasury_account
@@ -410,6 +421,16 @@ def clear_cheque(
     # شهر قادم قبل نهايته — يُرفض.
     if clear_date > timezone.localdate():
         raise ValueError("تاريخ التحصيل/الصرف لا يمكن أن يكون في المستقبل.")
+    # لا تحصيل/صرف قبل إصدار الشيك أصلًا.
+    if clear_date < cheque.issue_date:
+        raise ValueError(f"تاريخ التحصيل/الصرف ({clear_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
+    # الشيك الصادر مؤجل السداد: صرفه قبل تاريخ استحقاقه يخرج من البنك
+    # قبل أن يحق للمورّد تحصيله.
+    if cheque.kind == Cheque.Kind.ISSUED and clear_date < cheque.due_date:
+        raise ValueError(
+            f"لا يمكن صرف شيك صادر قبل تاريخ استحقاقه ({cheque.due_date}) — "
+            f"تاريخ الصرف المطلوب {clear_date}."
+        )
     # تحصيل قبل الإيداع غير ممكن: الشيك لم يكن في البنك بعد.
     if cheque.deposit_date is not None and clear_date < cheque.deposit_date:
         raise ValueError(f"تاريخ التحصيل/الصرف ({clear_date}) يسبق تاريخ إيداع الشيك ({cheque.deposit_date}).")

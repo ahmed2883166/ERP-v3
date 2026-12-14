@@ -955,6 +955,17 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             )
         return invoice
 
+    @staticmethod
+    def _linked_documents(invoice):
+        """المستندات التي بُنيت عليها الفاتورة (بوالص/أوامر خدمة)."""
+        labels = []
+        if invoice.pk is not None:
+            if invoice.waybills.exists():
+                labels.append("بوالص نقل")
+            if invoice.service_orders.exists():
+                labels.append("أوامر خدمة")
+        return labels
+
     @transaction.atomic
     def update(self, instance, validated_data):
         instance = SalesInvoice.objects.select_for_update().get(pk=instance.pk)
@@ -965,6 +976,20 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         lines_data = validated_data.pop("lines", None)
         payments_data = validated_data.pop("payments", None)
         adjustments_data = validated_data.pop("adjustments", None)
+        # فاتورة بُنيت على بوالص نقل أو أوامر خدمة: بنودها وأسعارها
+        # لقطات من تلك المستندات، وعميلها هو عميل البوالص. تعديلها قبل
+        # الترحيل يفصل الإيراد عن المستند الذي أنشأها (بوليصة تشير إلى
+        # فاتورة لعميل آخر ببنود أخرى). الصحيح: إلغاء الفاتورة وإعادة
+        # إنشائها من المستندات.
+        linked = self._linked_documents(instance)
+        if linked:
+            frozen = {"customer", "lines", "currency", "invoice_date"}.intersection(validated_data)
+            if frozen or lines_data is not None:
+                raise serializers.ValidationError(
+                    "الفاتورة منشأة من "
+                    + " و".join(linked)
+                    + " — لا يمكن تعديل عميلها أو بنودها أو عملتها أو تاريخها. ألغِها وأنشئها من جديد من المستند."
+                )
         if lines_data is not None:
             self._assert_price_change_allowed(
                 lines_data,

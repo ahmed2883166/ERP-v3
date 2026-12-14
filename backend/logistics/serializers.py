@@ -432,6 +432,15 @@ class WaybillExtraChargeSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             Waybill.Status.CANCELLED,
         ):
             raise serializers.ValidationError("لا يمكن تعديل إضافات بوليصة مسلمة/مفوترة/مسوّاة/ملغاة.")
+        # نقل الإضافة إلى بوليصة أخرى: البوليصة الحالية تُفحص أيضًا. كانت
+        # الفحوص على البوليصة الجديدة وحدها، فنقل إضافة من بوليصة مسلّمة
+        # إلى مسودة يمحوها من أرقام المسلّمة بعد قيدها (والعكس يضيف
+        # إضافة إلى أرقام بوليصة مسلّمة).
+        current = getattr(self.instance, "waybill", None)
+        if current is not None and wb is not None and current.pk != wb.pk and current.status != Waybill.Status.DRAFT:
+            raise serializers.ValidationError(
+                {"waybill": "لا يمكن نقل إضافة من بوليصة مسلمة/مفوترة/مسوّاة/ملغاة — أرقامها قُيّدت بالفعل."}
+            )
         amount = attrs.get("amount", getattr(self.instance, "amount", None))
         if amount is not None and amount <= 0:
             raise serializers.ValidationError({"amount": "المبلغ يجب أن يكون أكبر من صفر."})
@@ -650,11 +659,17 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             protected = {
                 "branch",
                 "shipper",
+                "delegate",
                 "owner",
                 "vehicle",
                 "driver",
                 "origin",
                 "destination",
+                "pickup_date",
+                "delivery_date",
+                "pieces",
+                "weight",
+                "volume",
                 "client_price",
                 "owner_price",
                 "pricing_mode",

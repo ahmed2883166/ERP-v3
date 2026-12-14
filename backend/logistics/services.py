@@ -37,7 +37,7 @@
 """
 
 import datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import transaction
 from django.db.models import Q, Sum
@@ -87,7 +87,15 @@ CENT = Decimal("0.01")
 
 
 def money(value) -> Decimal:
-    return Decimal(str(value or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    """مبلغ عشري — ورفض مفهوم (ValueError ⇒ 400) للمدخل غير الرقمي.
+
+    Decimal("ألف") يرمي InvalidOperation، وهي ليست ValueError فلا
+    يلتقطها غلاف الواجهات، فيصل الرد 500 على مبلغ مكتوب بالحروف.
+    """
+    try:
+        return Decimal(str(value or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValueError(f"مبلغ غير صالح: {value!r} — اكتب رقمًا.") from exc
 
 
 def _log(actor, company, action, resource, obj, label, details=None):
@@ -658,7 +666,10 @@ def create_invoice_from_waybills(
         if item is None:
             raise ValueError("بند إضافة/خصم غير موجود لهذه الشركة المشحون لها.")
         if override is not None and str(override) != "":
-            amount = Decimal(str(override))
+            try:
+                amount = Decimal(str(override))
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise ValueError(f"مبلغ بند الإضافة/الخصم غير صالح: {override!r} — اكتب رقمًا.") from exc
         elif item.calc_type == TransportInvoiceAdjustmentItem.CalcType.PERCENT:
             amount = base_amount * item.value / Decimal("100")
         else:

@@ -261,6 +261,13 @@ class ContractViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedM
         # المستخلصات وشهادات مقاولي الباطن، والحذف يقطع تاريخها.
         if instance.status != Contract.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف عقد غير مسودة — ألغِه أو أنهه بدلًا من حذفه.")
+        # مسودة لها مستخلصات: حذفها يفكّ ربط المستخلصات بالعقد
+        # (contract = SET_NULL) فتتجاوز سقف العقد ولا يبقى ما يقارن به.
+        billings = ProgressBilling.objects.filter(contract=instance).count()
+        if billings:
+            raise DRFValidationError(
+                f"لا يمكن حذف عقد عليه مستخلصات ({billings}) — حذفه يفكّ ربطها به ويتجاوز سقف العقد. ألغِ العقد بدلًا من حذفه."
+            )
         self.log_audit("delete", instance)
         instance.delete()
 
@@ -284,6 +291,31 @@ class SubcontractorViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelView
     queryset = Subcontractor.objects.select_related("company", "supplier")
     serializer_class = SubcontractorSerializer
     permission_map = C_EDIT
+
+    def perform_destroy(self, instance):
+        # مقاول الباطن مرتبط بعقوده بقاعدة CASCADE، وعقوده مرتبطة
+        # بشهاداتها ودفعاتها ومحجوزها — فحذفه كان يمحو المستندات كلها
+        # ويترك قيودها في الدفتر يتيمة بلا مصدر. الحذف لمقاول لم يُتعاقد
+        # معه بعد؛ من له عقود يُوقف (is_active=False) بدل حذفه.
+        contracts = SubcontractorContract.objects.filter(subcontractor=instance).count()
+        certificates = SubcontractorCertificate.objects.filter(contract__subcontractor=instance).count()
+        payments = SubcontractorPayment.objects.filter(contract__subcontractor=instance).count()
+        releases = SubcontractorRetentionRelease.objects.filter(contract__subcontractor=instance).count()
+        blockers = [
+            ("عقود", contracts),
+            ("شهادات أعمال", certificates),
+            ("دفعات", payments),
+            ("صرف محجوز", releases),
+        ]
+        found = [f"{label} ({count})" for label, count in blockers if count]
+        if found:
+            raise DRFValidationError(
+                "لا يمكن حذف مقاول باطن عليه مستندات: "
+                + "، ".join(found)
+                + " — حذفه يمحوها ويترك قيودها في الدفتر بلا مصدر. أوقفه (غير نشط) بدل حذفه."
+            )
+        self.log_audit("delete", instance)
+        instance.delete()
 
 
 class SubcontractorContractViewSet(

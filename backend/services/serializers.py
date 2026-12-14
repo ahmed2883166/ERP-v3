@@ -161,6 +161,45 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         # تفوتر قيمة الاشتراك فقط، والأوامر تبقى «مغطاة بالاشتراك» فلا
         # تُفوتر أبدًا؛ والعكس يفتح فوترة مزدوجة لشهر مفوتر.
         instance = self.instance
+        # بعد وجود دورة فوترة صار للعقد أساس مرحّل: العميل والفرع وبداية
+        # المدة تُحدّد ما فُوتر ولمن، وتاريخ النهاية لا يرجع قبل آخر فترة
+        # مولّدة (تُترك بلا غطاء). والسعر لا يتغير ما دامت هناك دورة
+        # مسودة فاتورتها بقيمة السعر القديم — تُلغى الدورة أولًا.
+        if instance is not None and instance.pk is not None:
+            from retail.models import SalesInvoice
+
+            from .models import ServiceBillingCycle
+
+            cycles = ServiceBillingCycle.objects.filter(contract=instance).exclude(
+                status=ServiceBillingCycle.Status.CANCELLED
+            )
+            if cycles.exists():
+                frozen = {"customer", "branch", "start_date"}.intersection(attrs)
+                if frozen:
+                    raise serializers.ValidationError(
+                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع أو تاريخ البدء بعدها."
+                    )
+                last_end = cycles.order_by("-period_end").values_list("period_end", flat=True).first()
+                new_end = attrs.get("end_date")
+                if new_end is not None and last_end is not None and new_end < last_end:
+                    raise serializers.ValidationError(
+                        {"end_date": f"تاريخ النهاية لا يسبق نهاية آخر دورة مولّدة ({last_end})."}
+                    )
+                if {"price", "total_amount"}.intersection(attrs):
+                    unposted = cycles.filter(
+                        sales_invoice__isnull=False,
+                        sales_invoice__status__in=(
+                            SalesInvoice.Status.DRAFT,
+                            SalesInvoice.Status.PENDING_APPROVAL,
+                            SalesInvoice.Status.APPROVED,
+                        ),
+                    )
+                    if unposted.exists():
+                        raise serializers.ValidationError(
+                            {
+                                "price": "توجد دورة فوترة فاتورتها لم تُرحَّل بعد بسعر العقد الحالي — ألغِ الدورة أو رحّل فاتورتها قبل تغيير السعر."
+                            }
+                        )
         if instance is not None and instance.pk is not None and "billing_mode" in attrs:
             new_mode = attrs["billing_mode"]
             if new_mode != instance.billing_mode:

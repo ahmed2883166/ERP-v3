@@ -98,6 +98,27 @@ def _without_passthrough_keys(serializer, data, keys):
     return data
 
 
+# حالات المستخلص التي تعني أن أرقامها رُحّلت فعلًا (أو صارت مستحقة):
+# بعدها لا يُعدَّل ما يغيّر أساسها (عميل المشروع، فرعه، ميزانيته، قيمة
+# العقد، كمية/سعر بند المقايسة). المسودة والمعكوس لا تُجمّدان شيئًا.
+_POSTED_BILLING_STATUSES = ("SUBMITTED", "APPROVED", "PAID")
+
+
+def _has_posted_billings(**filters):
+    from .models import ProgressBilling
+
+    return ProgressBilling.objects.filter(**filters).exclude(status__in=("DRAFT", "REVERSED")).exists()
+
+
+def _project_is_frozen(project):
+    """مشروع فيه مستندات مرحّلة: هويته وميزانيته لا تتغير بعدها."""
+    from .models import SubcontractorCertificate
+
+    if _has_posted_billings(project=project):
+        return True
+    return SubcontractorCertificate.objects.filter(contract__project=project, status="APPROVED").exists()
+
+
 class CompanyCurrencyGuardMixin:
     """فحص العملة على الطلب الخام قبل أن يرفض DRF الحقل كغير معروف."""
 
@@ -154,6 +175,15 @@ class ProjectSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMix
             if status not in allowed:
                 raise serializers.ValidationError(
                     {"status": f"لا يمكن الانتقال من حالة «{self.instance.get_status_display()}» إلى «{status}»."}
+                )
+        # مشروع بدأ ترحيل مستنداته: العميل والفرع والميزانية أساس ما
+        # رُحّل عليه (ذمم العميل، فرع القيود، حارس تجاوز الموازنة)،
+        # فتغييرها بأثر رجعي يجعل التقارير تخالف قيودها.
+        if self.instance is not None and _project_is_frozen(self.instance):
+            frozen = {"client", "branch", "budget"}.intersection(attrs)
+            if frozen:
+                raise serializers.ValidationError(
+                    "المشروع عليه مستندات مرحّلة — لا يمكن تعديل العميل أو الفرع أو الميزانية بعدها."
                 )
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
         if branch is not None:
@@ -231,6 +261,12 @@ class ContractSerializer(
         end = attrs.get("end_date") or getattr(self.instance, "end_date", None)
         if start and end and end < start:
             raise serializers.ValidationError({"end_date": "تاريخ النهاية لا يسبق تاريخ البداية."})
+        # قيمة العقد ومحجوز الضمان هما سقف المستخلصات ومحجوزها؛ تغييرهما
+        # بعد ترحيل مستخلص يغيّر أساس أرقام رُحّلت (سقف ومحجوز محسوبان).
+        if self.instance is not None and _has_posted_billings(contract=self.instance):
+            frozen = {"amount", "retention_rate", "project"}.intersection(attrs)
+            if frozen:
+                raise serializers.ValidationError("العقد عليه مستخلصات مرحّلة — لا يمكن تعديل قيمته أو نسبته أو مشروعه.")
         return attrs
 
     def create(self, validated_data):
@@ -261,6 +297,29 @@ class ContractSerializer(
 
 class BOQItemSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # كمية البند وسعره أساس كميات المستخلصات المنفَّذة وأسعار سطورها،
+        # وأساس سطور عقود مقاولي الباطن. تغييرهما بعد ترحيل مستخلص (أو
+        # بعد سريان عقد باطن) يغيّر أرقامًا رُحّلت.
+        item = self.instance
+        if item is not None and {"quantity", "unit_price", "project"}.intersection(attrs):
+            from .models import BillingLine, SubcontractorContractLine
+
+            posted_billing_line = (
+                BillingLine.objects.filter(boq_item=item).exclude(billing__status__in=("DRAFT", "REVERSED")).exists()
+            )
+            live_sub_line = (
+                SubcontractorContractLine.objects.filter(boq_item=item)
+                .exclude(contract__status__in=("DRAFT", "CANCELLED"))
+                .exists()
+            )
+            if posted_billing_line or live_sub_line:
+                raise serializers.ValidationError(
+                    "بند المقايسة مستخدم في مستخلص مرحّل أو عقد مقاول باطن ساري — لا يمكن تعديل كميته أو سعره أو مشروعه."
+                )
+        return attrs
 
     class Meta:
         model = BOQItem

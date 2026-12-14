@@ -5287,6 +5287,18 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
     transfer._state.fields_cache.clear()
     if transfer.status != StockTransfer.Status.DRAFT:
         raise ValueError("لا يمكن شحن تحويل ليس مسودة.")
+    # رقم المستند يُمنح عند الشحن (A9): بلا رقم كانت حركات المخزون
+    # وقيد 1200/1900 تُرحَّل بمصدر فارغ، فلا يمكن تتبعها لمستندها.
+    assert_not_before_last_numbered(
+        transfer.company,
+        StockTransfer,
+        "transfer_date",
+        transfer.transfer_date,
+        label="تحويل المخزون",
+        exclude_pk=transfer.pk,
+    )
+    assign_number(transfer, "transfer_counter", "TRF")
+    transfer.save(update_fields=["number"])
     lines = list(transfer.lines.select_related("product").all())
     if not lines:
         raise ValueError("التحويل بلا بنود.")

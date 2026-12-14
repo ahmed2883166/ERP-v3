@@ -31,7 +31,9 @@ def make_company(name="شركة النسخ"):
     activate_core_modules(company)
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
-    admin = User.objects.create_user(username="boss", password=PASSWORD, role=User.Role.ADMIN, company=company, branch=branch)
+    admin = User.objects.create_user(
+        username="boss", password=PASSWORD, role=User.Role.ADMIN, company=company, branch=branch
+    )
     assign_role(admin, roles["admin"], company, branch)
     return company, branch, admin, roles
 
@@ -75,7 +77,11 @@ class BackupStatusScopeTests(TestCase):
                 role=role, permission=Permission.objects.get(module__code=module_code, action=action)
             )
         self.viewer = User.objects.create_user(
-            username="backup-viewer", password=PASSWORD, role=User.Role.VIEWER, company=self.company, branch=self.branch2
+            username="backup-viewer",
+            password=PASSWORD,
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=self.branch2,
         )
         assign_role(self.viewer, role, self.company, self.branch2)
         self.client = APIClient()
@@ -132,9 +138,7 @@ class AuditGapTests(TestCase):
         self.assertTrue(AuditLog.objects.filter(resource_type="backup_settings").exists())
 
     def test_changing_the_leave_policy_is_audited(self):
-        resp = self.client.put(
-            f"/api/hr/leave-policy/?company={self.company.id}", {"annual_days": 25}, format="json"
-        )
+        resp = self.client.put(f"/api/hr/leave-policy/?company={self.company.id}", {"annual_days": 25}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertTrue(AuditLog.objects.filter(resource_type="leave_policy").exists())
 

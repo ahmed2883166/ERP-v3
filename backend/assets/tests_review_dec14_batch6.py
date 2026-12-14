@@ -3,7 +3,6 @@
 كل بند يُثبت بعيب مرئي أولًا: الاختبار يفشل على الشفرة قبل الإصلاح.
 """
 
-import datetime
 from decimal import Decimal
 
 from assets.models import AssetAdjustment, AssetComponent, AssetInsuranceClaim
@@ -300,9 +299,13 @@ class InsuranceClaimTests(AssetsTestBase):
     def test_settled_claim_can_be_reversed(self):
         created = self._claim()
         claim_id = created.data["id"]
-        rejected = self.client.post(f"/api/assets/insurance-claims/{claim_id}/reject/?company={self.company.id}", {}, format="json")
+        rejected = self.client.post(
+            f"/api/assets/insurance-claims/{claim_id}/reject/?company={self.company.id}", {}, format="json"
+        )
         self.assertEqual(rejected.status_code, 200, rejected.content)
-        disputed = self.client.post(f"/api/assets/insurance-claims/{claim_id}/dispute/?company={self.company.id}", {}, format="json")
+        disputed = self.client.post(
+            f"/api/assets/insurance-claims/{claim_id}/dispute/?company={self.company.id}", {}, format="json"
+        )
         self.assertEqual(disputed.status_code, 200, disputed.content)
         # التسوية تحتاج معتمِدًا غير المنشئ (فصل الأدوار).
         self.client.force_authenticate(user=self.approver)

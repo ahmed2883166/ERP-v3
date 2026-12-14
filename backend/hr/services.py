@@ -2051,9 +2051,7 @@ def _open_insurance_debt(company, employee):
     # فإن شاركه فيه غيره صارت سطوره تُحتسب لكلٍّ منهم (مديونية مضاعفة)،
     # فلا تُطابَق بالاسم حينها — يُربط الجديد بعلامة [EMP-<id>] دائمًا.
     same_name = (
-        Employee.objects.filter(company=company, full_name_ar=employee.full_name_ar)
-        .exclude(pk=employee.pk)
-        .exists()
+        Employee.objects.filter(company=company, full_name_ar=employee.full_name_ar).exclude(pk=employee.pk).exists()
     )
     employee_q = Q(description__contains=f"[EMP-{employee.pk}]")
     if not same_name:

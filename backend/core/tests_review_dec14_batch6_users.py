@@ -21,7 +21,9 @@ def make_company(name="شركة المستخدمين"):
     activate_core_modules(company)
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
-    admin = User.objects.create_user(username="boss", password=PASSWORD, role=User.Role.ADMIN, company=company, branch=branch)
+    admin = User.objects.create_user(
+        username="boss", password=PASSWORD, role=User.Role.ADMIN, company=company, branch=branch
+    )
     assign_role(admin, roles["admin"], company, branch)
     return company, branch, admin, roles
 
@@ -55,7 +57,9 @@ class UserBranchGuardTests(TestCase):
 
     def test_branch_manager_can_create_a_user_in_own_branch(self):
         self.client.force_authenticate(user=self.manager)
-        resp = self._create({"username": "own-branch", "password": PASSWORD, "first_name": "جديد", "branch": self.branch2.id})
+        resp = self._create(
+            {"username": "own-branch", "password": PASSWORD, "first_name": "جديد", "branch": self.branch2.id}
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(User.objects.get(username="own-branch").branch_id, self.branch2.id)
 
@@ -74,7 +78,13 @@ class DuplicateEmailTests(TestCase):
         )
         resp = self.client.post(
             f"/api/core/users/?company={self.company.id}",
-            {"username": "second", "password": PASSWORD, "first_name": "ثانٍ", "email": "SHARED@example.com", "branch": self.branch.id},
+            {
+                "username": "second",
+                "password": PASSWORD,
+                "first_name": "ثانٍ",
+                "email": "SHARED@example.com",
+                "branch": self.branch.id,
+            },
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -92,8 +102,6 @@ class DuplicateEmailTests(TestCase):
                 email_verified=True,
             )
         with patch("notifications.services.send_notification_email") as sender:
-            resp = APIClient().post(
-                "/api/auth/forgot-password/", {"identifier": "dup@example.com"}, format="json"
-            )
+            resp = APIClient().post("/api/auth/forgot-password/", {"identifier": "dup@example.com"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         sender.assert_not_called()

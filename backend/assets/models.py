@@ -313,9 +313,7 @@ class Asset(models.Model):
                 if i == len(result) - 1:
                     share = shortfall - allocated
                 else:
-                    share = (shortfall * capacity[i] / total_capacity).quantize(
-                        Decimal("0.01"), rounding=ROUND_HALF_UP
-                    )
+                    share = (shortfall * capacity[i] / total_capacity).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 share = max(Decimal("0"), min(share, capacity[i]))
                 unit[2] += share
                 allocated += share

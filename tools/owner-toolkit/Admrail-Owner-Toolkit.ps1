@@ -398,7 +398,10 @@ function Invoke-SeedDemoUi {
     Invoke-Ui {
         $name = Show-InputDialog -Title "بيانات تجريبية" -Prompt "اسم الشركة:" -Default "شركة النور للتجارة والتوزيع" -Note "تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء."
         if ([string]::IsNullOrWhiteSpace($name)) { return }
-        $password = Show-InputDialog -Title "بيانات تجريبية" -Prompt "كلمة سر مستخدمي العرض:" -Default "Nour@2026"
+        # كلمة سر العرض لا تُكتب في الملف أبدًا: تُقرأ من ADMRAIL_OWNER_PASSWORD
+        # إن كانت مضبوطة، وإلا يكتبها المستخدم في النافذة الآن (حقل مخفي، بلا قيمة
+        # افتراضية). قيمة ثابتة هنا كانت تعني أن كلمة سر حقيقية تُوزّع مع المستودع.
+        $password = Show-InputDialog -Title "بيانات تجريبية" -Prompt "كلمة سر مستخدمي العرض:" -Default $env:ADMRAIL_OWNER_PASSWORD -Password -Note "تُقرأ من ADMRAIL_OWNER_PASSWORD إن كانت مضبوطة. لا تُحفظ في أي ملف."
         if ([string]::IsNullOrWhiteSpace($password)) { return }
         $result = Invoke-ErpManage -Arguments @("seed_demo", "--name", $name.Trim(), "--password", $password) -OnLine { param($line) Write-Ui $line }
         if ($result.ExitCode -ne 0) {

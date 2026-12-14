@@ -1363,6 +1363,16 @@ def reverse_journal(
         reversal_date = max(timezone.localdate(), entry.entry_date)
     else:
         reversal_date = entry.entry_date
+    # إقفال فترة التاريخ المطلوب لا يحبس العكس: عكس مستند قديم بعد إقفال
+    # فترته كان يرجع بخطأ «الفترة مقفلة» فيستحيل عكس المستند أو تصحيحه.
+    # القاعدة: يُؤرَّخ العكس في أول يوم مفتوح (اليوم) بدل تاريخ الأصل،
+    # إلا إذا طلب المستدعي تاريخًا صريحًا مختلفًا عن تاريخ الأصل (إعادة
+    # فتح سنة تمرّر نهاية السنة عمدًا).
+    if not period_open_for(entry.company, reversal_date):
+        today = timezone.localdate()
+        if period_open_for(entry.company, today) and (entry_date is None or entry_date == entry.entry_date):
+            candidate = max(today, entry.entry_date)
+            reversal_date = candidate if period_open_for(entry.company, candidate) else today
     _check_period_open(entry.company, reversal_date)
 
     reversed_lines = [

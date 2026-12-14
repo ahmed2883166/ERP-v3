@@ -50,3 +50,50 @@ class CycleHourlyTaxRateTests(ServicesBase):
         self.assertEqual(invoice.tax_total, Decimal("448.00"))
         self.assertEqual(invoice.subtotal, Decimal("3400.00"))
         self.assertEqual(invoice.total, Decimal("3848.00"))
+
+
+class ContractFrozenAfterBillingTests(ServicesBase):
+    """45: عقد بعد أول دورة فوترة كان يُعدَّل سعره/عميله/فرعه (1000 → 9999)."""
+
+    def setUp(self):
+        super().setUp()
+        self.contract = self.make_contract(
+            title="اشتراك صيانة شهري",
+            billing_mode="MONTHLY",
+            price="1000",
+            start_date=str(self.today.replace(day=1)),
+            billing_day=1,
+        )
+        self.activate_contract(self.contract["id"])
+        resp = self.client.post(
+            f"/api/services/contracts/{self.contract['id']}/generate-cycle/",
+            {"period": str(self.today)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def _patch(self, payload):
+        return self.client.patch(f"/api/services/contracts/{self.contract['id']}/", payload, format="json")
+
+    def test_price_cannot_change_after_first_cycle(self):
+        resp = self._patch({"price": "9999"})
+        self.assertEqual(resp.status_code, 400, resp.content)
+        from services.models import ServiceContract
+
+        self.assertEqual(ServiceContract.objects.get(pk=self.contract["id"]).price, Decimal("1000.00"))
+
+    def test_customer_and_branch_cannot_change_after_first_cycle(self):
+        from partners.models import Customer
+
+        other = Customer.objects.create(company=self.company, name="عميل آخر")
+        resp = self._patch({"customer": other.pk})
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_descriptive_fields_still_editable(self):
+        resp = self._patch({"title": "اشتراك صيانة شهري (معدّل)", "notes": "ملاحظة"})
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+    def test_draft_contract_price_editable(self):
+        draft = self.make_contract(title="عقد جديد", price="1000")
+        resp = self.client.patch(f"/api/services/contracts/{draft['id']}/", {"price": "2500"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)

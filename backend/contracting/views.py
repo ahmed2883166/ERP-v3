@@ -4,8 +4,10 @@
 """
 
 import functools
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Sum
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -282,6 +284,37 @@ class BOQItemViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMi
     branch_field = "project__branch"
     scope_field = "project"
     scope_label = "المشروع"
+
+    @staticmethod
+    def _executed(instance):
+        """الكمية المنفَّذة في المستخلصات المقدَّمة/المعتمدة/المدفوعة."""
+        return BillingLine.objects.filter(
+            boq_item=instance,
+            billing__status__in=(
+                ProgressBilling.Status.SUBMITTED,
+                ProgressBilling.Status.APPROVED,
+                ProgressBilling.Status.PAID,
+            ),
+        ).aggregate(total=Sum("executed_quantity"))["total"] or Decimal("0")
+
+    def perform_update(self, serializer):
+        # كمية البند أساس المستخلصات: تخفيضها تحت المنفَّذ يجعل المستخلصات
+        # المعتمدة تشير إلى كمية أكبر من كمية المقايسة نفسها.
+        new_quantity = serializer.validated_data.get("quantity")
+        if new_quantity is not None:
+            executed = self._executed(serializer.instance)
+            if Decimal(new_quantity) < Decimal(executed):
+                raise DRFValidationError(
+                    f"لا يمكن تخفيض كمية البند إلى {new_quantity} — المنفَّذ في المستخلصات "
+                    f"{executed}. عدّل بالمستخلص بدل المقايسة."
+                )
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        executed = self._executed(instance)
+        if executed > 0:
+            raise DRFValidationError(f"لا يمكن حذف بند مقايسة منفَّذ ({executed}) — له مستخلصات معتمدة.")
+        super().perform_destroy(instance)
 
 
 class SubcontractorViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):

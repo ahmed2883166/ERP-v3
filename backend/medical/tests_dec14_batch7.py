@@ -99,3 +99,30 @@ class CollectDateValidationTests(MedicalBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(VisitPayment.objects.count(), 1)
         self.assertEqual(Decimal(resp.data["amount"]), Decimal("100.00"))
+
+
+class VisitDeleteWithExamResultTests(MedicalBase):
+    """43: حذف زيارة فيها فحص بنتيجة مسجَّلة كان يمسح السجل الطبي ويعيد 204."""
+
+    def test_visit_with_recorded_exam_result_cannot_be_deleted(self):
+        from .models import Visit
+
+        visit = self._make_visit()
+        lab = self._make_lab(visit["id"], price="150")
+        self._record_result(lab["id"], result="سكر صائم 95")
+        resp = self.client.delete(f"/api/medical/visits/{visit['id']}/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("فحص", resp.content.decode())
+        self.assertTrue(Visit.objects.filter(pk=visit["id"]).exists())
+        self.assertTrue(visit["id"] and self._lab_exists(visit["id"]))
+
+    def _lab_exists(self, visit_id):
+        from .models import LabOrder
+
+        return LabOrder.objects.filter(visit_id=visit_id, result_text="سكر صائم 95").exists()
+
+    def test_visit_with_pending_exam_and_no_result_can_be_deleted(self):
+        visit = self._make_visit()
+        self._make_lab(visit["id"], price="150")
+        resp = self.client.delete(f"/api/medical/visits/{visit['id']}/")
+        self.assertEqual(resp.status_code, 204, resp.content)

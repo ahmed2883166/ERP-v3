@@ -7,6 +7,7 @@ import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -297,6 +298,14 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         # دواء صُرف من المخزون: حذف الزيارة يمسح الروشتة وسطورها بقاعدة
         # CASCADE، ويبقى قيد تكلفة الدواء (5000) في الدفتر بلا مستند
         # مصدر. نفس حارس عكس الفاتورة: تُلغى الزيارة ولا تُحذف.
+        # فحص بنتيجة مسجَّلة: حذف الزيارة يمسح طلب الفحص ونتيجته بقاعدة
+        # CASCADE — سجل طبي نُفِّذ لشخص يختفي بلا أثر. الزيارة تُلغى ولا تُحذف.
+        if (
+            instance.lab_orders.exclude(status=LabOrder.Status.CANCELLED)
+            .filter(Q(status=LabOrder.Status.RESULT_READY) | ~Q(result_text=""))
+            .exists()
+        ):
+            raise DRFValidationError("لا يمكن حذف زيارة لها فحص بنتيجة مسجَّلة — ألغِ الزيارة بدل الحذف.")
         if PrescriptionLine.objects.filter(prescription__visit=instance, dispensed=True).exists():
             raise DRFValidationError(
                 "لا يمكن حذف زيارة صُرف لها دواء من المخزون — قيد تكلفة الدواء يبقى بلا مستند. ألغِ الزيارة بدلًا من ذلك."

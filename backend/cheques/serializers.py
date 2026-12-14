@@ -1,10 +1,15 @@
 """مسلسلات الشيكات."""
 
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
+from partners.models import Customer, Supplier
+from treasury.models import TreasuryAccount
 
 from .models import Cheque
+from .services import BANK_NAME_MAX, CHEQUE_NUMBER_MAX, INVOICE_NUMBER_MAX
 
 
 class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -77,3 +82,112 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "created_at",
             "is_overdue",
         ]
+
+
+class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تسجيل شيك: الحمولة تُفحص كمسلسل قبل الخدمة.
+
+    كان الـView يقرأ `request.data` مباشرة: مبلغ نصي أو سالب يصل إلى الخدمة،
+    ونوع الشيك نص حر، والعميل والمورّد وحساب البنك بلا تضييق على شركة الطلب،
+    والحقول المجهولة تُسقَط بصمت. قواعد العمل (تكرار رقم الشيك، ربط الفاتورة،
+    ازدواج الشريك مع النوع) تبقى في الخدمة.
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    kind = serializers.ChoiceField(choices=Cheque.Kind.choices)
+    cheque_number = serializers.CharField(max_length=CHEQUE_NUMBER_MAX)
+    bank_name = serializers.CharField(max_length=BANK_NAME_MAX)
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0.01"))
+    issue_date = serializers.DateField()
+    due_date = serializers.DateField()
+    # الشاشة ترسل الطرف غير المستخدم `null` صراحةً.
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all(), required=False, allow_null=True)
+    supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False, allow_null=True)
+    related_invoice_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    related_invoice_number = serializers.CharField(
+        max_length=INVOICE_NUMBER_MAX, required=False, allow_blank=True, allow_null=True, default=""
+    )
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    notes = serializers.CharField(max_length=4000, required=False, allow_blank=True, allow_null=True, default="")
+
+    def validate(self, attrs):
+        if attrs["due_date"] < attrs["issue_date"]:
+            raise serializers.ValidationError({"due_date": "تاريخ الاستحقاق لا يمكن أن يكون قبل تاريخ الإصدار."})
+        customer = attrs.get("customer")
+        supplier = attrs.get("supplier")
+        if attrs["kind"] == Cheque.Kind.RECEIVED:
+            if customer is None:
+                raise serializers.ValidationError({"customer": "الشيك الوارد يحتاج عميلًا."})
+            if supplier is not None:
+                raise serializers.ValidationError({"supplier": "الشيك الوارد لا يرتبط بمورّد."})
+        else:
+            if supplier is None:
+                raise serializers.ValidationError({"supplier": "الشيك الصادر يحتاج مورّدًا."})
+            if customer is not None:
+                raise serializers.ValidationError({"customer": "الشيك الصادر لا يرتبط بعميل."})
+        account = attrs.get("treasury_account")
+        if account is not None and account.kind != TreasuryAccount.Kind.BANK:
+            raise serializers.ValidationError({"treasury_account": "حساب البنك يجب أن يكون من نوع بنك."})
+        return attrs
+
+
+class ChequeUpdateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تعديل شيك قبل تحصيله: نفس تحقق الإنشاء على الحقول القابلة للتعديل.
+
+    كان الـView يفلتر مفاتيح `request.data` المسموحة ويسقط الباقي بصمت.
+    """
+
+    bank_name = serializers.CharField(max_length=BANK_NAME_MAX, required=False)
+    related_invoice_number = serializers.CharField(
+        max_length=INVOICE_NUMBER_MAX, required=False, allow_blank=True, allow_null=True
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+
+    def validate_bank_name(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("اسم البنك مطلوب.")
+        return value
+
+    def validate_treasury_account(self, value):
+        if value is not None and value.kind != TreasuryAccount.Kind.BANK:
+            raise serializers.ValidationError("حساب البنك يجب أن يكون من نوع بنك.")
+        return value
+
+
+class ChequeDepositSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """إيداع الشيك للتحصيل: تاريخ إيداع اختياري."""
+
+    deposit_date = serializers.DateField(required=False, allow_null=True)
+
+
+class ChequeAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تخصيص جزء من الشيك على فاتورة مفتوحة."""
+
+    invoice = serializers.IntegerField(min_value=1)
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class ChequeClearSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تحصيل/صرف الشيك: الحمولة تُفحص قبل الخدمة.
+
+    كان الـView يقرأ `request.data` مباشرة: التخصيصات تُمرَّر كما وصلت
+    (نص أو قائمة مشوّهة تصل إلى الخدمة)، وحساب البنك بلا تضييق على شركة
+    الطلب. تأكيد الرصيد السالب يبقى Boolean صريحًا لا نصًا.
+    """
+
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    clear_date = serializers.DateField(required=False, allow_null=True)
+    allocations = ChequeAllocationSerializer(many=True, required=False, allow_null=True, default=list)
+    confirm_negative_treasury = serializers.BooleanField(required=False, allow_null=True, default=None)
+
+    def validate_treasury_account(self, value):
+        if value is not None and value.kind != TreasuryAccount.Kind.BANK:
+            raise serializers.ValidationError("حساب التحصيل/الصرف يجب أن يكون حساب بنك.")
+        return value

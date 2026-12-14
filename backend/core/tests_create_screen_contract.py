@@ -20,7 +20,7 @@ from django.conf import settings
 from django.test import SimpleTestCase
 
 from assets.serializers import AssetMovementSerializer
-from cheques.serializers import ChequeSerializer
+from cheques.serializers import ChequeCreateSerializer
 from contracting.serializers import (
     BOQItemSerializer,
     ContractSerializer,
@@ -381,7 +381,7 @@ SCREENS = [
     ("Treasury.tsx", ("apiPost", "/treasury/transactions/"), TreasuryTransactionCreateSerializer, frozenset()),
     ("Treasury.tsx", ("apiPost", "/treasury/transfers/"), TreasuryTransferCreateSerializer, frozenset()),
     ("Treasury.tsx", ("apiPost", "/treasury/fx-transactions/"), TreasuryFxCreateSerializer, frozenset()),
-    ("cheques/Cheques.tsx", ("apiPost", "/cheques/cheques/"), ChequeSerializer, frozenset()),
+    ("cheques/Cheques.tsx", ("apiPost", "/cheques/cheques/"), ChequeCreateSerializer, frozenset()),
     (
         "warehouses/Transfers.tsx",
         ("call", "warehousesApi.createTransfer"),
@@ -642,7 +642,7 @@ NOT_SENT = {
     ("RFQs.tsx", "SupplierQuoteSerializer"): {
         "notes": "ملاحظات العرض تُضاف من صفحة عرض السعر بعد حفظه، لا من فورم الإضافة السريع.",
     },
-    ("cheques/Cheques.tsx", "ChequeSerializer"): {
+    ("cheques/Cheques.tsx", "ChequeCreateSerializer"): {
         "related_invoice_id": "ربط الشيك بالفاتورة يتم من إجراء التوريد/التحصيل، لا عند إنشاء الشيك.",
     },
 }

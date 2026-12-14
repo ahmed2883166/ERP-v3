@@ -4,13 +4,17 @@
 لا تحقق على مستوى الحقل، حقل مجهول يمرّ صامتًا، ورسالة خدمة بدل رسالة حقل.
 
 - إجمالي المواضع: **183** (في 32 موديول)
-- مُصلَحة: **12**
-- باقية: **171** — منها **95** تلمس فلوسًا أو أرصدة (أولوية أولى)
+- مُصلَحة: **16**
+- باقية: **167** — منها **91** تلمس فلوسًا أو أرصدة (أولوية أولى)
 
 ## مُصلَحة
 
 | الموديول | الـViewSet | الإجراء |
 |---|---|---|
+| cheques | ChequeViewSet | clear |
+| cheques | ChequeViewSet | create |
+| cheques | ChequeViewSet | deposit |
+| cheques | ChequeViewSet | partial_update |
 | treasury | TreasuryTransferViewSet | create |
 | treasury | TreasuryTransactionViewSet | create |
 | treasury | TreasuryFxTransactionViewSet | create |
@@ -63,10 +67,6 @@
 | assets | AssetViewSet | replace_component |
 | assets | AssetViewSet | revalue |
 | assets | DepreciationRunView | post |
-| cheques | ChequeViewSet | clear |
-| cheques | ChequeViewSet | create |
-| cheques | ChequeViewSet | deposit |
-| cheques | ChequeViewSet | partial_update |
 | contracting | BillingCollectionViewSet | create |
 | contracting | ContractingInvoiceAdjustmentViewSet | perform_create |
 | contracting | DirectExpenseViewSet | create |

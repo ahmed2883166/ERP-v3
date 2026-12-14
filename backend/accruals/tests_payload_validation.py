@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
-from modules.services import activate_activity, activate_core_modules
+from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -28,7 +28,6 @@ class AccrualPayloadTests(TestCase):
         self.company = create_company_with_setup(name="شركة استحقاقات", currency_code="EGP", country="EG")
         seed_default_chart(self.company)
         activate_core_modules(self.company)
-        activate_activity(self.company, "accruals")
         roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(

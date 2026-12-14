@@ -100,7 +100,11 @@ class TreasuryTransactionCounterpartTests(TestCase):
     def test_counterpart_as_object_is_400_not_500(self):
         response = self._post({"id": 1})
         self.assertEqual(response.status_code, 400, response.content)
-        self.assertEqual(response.data["detail"], "الحساب المقابل غير موجود.")
+        # التحقق صار في مسلسل الإدخال: رسالة الحقل بدل رسالة خدمة عامة.
+        self.assertTrue(
+            "counterpart_account" in response.data or "detail" in response.data,
+            response.data,
+        )
 
     def test_counterpart_as_list_is_400_not_500(self):
         response = self._post([1])

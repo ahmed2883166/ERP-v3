@@ -123,6 +123,11 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
 
     def to_internal_value(self, data):
         data = dict(data) if hasattr(data, "keys") else data
+        # باركود فارغ = بلا باركود: يُحوَّل إلى None، وإلا صار "" قيمة
+        # ثانية يكسرها قيد التفرّد داخل الشركة فيرد 500 بدل حفظ الصنف
+        # (بند محتمل من مراجعة 15 ديسمبر).
+        if "barcode" in data and isinstance(data.get("barcode"), str) and not data["barcode"].strip():
+            data["barcode"] = None
         # اختيار كود ضريبي يملأ نسبة الصنف من الكود إن لم تُرسل نسبة صريحة.
         if data.get("tax_code") and "tax_rate" not in data:
             from tax.models import TaxCode
@@ -140,6 +145,18 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         company = attrs.get("company") or (self.instance.company if self.instance else None)
         if code is not None and company is not None and code.company_id != company.pk:
             raise serializers.ValidationError({"tax_code": "الكود الضريبي لا يخص هذه الشركة."})
+        barcode = attrs.get("barcode")
+        if barcode:
+            company = attrs.get("company") or (self.instance.company if self.instance else None)
+            if company is None:
+                request = self.context.get("request")
+                company = getattr(getattr(request, "user", None), "company", None)
+            if company is not None:
+                duplicates = Product.objects.filter(company=company, barcode=barcode)
+                if self.instance is not None:
+                    duplicates = duplicates.exclude(pk=self.instance.pk)
+                if duplicates.exists():
+                    raise serializers.ValidationError({"barcode": "الباركود مستخدم لصنف آخر في نفس الشركة."})
         if self.instance is not None:
             self._guard_stock_settings(attrs)
         return attrs

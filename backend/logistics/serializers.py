@@ -266,6 +266,19 @@ class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
         _check_branch(branch, "vehicle", vehicle)
         _check_branch(branch, "driver", driver)
         _check_branch_move(self, attrs)
+        # رحلة عليها مصروفات مرحّلة لا تُنقل لفرع آخر: قيد المصروف وُسِّم
+        # على فرعها القديم، فيظهر الإيراد في فرع والمصروف في فرع آخر
+        # (تقرير ربحية الرحلات لكل فرع يرى نصف الحقيقة).
+        if (
+            inst is not None
+            and "branch" in attrs
+            and attrs.get("branch") is not None
+            and attrs["branch"].pk != getattr(inst, "branch_id", None)
+            and TripExpense.objects.filter(trip=inst, status=TripExpense.Status.POSTED).exists()
+        ):
+            raise serializers.ValidationError(
+                {"branch": "الرحلة عليها مصروفات مرحّلة على فرعها الحالي — لا تُنقل لفرع آخر فينفصل الإيراد عن المصروف."}
+            )
         return attrs
 
 
@@ -738,7 +751,47 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             wb.save()
             return wb
 
+    # بوليصة تم تسليمها/فوترتها/تسويتها مستند منتهٍ: تعديل ملحوظاتها كان
+    # يعيد حساب الاحتجاز من اتفاقية صاحب العربية النشطة اليوم، فيتغيّر
+    # مبلغ قديم مسجَّل (450 صار 1,800) بلا أي مستند يفسّره. التعديل بعد
+    # الإغلاق يقتصر على البيانات الوصفية، والحقول المالية مقفولة.
+    _CLOSED_STATUSES = (
+        Waybill.Status.DELIVERED,
+        Waybill.Status.INVOICED,
+        Waybill.Status.SETTLED,
+        Waybill.Status.CANCELLED,
+    )
+    _FINANCIAL_FIELDS = (
+        "client_price",
+        "owner_price",
+        "route_price",
+        "pricing_mode",
+        "commission_rate",
+        "tax_rate",
+        "withholding_type",
+        "withholding_rate",
+        "withholding_amount",
+        "shipper",
+        "owner",
+    )
+
     def update(self, instance, validated_data):
+        if instance.status in self._CLOSED_STATUSES:
+            changed = [
+                field
+                for field in self._FINANCIAL_FIELDS
+                if field in validated_data and validated_data[field] != getattr(instance, field)
+            ]
+            if changed:
+                raise serializers.ValidationError(
+                    f"البوليصة {instance.get_status_display()} — لا تُعدَّل قيمها المالية بعد الإغلاق."
+                )
+            # بلا refresh_waybill_snapshots: لقطات الاحتجاز والربح تبقى كما
+            # كانت وقت التسليم/التسوية، فلا تغيّرها اتفاقية اليوم.
+            for f, v in validated_data.items():
+                setattr(instance, f, v)
+            instance.save()
+            return instance
         for f, v in validated_data.items():
             setattr(instance, f, v)
         refresh_waybill_snapshots(instance)

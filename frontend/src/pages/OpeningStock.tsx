@@ -57,8 +57,15 @@ export default function OpeningStockPage() {
     unit_cost: "",
     opening_date: todayISO(),
     notes: "",
+    batch_number: "",
+    expiry_date: "",
+    serial_numbers: "",
   });
   const [opError, setOpError] = useState<string | null>(null);
+  // المنتج المختار يحدد أثر التتبع المطلوب: تشغيلة أو سيريالات. الخادم يرفض
+  // رصيدًا افتتاحيًا لمنتج متتبع بلا أثره (يبقى الرصيد عالقًا لا يُباع).
+  const selectedProduct = (products.data ?? []).find((p) => String(p.id) === opForm.product);
+  const trackingMode = selectedProduct?.tracking_mode ?? "NONE";
 
   const reload = async () => {
     openings.setData(
@@ -75,6 +82,17 @@ export default function OpeningStockPage() {
     if (opForm.unit_cost.trim() === "" || !Number.isFinite(cost) || cost < 0) {
       return setOpError("تكلفة الوحدة مطلوبة ولا تكون سالبة.");
     }
+    const serials = opForm.serial_numbers
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (trackingMode === "BATCH" && !opForm.batch_number.trim()) {
+      return setOpError("المنتج متتبع بالتشغيلة — أدخل رقم التشغيلة الافتتاحية.");
+    }
+    if (trackingMode === "SERIAL") {
+      if (!serials.length) return setOpError("المنتج متتبع بالسيريال — أدخل أرقام سيريال الرصيد الافتتاحي.");
+      if (serials.length !== qty) return setOpError("عدد أرقام السيريال يجب أن يساوي كمية الرصيد الافتتاحي.");
+    }
     if (
       !window.confirm(
         `فتح رصيد افتتاحي: ${qty} × ${cost}؟ سيُرحَّل قيد مقابل حساب الأرصدة الافتتاحية.`,
@@ -90,6 +108,9 @@ export default function OpeningStockPage() {
         unit_cost: opForm.unit_cost,
         opening_date: opForm.opening_date,
         notes: opForm.notes,
+        batch_number: opForm.batch_number.trim(),
+        expiry_date: opForm.expiry_date || null,
+        serial_numbers: serials,
       });
       await reload();
     } catch (e) {
@@ -197,6 +218,33 @@ export default function OpeningStockPage() {
                   onChange={(v) => setOpForm({ ...opForm, opening_date: v })}
                 />
               </label>
+              {trackingMode === "BATCH" && (
+                <>
+                  <label className="field">
+                    <span>رقم التشغيلة الافتتاحية</span>
+                    <input
+                      value={opForm.batch_number}
+                      onChange={(e) => setOpForm({ ...opForm, batch_number: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>تاريخ صلاحية التشغيلة (اختياري)</span>
+                    <DateInput
+                      value={opForm.expiry_date}
+                      onChange={(v) => setOpForm({ ...opForm, expiry_date: v })}
+                    />
+                  </label>
+                </>
+              )}
+              {trackingMode === "SERIAL" && (
+                <label className="field">
+                  <span>أرقام السيريال (مفصولة بفاصلة — بعدد الكمية)</span>
+                  <input
+                    value={opForm.serial_numbers}
+                    onChange={(e) => setOpForm({ ...opForm, serial_numbers: e.target.value })}
+                  />
+                </label>
+              )}
               <label className="field">
                 <span>ملاحظات</span>
                 <input

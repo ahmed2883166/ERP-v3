@@ -456,6 +456,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             elif tracking == Product.TrackingMode.SERIAL:
                 move_serials(
                     to_branch=transfer.to_warehouse.branch,
+                    from_branch=transfer.from_warehouse.branch,
                     serial_numbers=list(line.serial_numbers or []),
                     company=transfer.company,
                     product=line.product,

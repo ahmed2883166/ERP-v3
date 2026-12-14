@@ -17,6 +17,7 @@ from audit.services import log_action
 from core.services import assert_not_self_approval, next_number
 from core.numbering import assert_posting_date_order, document_label
 from core.numbering import assign_number as _assign_number_shared
+from retail.tracking import consume_tracked_stock
 from retail.costing import (
     assert_stock_not_restored,
     consume_stock_detail,
@@ -1382,6 +1383,14 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
         source_id=issue.pk,
         created_by=actor,
     )
+    # مادة متتبعة: الصرف يمرّ على تشغيلات الفرع غير المنتهية أو سيريالاته
+    # المتاحة — لا صرف من تشغيلة منتهية ولا سيريال يبقى متاحًا بعد خروجه.
+    issued_serials = consume_tracked_stock(
+        company=issue.company,
+        branch=issue.branch,
+        product=issue.product,
+        quantity=issue.quantity,
+    )
     accounts = _accounts(issue.company)
     entry = post_journal(
         company=issue.company,
@@ -1403,6 +1412,16 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
     issue.journal_entry = entry
     issue.status = MaterialIssue.Status.POSTED
     issue.save(update_fields=("number", "unit_cost", "total_cost", "layer_breakdown", "journal_entry", "status"))
+    if issued_serials:
+        log_action(
+            user=actor,
+            company=issue.company,
+            action="material_issue_serials",
+            resource_type="material_issue",
+            object_id=issue.pk,
+            label=f"صرف سيريالات — صرفية {issue.number}",
+            details={"serials": issued_serials, "product": issue.product.name},
+        )
     return issue
 
 

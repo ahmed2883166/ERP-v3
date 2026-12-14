@@ -16,6 +16,8 @@ export type AccountSettings = {
   trip_expense_account: number | null;
   /** مهلة السداد الافتراضية بالأيام (تاريخ الاستحقاق = تاريخ الفاتورة + المهلة). */
   default_payment_terms_days?: number;
+  /** أقصى خصم بند بيع بلا اعتماد (%) — ما فوقه يحتاج صلاحية الاعتماد. */
+  max_line_discount_pct?: string | number;
 };
 
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
@@ -44,6 +46,7 @@ export default function AccountMappingPage() {
   );
   const [links, setLinks] = useState<Record<string, string>>({});
   const [termsDays, setTermsDays] = useState<string | null>(null);
+  const [discountLimit, setDiscountLimit] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [saveError, setSaveError] = useState("");
   const linkValue = (key: string) =>
@@ -62,12 +65,14 @@ export default function AccountMappingPage() {
         if (value !== undefined) body[field.key] = value === "" ? null : Number(value);
       }
       if (termsDays !== null) body.default_payment_terms_days = Number(termsDays);
+      if (discountLimit !== null) body.max_line_discount_pct = Number(discountLimit);
       await apiPatch("/accounting/account-settings/", body);
       settings.setData(
         await apiGet<AccountSettings>(`/accounting/account-settings/?company=${companyId}`),
       );
       setLinks({});
       setTermsDays(null);
+      setDiscountLimit(null);
       setSaved("تم حفظ الربط");
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : "تعذّر حفظ الربط");
@@ -134,6 +139,26 @@ export default function AccountMappingPage() {
               />
               <small className="muted">
                 تاريخ الاستحقاق = تاريخ الفاتورة + المهلة. مهلة الشريك تسبق هذا الإعداد.
+              </small>
+            </div>
+            <div className="col-md-4">
+              <label className="form-label" htmlFor="line-discount-pct">
+                أقصى خصم بند بيع بلا اعتماد (%)
+              </label>
+              <input
+                id="line-discount-pct"
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                className="form-control"
+                disabled={!canEditSettings}
+                value={discountLimit ?? String(settings.data?.max_line_discount_pct ?? "10")}
+                onChange={(e) => setDiscountLimit(e.target.value)}
+                title="خصم بند أكبر من هذه النسبة من قيمة البند يحتاج صلاحية اعتماد المبيعات (retail:approve)."
+              />
+              <small className="muted">
+                حتى هذه النسبة يقبل الخادم خصم البند بصلاحية الإنشاء؛ ما فوقها يحتاج اعتمادًا.
               </small>
             </div>
             <div className="col-12">

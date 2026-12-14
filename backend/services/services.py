@@ -596,9 +596,12 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     if isinstance(period_day, str):
         period_day = datetime.date.fromisoformat(period_day)
     start, end, amount = _cycle_period(contract, period_day)
+    # دورة واحدة لكل شهر: المطابقة بالفترة المتداخلة لا بتطابق (بداية، نهاية)
+    # حرفيًا — تعديل تاريخ بدء/انتهاء الاشتراك يغيّر حدود الفترة المحسوبة
+    # لنفس الشهر، فكان يولّد دورة ثانية لنفس الشهر (3,100 + 2,000 لشهر واحد).
     existing = (
         ServiceBillingCycle.objects.select_for_update()
-        .filter(contract=contract, period_start=start, period_end=end)
+        .filter(contract=contract, period_start__lte=end, period_end__gte=start)
         .exclude(status=ServiceBillingCycle.Status.CANCELLED)
         .first()
     )
@@ -1016,7 +1019,12 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         .order_by("completed_at", "id")
     ):
         monthly = order.contract_id and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
-        estimated = order_billable_amount(order, include_service=not monthly)
+        # نفس قاعدة دورة الاشتراك: الأمر بمبلغ ثابت (> 0) تغطيه قيمة
+        # الاشتراك، وأمر الاشتراك بلا مبلغ ثابت تُفوتر أجرة ساعاته صراحةً.
+        # استثناء الأجرة لكل أوامر الاشتراك كان يعرض 0 بينما الفاتورة
+        # تدرج الساعات — تقرير يخالف الفوترة.
+        service_charge_billed = (not monthly) or (order.amount or Decimal("0")) <= 0
+        estimated = order_billable_amount(order, include_service=service_charge_billed)
         unbilled_total += estimated
         unbilled.append(
             {

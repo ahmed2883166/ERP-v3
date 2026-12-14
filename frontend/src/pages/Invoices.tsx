@@ -258,6 +258,7 @@ export default function InvoicesPage() {
   // وإلا اختلف المعروض عن السعر الخاص بالعميل (INV-01).
   const resolveLinePrice = async (
     productId: string,
+    quantity?: number,
   ): Promise<number | null> => {
     try {
       return await resolvePrice(
@@ -265,6 +266,7 @@ export default function InvoicesPage() {
         productId,
         priceList,
         customer ? { id: customer, kind: "customer" } : undefined,
+        quantity,
       );
     } catch {
       return null;
@@ -279,7 +281,7 @@ export default function InvoicesPage() {
   const pickProduct = async (i: number, productId: string) => {
     let price = catalogPrice(productId);
     if (productId) {
-      const resolved = await resolveLinePrice(productId);
+      const resolved = await resolveLinePrice(productId, lines[i]?.quantity);
       if (resolved != null) price = resolved;
     }
     setLine(i, {
@@ -302,10 +304,15 @@ export default function InvoicesPage() {
     if (ids.length === 0) return;
     let cancelled = false;
     void (async () => {
+      // الشريحة تخص (منتج، كمية): تُحلّ لكل سطر بكميته لا مرة للمنتج.
       const prices = new Map<string, number>();
+      const quantityOf = new Map<string, number>();
+      for (const l of lines) {
+        if (l.product && !l.price_manual) quantityOf.set(l.product, l.quantity);
+      }
       await Promise.all(
         ids.map(async (id) => {
-          const resolved = await resolveLinePrice(id);
+          const resolved = await resolveLinePrice(id, quantityOf.get(id));
           prices.set(id, resolved ?? catalogPrice(id));
         }),
       );
@@ -733,9 +740,17 @@ export default function InvoicesPage() {
                     step="1"
                     placeholder="الكمية"
                     value={l.quantity}
-                    onChange={(e) =>
-                      setLine(i, { quantity: Number(e.target.value) })
-                    }
+                    onChange={(e) => {
+                      const qty = Number(e.target.value);
+                      setLine(i, { quantity: qty });
+                      // الكمية تغيّر شريحة السعر: تُحلّ من جديد للسطر غير
+                      // المعدّل يدويًا، فلا يبقى سعر شريحة الكمية القديمة.
+                      if (l.product && !l.price_manual) {
+                        void resolveLinePrice(l.product, qty).then((price) => {
+                          if (price != null) setLine(i, { price });
+                        });
+                      }
+                    }}
                   />
                   {product && !product.is_service && (
                     (() => {

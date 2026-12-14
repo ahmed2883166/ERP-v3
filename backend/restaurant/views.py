@@ -122,6 +122,12 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         if order.status == RestaurantOrder.Status.PAID and "total_amount" in requested:
             if requested["total_amount"] != order.total_amount:
                 raise ValidationError({"total_amount": "طلب مدفوع — لا يتغير إجماليه بعد الدفع."})
+        # قبض الطلب المدفوع مرحَّل على فرعه وقت الدفع: نقله لفرع آخر يترك
+        # قيد القبض في فرع والطلب في فرع آخر، فيظهر إيراد بلا قبض والعكس.
+        if order.status == RestaurantOrder.Status.PAID and "branch" in requested:
+            destination = getattr(requested["branch"], "pk", None)
+            if destination != order.branch_id:
+                raise ValidationError({"branch": "طلب مدفوع — لا يُنقل إلى فرع آخر بعد ترحيل قبضه."})
         super().perform_update(serializer)
         # «مدفوع» ليس حالة عرض: يُنشأ قبض خزينة بقيده مرة واحدة.
         if order.status == RestaurantOrder.Status.PAID:

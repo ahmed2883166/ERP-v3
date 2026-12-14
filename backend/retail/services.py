@@ -140,6 +140,31 @@ def _count_lines_audit(session) -> list:
     return rows
 
 
+def _allocate_discount(totals, subtotal, discount_total):
+    """توزيع خصم المستند على البنود بنسبة إجمالي كل بند، بلا فقد قرش.
+
+    التقريب النصفي لكل حصة على حدة يترك فرقًا بين مجموع الحصص والخصم؛
+    الفرق (بالسنت) يُضاف/يُخصم من البنود الأكبر أولًا حتى يتطابق المجموع.
+    """
+    if subtotal <= 0 or not totals:
+        return [Decimal("0")] * len(totals)
+    raw = [discount_total * total / subtotal for total in totals]
+    shares = [value.quantize(CENT, rounding=ROUND_HALF_UP) for value in raw]
+    diff = discount_total - sum(shares, Decimal("0"))
+    if diff != 0:
+        # الأكبر أولًا: فرق قرش لا يغيّر نسبة بند صغير تغييرًا ملموسًا.
+        order = sorted(range(len(totals)), key=lambda i: totals[i], reverse=True)
+        step = CENT if diff > 0 else -CENT
+        index = 0
+        while diff != 0 and index < len(order) * 1000:
+            target = order[index % len(order)]
+            if shares[target] + step >= 0:
+                shares[target] += step
+                diff -= step
+            index += 1
+    return shares
+
+
 def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     """إجماليات مستند من بنوده (بعد خصم البنود).
 
@@ -156,14 +181,19 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
         raise ValueError("الخصم لا يمكن أن يكون سالبًا.")
     if discount_total > subtotal:
         raise ValueError("خصم المستند أكبر من إجمالي البنود.")
+    # حصص الخصم توزَّع بأكبر البواقي: مجموع الحصص = خصم المستند بالضبط.
+    # تقريب حصة كل بند على حدة كان يُسقط/يزيد قرشًا (20/20 بخصم 0.05:
+    # حصة كل بند 0.025 صارت 0.03 فصار مجموع الحصص 0.06 لا 0.05)، فينحرف
+    # أساس الضريبة لكل بند عن نسبته الحقيقية (18.60 بدل 18.67 في بند
+    # واحد كبير) وتختلف ضريبة البند قرشًا عن الصحيح.
+    shares = _allocate_discount(
+        [line.line_total or Decimal("0") for line in lines],
+        subtotal,
+        discount_total,
+    )
     tax_total = Decimal("0")
-    for line in lines:
-        share = (
-            (line.line_total / subtotal * discount_total).quantize(CENT, rounding=ROUND_HALF_UP)
-            if subtotal > 0
-            else Decimal("0")
-        )
-        base = line.line_total - share
+    for line, share in zip(lines, shares):
+        base = (line.line_total or Decimal("0")) - share
         tax_total += (base * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
     net = subtotal - discount_total
     return (
@@ -2543,6 +2573,10 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.currency_id is not None:
         raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
+    # الفاتورة الأصلية يجب أن تكون مرحّلة: مرتجع على مسودة لم تُرحَّل بعد
+    # كان يُرحَّل ويصرف نقدًا مقابل بيع لم يدخل الدفاتر ولا خرج من المخزون.
+    if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.status != SalesInvoice.Status.POSTED:
+        raise ValueError("الفاتورة الأصلية غير مرحّلة — لا يُرحَّل مرتجع عليها؛ رحّل الفاتورة أولًا أو احذف المسودة.")
     # فرع المرتجع هو فرع الفاتورة الأصلية حتمًا: لا إجراء تحويل بين
     # الفروع موثقًا هنا، وردّ المخزون/القيد على فرع آخر يفصل تقارير
     # المبيعات والمرتجعات والمخزون بين الفروع. يُفحص قبل أي حركة.
@@ -2567,6 +2601,8 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
         if line.invoice_line_id and line.invoice_line.invoice.currency_id is not None:
             raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
+        if line.invoice_line_id and line.invoice_line.invoice.status != SalesInvoice.Status.POSTED:
+            raise ValueError("بند الفاتورة الأصلية غير مرحّل — لا يُرحَّل مرتجع عليه.")
         # بند بلا ربط ببند فاتورة: منتجه يجب أن يكون في الفاتورة الأصلية
         # وبكمية لا تتجاوز المباع، وإلا عاد للمخزون ما لم يخرج منها.
         if sales_return.sales_invoice_id is not None and not line.invoice_line_id:
@@ -3613,6 +3649,7 @@ def post_stock_transfer(
         elif tracking == Product.TrackingMode.SERIAL:
             move_serials(
                 to_branch=transfer.to_branch,
+                from_branch=transfer.from_branch,
                 serial_numbers=list(line.serial_numbers or []),
                 company=transfer.company,
                 product=line.product,
@@ -3696,7 +3733,19 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
 
 @transaction.atomic
 def create_opening_stock(
-    *, company, branch, product, quantity, unit_cost, opening_date, warehouse=None, notes="", created_by=None
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    unit_cost,
+    opening_date,
+    warehouse=None,
+    notes="",
+    created_by=None,
+    batch_number="",
+    expiry_date=None,
+    serial_numbers=None,
 ):
     """افتتاح مخزون ذري: رصيد + حركة OPENING + طبقة/متوسط + قيد 1200/3100."""
     try:
@@ -3722,6 +3771,17 @@ def create_opening_stock(
 
         assert_period_not_filed(company, opening_date)
     _check_period_open(company, opening_date)
+    # منتج متتبع يُفتتح بأثر تتبعه: رصيد بلا تشغيلة/سيريال لا يُباع لاحقًا
+    # (البيع يشترط تشغيلة غير منتهية أو سيريال متاح)، فيبقى الرصيد عالقًا.
+    serial_numbers = [str(s).strip() for s in (serial_numbers or []) if str(s).strip()]
+    if product.tracking_mode == Product.TrackingMode.BATCH:
+        if not (batch_number or "").strip():
+            raise ValueError(f"المنتج {product.name} متتبع بالتشغيلة — أدخل رقم التشغيلة الافتتاحية.")
+    elif product.tracking_mode == Product.TrackingMode.SERIAL:
+        if not serial_numbers:
+            raise ValueError(f"المنتج {product.name} متتبع بالسيريال — أدخل أرقام سيريال الرصيد الافتتاحي.")
+        if Decimal(len(serial_numbers)) != quantity:
+            raise ValueError("عدد أرقام السيريال يجب أن يساوي كمية الرصيد الافتتاحي.")
     entry = OpeningStock.objects.create(
         company=company,
         branch=branch,
@@ -3731,6 +3791,9 @@ def create_opening_stock(
         unit_cost=unit_cost,
         opening_date=opening_date,
         notes=notes or "",
+        batch_number=(batch_number or "").strip(),
+        expiry_date=expiry_date,
+        serial_numbers=serial_numbers,
         created_by=created_by,
     )
     result = receive_stock(
@@ -3745,6 +3808,30 @@ def create_opening_stock(
         created_by=created_by,
         warehouse=warehouse,
     )
+    # أثر التتبع بعد نجاح حركة المخزون (نفس المعاملة الذرية): تشغيلة
+    # بالكمية والتكلفة، أو سيريالات متاحة بعدد الوحدات.
+    if product.tracking_mode == Product.TrackingMode.BATCH:
+        from .tracking import receive_batch
+
+        receive_batch(
+            company=company,
+            branch=branch,
+            product=product,
+            batch_number=entry.batch_number,
+            expiry_date=expiry_date,
+            quantity=quantity,
+            unit_cost=unit_cost,
+            created_by=created_by,
+        )
+    elif product.tracking_mode == Product.TrackingMode.SERIAL:
+        from .tracking import create_serials
+
+        create_serials(
+            company=company,
+            branch=branch,
+            product=product,
+            serial_numbers=serial_numbers,
+        )
     # المخزن المحلول فعليًا (الافتراضي عند عدم التحديد) من الحركة.
     movement = StockMovement.objects.get(
         company=company, source_type="opening_stock", source_id=str(entry.pk), kind=StockMovement.Kind.OPENING
@@ -4260,7 +4347,22 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
         ),
         Decimal("0"),
     )
-    expected = session.opening_balance + cash_sales - cash_returns
+    # إيصالات نقدية أخرى على نفس الدرج خلال الوردية (سندات قبض عميل،
+    # دفعات مقدمة): نقد حقيقي دخل الدرج ولم يكن يُحتسب في المتوقع،
+    # فيظهر فرق وهمي (متوقع 500 والدرج 600). حركات القبض فقط — ردود
+    # المرتجعات نقدًا مطروحة أصلًا في cash_returns فلا تُخصم مرتين.
+    from django.db.models import Sum as _Sum
+
+    from treasury.models import TreasuryTransaction as _TreasuryTransaction
+
+    other_cash_receipts = _TreasuryTransaction.objects.filter(
+        company=session.company,
+        treasury_account=session.treasury_account,
+        kind=_TreasuryTransaction.Kind.RECEIPT,
+        created_at__gte=session.opened_at,
+        created_at__lte=now,
+    ).aggregate(total=_Sum("amount"))["total"] or Decimal("0")
+    expected = session.opening_balance + cash_sales + other_cash_receipts - cash_returns
     session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
     session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)
     session.cash_difference = (counted_cash - expected).quantize(CENT, rounding=ROUND_HALF_UP)

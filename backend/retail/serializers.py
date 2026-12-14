@@ -243,6 +243,9 @@ class OpeningStockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "unit_cost",
             "value",
             "opening_date",
+            "batch_number",
+            "expiry_date",
+            "serial_numbers",
             "status",
             "journal_entry",
             "reversal_journal_entry",
@@ -321,6 +324,20 @@ class StockMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "created_at",
         ]
         read_only_fields = ["company"]
+
+
+def _max_line_discount_pct(company) -> Decimal:
+    """حد خصم بند البيع من إعدادات الشركة (افتراضي 10%).
+
+    إعداد لكل شركة في AccountingSettings.max_line_discount_pct بدل رقم
+    محفور في الكود؛ غياب صف الإعدادات = الافتراضي.
+    """
+    from accounting.models import AccountingSettings
+
+    if company is None:
+        return Decimal("10")
+    value = AccountingSettings.objects.filter(company=company).values_list("max_line_discount_pct", flat=True).first()
+    return Decimal(str(value)) if value is not None else Decimal("10")
 
 
 class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -744,25 +761,65 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         if not user or not user.is_authenticated:
             return
         differs = False
+        reason = ""
         for line in lines_data:
             sent = line.get("unit_price")
-            if sent is None:
-                continue
-            catalog = _price_from_list(
-                company, customer, price_list, line["product"], invoice_date, quantity=line.get("quantity")
-            )
-            if Decimal(str(sent)) != Decimal(str(catalog or 0)):
-                differs = True
-                break
+            if sent is not None:
+                catalog = _price_from_list(
+                    company, customer, price_list, line["product"], invoice_date, quantity=line.get("quantity")
+                )
+                if Decimal(str(sent)) != Decimal(str(catalog or 0)):
+                    differs = True
+                    reason = "تعديل سعر البند في فاتورة البيع يحتاج صلاحية الاعتماد (retail:approve)."
+                    break
+            # نسبة ضريبة البند: تغييرها يغيّر الضريبة المستحقة للدولة، فهو
+            # تعديل مالي كالسعر لا يمرّ لحامل صلاحية الإنشاء وحدها.
+            sent_rate = line.get("tax_rate")
+            product = line.get("product")
+            if sent_rate is not None and product is not None:
+                if Decimal(str(sent_rate)) != Decimal(str(product.tax_rate or 0)):
+                    differs = True
+                    reason = "تعديل نسبة ضريبة البند يحتاج صلاحية الاعتماد (retail:approve)."
+                    break
+            # خصم البند الكبير تعديل سعر فعلي: فاتورة 114 صارت 10 بخصم 104
+            # بلا أي اعتماد. الخصم الصغير (حتى 10% من قيمة البند) يبقى على
+            # حقله بلا اعتماد كما هو القرار القائم، وما فوقه يحتاج retail:approve.
+            sent_discount = line.get("discount_amount")
+            if sent_discount is not None:
+                discount_value = Decimal(str(sent_discount or 0))
+                if discount_value < 0:
+                    raise serializers.ValidationError({"lines": "خصم البند لا يكون سالبًا."})
+                sent_price = line.get("unit_price")
+                price_for_check = (
+                    Decimal(str(sent_price))
+                    if sent_price is not None
+                    else Decimal(
+                        str(
+                            _price_from_list(
+                                company,
+                                customer,
+                                price_list,
+                                line["product"],
+                                invoice_date,
+                                quantity=line.get("quantity"),
+                            )
+                            or 0
+                        )
+                    )
+                )
+                gross = Decimal(str(line.get("quantity") or 0)) * price_for_check
+                limit_pct = _max_line_discount_pct(company)
+                if gross > 0 and discount_value > (gross * limit_pct / Decimal("100")):
+                    differs = True
+                    reason = (
+                        f"خصم بند يتجاوز {limit_pct.normalize():f}% من قيمته يحتاج صلاحية الاعتماد (retail:approve) — "
+                        "للخصم العام استخدم خصم الفاتورة."
+                    )
+                    break
         if not differs:
             return
         if not user_has_permission_in_request(request, company, "retail", "approve"):
-            raise serializers.ValidationError(
-                {
-                    "lines": "تعديل سعر البند في فاتورة البيع يحتاج صلاحية الاعتماد (retail:approve) — "
-                    "للخصم استخدم حقل الخصم."
-                }
-            )
+            raise serializers.ValidationError({"lines": reason})
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
@@ -817,11 +874,8 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             for line_data in lines_data:
                 product = line_data["product"]
                 serial_numbers = line_data.pop("serial_numbers", None)
-                line = SalesInvoiceLine.objects.create(
-                    invoice=invoice,
-                    product=product,
-                    quantity=line_data["quantity"],
-                    unit_price=line_data["unit_price"]
+                resolved_price = (
+                    line_data["unit_price"]
                     if line_data.get("unit_price") is not None
                     else _price_from_list(
                         company,
@@ -830,7 +884,24 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                         product,
                         invoice.invoice_date,
                         quantity=line_data["quantity"],
-                    ),
+                    )
+                )
+                # الخصم لا يتجاوز قيمة البند حتى حين لا ترسل الواجهة سعرًا
+                # (يُحلّ من قائمة الأسعار): فحص سطر البند لا يرى السعر حينها،
+                # فكان خصم 104 على بند 114 يمر ويُخرج فاتورة بـ10.
+                line_discount = Decimal(str(line_data.get("discount_amount") or 0))
+                if line_discount < 0:
+                    raise serializers.ValidationError({"lines": "خصم البند لا يكون سالبًا."})
+                gross = Decimal(str(line_data["quantity"])) * Decimal(str(resolved_price or 0))
+                if line_discount > gross:
+                    raise serializers.ValidationError(
+                        {"lines": "خصم البند أكبر من قيمته — قلّل الخصم أو ارفع سعر الوحدة."}
+                    )
+                line = SalesInvoiceLine.objects.create(
+                    invoice=invoice,
+                    product=product,
+                    quantity=line_data["quantity"],
+                    unit_price=resolved_price,
                     description=line_data.get("description", ""),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     tax_code=line_data.get("tax_code"),
@@ -1798,9 +1869,17 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 # الخدمة) لا صف Stock واحد: منتج له رصيد في أكثر من مخزن
                 # كان أول صف أصغر من المجموع فيُرفض الترحيل دائمًا برسالة
                 # «تغيّر الرصيد الدفتري منذ الجرد».
-                system_quantity = Stock.objects.filter(
-                    company=company, branch=adjustment.branch, product=product
-                ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                batch = line_data.get("batch")
+                if batch is not None:
+                    # بند تشغيلة: الدفتري رصيد التشغيلة وحدها (نفس ما
+                    # تقارنه الخدمة عند الترحيل) — إجمالي الفرع هنا كان
+                    # يجعل الترحيل يُرفض دائمًا «تغيّر الرصيد الدفتري»
+                    # متى كان للمنتج أكثر من تشغيلة.
+                    system_quantity = batch.quantity
+                else:
+                    system_quantity = Stock.objects.filter(
+                        company=company, branch=adjustment.branch, product=product
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
                 StockAdjustmentLine.objects.create(
                     adjustment=adjustment,
                     product=product,

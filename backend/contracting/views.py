@@ -52,6 +52,7 @@ from .models import (
     SubcontractorContract,
     SubcontractorContractLine,
     SubcontractorPayment,
+    SubcontractorRetentionRelease,
 )
 from .serializers import (
     BillingCollectionSerializer,
@@ -69,6 +70,7 @@ from .serializers import (
     SubcontractorContractLineSerializer,
     SubcontractorContractSerializer,
     SubcontractorPaymentSerializer,
+    SubcontractorRetentionReleaseSerializer,
     SubcontractorSerializer,
 )
 from .services import (
@@ -81,6 +83,7 @@ from .services import (
     post_material_issue,
     project_cost_report,
     release_retention,
+    release_subcontractor_retention,
     reverse_billing,
     reverse_collection,
     reverse_direct_expense,
@@ -349,6 +352,51 @@ class SubcontractorContractLineViewSet(
         self._check_draft(instance.contract)
         self.log_audit("delete", instance)
         instance.delete()
+
+
+class SubcontractorRetentionReleaseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """صرف محجوز ضمان مقاول الباطن: الشاشة/الـAPI كانت غائبة فبقي المحجوز
+    عالقًا في 2300 بعد انتهاء فترة الضمان. قراءة وإنشاء فقط — الصرف يُرحَّل
+    مرة واحدة ولا يُعدَّل ولا يُحذف."""
+
+    queryset = SubcontractorRetentionRelease.objects.select_related(
+        "contract", "contract__subcontractor", "branch", "treasury_account"
+    ).all()
+    serializer_class = SubcontractorRetentionReleaseSerializer
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "create": ("contracting", "post"),
+    }
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def perform_create(self, serializer):
+        contract = serializer.validated_data["contract"]
+        assert_branch_in_scope(self, contract.project.branch, "contract", "مشروع العقد")
+        release = release_subcontractor_retention(
+            company=self.get_company(),
+            contract=contract,
+            treasury_account=serializer.validated_data["treasury_account"],
+            release_date=serializer.validated_data["release_date"],
+            amount=serializer.validated_data["amount"],
+            notes=serializer.validated_data.get("notes", ""),
+            user=self.request.user,
+            branch_scope=write_branch_from_request(self.request),
+        )
+        serializer.instance = release
 
 
 class SubcontractorPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

@@ -2315,6 +2315,23 @@ export interface SubcontractorContract {
   outstanding?: number | string;
 }
 
+export interface SubcontractorRetentionRelease {
+  id: number;
+  company?: number;
+  branch?: number;
+  contract: number;
+  contract_number?: string;
+  subcontractor_name?: string;
+  treasury_account: number;
+  treasury_transaction?: number | null;
+  number?: string;
+  release_date: string;
+  amount: string | number;
+  retention_held?: string | number;
+  notes?: string;
+  created_at?: string;
+}
+
 export interface SubcontractorPayment {
   id: number;
   company?: number;
@@ -2538,6 +2555,17 @@ export const contractingApi = {
       apiPost<SubcontractorPayment>("/contracting/subcontractor-payments/", body),
     reverse: (id: number) =>
       apiPostNoBody<SubcontractorPayment>(`/contracting/subcontractor-payments/${id}/reverse/`),
+  },
+  subRetentionReleases: {
+    list: (company: number, opts?: { contract?: number }) =>
+      apiGet<SubcontractorRetentionRelease[]>(
+        `/contracting/subcontractor-retention-releases/${qs({ company, contract: opts?.contract })}`,
+      ),
+    create: (body: unknown) =>
+      apiPost<SubcontractorRetentionRelease>(
+        "/contracting/subcontractor-retention-releases/",
+        body,
+      ),
   },
   certificates: {
     list: (company: number, opts?: { contract?: number }) =>
@@ -3465,11 +3493,17 @@ export async function resolvePrice(
   productId: string | number,
   priceListId?: string | number,
   partner?: { id: string | number; kind: "customer" | "supplier" },
+  quantity?: string | number,
 ): Promise<number | null> {
   const params = new URLSearchParams({
     kind,
     product: String(productId),
   });
+  // شريحة الكمية جزء من السعر: بلا إرسال الكمية كان الخادم يحلّ سعر
+  // الشريحة الأولى فتُرحَّل 10 وحدات بسعر 90 (900) بدل شريحة 70 (700).
+  if (quantity !== undefined && quantity !== null && String(quantity) !== "") {
+    params.set("quantity", String(quantity));
+  }
   if (priceListId !== undefined && priceListId !== null && String(priceListId) !== "") {
     params.set("price_list", String(priceListId));
   }

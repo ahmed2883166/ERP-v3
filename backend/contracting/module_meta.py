@@ -31,6 +31,12 @@ MODULE_META = {
             "icon": "subpayment",
         },
         {
+            "key": "retention-releases",
+            "label_ar": "صرف محتجَزات مقاولي الباطن",
+            "path": "/contracting/retention-releases",
+            "icon": "subpayment",
+        },
+        {
             "key": "subcertificates",
             "label_ar": "شهادات مقاولي الباطن",
             "path": "/contracting/sub-certificates",

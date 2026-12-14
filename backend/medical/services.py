@@ -21,13 +21,14 @@ from django.db import connection, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from accounting.models import JournalEntry
+from accounting.models import JournalLine
 from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
 from audit.decorators import audited
 from audit.services import log_action
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.services import next_number
 from retail.costing import consume_stock
+from retail.tracking import consume_tracked_stock
 from retail.models import Stock
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -461,6 +462,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
         raise ValueError(f"تاريخ الصرف {dispensed_on} داخل فترة مقفلة أو لا تغطيها فترة محاسبية مفتوحة — لم يُصرف شيء.")
     accounts = _accounts(rx.company)
     total_cost = Decimal("0")
+    issued_serials = {}
     for line in stocked:
         # الصرف من كل مخازن الفرع عند تقسيم الرصيد؛ الافتراضي أولًا.
         remaining = line.quantity
@@ -493,6 +495,15 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             remaining -= take
         if remaining > 0:
             raise ValueError(f"الكمية المتاحة من {line.medicine_name} غير كافية — لم يُصرف شيء.")
+        # دواء متتبع: الصرف يمرّ على تشغيلات الفرع غير المنتهية أو على
+        # سيريالاته المتاحة ويعلّمها مصروفة — لا صرف من تشغيلة منتهية
+        # ولا سيريال يبقى «متاحًا» بعد خروجه للمريض.
+        issued_serials[line.pk] = consume_tracked_stock(
+            company=rx.company,
+            branch=visit.branch,
+            product=line.product,
+            quantity=line.quantity,
+        )
         unit = _money(cost / line.quantity if line.quantity else Decimal("0"))
         line.unit_cost = unit
         line.total_cost = cost
@@ -516,6 +527,18 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             created_by=actor,
             branch=visit.branch,
         )
+    for line in stocked:
+        numbers = issued_serials.get(line.pk) or []
+        if numbers:
+            log_action(
+                user=actor,
+                company=rx.company,
+                action="dispense_serials",
+                resource_type="prescription_line",
+                object_id=line.pk,
+                label=f"صرف سيريالات — {line.medicine_name}",
+                details={"serials": numbers, "visit": visit.number},
+            )
     has_external = any(l.external or not l.product_id for l in lines)
     rx.status = Prescription.Status.PARTIAL if has_external else Prescription.Status.DISPENSED
     rx.save(update_fields=("status",))
@@ -965,43 +988,48 @@ def reverse_visit_invoice(
         reason = reason or (
             f"عكس فاتورة زيارة {invoice.number} بعد صرف الدواء — إشعار دائن وشطب صريح لتكلفة الدواء المصروف"
         )
+    accounts = _accounts(invoice.company)
+    dispensed_cost = Decimal("0")
     if write_off_dispensed_medicine:
         if not dispensed_lines:
             raise ValueError("لا أدوية مصروفة على هذه الزيارة — لا شيء يُشطب.")
-        if not reason:
+        # تكلفة الدواء المصروف تُشطب مرة واحدة فقط لكل زيارة: الزيارة التي
+        # أُعيدت فوترتها ثم عُكست ثانية يكون دواؤها مشطوبًا سلفًا، فيُعكس
+        # قيد الفاتورة وحده بلا شطب ثانٍ لنفس التكلفة — لا يُرفض العكس.
+        total_dispensed_cost = sum((line.total_cost or Decimal("0") for line in dispensed_lines), Decimal("0"))
+        already_written_off = JournalLine.objects.filter(
+            entry__company=invoice.company,
+            entry__source_type=MEDICINE_WRITEOFF_SOURCE,
+            entry__source_id=str(visit.pk),
+            account=accounts["medicine_writeoff"],
+        ).aggregate(total=Sum("debit"))["total"] or Decimal("0")
+        dispensed_cost = _money(total_dispensed_cost - already_written_off)
+        if dispensed_cost < 0:
+            dispensed_cost = Decimal("0")
+        if dispensed_cost > 0 and not reason:
             # الشطب الصريح يحتاج سببًا مكتوبًا: السبب التلقائي مقصور على
             # المسار الآلي (عكس بعد الصرف) حتى لا يُشطب بلا تفسير.
             raise ValueError("شطب الأدوية المصروفة يحتاج سببًا مكتوبًا في write_off_reason — الشطب بلا تفسير ممنوع.")
-        if JournalEntry.objects.filter(
-            company=invoice.company,
-            source_type=MEDICINE_WRITEOFF_SOURCE,
-            source_id=str(visit.pk),
-        ).exists():
-            raise ValueError("سبق شطب أدوية هذه الزيارة — لا شطب ثانٍ لنفس التكلفة.")
     reversal_date = max(timezone.localdate(), invoice.journal_entry.entry_date)
     reverse_journal(invoice.journal_entry, created_by=actor, entry_date=reversal_date)
-    if write_off_dispensed_medicine:
-        dispensed_cost = sum((line.total_cost or Decimal("0") for line in dispensed_lines), Decimal("0"))
-        accounts = _accounts(invoice.company)
-        writeoff_entry = None
-        if dispensed_cost > 0:
-            writeoff_entry = post_journal(
-                company=invoice.company,
-                entry_date=reversal_date,
-                description=f"شطب أدوية مصروفة — زيارة {visit.number} — {reason}",
-                lines=[
-                    {
-                        "account": accounts["medicine_writeoff"],
-                        "debit": dispensed_cost,
-                        "credit": Decimal("0"),
-                    },
-                    {"account": accounts["cogs"], "debit": Decimal("0"), "credit": dispensed_cost},
-                ],
-                source_type=MEDICINE_WRITEOFF_SOURCE,
-                source_id=str(visit.pk),
-                created_by=actor,
-                branch=visit.branch,
-            )
+    if write_off_dispensed_medicine and dispensed_cost > 0:
+        writeoff_entry = post_journal(
+            company=invoice.company,
+            entry_date=reversal_date,
+            description=f"شطب أدوية مصروفة — زيارة {visit.number} — {reason}",
+            lines=[
+                {
+                    "account": accounts["medicine_writeoff"],
+                    "debit": dispensed_cost,
+                    "credit": Decimal("0"),
+                },
+                {"account": accounts["cogs"], "debit": Decimal("0"), "credit": dispensed_cost},
+            ],
+            source_type=MEDICINE_WRITEOFF_SOURCE,
+            source_id=str(visit.pk),
+            created_by=actor,
+            branch=visit.branch,
+        )
         log_action(
             user=actor,
             company=invoice.company,

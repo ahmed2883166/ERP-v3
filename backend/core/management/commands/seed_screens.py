@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+import os
+
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -135,7 +137,11 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--name", default=COMPANY_NAME, help="اسم شركة العرض (يجب أن يحتوي «تجريب»)")
-        parser.add_argument("--password", default="Demo@2026", help="كلمة سر مستخدمي العرض")
+        parser.add_argument(
+            "--password",
+            default="",
+            help="كلمة سر مستخدمي العرض (أو SEED_SCREENS_PASSWORD). لا قيمة افتراضية: لا كلمة سر مكتوبة في الكود.",
+        )
         parser.add_argument(
             "--only",
             default="",
@@ -160,7 +166,12 @@ class Command(BaseCommand):
     # ------------------------------------------------------------------ التنفيذ
     def handle(self, *args, **options):
         name = options["name"]
-        password = options["password"]
+        password = (options["password"] or os.environ.get("SEED_SCREENS_PASSWORD") or "").strip()
+        if not password:
+            raise CommandError(
+                "كلمة سر مستخدمي العرض مطلوبة: مرّرها بـ--password أو اضبط SEED_SCREENS_PASSWORD. "
+                "لا توجد قيمة افتراضية مكتوبة في الكود."
+            )
         self._guard(name)
         today = timezone.localdate()
         self._password = password
@@ -2461,7 +2472,7 @@ class Command(BaseCommand):
         self.stdout.write("  مدير النظام: demo_owner")
         self.stdout.write("  مبيعات: demo_sales")
         self.stdout.write("  محاسب: demo_accountant")
-        self.stdout.write("  كلمة السر: ما مُرّر بـ--password (الافتراضي Demo@2026)")
+        self.stdout.write("  كلمة السر: القيمة التي مرّرتها بـ--password (لا تُطبع هنا عمدًا).")
         self.stdout.write("")
         self.stdout.write("هذه بيانات عرض فقط على قاعدة تطوير — لا تُستخدم في الإنتاج.")
 

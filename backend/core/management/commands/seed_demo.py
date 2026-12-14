@@ -13,6 +13,8 @@ create_opening_stock، approve/post_sales_invoice) فلا قيود يدوية و
 
 from __future__ import annotations
 
+import os
+
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -136,7 +138,11 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--name", default="شركة النور للتجارة والتوزيع", help="اسم شركة العرض")
-        parser.add_argument("--password", default="Nour@2026", help="كلمة سر مستخدمي العرض")
+        parser.add_argument(
+            "--password",
+            default="",
+            help="كلمة سر مستخدمي العرض (أو ADMRAIL_DEMO_PASSWORD). لا قيمة افتراضية: لا كلمة سر مكتوبة في الكود.",
+        )
         parser.add_argument(
             "--force",
             action="store_true",
@@ -169,7 +175,12 @@ class Command(BaseCommand):
         if reason and options["force"]:
             self.stdout.write(self.style.WARNING("تحذير: تجاوزت الحراسة بـ--force على قاعدة فيها بيانات."))
 
-        password = options["password"]
+        password = (options["password"] or os.environ.get("ADMRAIL_DEMO_PASSWORD") or "").strip()
+        if not password:
+            raise CommandError(
+                "كلمة سر مستخدمي العرض مطلوبة: مرّرها بـ--password أو اضبط ADMRAIL_DEMO_PASSWORD. "
+                "لا توجد قيمة افتراضية مكتوبة في الكود."
+            )
         name = options["name"]
         today = timezone.localdate()
         self._skipped = []
@@ -961,7 +972,7 @@ class Command(BaseCommand):
         self.stdout.write(self.style.WARNING("بيانات الدخول:"))
         self.stdout.write("  مدير النظام: owner")
         self.stdout.write("  مبيعات: sales")
-        self.stdout.write("  كلمة السر للاثنين: (التي مررتها بـ--password، والافتراضي Nour@2026)")
+        self.stdout.write("  كلمة السر للاثنين: القيمة التي مرّرتها بـ--password (لا تُطبع هنا عمدًا).")
         self.stdout.write("  غيّرها بعد العرض من شاشة المستخدمين.")
         self.stdout.write("")
         self.stdout.write("هذه بيانات عرض فقط. لا تستخدم هذه القاعدة لبيانات حقيقية.")

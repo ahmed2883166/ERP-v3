@@ -372,8 +372,16 @@ function New-DemoDataMenu {
     Write-Line "تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، هترفض ولا تلمس شيء." "Yellow"
     $name = Read-Host "اسم الشركة [شركة النور للتجارة والتوزيع]"
     if (-not $name) { $name = "شركة النور للتجارة والتوزيع" }
-    $password = Read-Host "كلمة سر مستخدمي العرض [Nour@2026]"
-    if (-not $password) { $password = "Nour@2026" }
+    # لا قيمة افتراضية مكتوبة: من ADMRAIL_OWNER_PASSWORD أو تُكتب الآن فقط.
+    $password = $env:ADMRAIL_OWNER_PASSWORD
+    if (-not $password) {
+        $secure = Read-Host -AsSecureString "كلمة سر مستخدمي العرض"
+        $password = (New-Object System.Net.NetworkCredential("", $secure)).Password
+    }
+    if (-not $password) {
+        Write-Line "لازم كلمة سر: اضبط ADMRAIL_OWNER_PASSWORD أو اكتبها عند الطلب. لا قيمة افتراضية في الملف." "Red"
+        return
+    }
     $result = Invoke-ErpManage -Arguments @("seed_demo", "--name", $name, "--password", $password) -OnLine { param($line) Write-Line $line }
     if ($result.ExitCode -ne 0) {
         Write-Line ""

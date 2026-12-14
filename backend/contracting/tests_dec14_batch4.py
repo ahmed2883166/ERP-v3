@@ -294,17 +294,13 @@ class ContractAmountBelowApprovedTests(TestCase):
         )
 
     def test_amount_cannot_drop_below_approved_billing(self):
-        resp = self.client.patch(
-            f"/api/contracting/contracts/{self.contract.pk}/", {"amount": "30000"}, format="json"
-        )
+        resp = self.client.patch(f"/api/contracting/contracts/{self.contract.pk}/", {"amount": "30000"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.contract.refresh_from_db()
         self.assertEqual(self.contract.amount, Decimal("100000"))
 
     def test_amount_above_approved_still_allowed(self):
-        resp = self.client.patch(
-            f"/api/contracting/contracts/{self.contract.pk}/", {"amount": "120000"}, format="json"
-        )
+        resp = self.client.patch(f"/api/contracting/contracts/{self.contract.pk}/", {"amount": "120000"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.contract.refresh_from_db()
         self.assertEqual(self.contract.amount, Decimal("120000"))

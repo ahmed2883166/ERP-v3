@@ -357,23 +357,30 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
 
     def get_queryset(self):
         qs = super().get_queryset()
-        search = self.request.query_params.get("search")
-        if search:
-            from django.db.models import Q
-
-            qs = qs.filter(
-                Q(code__icontains=search)
-                | Q(full_name_ar__icontains=search)
-                | Q(full_name_en__icontains=search)
-                | Q(national_id__icontains=search)
-                | Q(phone__icontains=search)
-            )
         status_param = self.request.query_params.get("status")
         if status_param:
             # بعض السجلات القديمة محفوظة بحروف كبيرة ("ACTIVE")؛ المقارنة
             # غير حساسة للحالة حتى يعمل الفلتر مع كل الصفوف.
             qs = qs.filter(status__iexact=status_param)
-        return self.apply_branch_filter(qs)
+        qs = self.apply_branch_filter(qs)
+        search = self.request.query_params.get("search")
+        if search:
+            term = search.strip()
+            matches = (
+                Q(code__icontains=term)
+                | Q(full_name_ar__icontains=term)
+                | Q(full_name_en__icontains=term)
+                | Q(phone__icontains=term)
+            )
+            # الرقم القومي مشفَّر عند التخزين (Fernet — core/fields.py):
+            # icontains على العمود يقارن النص المشفر فيرجع صفرًا دائمًا.
+            # المطابقة على القيمة المفكوكة داخل نطاق المستخدم نفسه.
+            if any(char.isdigit() for char in term):
+                matches |= Q(
+                    pk__in=[pk for pk, value in qs.values_list("pk", "national_id") if value and term in str(value)]
+                )
+            qs = qs.filter(matches)
+        return qs
 
     @action(detail=False, methods=["get"], url_path="export")
     def export(self, request):
@@ -1930,6 +1937,28 @@ class BonusRunViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyScopedMixin, vi
         context["company"] = self.get_company()
         return context
 
+    def get_queryset(self):
+        """دورة المكافآت مستند شركة يحمل موظفين ومبالغ: المستخدم المحدود
+        بفرع يرى دورات فرعه وحدها، لا دورات فروع أخرى (كقرار الزيادة)."""
+        qs = super().get_queryset()
+        if can_view_all_branches(self.request.user, self.get_company()):
+            return qs
+        branch = getattr(self.request.user, "branch", None)
+        if branch is None:
+            return qs.none()
+        outside_employees = Employee.objects.filter(bonus_runs=OuterRef("pk")).exclude(branch=branch)
+        outside_lines = BonusLine.objects.filter(run_id=OuterRef("pk")).exclude(employee__branch=branch)
+        return (
+            qs.exclude(scope=BonusRun.Scope.ALL)
+            .filter(Q(department__isnull=True) | Q(department__branch=branch))
+            .filter(
+                ~Exists(outside_employees),
+                ~Exists(outside_lines),
+                Q(department__branch=branch) | Q(employees__branch=branch) | Q(lines__employee__branch=branch),
+            )
+            .distinct()
+        )
+
     def bonus_run_branch(self):
         """الفرع الذي تُقيَّد به دورة المكافآت: فرع المستخدم المحدود فقط.
 
@@ -1972,14 +2001,22 @@ class BonusRunViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyScopedMixin, vi
     def approve(self, request, pk=None):
         return Response(
             self.get_serializer(
-                approve_bonus_run(self.get_object().pk, actor=request.user, branch=branch_from_request(request))
+                approve_bonus_run(
+                    self.get_object().pk, actor=request.user, branch=_document_branch(request, self.get_company())
+                )
             ).data
         )
 
     @_service_error
     @action(detail=True, methods=["post"])
     def release(self, request, pk=None):
-        return Response(self.get_serializer(release_bonus_run(self.get_object().pk, actor=request.user)).data)
+        return Response(
+            self.get_serializer(
+                release_bonus_run(
+                    self.get_object().pk, actor=request.user, branch=_document_branch(request, self.get_company())
+                )
+            ).data
+        )
 
 
 class BonusLineViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):

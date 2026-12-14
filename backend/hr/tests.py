@@ -18,7 +18,7 @@ from hr.models import (
     PayrollCycle,
     PayrollRuleSet,
 )
-from hr.services import assign_default_components, seed_company_hr_defaults
+from hr.services import assign_default_components, salary_for_date, seed_company_hr_defaults
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryTransaction
@@ -207,7 +207,10 @@ class EmployeeApiTests(HrTestBase):
         self.assertEqual(Decimal(resp.data["previous_salary"]), Decimal("30000"))
         self.assertEqual(Decimal(resp.data["new_salary"]), Decimal("35000"))
         employee.refresh_from_db()
-        self.assertEqual(employee.basic_salary, Decimal("35000"))
+        # زيادة بسريان مستقبلي تبقى في السجل ولا تغيّر راتب البطاقة اليوم
+        # (مراجعة 14/12): البطاقة تعكس الراتب الساري، والاحتساب يقرأ التاريخية.
+        self.assertEqual(employee.basic_salary, Decimal("30000"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 1)), Decimal("35000.00"))
 
     def test_sa_tax_component_rejected(self):
         company, branch, admin, roles = make_company(country="SA", currency="SAR", username="admin-sa")

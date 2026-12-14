@@ -44,6 +44,11 @@ class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         branch = branch_read_scope(self.request)
         if branch is not None:
             qs = qs.filter(branch_scope_q(branch))
+            # مستندات HR على مستوى الشركة (دورة المرتبات وقواعدها وقرارات
+            # الزيادة ودورات المكافآت) تحمل رواتب كل الفروع في تفاصيلها.
+            from hr.audit_trail import HR_COMPANY_WIDE_RESOURCES
+
+            qs = qs.exclude(resource_type__in=HR_COMPANY_WIDE_RESOURCES)
         params = self.request.query_params
         user_id = params.get("user")
         if user_id:

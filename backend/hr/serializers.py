@@ -322,9 +322,45 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
         ]
         read_only_fields = ["company"]
 
+    # أكواد يحجزها محرك الاحتساب: بند مستخدم بنفس الكود يُخلط بسطر النظام
+    # في القسيمة والترحيل (سطرا BASIC أو INS-EMP مكرران بنفس الاسم).
+    RESERVED_CODES = {
+        "BASIC",
+        "INS-EMP",
+        "INS-EMPR",
+        "INS-RECV",
+        "TAX",
+        "EMPLOYER_SHARE_DISPLAY",
+        "EMPLOYER_SHARE_OFFSET",
+    }
+    # طريقة الاحتساب تفرض نوع البند: تأمينات الموظف استقطاع، وحصة صاحب
+    # العمل حصة صاحب عمل، وضريبة الشرائح استقطاع — غير ذلك سطر في الاتجاه
+    # الخطأ (استقطاع يُضاف للصافي أو مصروف على الموظف).
+    METHOD_KINDS = {
+        PayrollComponent.Method.EMPLOYEE_INSURANCE: PayrollComponent.Kind.DEDUCTION,
+        PayrollComponent.Method.EMPLOYER_INSURANCE: PayrollComponent.Kind.EMPLOYER_SHARE,
+        PayrollComponent.Method.PROGRESSIVE_TAX: PayrollComponent.Kind.DEDUCTION,
+    }
+
     def validate(self, attrs):
         attrs = super().validate(attrs)
         instance = self.instance
+        kind_value = attrs.get("kind", getattr(instance, "kind", None))
+        method_value = attrs.get("method", getattr(instance, "method", None))
+        code_value = str(attrs.get("code", getattr(instance, "code", "")) or "").strip().upper()
+        required_kind = self.METHOD_KINDS.get(method_value)
+        if required_kind is not None and kind_value != required_kind:
+            raise serializers.ValidationError(
+                {
+                    "kind": "طريقة الاحتساب المختارة تفرض نوع البند "
+                    f"«{PayrollComponent.Kind(required_kind).label}»؛ راجع النوع أو الطريقة."
+                }
+            )
+        if instance is None or code_value != str(instance.code or "").strip().upper():
+            if code_value in self.RESERVED_CODES or code_value.startswith("LOAN-"):
+                raise serializers.ValidationError(
+                    {"code": f"الكود «{code_value}» محجوز لمحرك احتساب المرتبات؛ اختر كودًا آخر."}
+                )
         if instance is not None and instance.method in self.SYSTEM_METHODS:
             for field in ("code", "kind", "method"):
                 if field in attrs and attrs[field] != getattr(instance, field):
@@ -983,9 +1019,17 @@ class PayrollCycleSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     {"rule_set": "مجموعة القواعد المختارة لا تغطي كامل فترة الدورة أو غير نشطة."}
                 )
-        # بعد المسودة/الاحتساب تُجمَّد فترة الدورة وتاريخ الصرف ومجموعة
-        # القواعد: القيود المرحّلة بُنيت عليها، فتعديلها يجعل السجل لا يطابق
-        # ما رُحّل فعلًا.
+        # فترة الدورة ومجموعتها تُجمَّدان فور الاحتساب: تعديل الفترة بعده
+        # ينقل مرتبات شهر إلى شهر آخر فيُدفع شهر مرتين (دورة معدّلة + دورة
+        # صحيحة). تاريخ الصرف يبقى قابلًا للتعديل حتى الترحيل (سياسة HR-10).
+        if self.instance is not None and self.instance.status != PayrollCycle.Status.DRAFT:
+            _reject_frozen_changes(
+                attrs,
+                self.instance,
+                ("period_start", "period_end", "rule_set"),
+                "لا يمكن تعديل فترة الدورة أو قواعدها بعد الاحتساب؛ هذه البيانات أساس النتائج "
+                "والقيود. أنشئ دورة جديدة بالفترة الصحيحة.",
+            )
         if self.instance is not None and self.instance.status not in (
             PayrollCycle.Status.DRAFT,
             PayrollCycle.Status.CALCULATED,
@@ -993,10 +1037,27 @@ class PayrollCycleSerializer(ValidatedModelSerializer):
             _reject_frozen_changes(
                 attrs,
                 self.instance,
-                ("period_start", "period_end", "payment_date", "rule_set"),
-                "لا يمكن تعديل فترة الدورة أو تاريخ صرفها أو قواعدها بعد إرسالها للمراجعة "
-                "أو اعتمادها أو ترحيلها؛ هذه البيانات أساس القيود المرحّلة.",
+                ("payment_date",),
+                "لا يمكن تعديل تاريخ صرف الدورة بعد إرسالها للمراجعة أو اعتمادها أو ترحيلها؛ "
+                "هذه البيانات أساس القيود المرحّلة.",
             )
+        # فترتان متداخلتان لشركة واحدة = الشهر المتداخل يُحتسب ويُدفع مرتين.
+        if company is not None and period_start and period_end:
+            overlap = PayrollCycle.objects.filter(
+                company=company,
+                period_start__lte=period_end,
+                period_end__gte=period_start,
+            )
+            if self.instance is not None:
+                overlap = overlap.exclude(pk=self.instance.pk)
+            clash = overlap.order_by("period_start", "pk").first()
+            if clash is not None:
+                raise serializers.ValidationError(
+                    {
+                        "period_start": "الفترة تتداخل مع دورة مرتبات أخرى "
+                        f"({clash.period_start} — {clash.period_end})؛ الشهر المتداخل يُدفع مرتين."
+                    }
+                )
         return attrs
 
 

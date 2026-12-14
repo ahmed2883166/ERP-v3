@@ -17,7 +17,7 @@ import csv
 import io
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -253,12 +253,21 @@ def _loan_balance_after_cycle(employee_id: int, cycle: PayrollCycle, deducted: D
     return max(Decimal("0"), Decimal(outstanding) - deducted)
 
 
-def payslip_rows(cycle: PayrollCycle, *, branch=None, employee_id: int | None = None) -> list[dict]:
-    """قسائم دورة: قسيمة لكل نتيجة احتساب، داخل نطاق الفرع المطلوب."""
+def payslip_rows(
+    cycle: PayrollCycle, *, branch=None, employee_id: int | None = None, include_bank_reference: bool = False
+) -> list[dict]:
+    """قسائم دورة: قسيمة لكل نتيجة احتساب، داخل نطاق الفرع المطلوب.
+
+    الفرع فرع النتيجة وقت الاحتساب (PayrollResult.branch) لا فرع الموظف
+    الحالي: نقل الموظف بعد الاحتساب لا ينقل قسيمة فترة سابقة إلى فرع
+    جديد. والرقم البنكي الكامل لا يدخل الحزمة إلا لملف التحويل (يُبنى على
+    الخادم)؛ الشاشة والطباعة ترى المقنّع فقط.
+    """
     results = (
         PayrollResult.objects.filter(cycle=cycle)
         .select_related(
             "employee",
+            "branch",
             "employee__branch",
             "employee__position",
             "employee__department",
@@ -267,12 +276,14 @@ def payslip_rows(cycle: PayrollCycle, *, branch=None, employee_id: int | None = 
         .order_by("employee__code", "employee_id")
     )
     if branch is not None:
-        results = results.filter(employee__branch=branch)
+        # نتيجة بلقطة فرع تتبع فرعها، والنتائج القديمة بلا لقطة تتبع فرع الموظف.
+        results = results.filter(Q(branch=branch) | Q(branch__isnull=True, employee__branch=branch))
     if employee_id is not None:
         results = results.filter(employee_id=employee_id)
     rows = []
     for result in results:
         employee = result.employee
+        result_branch = result.branch or employee.branch
         earnings, deductions, employer_share = [], [], []
         loan_deducted = Decimal("0")
         for line in result.lines.all():
@@ -291,24 +302,26 @@ def payslip_rows(cycle: PayrollCycle, *, branch=None, employee_id: int | None = 
             elif line.kind_snapshot == "employer_share":
                 employer_share.append(item)
         remaining = _loan_balance_after_cycle(employee.pk, cycle, loan_deducted)
+        employee_payload = {
+            "id": employee.pk,
+            "code": employee.code,
+            "name": employee.full_name_ar,
+            "name_en": employee.full_name_en,
+            "job": employee.position.name_ar if employee.position else "",
+            "department": employee.department.name_ar if employee.department else "",
+            "branch": result_branch.name if result_branch else "",
+            "branch_address": result_branch.address if result_branch else "",
+            "hire_date": fmt_date(employee.hire_date),
+            "payment_method": employee.get_payment_method_display(),
+            "payment_method_code": employee.payment_method,
+            "bank_name": employee.bank_name,
+            "bank_account_masked": mask_account(employee.bank_account),
+        }
+        if include_bank_reference:
+            employee_payload["bank_account"] = employee.bank_account
         rows.append(
             {
-                "employee": {
-                    "id": employee.pk,
-                    "code": employee.code,
-                    "name": employee.full_name_ar,
-                    "name_en": employee.full_name_en,
-                    "job": employee.position.name_ar if employee.position else "",
-                    "department": employee.department.name_ar if employee.department else "",
-                    "branch": employee.branch.name if employee.branch_id else "",
-                    "branch_address": employee.branch.address if employee.branch_id else "",
-                    "hire_date": fmt_date(employee.hire_date),
-                    "payment_method": employee.get_payment_method_display(),
-                    "payment_method_code": employee.payment_method,
-                    "bank_name": employee.bank_name,
-                    "bank_account": employee.bank_account,
-                    "bank_account_masked": mask_account(employee.bank_account),
-                },
+                "employee": employee_payload,
                 "earnings": earnings,
                 "deductions": deductions,
                 "employer_share": employer_share,
@@ -366,7 +379,7 @@ def bank_transfer_rows(cycle: PayrollCycle, *, branch=None) -> dict:
     كل مستبعد يظهر في ورقة «مراجعة» بسببه.
     """
     rows, problems = [], []
-    for payslip in payslip_rows(cycle, branch=branch):
+    for payslip in payslip_rows(cycle, branch=branch, include_bank_reference=True):
         employee = payslip["employee"]
         net = Decimal(payslip["net_value"])
         if employee["payment_method_code"] != "bank":

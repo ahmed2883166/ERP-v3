@@ -115,7 +115,6 @@ class StaleSaveTests(TestCase):
                 "notes": "ملاحظة معدّلة",
                 "related_invoice_number": "INV-9",
                 "treasury_account": self.other_bank.pk,
-                "status": Cheque.Status.CANCELLED,
             },
             format="json",
         )
@@ -125,8 +124,16 @@ class StaleSaveTests(TestCase):
         self.assertEqual(cheque.notes, "ملاحظة معدّلة")
         self.assertEqual(cheque.related_invoice_number, "INV-9")
         self.assertEqual(cheque.treasury_account_id, self.other_bank.pk)
-        # الحالة ليست حقلًا قابلًا للتعديل من الطلب.
+        # الحالة ليست حقلًا قابلًا للتعديل من الطلب: كانت تُسقَط بصمت،
+        # والآن المسلسل يرفضها صراحةً (لا قبول صامت لمدخل لا يُحفظ).
         self.assertEqual(cheque.status, Cheque.Status.PENDING)
+        res = self.client.patch(
+            self._url(cheque),
+            {"status": Cheque.Status.CANCELLED},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertIn("status", res.data)
 
     def test_due_cheque_edits_still_pass(self):
         cheque = self._cheque(number="CH-CB2-DUE")

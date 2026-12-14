@@ -386,3 +386,29 @@ def fiscal_year_date_change_blockers(fiscal_year, start_date, end_date) -> list[
             f"(أقدمها {first.number} بتاريخ {fmt_date_ar(first.entry_date)}) — أبقِ الحدود أو راجع القيود أولًا."
         )
     return blockers
+
+
+def branch_documents(branch):
+    """مستندات وسجلات مرتبطة بالفرع — حذفه يمحوها معه أو يفشل عليها.
+
+    حذف الفرع كان يمر بلا فحص للمستندات: كل نموذج يشير إلى الفرع بـCASCADE
+    (أصول، فواتير، حركات، موظفون...) كان يُحذف معه بصمت — أصل بـ100,000
+    يختفي بمجرد حذف فرعه. ترجع dict {اسم النموذج العربي: العدد} لما على
+    الفرع، وفارغة إن كان خاليًا. علاقات SET_NULL (مثل مستخدمي الفرع)
+    لا تُحسب: حذف الفرع يفصلهم ولا يمحوهم.
+    """
+    from django.db import models
+
+    blockers = {}
+    for relation in branch._meta.related_objects:
+        if not relation.one_to_many:
+            continue
+        if relation.on_delete not in (models.CASCADE, models.PROTECT, models.RESTRICT):
+            continue
+        model = relation.related_model
+        if model._meta.label_lower == "core.user":
+            continue
+        count = model.objects.filter(**{relation.field.name: branch}).count()
+        if count:
+            blockers[str(model._meta.verbose_name)] = count
+    return blockers

@@ -476,8 +476,11 @@ def bank_workbook(data: dict) -> io.BytesIO:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="1F4E79")
         cell.alignment = Alignment(horizontal="center", vertical="center")
+    from core.excel import neutralise_formula_cells
+
     for row in data["rows"]:
         ws.append(_bank_values(row, amount=float(Decimal(row["amount_value"]))))
+        neutralise_formula_cells(ws[ws.max_row])
     money_column = BANK_HEADERS.index("المبلغ") + 1
     for index in range(2, ws.max_row + 1):
         ws.cell(row=index, column=money_column).number_format = "#,##0.00"
@@ -494,6 +497,7 @@ def bank_workbook(data: dict) -> io.BytesIO:
         cell.fill = PatternFill("solid", fgColor="9C0006")
     for problem in data["problems"]:
         review.append([problem["employee_code"], problem["employee_name"], problem["reason"]])
+        neutralise_formula_cells(review[review.max_row])
     review.column_dimensions["A"].width = 14
     review.column_dimensions["B"].width = 30
     review.column_dimensions["C"].width = 55

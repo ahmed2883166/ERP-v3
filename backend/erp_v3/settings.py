@@ -88,6 +88,12 @@ DEBUG = os.environ.get("DEBUG", "false").lower() in ("1", "true", "yes")
 # من SECRET_KEY كبديل للتطوير فقط (انظر core/fields.py).
 FIELD_ENCRYPTION_KEY = os.environ.get("FIELD_ENCRYPTION_KEY", "")
 
+# غياب المفتاح في الإنتاج يوقف التشغيل برسالة واضحة (بديل SECRET_KEY للتطوير
+# فقط) — انظر core/startup.py.
+from core.startup import assert_field_encryption_key  # noqa: E402
+
+assert_field_encryption_key(FIELD_ENCRYPTION_KEY, debug=DEBUG, testing=_TESTING)
+
 # المفتاح السري: لا قيمة افتراضية في الإنتاج أبدًا. في التطوير
 # (DEBUG=true) أو أثناء الاختبارات يُستخدم مفتاح تطوير معروف؛ أما
 # في الإنتاج (DEBUG=false) فغيابه — أو بقاء قيمة نائبة معروفة — خطأ فوري.

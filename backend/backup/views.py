@@ -86,6 +86,25 @@ class SystemBackupAdmin(BasePermission):
         return False
 
 
+class SystemSuperuserOnly(BasePermission):
+    """نسخة قاعدة البيانات كاملة: المشرف العام وحده.
+
+    الملف يحتوي بيانات كل الشركات (pg_dump للقاعدة كلها)، فلا ينزل لمدير
+    شركة واحدة مهما كان دوره عامًا على شركته: مدير شركة A كان ينزّل قاعدة
+    فيها بيانات شركة B. نسخة الشركة وحدها تحتاج مسار تصدير مقيّد بالشركة،
+    وهو غير هذا التنزيل.
+    """
+
+    message = (
+        "نسخة قاعدة البيانات الكاملة تحتوي بيانات كل الشركات — تنزيلها للمشرف العام "
+        "(مالك السيرفر) وحده. لنسخة شركتك استخدم تقارير التصدير الخاصة بالشركة."
+    )
+
+    def has_permission(self, request, view):
+        user = getattr(request, "user", None)
+        return bool(user and user.is_authenticated and user.is_superuser)
+
+
 class _BackupBase(APIView):
     permission_classes = [IsAuthenticated, ModulePermission]
     required_permission = ("backup", "manage")
@@ -195,12 +214,13 @@ class BackupSettingsView(_BackupBase):
 class BackupDownloadView(_SystemBackupBase):
     """تحميل نسخة احتياطية جديدة (pg_dump -Fc) كملف.
 
-    نسخة كاملة من قاعدة البيانات كلها (كل الشركات)، فهي إجراء إداري على
-    مستوى النظام لا صلاحية تشغيل فرع. خارج معاملة الطلب حتى لا تبقى
-    معاملة مفتوحة طوال pg_dump؛ سجل التدقيق يُكتب قبل تسليم الملف،
+    نسخة كاملة من قاعدة البيانات كلها (كل الشركات)، فهي إجراء على مستوى
+    النظام: المشرف العام وحده (SystemSuperuserOnly). خارج معاملة الطلب حتى
+    لا تبقى معاملة مفتوحة طوال pg_dump؛ سجل التدقيق يُكتب قبل تسليم الملف،
     وفشله يمنع التنزيل.
     """
 
+    permission_classes = [IsAuthenticated, ModulePermission, SystemBackupAdmin, SystemSuperuserOnly]
     system_admin_denied_message = services.system_admin_message(services.ACTION_DOWNLOAD)
 
     def get(self, request):
@@ -209,7 +229,9 @@ class BackupDownloadView(_SystemBackupBase):
         # في مجلد النظام ولا قراءة للملف من مستخدم آخر على الجهاز.
         work = Path(tempfile.mkdtemp(prefix="erp-v3-download-"))
         try:
-            filename = services.backup_filename_now()
+            # اسم الملف يحمل شركة الطالب (c<id>): ملكية الملف تُعرف من اسمه،
+            # وتقليم الوجهة الثانية يطابق ملفات الشركة نفسها بدل تركها تتكدس.
+            filename = services.backup_filename_now(company=_admin_company(request))
             fd, tmp_name = tempfile.mkstemp(prefix="backup-", suffix=".dump", dir=work)
             os.close(fd)
             tmp = Path(tmp_name)
@@ -251,12 +273,13 @@ class BackupDownloadView(_SystemBackupBase):
 
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
 class AutoBackupDownloadView(_SystemBackupBase):
-    """تحميل نسخة تلقائية محفوظة (من طلبات التصفير) — إدارة على مستوى
+    """تحميل نسخة تلقائية محفوظة (من طلبات التصفير) — المشرف العام وحده.
 
-    إدارة فقط، لأن الملف نسخة كاملة من قاعدة البيانات، ولشركة الملف
-    وحدها: معرّف الشركة في الاسم + سجل يثبت الملكية، وإلا رُفض الطلب.
+    الملف نسخة كاملة من قاعدة البيانات (كل الشركات) ولو حمل معرّف شركة في
+    اسمه: معرّف الشركة يقول «لمن هذه النسخة» ولا يجعل محتواها مقتصرًا عليها.
     """
 
+    permission_classes = [IsAuthenticated, ModulePermission, SystemBackupAdmin, SystemSuperuserOnly]
     system_admin_denied_message = services.system_admin_message(services.ACTION_DOWNLOAD)
 
     def get(self, request, filename):

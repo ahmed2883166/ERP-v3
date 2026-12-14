@@ -899,6 +899,16 @@ class CompanyViewSet(viewsets.ModelViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def perform_update(self, serializer):
+        # بيانات الشركة (الاسم، الرقم الضريبي، العملة، الأنشطة، السياسات) تظهر
+        # في ترويسة كل مستند وأساس كل إقرار لكل الفروع — تعديلها يحتاج
+        # الصلاحية من دور عام على الشركة، لا من دور مقيّد بفرع واحد.
+        from permissions.services import permission_is_company_wide
+
+        if not permission_is_company_wide(self.request.user, serializer.instance, "core", "manage"):
+            raise PermissionDenied(
+                "بيانات الشركة تخص الشركة كلها — تعديلها يحتاج صلاحية core:manage "
+                "من دور عام غير مقيّد بفرع، لا من دور فرعي."
+            )
         # تغيير «منع اعتماد المنشئ لمستنده» مقيّد بالمشرف العام في المسلسل،
         # ويُسجَّل هنا سطر تدقيق مستقل يسمّي القيمة القديمة والجديدة
         # والفاعل: إضعاف ضابط فصل الأدوار حادثة تُقرأ وحدها في سجل
@@ -1003,6 +1013,22 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             assert_branch_unassigned(instance)
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None
+        # حارس المستندات: الفرع الذي عليه أي سجل (أصل، فاتورة، حركة، موظف)
+        # لا يُحذف — الحذف كان يمحو كل ما يشير إليه بـCASCADE (أصل بـ100,000
+        # يختفي مع فرعه). الحذف الصحيح: انقل المستندات إلى فرع آخر أولًا.
+        from .services import branch_documents
+
+        documents = branch_documents(instance)
+        if documents:
+            listed = "، ".join(f"{name} ({count})" for name, count in list(documents.items())[:5])
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"لا يمكن حذف الفرع «{instance.name}» — عليه مستندات: {listed}. "
+                        "انقل هذه المستندات إلى فرع آخر أولًا، أو أوقف استخدام الفرع بدل حذفه."
+                    )
+                }
+            )
         # السجل قبل الحذف داخل معاملة الطلب: فشل الحذف يتراجع به،
         # وفشل السجل يمنع الحذف.
         _log_admin_change(

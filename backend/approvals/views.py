@@ -50,13 +50,18 @@ class DiscountPolicyView(APIView):
 
     def put(self, request):
         from core.permissions import company_from_request
-        from permissions.services import user_has_permission
+        from permissions.services import permission_is_company_wide
 
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        if not user_has_permission(request.user, company, "approvals", "edit"):
-            return Response({"detail": "ليس لديك صلاحية تعديل سياسة الخصم."}, status=status.HTTP_403_FORBIDDEN)
+        # سياسة الخصم حدودٌ على الشركة كلها (كل الفروع) — دور فرعي لا يعدّلها
+        # ولو حمل approvals:edit داخل فرعه.
+        if not permission_is_company_wide(request.user, company, "approvals", "edit"):
+            return Response(
+                {"detail": "سياسة الخصم على مستوى الشركة كلها — تعديلها يحتاج صلاحية approvals:edit من دور عام."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         policy = DiscountApprovalPolicy.objects.filter(company=company).first()
         # حدود الخصم تحدد متى يلزم اعتماد — تعديلها يُسجل قبل الحفظ وبعده.
         before = discount_policy_snapshot(policy) if policy is not None else None

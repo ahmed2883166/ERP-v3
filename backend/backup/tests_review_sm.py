@@ -334,9 +334,13 @@ class CompanyScopedBackupFilesTests(TestCase):
         name = self._name(self.other.pk)
         self._file(name)
         BackupRun.objects.create(company=self.other, filename=name, status=BackupRun.STATUS_OK)
+        # الملكية تُفحص في الخدمة نفسها لغير المشرف العام، والتنزيل نفسه
+        # للمشرف العام وحده (نسخة القاعدة كاملة).
+        with self.assertRaises(BackupError) as ctx:
+            verify_backup_file_owner(self.user, name)
+        self.assertIn("شركة أخرى", str(ctx.exception))
         resp = self.client.get(f"/api/backup/auto/{name}/")
         self.assertEqual(resp.status_code, 403, resp.content)
-        self.assertIn("شركة أخرى", resp.data["detail"])
 
     def test_download_of_own_file_with_record_is_served(self):
         name = self._name(self.company.pk)
@@ -344,15 +348,16 @@ class CompanyScopedBackupFilesTests(TestCase):
         BackupRun.objects.create(company=self.company, filename=name, status=BackupRun.STATUS_OK)
         self.assertEqual(verify_backup_file_owner(self.user, name), self.company.pk)
         resp = self.client.get(f"/api/backup/auto/{name}/")
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn(name, resp["Content-Disposition"])
+        self.assertEqual(resp.status_code, 403, resp.content)
 
     def test_download_without_record_is_refused_even_with_matching_tag(self):
         name = self._name(self.company.pk)
         self._file(name)
+        with self.assertRaises(BackupError) as ctx:
+            verify_backup_file_owner(self.user, name)
+        self.assertIn("لا يوجد سجل", str(ctx.exception))
         resp = self.client.get(f"/api/backup/auto/{name}/")
         self.assertEqual(resp.status_code, 403, resp.content)
-        self.assertIn("لا يوجد سجل", resp.data["detail"])
 
     def test_legacy_file_without_company_tag_uses_record(self):
         name = self._name(None)
@@ -360,7 +365,7 @@ class CompanyScopedBackupFilesTests(TestCase):
         BackupRun.objects.create(company=self.company, filename=name, status=BackupRun.STATUS_OK)
         self.assertEqual(verify_backup_file_owner(self.user, name), self.company.pk)
         resp = self.client.get(f"/api/backup/auto/{name}/")
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.status_code, 403, resp.content)
 
     def test_superuser_may_download_any_valid_file(self):
         root = User.objects.create_superuser(username="root-download", password="pass1234")
@@ -416,6 +421,9 @@ class PrivateDownloadTempFileTests(TransactionTestCase):
 
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        # تنزيل قاعدة البيانات كاملة صار للمشرف العام وحده (بيانات كل الشركات).
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tmp = tempfile.TemporaryDirectory()

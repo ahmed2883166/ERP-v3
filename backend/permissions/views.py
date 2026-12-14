@@ -185,7 +185,20 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
             details={"snapshot": _user_role_snapshot(assignment)},
         )
 
+    def _assert_company_wide_assignment(self, instance, verb):
+        """إسناد دور عام (بلا فرع) يمسّ الشركة كلها: لا يسحبه أو يعدّله دور فرعي."""
+        if instance.branch_id is not None:
+            return
+        from permissions.services import permission_is_company_wide
+
+        if not permission_is_company_wide(self.request.user, instance.company, "permissions", verb):
+            raise PermissionDenied(
+                "هذا إسناد دور عام على الشركة كلها — سحبه أو تعديله يحتاج صلاحية "
+                "permissions من دور عام غير مقيّد بفرع، لا من دور فرعي."
+            )
+
     def perform_update(self, serializer):
+        self._assert_company_wide_assignment(serializer.instance, "edit")
         old = _user_role_snapshot(serializer.instance)
         assignment = serializer.save()
         _log_permission_change(
@@ -202,6 +215,7 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         # بنفسه يُسد باب الرجوع إلى حقل الدور القديم (احتياطي
         # get_user_permissions) فيمنح ما مُنع — وكذلك منع حذف آخر إسناد
         # للمستخدم، فهو يُرجع إلى نفس الحقل القديم.
+        self._assert_company_wide_assignment(instance, "delete")
         snapshot = _user_role_snapshot(instance)
         label = f"{instance.user.username} — {instance.role.name_ar}"
         object_id = instance.pk

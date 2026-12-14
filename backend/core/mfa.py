@@ -26,6 +26,7 @@
 
 import base64
 import hashlib
+import logging
 import hmac
 import io
 import secrets
@@ -272,16 +273,56 @@ def _issue_recovery_codes(user):
     return plaintext
 
 
+def _assert_not_throttled(user, ip=""):
+    """حد محاولات على مسارات المصادقة الثنائية الحساسة (تعطيل/استرجاع).
+
+    كانت هذه المسارات تفحص الكود بلا أي عدّاد: تخمين لا نهائي على كود
+    الجهاز أو كلمة المرور من داخل جلسة مسروقة. العدّاد هو نفسه عدّاد
+    الدخول (login_security) فيسري الحظر المتصاعد عليها كلها.
+    """
+    from core import login_security
+
+    remaining = login_security.check_locked(user.username, ip)
+    if remaining:
+        raise MfaError(
+            "محاولات كثيرة خاطئة. انتظر قليلًا ثم حاول مرة أخرى.",
+            code="too_many_attempts",
+            status=429,
+        )
+
+
+def _record_failed_attempt(user, ip=""):
+    from core import login_security
+
+    try:
+        login_security.record_failure(user.username, ip, user=user)
+    except Exception:  # pragma: no cover - فشل العدّاد لا يفتح ثغرة
+        logging.getLogger(__name__).exception("تعذّر تسجيل محاولة مصادقة ثنائية فاشلة")
+
+
+def _record_success(user, ip=""):
+    from core import login_security
+
+    try:
+        login_security.record_success(user, user.username, ip)
+    except Exception:  # pragma: no cover - نجاح لا يُفشله عدّاد
+        logging.getLogger(__name__).exception("تعذّر تسجيل نجاح مصادقة ثنائية")
+
+
 def regenerate_recovery_codes(user, password, code):
     """إصدار مجموعة رموز استرجاع جديدة — بكلمة المرور وكود الجهاز معًا."""
+    _assert_not_throttled(user)
     if not user.check_password(password or ""):
+        _record_failed_attempt(user)
         raise MfaError("كلمة المرور غير صحيحة.", code="bad_password", status=403)
     device = MfaDevice.objects.filter(user=user, confirmed_at__isnull=False).first()
     if device is None:
         raise MfaError("المصادقة الثنائية غير مفعّلة على هذا الحساب.", code="not_enrolled")
     if not _check_code(device, code):
+        _record_failed_attempt(user)
         _audit("mfa_recovery_regenerate_rejected", user=user)
         raise MfaError("كود الجهاز غير صحيح.", code="bad_code")
+    _record_success(user)
     codes = _issue_recovery_codes(user)
     _audit("mfa_recovery_codes_regenerated", user=user)
     return codes
@@ -294,18 +335,22 @@ def disable_mfa(user, password, code):
     «بلا جهاز» فيُطلب منه التسجيل عند الدخول التالي — لا يدخل بلا مصادقة
     ثانية. الطريق الوحيد للخروج الكامل هو أمر الإدارة (mfa_reset).
     """
+    _assert_not_throttled(user)
     if not user.check_password(password or ""):
+        _record_failed_attempt(user)
         raise MfaError("كلمة المرور غير صحيحة.", code="bad_password", status=403)
     device = MfaDevice.objects.filter(user=user, confirmed_at__isnull=False).first()
     if device is None:
         raise MfaError("المصادقة الثنائية غير مفعّلة على هذا الحساب.", code="not_enrolled")
     if not _check_code(device, code):
+        _record_failed_attempt(user)
         _audit("mfa_disable_rejected", user=user)
         raise MfaError("كود الجهاز غير صحيح.", code="bad_code")
     with transaction.atomic():
         MfaDevice.objects.filter(user=user).delete()
         MfaRecoveryCode.objects.filter(user=user).delete()
         MfaChallenge.objects.filter(user=user, consumed_at__isnull=True).update(consumed_at=timezone.now())
+    _record_success(user)
     _audit("mfa_disabled", user=user)
     return True
 
@@ -337,6 +382,9 @@ def create_challenge(user, ip=""):
     """تحدٍّ مؤقت بعد صحة كلمة المرور — يُستهلك بكود صحيح أو ٥ محاولات."""
     raw = secrets.token_urlsafe(32)
     now = timezone.now()
+    # تحدٍّ واحد صالح لكل مستخدم: إنشاء تحدٍّ جديد يُبطل ما قبله، فلا تبقى
+    # تحديات قديمة صالحة لكل منها خمس محاولات تُخمَّن بأكواد.
+    MfaChallenge.objects.filter(user=user, consumed_at__isnull=True).update(consumed_at=now)
     # تنظيف تحديات منتهية لنفس المستخدم حتى لا يتراكم الجدول.
     MfaChallenge.objects.filter(user=user, expires_at__lt=now).delete()
     challenge = MfaChallenge.objects.create(

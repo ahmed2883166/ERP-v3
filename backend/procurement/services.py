@@ -789,6 +789,10 @@ def post_customer_refund(ref, user=None):
     ref.receipt = receipt
     if receipt.customer_id != ref.customer_id:
         raise ValueError("إيصال التحصيل لا يخص هذا العميل.")
+    # إيصال معكوس = المال رجع للعميل أو التحصيل أُلغي: الاسترداد عليه
+    # يخرج نقدًا لا يقابله رصيد — "ردّ مبلغ لم يُحصَّل".
+    if receipt.status != CustomerReceipt.Status.POSTED:
+        raise ValueError("إيصال التحصيل معكوس — لا استرداد نقدي عليه؛ الاسترداد يكون على إيصال قائم.")
     amount = Decimal(str(ref.amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")

@@ -223,6 +223,19 @@ class VatReturnTests(TestCase):
             status=VatReturn.Status.SUBMITTED,
             net_payable=Decimal("100"),
         )
+        # رصيد 2100 الدائن الذي يقابل المستحق (المستند هنا مصنوع بلا فواتير).
+        from accounting.services import post_journal
+
+        post_journal(
+            company=self.company,
+            entry_date=self.month_end,
+            description="رصيد ضريبة مستحق — تجهيز اختبار",
+            lines=[
+                {"account": get_account(self.company, "5990"), "debit": Decimal("100"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "2100"), "debit": Decimal("0"), "credit": Decimal("100")},
+            ],
+            check_filed_vat_period=False,
+        )
         stale = TreasuryAccount.objects.get(pk=self.cash.pk)
         stale.current_balance = Decimal("1000")
         TreasuryAccount.objects.filter(pk=self.cash.pk).update(current_balance=Decimal("5000"))

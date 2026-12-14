@@ -343,6 +343,18 @@ class SubcontractorContractSerializer(
         read_only_fields = ["company", "outstanding", "number"]
 
     def validate(self, attrs):
+        # عقد خرج من المسودة لا يعود إليها: العودة تجعل حذفه مسموحًا
+        # (الحذف للمسودة وحدها) فيُمسح شهاداته ودفعاته بقاعدة CASCADE
+        # وتبقى قيودها في الدفتر بلا مستند.
+        new_status = attrs.get("status")
+        if (
+            self.instance is not None
+            and self.instance.status != SubcontractorContract.Status.DRAFT
+            and new_status == SubcontractorContract.Status.DRAFT
+        ):
+            raise serializers.ValidationError(
+                {"status": "لا يمكن إرجاع عقد خرج من المسودة إلى مسودة — ألغِه أو أنهه بدلًا من ذلك."}
+            )
         # مجموع بنود عقد مقاول الباطن يجب أن يطابق قيمة العقد:
         # عند إرسال البنود مع العقد، أو عند تغيير القيمة وبنود
         # قائمة، أو عند خروج العقد من المسودة ببنود قائمة.

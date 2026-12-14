@@ -2171,6 +2171,7 @@ def preview_pos_sale(
     }
 
 
+@transaction.atomic
 def pos_sale(
     *,
     company,

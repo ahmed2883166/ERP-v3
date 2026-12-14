@@ -294,6 +294,13 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             raise DRFValidationError("لا يمكن حذف زيارة ليست مفتوحة — ألغها بدلًا من ذلك.")
         if hasattr(instance, "invoice"):
             raise DRFValidationError("لا يمكن حذف زيارة لها فاتورة.")
+        # دواء صُرف من المخزون: حذف الزيارة يمسح الروشتة وسطورها بقاعدة
+        # CASCADE، ويبقى قيد تكلفة الدواء (5000) في الدفتر بلا مستند
+        # مصدر. نفس حارس عكس الفاتورة: تُلغى الزيارة ولا تُحذف.
+        if PrescriptionLine.objects.filter(prescription__visit=instance, dispensed=True).exists():
+            raise DRFValidationError(
+                "لا يمكن حذف زيارة صُرف لها دواء من المخزون — قيد تكلفة الدواء يبقى بلا مستند. ألغِ الزيارة بدلًا من ذلك."
+            )
         instance.delete()
 
     @_service_error

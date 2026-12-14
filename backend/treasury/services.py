@@ -1126,6 +1126,21 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
     total = Decimal(summary["total_difference"])
     if total == 0 or not summary["rows"]:
         return summary
+    # إعادة الضغط على «ترحيل الفرق» كانت تُرحّل الفرق نفسه مرة أخرى:
+    # الحساب يقارن القيمة الدفترية الأصلية بسعر الإقفال ولا يرى القيد
+    # السابق، فيتضاعف الفرق في 4720/5720. قيد واحد لكل تاريخ إقفال؛
+    # التعديل يكون بعكس القيد ثم ترحيله من جديد.
+    already = JournalEntry.objects.filter(
+        company=company,
+        source_type="fx_revaluation",
+        entry_date=as_of,
+        status=JournalEntry.Status.POSTED,
+    ).first()
+    if already is not None:
+        raise ValueError(
+            f"فرق العملة غير المحقق حتى {as_of} مُرحَّل بالفعل في القيد {already.number} — "
+            "اعكس القيد ثم أعد الترحيل، وإلا تكرر الفرق مرتين."
+        )
     gain_account = get_or_create_account(company, FX_GAIN_UNREALIZED) if total > 0 else None
     loss_account = get_or_create_account(company, FX_LOSS_UNREALIZED) if total < 0 else None
     lines = []

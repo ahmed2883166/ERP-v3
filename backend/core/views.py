@@ -1059,6 +1059,9 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         instance = serializer.instance
+        # نفس حارس الحساب العام: تعديل بطاقة حساب على مستوى الشركة
+        # (بياناته/أدواره) من مستخدم مقيّد بفرع استيلاء مثل تصفير كلمة المرور.
+        self._assert_admin_account_guard(instance, verb="تعديله", closing_account=False)
         # فرع المستخدم: نفس شروط إجراء set-branch، فلا يكون تعديل البطاقة
         # طريقًا لتجاوز حارس مبدّل الفروع (نقل النفس أو مستخدم لفرع آخر).
         if "branch" in serializer.validated_data and serializer.validated_data["branch"] != instance.branch:
@@ -1127,6 +1130,15 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
         company = self.get_company()
+        # حساب على مستوى الشركة (بلا فرع) يظهر في نطاق كل فرع بقاعدة
+        # الصفوف بلا فرع، لكن إدارته تبقى لمدير الشركة: مدير فرع يصفّر
+        # كلمة مرور حساب عام فيدخل به ويرى كل الفروع — استيلاء كامل.
+        if (
+            getattr(target, "branch_id", None) is None
+            and getattr(target, "pk", None) != getattr(self.request.user, "pk", None)
+            and not can_view_all_branches(self.request.user, company)
+        ):
+            raise PermissionDenied("حساب على مستوى الشركة لا يديره مستخدم مقيّد بفرع — يعدّله مدير الشركة.")
         try:
             assert_can_manage_admin_account(self.request.user, target, company, verb=verb)
             if closing_account:

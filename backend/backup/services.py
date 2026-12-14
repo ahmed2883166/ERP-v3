@@ -474,7 +474,9 @@ def create_auto_backup(company=None):
         "filename": filename,
         "size": size,
         "created_at": timezone.now().isoformat(),
-        "download_url": f"/api/backup/auto/{filename}/",
+        # مسار نسبي لجذر الـAPI: الواجهة تضيف /api بنفسها (apiDownload)،
+        # فـ«/api/backup/...» هنا صار «/api/api/backup/...» و404 صامت.
+        "download_url": f"/backup/auto/{filename}/",
         "secondary": secondary,
     }
 
@@ -700,7 +702,7 @@ def list_auto_backups(company=None):
                     path.stat().st_mtime,
                     tz=datetime.timezone.utc,
                 ).isoformat(),
-                "download_url": f"/api/backup/auto/{path.name}/",
+                "download_url": f"/backup/auto/{path.name}/",
             }
         )
     return out
@@ -1144,7 +1146,10 @@ def confirm_restore(user, token, password, confirmation):
             },
         )
     try:
-        result = perform_restore(staged)
+        # actor إلزامي في perform_restore (الاستعادة تبدّل قاعدة كل الشركات
+        # فلا تُترك لدور مقيّد بفرع): استدعاؤه بلا actor كان يرمي TypeError
+        # فيفشل التأكيد دائمًا بعد استهلاك الرمز وحذف الملف المحجوز.
+        result = perform_restore(staged, actor=user)
     finally:
         shutil.rmtree(staged.parent, ignore_errors=True)
     try:
@@ -1441,7 +1446,7 @@ def confirm_reset(user, token, password, confirmation):
     summary["backup"] = {
         "filename": req.backup_filename,
         "size": req.backup_size,
-        "download_url": f"/api/backup/auto/{req.backup_filename}/",
+        "download_url": f"/backup/auto/{req.backup_filename}/",
     }
     summary["company_name"] = req.company_name
     return summary

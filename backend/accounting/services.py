@@ -922,6 +922,13 @@ def post_journal(
         else:
             debit_fc = _to_cents(debit / rate) if debit else Decimal("0")
             credit_fc = _to_cents(credit / rate) if credit else Decimal("0")
+        # كل مبلغ يُقرَّب للقرش قبل جمع التوازن: جمع قيم بأكثر من منزلتين
+        # ثم تقريبها عند الحفظ كان يُرحّل قيدًا غير متوازن بقرش
+        # (مدين 200.02 مقابل دائن 200.01) بعد أن مرّ فحص التوازن.
+        debit = _to_cents(debit)
+        credit = _to_cents(credit)
+        debit_fc = _to_cents(debit_fc)
+        credit_fc = _to_cents(credit_fc)
         if debit == 0 and credit == 0:
             continue
         # مركز التكلفة اختياري: كائن أو معرّف أو غائب — ويجب أن ينتمي
@@ -1296,6 +1303,19 @@ def reverse_journal(
         }
         for line in entry.lines.all()
     ]
+    # قيد قديم غير متوازن (خلل تقريب سبق حارس التقريب في post_journal):
+    # عكسه كما هو غير متوازن فيُرفض، فيبقى بلا أي مسار تصحيح. الفرق
+    # يُمتص في أكبر سطر ليبقى العكس قابلًا للترحيل وتُصفَّر المحصلة.
+    rev_debit = sum((Decimal(str(l["debit"] or 0)) for l in reversed_lines), Decimal("0"))
+    rev_credit = sum((Decimal(str(l["credit"] or 0)) for l in reversed_lines), Decimal("0"))
+    if rev_debit != rev_credit:
+        diff = rev_debit - rev_credit
+        if diff > 0:
+            target = max(reversed_lines, key=lambda l: Decimal(str(l["credit"] or 0)))
+            target["credit"] = Decimal(str(target["credit"] or 0)) + diff
+        else:
+            target = max(reversed_lines, key=lambda l: Decimal(str(l["debit"] or 0)))
+            target["debit"] = Decimal(str(target["debit"] or 0)) - diff
     new_entry = post_journal(
         company=entry.company,
         entry_date=reversal_date,

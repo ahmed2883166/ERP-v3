@@ -639,9 +639,7 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             with transaction.atomic():
                 user.save()
         except IntegrityError:
-            raise serializers.ValidationError(
-                {"username": "اسم المستخدم مستخدم بالفعل — اختر اسمًا آخر."}
-            ) from None
+            raise serializers.ValidationError({"username": "اسم المستخدم مستخدم بالفعل — اختر اسمًا آخر."}) from None
         role = getattr(self, "_role_to_assign", None)
         if role is not None:
             # الإسناد هو ما يمنح الصلاحيات فعلًا؛ بدونه كان الدور المخصص

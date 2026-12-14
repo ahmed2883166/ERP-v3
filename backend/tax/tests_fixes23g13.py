@@ -37,7 +37,7 @@ class VatSettlementDateTests(TestCase):
         self.feb_20 = datetime.date(self.year, 2, 20)
 
     def _submitted_january(self, net="1400"):
-        return VatReturn.objects.create(
+        vat = VatReturn.objects.create(
             company=self.company,
             period_key=f"{self.year}-01",
             period_start=datetime.date(self.year, 1, 1),
@@ -45,6 +45,33 @@ class VatSettlementDateTests(TestCase):
             status=VatReturn.Status.SUBMITTED,
             net_payable=Decimal(net),
         )
+        # رصيد 2100 الذي يقابل المستحق (الإقرار هنا مصنوع بلا فواتير):
+        # حارس التسوية يرفض سدادًا أو استردادًا بلا رصيد.
+        from accounting.services import get_or_create_account, post_journal
+
+        amount = Decimal(net)
+        tax_line = {
+            "account": get_or_create_account(self.company, "2100"),
+            "debit": Decimal("0"),
+            "credit": Decimal("0"),
+        }
+        other_line = {
+            "account": get_or_create_account(self.company, "5990"),
+            "debit": Decimal("0"),
+            "credit": Decimal("0"),
+        }
+        if amount > 0:
+            tax_line["credit"], other_line["debit"] = amount, amount
+        else:
+            tax_line["debit"], other_line["credit"] = -amount, -amount
+        post_journal(
+            company=self.company,
+            entry_date=self.jan_end,
+            description="رصيد ضريبة الإقرار — تجهيز اختبار",
+            lines=[tax_line, other_line],
+            check_filed_vat_period=False,
+        )
+        return vat
 
     def test_january_return_paid_feb20_recorded_feb20(self):
         vat = self._submitted_january()

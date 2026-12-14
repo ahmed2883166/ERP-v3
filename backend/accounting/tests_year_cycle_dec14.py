@@ -438,9 +438,15 @@ class FullYearCycleTests(TestCase):
             Decimal(str(income_statement(self.company, date_from=start27, date_to=end27)["net_income"])),
             Decimal("0.00"),
         )
-        self.assertEqual(sum(self._tb(start27, end27).values()), Decimal("0.00"))
-        # حركة 2027 نفسها صفر — يعني كل رصيد 2027 هو افتتاحي بحت.
-        self.assertEqual(self._tb(start27, end27), {})
+        tb27 = self._tb(start27, end27)
+        self.assertEqual(sum(tb27.values()), Decimal("0.00"))
+        # حركة 2027 نفسها صفر: الميزان يعرض الأرصدة المرحّلة من الإقفال
+        # كافتتاح لها وبلا أي حركة. (كان يعود فارغًا لسنة بلا صفوف مخزّنة،
+        # فيختفي رصيد الشركة من التقرير.)
+        self.assertEqual(tb27.get("1000"), Decimal("86320.00"))
+        self.assertEqual(tb27.get("3200"), Decimal("-7100.00"))
+        rows27 = trial_balance(self.company, date_from=start27, date_to=end27)["rows"]
+        self.assertTrue(all(Decimal(r["debit"]) == 0 and Decimal(r["credit"]) == 0 for r in rows27))
 
         # 6) التدفقات النقدية: 40,000 + 3,240 = 43,240 ولا فرق تسوية.
         cf = cash_flow(self.company, date_from=start26, date_to=end26)

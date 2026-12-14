@@ -159,6 +159,27 @@ class VatReturnExpansionTests(TestCase):
         # سنة مالية تالية (ديسمبر ← يناير) لا فترات لها بعد — تُنشأ
         # سنتها أولًا كما يحدث فعليًا قبل تسوية إقرار تلك السنة.
         create_fiscal_year(self.company, end2.year)
+        # رصيد 2100 المدين المقابل للاسترداد (الإقرار الثاني مصنوع بلا فواتير).
+        from accounting.services import get_or_create_account, post_journal
+
+        post_journal(
+            company=self.company,
+            entry_date=end2,
+            description="رصيد ضريبة مدخلات قابل للاسترداد — تجهيز اختبار",
+            lines=[
+                {
+                    "account": get_or_create_account(self.company, "2100"),
+                    "debit": Decimal("50"),
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": get_or_create_account(self.company, "5990"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("50"),
+                },
+            ],
+            check_filed_vat_period=False,
+        )
         settle_vat_return(vat2, treasury_account=self.cash, settlement_date=end2, user=self.user)
         vat2.refresh_from_db()
         self.assertIsNotNone(vat2.settlement_entry)

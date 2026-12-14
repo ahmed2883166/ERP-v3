@@ -13,7 +13,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -953,6 +953,16 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
     def get_company(self):
         return None
 
+    def _assert_system_table_admin(self, verb):
+        """جداول الضرائب عامة على كل الشركات (بلا شركة) — إدارتها للمشرف العام."""
+        user = getattr(self.request, "user", None)
+        if not (user and user.is_authenticated and user.is_superuser):
+            raise PermissionDenied(f"جداول الضرائب عامة على كل الشركات — {verb} إصدار ضريبي للمشرف العام وحده.")
+
+    def perform_create(self, serializer):
+        self._assert_system_table_admin("إضافة")
+        super().perform_create(serializer)
+
     def perform_update(self, serializer):
         """الإصدار الضريبي غير قابل للتعديل: تمديده فوق إصدار لاحق يُنشئ
         تداخلًا، وتقصيره يفتح فجوة، والحذف يكسر إعادة احتساب فترة تاريخية."""
@@ -965,6 +975,9 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
         ).exists()
         if used:
             raise DRFValidationError("الإصدار مستخدم في دورة مرتبات — لا يُحذف؛ أضف إصدارًا جديدًا بدلًا منه.")
+        # حذف إصدار عام يمسّ حساب مرتبات كل الشركات: مستخدم شركة واحدة
+        # يحذفه فيختفي من إعادة احتساب فترة تاريخية لشركة أخرى.
+        self._assert_system_table_admin("حذف")
         super().perform_destroy(instance)
 
 
@@ -1012,6 +1025,16 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "payslips_print": HR_READ,
         "bank_file": HR_READ,
     }
+
+    def _assert_company_wide_cycle(self, verb):
+        """الدورة مستند شركة لا فرع: تُرحَّل لكل فروع الشركة قيودًا منفصلة.
+
+        مستخدم مقيّد بفرع يشغّلها يعني احتساب/اعتماد/ترحيل مرتبات فرع آخر
+        إلى الدفتر وصرفها من خزينته. يراها في القائمة كما هو مقصود،
+        ويشغّلها صاحب صلاحية كل الفروع.
+        """
+        if not can_view_all_branches(self.request.user, self.get_company()):
+            raise PermissionDenied(f"{verb} دورة المرتبات يحتاج صلاحية كل الفروع — الدورة مستند على مستوى الشركة.")
 
     def perform_create(self, serializer):
         company = self.get_company()
@@ -1072,6 +1095,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def calculate(self, request, pk=None):
+        self._assert_company_wide_cycle("احتساب")
         cycle = self.get_object()
         result = calculate_payroll_cycle(cycle.pk, actor=request.user)
         return Response(result)
@@ -1079,18 +1103,21 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def send_to_review(self, request, pk=None):
+        self._assert_company_wide_cycle("إرسال")
         cycle = send_cycle_to_review(self.get_object().pk, actor=request.user)
         return Response(self.get_serializer(cycle).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
+        self._assert_company_wide_cycle("اعتماد")
         cycle = approve_cycle(self.get_object().pk, actor=request.user)
         return Response(self.get_serializer(cycle).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
+        self._assert_company_wide_cycle("ترحيل")
         cycle = self.get_object()
         result = post_payroll_cycle(cycle.pk, actor=request.user)
         return Response(result)
@@ -1098,6 +1125,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def pay(self, request, pk=None):
+        self._assert_company_wide_cycle("صرف")
         cycle = self.get_object()
         treasury_account_id = request.data.get("treasury_account")
         if not treasury_account_id:
@@ -1113,6 +1141,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse_payment(self, request, pk=None):
+        self._assert_company_wide_cycle("عكس صرف")
         cycle = self.get_object()
         result = reverse_payroll_payment(cycle.pk, actor=request.user)
         return Response(result)
@@ -1120,6 +1149,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse_posting(self, request, pk=None):
+        self._assert_company_wide_cycle("عكس ترحيل")
         cycle = self.get_object()
         result = reverse_payroll_posting(cycle.pk, actor=request.user)
         return Response(result)

@@ -218,10 +218,13 @@ class RestoreConfirmationTests(TestCase):
         staged = Path(self._latest_request().staged_path)
         seen = {}
 
-        def fake_restore(path):
+        def fake_restore(path, *, actor):
             # لحظة التبديل: سجل «قبل التبديل» موجود بالفعل، والملف المحجوز موجود.
             seen["audit_before_swap"] = AuditLog.objects.filter(action="restore", details__stage="before-swap").exists()
             seen["staged_exists"] = Path(path).exists()
+            # التوقيع الحقيقي لـperform_restore: actor إلزامي. نداؤه بلا actor
+            # كان يرمي TypeError فيفشل التأكيد دائمًا.
+            seen["actor"] = actor
             return self._restored()
 
         with patch("backup.services.perform_restore", side_effect=fake_restore):
@@ -233,6 +236,7 @@ class RestoreConfirmationTests(TestCase):
             )
         self.assertTrue(seen["audit_before_swap"], "سجل التدقيق يُكتب قبل التبديل")
         self.assertTrue(seen["staged_exists"])
+        self.assertEqual(seen["actor"], self.superuser)
         self.assertEqual(result["database"], "erp_v3")
         self.assertFalse(staged.exists(), "الملف المحجوز يُحذف بعد الاستعادة")
         self.assertTrue(self._latest_request().used_at)

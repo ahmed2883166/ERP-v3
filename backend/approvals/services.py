@@ -102,7 +102,10 @@ def sales_invoice_discount(invoice):
     if gross_fc > 0:
         pct = _to_cents((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
     rate = invoice.exchange_rate or Decimal("1")
-    amount_base = _to_cents((invoice.discount_total or Decimal("0")) + line_discount_fc / rate)
+    # بنود الخصم بعملة الفاتورة: تحويلها للأساسي _ضرب_ في السعر، لا
+    # قسمة عليه. القسمة كانت تُظهر خصم 100 دولار بسعر 50 كأنه 2 جنيه،
+    # فيمر خصم كبير تحت حد الاعتماد المالي بلا اعتماد.
+    amount_base = _to_cents((invoice.discount_total or Decimal("0")) + line_discount_fc * rate)
     return pct, amount_base
 
 

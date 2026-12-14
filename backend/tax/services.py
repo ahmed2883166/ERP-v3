@@ -829,6 +829,26 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     return vat_return
 
 
+def vat_account_balance(company):
+    """رصيد حساب ضريبة القيمة المضافة 2100 من القيود الفعّالة.
+
+    موجب = مستحق علينا يُدفع، سالب = رصيد لنا يُسترد. القيود الفعّالة
+    (مرحّلة + معكوسة يلغيها قيد العكس) كما في EFFECTIVE_STATUSES — نفس
+    حساب available_liability_balance لالتزام المرتبات.
+    """
+    from django.db.models import Sum
+
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        account=get_or_create_account(company, "2100"),
+    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    return (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
+
+
 @transaction.atomic
 def settle_vat_return(
     vat_return: VatReturn, *, treasury_account, settlement_date, user=None, confirm_negative_treasury=None
@@ -875,6 +895,19 @@ def settle_vat_return(
         raise ValueError("صافي الإقرار صفر — لا تسوية مطلوبة.")
     if treasury_account.company_id != vat_return.company_id:
         raise ValueError("حساب الخزينة لا ينتمي إلى الشركة.")
+    # حارس الرصيد: 2100 يحمل مستحق الإقرار عند التقديم (submit). لو الرصيد
+    # أقل من المبلغ (قيد تقديم مُعكوس، أو إقرار سابق استهلكه) فالتسوية كانت
+    # تدفع أو تسترد نقدًا لا يقابله مستحق. الفحص على الرصيد المتاح كله.
+    available = vat_account_balance(vat_return.company)
+    if net > 0 and available < net:
+        raise ValueError(
+            f"رصيد ضريبة القيمة المضافة (2100) المتاح {available} لا يغطي مبلغ التسوية {net} — "
+            "راجع الإقرار والقيود قبل السداد."
+        )
+    if net < 0 and -available < -net:
+        raise ValueError(
+            f"الرصيد المتاح للاسترداد في 2100 ({-available}) لا يغطي مبلغ الاسترداد ({-net}) — لا يُسترد أكثر مما استُحق."
+        )
     from treasury.models import TreasuryTransaction
     from treasury.services import post_treasury_transaction
 

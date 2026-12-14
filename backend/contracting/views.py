@@ -213,6 +213,29 @@ class ProjectViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, views
             ).delete()
         self.log_audit("update", project, before=before)
 
+    def perform_destroy(self, instance):
+        # حذف مشروع يمسح بقاعدة CASCADE عقوده ومستخلصاته وشهادات مقاولي
+        # الباطن ومصروفاته المباشرة — وقيود هذه المستندات تبقى في الدفتر
+        # يتيمة بلا مستند مصدر. الحذف لمشروع لم يبدأ فيه عمل؛ مشروع بدأ
+        # يُغلق أو يُلغى حتى لا يختلط حذف المسودة بحذف تاريخ محاسبي.
+        blockers = [
+            ("عقود", Contract.objects.filter(project=instance).count()),
+            ("بنود مقايسة", BOQItem.objects.filter(project=instance).count()),
+            ("مستخلصات", ProgressBilling.objects.filter(project=instance).count()),
+            ("عقود مقاولي باطن", SubcontractorContract.objects.filter(project=instance).count()),
+            ("صرف مواد", MaterialIssue.objects.filter(project=instance).count()),
+            ("مصروفات مباشرة", DirectExpense.objects.filter(project=instance).count()),
+        ]
+        found = [f"{label} ({count})" for label, count in blockers if count]
+        if found:
+            raise DRFValidationError(
+                "لا يمكن حذف مشروع عليه مستندات: "
+                + "، ".join(found)
+                + " — حذفها يمحو المستندات ويترك قيودها في الدفتر بلا مصدر. أغلق المشروع أو ألغِه بدلًا من حذفه."
+            )
+        self.log_audit("delete", instance)
+        instance.delete()
+
     @action(detail=True, methods=["get"])
     def cost_report(self, request, pk=None):
         project = self.get_object()

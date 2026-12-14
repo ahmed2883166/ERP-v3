@@ -1417,6 +1417,14 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
                 raise serializers.ValidationError({"branch": message})
             if invoice_line is not None and invoice is not None and invoice_line.invoice_id != invoice.pk:
                 raise serializers.ValidationError({"lines": "بند الفاتورة الأصلي لا ينتمي لفاتورة هذا المرتجع."})
+            if invoice_line is not None and line.get("unit_price") is not None:
+                # سعر حر في المرتجع: بند بِيع بـ100 يُردّ بـ1000 يخرج نقدًا
+                # بلا مقابل. السعر في المرتجع لا يتجاوز سعر بند الفاتورة
+                # الأصلية (الأقل مسموح: ردّ جزئي)، ولا يُقبل النقص بالخطأ.
+                if Decimal(str(line["unit_price"])) > invoice_line.unit_price:
+                    raise serializers.ValidationError(
+                        {"lines": "سعر الوحدة في المرتجع يتجاوز سعر بند الفاتورة الأصلية — لا يُردّ أكثر مما بيع."}
+                    )
             if invoice_line is not None and line.get("product") is not None:
                 if invoice_line.product_id != line["product"].pk:
                     raise serializers.ValidationError(

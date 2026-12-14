@@ -54,8 +54,9 @@ class PayrollPayBranchScopeTests(HrTestBase):
         resp = self.client.post(
             f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": other_cash.pk}, format="json"
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("فرع آخر", str(resp.json()))
+        # الصرف مرفوض: مستخدم محدود بفرع لا يشغّل دورة الشركة أصلًا (403)،
+        # وحتى لو مرّ فالخدمة ترفض حساب خزينة فرع آخر — ولا حركة على الخزينة.
+        self.assertEqual(resp.status_code, 403, resp.content)
         other_cash.refresh_from_db()
         self.assertEqual(other_cash.current_balance, Decimal("200000"))
 

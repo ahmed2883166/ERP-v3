@@ -1,0 +1,46 @@
+"""مراجعة 14/12/2026 — خصم فاتورة بعملة أجنبية في حد الاعتماد.
+
+الثغرة: sales_invoice_discount كان يحوّل خصم البنود من عملة الفاتورة
+إلى الأساسي بـ«القسمة» على سعر الصرف. فاتورة دولارية بسعر 50: خصم 100
+دولار يظهر 2 جنيه فيمر تحت حد الاعتماد بلا اعتماد مالي. التحويل في
+بقية البرنامج ضرب في السعر (base = fc × rate).
+"""
+
+from decimal import Decimal
+
+from django.test import SimpleTestCase
+
+from approvals.services import sales_invoice_discount
+
+
+class _Line:
+    def __init__(self, discount):
+        self.discount_amount = discount
+
+
+class _Manager:
+    def __init__(self, lines):
+        self._lines = list(lines)
+
+    def all(self):
+        return list(self._lines)
+
+
+class _Invoice:
+    """فاتورة بعملة أجنبية: بند بـ1000 دولار وخصمه 100 دولار."""
+
+    def __init__(self):
+        self.exchange_rate = Decimal("50")
+        self.lines = _Manager([_Line(Decimal("100"))])
+        self.subtotal_fc = Decimal("1000")
+        self.discount_total_fc = Decimal("0")
+        self.discount_total = Decimal("0")
+
+
+class ForeignInvoiceDiscountTests(SimpleTestCase):
+    def test_line_discount_is_multiplied_by_rate(self):
+        pct, amount_base = sales_invoice_discount(_Invoice())
+        # 100 دولار × 50 = 5000 جنيه، لا 2 جنيه.
+        self.assertEqual(amount_base, Decimal("5000.00"))
+        # النسبة من إجمالي البنود قبل الخصم: 100 ÷ 1100.
+        self.assertEqual(pct, Decimal("9.09"))

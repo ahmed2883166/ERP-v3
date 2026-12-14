@@ -418,9 +418,7 @@ def build_purchase_invoice(invoice, company, template: str) -> dict:
         {"label": "الحالة", "value": _text(invoice.get_status_display())},
     ]
     if invoice.journal_entry_id:
-        doc["meta"].append(
-            {"label": "رقم القيد", "value": _text(getattr(invoice.journal_entry, "number", ""))}
-        )
+        doc["meta"].append({"label": "رقم القيد", "value": _text(getattr(invoice.journal_entry, "number", ""))})
     if invoice.currency_id and invoice.currency_id != company.currency_id:
         doc["meta"].append({"label": "سعر الصرف", "value": f"{invoice.exchange_rate}"})
     doc["columns"] = ["المنتج", "الكمية", "تكلفة الوحدة", "الضريبة %", "الإجمالي"]

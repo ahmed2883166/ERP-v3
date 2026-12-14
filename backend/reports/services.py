@@ -240,7 +240,14 @@ def _origin_weights(company, cash_codes, section_of, date_to, branch=None):
                 for other in others:
                     amount = Decimal(other["debit"]) if kind == "liability" else Decimal(other["credit"])
                     if amount > 0:
-                        weights[section_of.get(other["account__code"], "operating")] += amount
+                        section = section_of.get(other["account__code"], "operating")
+                        # رصيد نشأ من حقوق ملكية (رصيد افتتاحي/رأس مال):
+                        # تسويته نقدًا تدفق تشغيلي — تحصيل رصيد عميل
+                        # افتتاحي ليس تمويلًا، وسداد رصيد مورّد افتتاحي
+                        # ليس تمويلًا. التمويل يبقى لقيد التمويل نفسه.
+                        if section not in ("operating", "investing"):
+                            section = "operating"
+                        weights[section] += amount
                 total = sum(weights.values(), Decimal("0"))
                 if total <= 0:
                     lots[code].append(["operating", created])
@@ -2149,7 +2156,14 @@ def cash_flow(company, date_from, date_to, branch=None):
     # في تقرير كل فرع بفرق يساوي مبلغ التحويل، فيُحسب هنا في قسم
     # مستقل «تحويل بين الفروع» بدل إسقاطها.
     transfers = {"inflows": ZERO, "outflows": ZERO}
+    # أثر فروق العملة على النقدية: إعادة تقييم رصيد بعملة أجنبية تغيّر
+    # رصيد الحساب النقدي بلا تدفق حقيقي. بلا هذا البند يظهر فرق في
+    # «افتتاحي + صافي − ختامي» يساوي ربح/خسارة إعادة التقييم.
+    fx_effect = ZERO
     for entry_id, lines in by_entry.items():
+        if (lines[0].entry.source_type or "").startswith("fx_"):
+            fx_effect += sum((Decimal(line.debit) - Decimal(line.credit) for line in lines), ZERO)
+            continue
         cps = cp_by_entry.get(entry_id, [])
         if not cps:
             for line in lines:
@@ -2204,7 +2218,7 @@ def cash_flow(company, date_from, date_to, branch=None):
 
     transfers_net = (transfers["inflows"] - transfers["outflows"]).quantize(CENT, rounding=ROUND_HALF_UP)
     out = {}
-    total_net = transfers_net
+    total_net = transfers_net + fx_effect
     for key, vals in sections.items():
         net = (vals["inflows"] - vals["outflows"]).quantize(CENT, rounding=ROUND_HALF_UP)
         total_net += net
@@ -2229,6 +2243,7 @@ def cash_flow(company, date_from, date_to, branch=None):
             "outflows": _money(transfers["outflows"]),
             "net": _money(transfers_net),
         },
+        "fx_effect": _money(fx_effect),
         "net_cash_flow": _money(total_net),
         "opening_cash": _money(opening),
         "closing_cash": _money(closing),

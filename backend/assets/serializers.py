@@ -1031,7 +1031,7 @@ class AssetCountCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     notes = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
 
 
-class AssetCountMarkLineSerializer(serializers.Serializer):
+class AssetCountMarkLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """عدّ سطر جرد: موجود/غير موجود وملاحظة اختيارية.
 
     `found` بلا افتراض صريح كان bool(None) = False، فيُصفَّر السطر إن
@@ -1064,7 +1064,7 @@ class AssetImpairmentReversalCreateSerializer(CompanyScopedRelatedFieldsMixin, s
         return attrs
 
 
-class AssetReversalDateSerializer(serializers.Serializer):
+class AssetReversalDateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تاريخ عكس اختياري (وإلا تاريخ اليوم) — يقبل "" كما ترسله الشاشة."""
 
     reversal_date = BlankableDateField()
@@ -1088,7 +1088,7 @@ class AssetInsuranceClaimCreateSerializer(CompanyScopedRelatedFieldsMixin, seria
     post_damage_loss = serializers.BooleanField(required=False, default=False)
 
 
-class AssetInsuranceApproveSerializer(serializers.Serializer):
+class AssetInsuranceApproveSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """اعتماد التعويض: المبلغ المعتمد موجب وتاريخ الاعتماد مطلوب."""
 
     approved_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
@@ -1104,13 +1104,13 @@ class AssetInsuranceCollectSerializer(CompanyScopedRelatedFieldsMixin, serialize
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
 
 
-class AssetInsuranceReverseCollectionSerializer(serializers.Serializer):
+class AssetInsuranceReverseCollectionSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """عكس تحصيل: معرّف التحصيل داخل المطالبة."""
 
     collection = serializers.IntegerField(min_value=1)
 
 
-class AssetInsuranceSettleSerializer(serializers.Serializer):
+class AssetInsuranceSettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تسوية مطالبة: المبلغ المتفق عليه موجب وتاريخ التسوية مطلوب."""
 
     settlement_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
@@ -1137,14 +1137,14 @@ class AssetPhysicalLineMarkSerializer(CompanyScopedRelatedFieldsMixin, serialize
     notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
 
 
-class AssetPhysicalLineResolveSerializer(serializers.Serializer):
+class AssetPhysicalLineResolveSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """معالجة فرق جرد: القرار مطلوب والملاحظة اختيارية."""
 
     resolution = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
     note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
 
-class AssetDepreciationRunSerializer(serializers.Serializer):
+class AssetDepreciationRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تشغيل الإهلاك الشهري: سنة وشهر صحيحان."""
 
     year = serializers.IntegerField(min_value=2000, max_value=2200)

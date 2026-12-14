@@ -255,7 +255,11 @@ class ServiceWorkOrderMaterialSerializer(CompanyScopedRelatedFieldsMixin, serial
         location = attrs.get("location", getattr(self.instance, "location", None))
         if order is None:
             raise serializers.ValidationError({"order": "اختر أمر الشغل."})
-        if self.instance is None and order.status in (
+        # الفحص على الأمر الهدف لا على حالة الإنشاء وحدها: نقل خامة غير
+        # مصروفة إلى أمر منفذ/مفوتر/ملغي كان يمرّ (الفحص كان للإنشاء فقط)،
+        # فتبقى الخامة معلّقة على أمر لا يُفوتر ولا يُصرف منه شيء.
+        moving_to_other_order = self.instance is not None and order.pk != self.instance.order_id
+        if (self.instance is None or moving_to_other_order) and order.status in (
             ServiceOrder.Status.DONE,
             ServiceOrder.Status.INVOICED,
             ServiceOrder.Status.CANCELLED,

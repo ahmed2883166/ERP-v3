@@ -70,6 +70,38 @@ def _confirmed(value):
     return True if value else None
 
 
+_CONFIRM_VALUES = {
+    "1": True,
+    "true": True,
+    "yes": True,
+    "on": True,
+    "0": False,
+    "false": False,
+    "no": False,
+}
+
+
+def _confirmation_flag(request, key="confirm_negative_treasury"):
+    """علم تأكيد من الطلب: True/False/None، وأي قيمة غريبة تُرفض 400.
+
+    مسلسل Boolean في DRF يُسقط بعض القيم الغريبة إلى None بدل رفضها،
+    وقيمة مثل "ربما" كانت تمرّ كأنها «لا تأكيد». هنا التحقق صريح.
+    """
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+
+    if key not in request.data:
+        return None
+    value = request.data.get(key)
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in _CONFIRM_VALUES:
+        return _CONFIRM_VALUES[text]
+    raise DRFValidationError({key: "قيمة التأكيد يجب أن تكون صحيحًا أو خطأ."})
+
+
 class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = TreasuryAccount.objects.select_related("account", "company")
@@ -548,12 +580,11 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
     def post(self, request, pk=None):
         doc = self.get_object()
         try:
+            _validated(ConfirmNegativeTreasurySerializer, request)  # يرفض الحقول المجهولة
             doc = post_treasury_fx(
                 doc,
                 created_by=request.user,
-                confirm_negative_treasury=_confirmed(
-                    _validated(ConfirmNegativeTreasurySerializer, request).get("confirm_negative_treasury")
-                ),
+                confirm_negative_treasury=_confirmed(_confirmation_flag(request)),
             )
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -563,12 +594,11 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
     def reverse(self, request, pk=None):
         doc = self.get_object()
         try:
+            _validated(ConfirmNegativeTreasurySerializer, request)  # يرفض الحقول المجهولة
             doc = reverse_treasury_fx(
                 doc,
                 created_by=request.user,
-                confirm_negative_treasury=_confirmed(
-                    _validated(ConfirmNegativeTreasurySerializer, request).get("confirm_negative_treasury")
-                ),
+                confirm_negative_treasury=_confirmed(_confirmation_flag(request)),
             )
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

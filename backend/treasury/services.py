@@ -753,6 +753,7 @@ def _assert_document_owned_transaction_reversed_from_document(txn):
             f"هذه حركة ناتجة عن مستند — اعكس المستند من {screen} ليُعكس المستند وحركته وقيده معًا، لا من حركة الخزينة."
         )
 
+
 @transaction.atomic
 def reverse_treasury_transaction(txn, *, created_by=None, confirm_negative_treasury=None) -> TreasuryTransaction:
     """عكس حركة خزينة مرحّلة: قيد عكسي يعيد رصيد الحساب كما كان.

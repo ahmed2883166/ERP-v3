@@ -62,7 +62,7 @@ class AccrualPayloadTests(TestCase):
             "amount": "1200",
             "description": "إيجار",
             "due_date": str(self.today),
-            "record_date": "",
+            "record_date": str(self.today),
         }
         body.update(overrides)
         return self.client.post("/api/accruals/accruals/", body, format="json")
@@ -139,7 +139,7 @@ class AccrualPayloadTests(TestCase):
                 "months": 0,
                 "start_month": str(self.today),
                 "description": "تأمين",
-                "record_date": "",
+                "record_date": str(self.today),
             },
             format="json",
         )
@@ -156,7 +156,7 @@ class AccrualPayloadTests(TestCase):
                 "months": 12,
                 "start_month": str(self.today),
                 "description": "تأمين",
-                "record_date": "",
+                "record_date": str(self.today),
             },
             format="json",
         )

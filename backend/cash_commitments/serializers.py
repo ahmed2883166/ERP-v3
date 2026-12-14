@@ -90,8 +90,11 @@ class CashCommitmentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializer
     description = serializers.CharField(required=False, allow_blank=True, default="")
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all())
+    # سعر الصرف بمنزلتين عشريتين لأن خدمة الالتزامات ترفض أكثر منهما
+    # («المبلغ بمنزلتين عشريتين على الأكبر»)؛ ست منازل كانت تُقنِّي القيمة
+    # إلى 50.000000 فيرفضها `_money` بعد أن كان النص الخام يمرّ سليمًا.
     exchange_rate = serializers.DecimalField(
-        max_digits=18, decimal_places=6, required=False, allow_null=True, min_value=Decimal("0.000001")
+        max_digits=18, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
     )
     due_date = serializers.DateField()
     payable_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
@@ -104,8 +107,11 @@ class CashCommitmentPaySerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     payment_date = serializers.DateField(required=False, allow_null=True)
+    # سعر الصرف بمنزلتين عشريتين لأن خدمة الالتزامات ترفض أكثر منهما
+    # («المبلغ بمنزلتين عشريتين على الأكبر»)؛ ست منازل كانت تُقنِّي القيمة
+    # إلى 50.000000 فيرفضها `_money` بعد أن كان النص الخام يمرّ سليمًا.
     exchange_rate = serializers.DecimalField(
-        max_digits=18, decimal_places=6, required=False, allow_null=True, min_value=Decimal("0.000001")
+        max_digits=18, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
     )
 
 

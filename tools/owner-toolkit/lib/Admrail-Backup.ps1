@@ -131,6 +131,43 @@ function Assert-BackupPathAllowed {
     return (Normalize-BackupPath $Path)
 }
 
+function Initialize-BackupDirectory {
+    <#
+      ينشئ مجلد النسخ ويتأكد إن الكتابة فيه شغالة فعلًا (لا مجرد وجوده).
+      القاعدة: ممنوع جوه مجلد البرنامج. ولو على نفس درايف البرنامج يُسأل المستخدم مرة واحدة.
+    #>
+    param([string]$Path, [scriptblock]$Confirm)
+    $appRoot = ""
+    try { $appRoot = Get-AppRoot } catch { }
+    $full = Assert-BackupPathAllowed -Path $Path -AppRoot $appRoot
+    if ($Confirm) {
+        $appDrive = ""
+        try { $appDrive = Get-AppDriveRoot } catch { }
+        $backupDrive = ""
+        try { $backupDrive = Get-AppDriveRoot -AppRoot $full } catch { }
+        if ($appDrive -and $backupDrive -and ($appDrive -eq $backupDrive)) {
+            $question = "مجلد النسخ على نفس درايف البرنامج (" + $full + "). لو الدرايف ده اتلف، النسخ هتضيع مع البرنامج. أكمل كده؟"
+            if (-not (& $Confirm $question)) {
+                throw "تم إلغاء اختيار مجلد النسخ. اختار مجلدًا على درايف آخر، أو أعد المحاولة وأكّد."
+            }
+        }
+    }
+    $message = "معرفتش أعمل مجلد النسخ في " + $full + ". اختار مجلد تاني تقدر تكتب فيه."
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) {
+        try { New-Item -ItemType Directory -Force -Path $full | Out-Null } catch { throw $message }
+    }
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw $message }
+    $probe = Join-Path $full (".write-test-" + [guid]::NewGuid().ToString("N"))
+    try {
+        Set-Content -LiteralPath $probe -Value "x" -Encoding ASCII -ErrorAction Stop
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    } catch {
+        throw $message
+    }
+    Write-ToolkitLog ("مجلد النسخ جاهز: " + $full)
+    return $full
+}
+
 function Set-BackupDirectory {
     <# يحفظ مجلد النسخ في إعدادات الأداة بعد التحقق من القاعدة. #>
     param([string]$Path, [scriptblock]$Confirm)

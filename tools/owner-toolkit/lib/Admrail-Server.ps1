@@ -130,10 +130,22 @@ function Build-ErpFrontend {
     param([scriptblock]$OnLine, [int]$TimeoutSec = 3600)
     $appRoot = Get-AppRoot
     $frontend = Join-Path $appRoot "frontend"
+    # dist جاهز يعني لا بناء ولا Node ولا npm — نتخطى الخطوة كلها ونقولها صريحة.
+    if (Test-FrontendBuilt -AppRoot $appRoot) {
+        if ($OnLine) { & $OnLine "الواجهة موجودة — تخطي البناء." }
+        Write-ToolkitLog "الواجهة موجودة — تخطي البناء."
+        $existingConfig = Get-ToolkitConfig
+        $existingConfig.FrontendBuilt = $true
+        Save-ToolkitConfig -Config $existingConfig
+        return
+    }
+    # قبل أي محاولة: لو Node قديم أو ناقص نقول السبب ونتوقف، بدل رسالة فشل عامة.
+    $nodeProblem = Get-NodeVersionProblem
+    if ($nodeProblem) { throw ($nodeProblem + " البناء لم يُحاول.") }
     $npm = Get-Command "npm.cmd" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $npm) { $npm = Get-Command "npm" -ErrorAction SilentlyContinue | Select-Object -First 1 }
     if (-not $npm) {
-        throw "Node.js/npm غير مثبت على هذا الجهاز — ثبّت Node.js LTS من https://nodejs.org/en/download ثم أعد المحاولة."
+        throw ("npm غير موجود على هذا الجهاز — ثبّت Node 18 أو أحدث، أو ضع مجلد frontend\dist جاهزًا.")
     }
     $npmPath = $npm.Source
     # عنوان الـ API يُبنى نسبيًا (/api) حتى يعمل من أي جهاز على الشبكة:

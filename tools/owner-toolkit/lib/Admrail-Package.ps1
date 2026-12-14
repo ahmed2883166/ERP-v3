@@ -45,8 +45,8 @@ function Find-ClientBuildDir {
             "dist\*\erp-backend.exe"
         )) {
         foreach ($root in @($RepoRoot, (Split-Path -Parent $RepoRoot))) {
-            $matches = @(Get-ChildItem -Path (Join-Path $root $pattern) -File -ErrorAction SilentlyContinue)
-            foreach ($m in $matches) { $found += $m.FullName }
+            $matchedFiles = @(Get-ChildItem -Path (Join-Path $root $pattern) -File -ErrorAction SilentlyContinue)
+            foreach ($m in $matchedFiles) { $found += $m.FullName }
         }
     }
     $found = @($found | Select-Object -Unique)

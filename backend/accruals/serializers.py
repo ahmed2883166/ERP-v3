@@ -173,7 +173,7 @@ class AccrualPaySerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializ
     payment_date = BlankableDateField()
 
 
-class AccrualReverseSerializer(serializers.Serializer):
+class AccrualReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """عكس استحقاق أو قسط: تاريخ العكس اختياري (وإلا تاريخ اليوم)."""
 
     reversal_date = BlankableDateField()
@@ -181,14 +181,14 @@ class AccrualReverseSerializer(serializers.Serializer):
     entry_date = BlankableDateField()
 
 
-class AccrualInstallmentInputSerializer(serializers.Serializer):
+class AccrualInstallmentInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """قسط واحد في جدول أقساط الاستحقاق."""
 
     due_date = serializers.DateField()
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
 
 
-class AccrualInstallmentsSerializer(serializers.Serializer):
+class AccrualInstallmentsSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """ضبط جدول أقساط استحقاق — مجموعه يساوي مبلغ الاستحقاق (قاعدة الخدمة)."""
 
     installments = AccrualInstallmentInputSerializer(many=True)
@@ -212,7 +212,7 @@ class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     record_date = BlankableDateField()
 
 
-class AmortizeMonthSerializer(serializers.Serializer):
+class AmortizeMonthSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """شهر الاستهلاك: سنة وشهر صحيحان (1-12)."""
 
     year = serializers.IntegerField(min_value=2000, max_value=2200)

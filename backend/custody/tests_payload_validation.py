@@ -17,7 +17,8 @@ from custody.models import Custody
 from hr.models import Employee
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
-from treasury.models import TreasuryAccount
+from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
 
 
 class CustodyPayloadTests(TestCase):
@@ -47,6 +48,17 @@ class CustodyPayloadTests(TestCase):
             name="الخزينة",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
+        )
+        # تمويل الخزينة أولًا: صرف عهدة من رصيد صفر يردّ 409
+        # (negative_treasury_confirmation_required) لا 201.
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.treasury,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal("50000"),
+            transaction_date=datetime.date.today(),
+            description="تمويل الخزينة",
+            created_by=self.user,
         )
 
     def _issue(self, **overrides):

@@ -36,7 +36,8 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
     vi.mocked(apiPost).mockReset();
     vi.mocked(apiGet).mockImplementation((path: string) => {
       if (path.includes("/accounting/accounts/")) {
-        expect(path).toContain("treasury=1");
+        // حساب الخزينة يقرأ قائمة treasury=1، والحساب المقابل يقرأ
+        // القائمة الكاملة — كلاهما من نفس المسار بفلتر مختلف.
         return Promise.resolve([
           { id: 11, code: "1000", name_ar: "الصندوق", kind: "asset" },
           { id: 12, code: "1010", name_ar: "البنك الأهلي", kind: "asset" },
@@ -63,6 +64,17 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
       return Promise.resolve([]);
     });
     vi.mocked(apiPost).mockResolvedValue({ id: 9 });
+  });
+
+  it("يقرأ قائمة حسابات الخزينة بفلتر treasury=1", async () => {
+    render(
+      <MemoryRouter initialEntries={["/treasury/accounts/new"]}>
+        <TreasuryPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() =>
+      expect(vi.mocked(apiGet)).toHaveBeenCalledWith(expect.stringContaining("treasury=1")),
+    );
   });
 
   it("يرسل الاسم وحساب الدليل والرصيد الافتتاحي بلا company ويحفظ بنجاح", async () => {

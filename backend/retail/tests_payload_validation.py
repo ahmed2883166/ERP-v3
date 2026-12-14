@@ -112,7 +112,7 @@ class RetailPayloadTests(TestCase):
                 "branch": self.branch.pk,
                 "customer": self.customer.pk,
                 "order_date": self.today,
-                "lines": [{"product": self.product.pk, "quantity": "1", "price": "100"}],
+                "lines": [{"product": self.product.pk, "quantity": "1", "unit_price": "100"}],
             },
             format="json",
         )

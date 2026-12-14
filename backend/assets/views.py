@@ -1053,6 +1053,18 @@ class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, views
         qs = filter_by_date_range(qs, self.request, "count_date")
         return self.apply_branch_filter(qs)
 
+    def apply_branch_filter(self, qs):
+        """جرد الفرع لمستخدم الفرع وحده — والجرد بلا فرع (كل الفروع) لا له.
+
+        branch_scope_q تمرّر الصفوف بلا فرع في كل الفروع، فكان جرد على
+        مستوى الشركة يظهر لمستخدم فرع ويستطيع إتمامه، فتُغلق فروق فروع
+        أخرى بلا علمه. الإتمام يمر بـget_object فيُرفض معه 404.
+        """
+        branch = self.get_active_branch()
+        if branch is None:
+            return super().apply_branch_filter(qs)
+        return qs.filter(branch=branch)
+
     @_service_error
     def create(self, request, *args, **kwargs):
         company = self.get_company()

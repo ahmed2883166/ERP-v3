@@ -300,16 +300,23 @@ class Asset(models.Model):
         own = sum((u[2] for u in result), Decimal("0"))
         shortfall = self.salvage_value - own
         if shortfall > 0:
-            total_cost = sum((u[1] for u in result), Decimal("0"))
+            # التوزيع على السعة المتاحة لكل وحدة (التكلفة − التخريدية) لا على
+            # التكلفة وحدها: السقف كان يُطبَّق على نصيب محسوب بالتكلفة، فقد
+            # تبلغ وحدةٌ سقفها فيبقى جزء من التخريدية غير موزَّع، فيُهلَّك من
+            # الأصل أكثر من (التكلفة − التخريدية) ويُغلق الاستبعاد بفرق معلَّق.
+            capacity = [max(Decimal("0"), u[1] - u[2]) for u in result]
+            total_capacity = sum(capacity, Decimal("0"))
             allocated = Decimal("0")
             for i, unit in enumerate(result):
+                if total_capacity <= 0:
+                    break
                 if i == len(result) - 1:
                     share = shortfall - allocated
-                elif total_cost > 0:
-                    share = (shortfall * unit[1] / total_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 else:
-                    share = Decimal("0")
-                share = max(Decimal("0"), min(share, unit[1] - unit[2]))
+                    share = (shortfall * capacity[i] / total_capacity).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                share = max(Decimal("0"), min(share, capacity[i]))
                 unit[2] += share
                 allocated += share
         return [tuple(u) for u in result]

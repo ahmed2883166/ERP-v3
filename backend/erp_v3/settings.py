@@ -306,14 +306,15 @@ BACKUP_ENCRYPTION_KEY_PREVIOUS = os.environ.get("BACKUP_ENCRYPTION_KEY_PREVIOUS"
 if _TESTING and not BACKUP_ENCRYPTION_KEY and not BACKUP_ENCRYPTION_KEY_FILE:
     # مفتاح ثابت لتشغيل الاختبارات فقط (manage.py test) — لا يُستخدم خارجها.
     BACKUP_ENCRYPTION_KEY = "ZXJwLXYzLXRlc3Qtb25seS1iYWNrdXAta2V5LTMyYiE="
-# مسموح استعادة نسخ قديمة غير مشفرة (.dump قبل التشفير)؟ الافتراضي نعم
-# حتى لا تُقفل النسخ القديمة؛ اضبطه false بعد ترحيلها لرفض أي ملف بلا تشفير.
+# مسموح استعادة نسخ قديمة غير مشفرة (.dump قبل التشفير)؟ الافتراضي لا:
+# أي ملف بلا تشفير يُرفض، ولا يُفتح الباب إلا بعلم صريح يضبطه مالك السيرفر
+# (BACKUP_ALLOW_UNENCRYPTED_RESTORE=true) لاستعادة نسخة قديمة بعينها.
 # جذر مجلدات النسخة الثانية المسموح بها: وجهة النسخة الثانية لا تُقبل
 # خارج هذا المجلد (Path.resolve().is_relative_to). تركه فارغًا يمنع ضبط
 # أي وجهة ثانية — آمن بالتقصير بدل السماح بأي مسار على السيرفر.
 BACKUP_SECONDARY_ROOT = os.environ.get("BACKUP_SECONDARY_ROOT", "")
 
-BACKUP_ALLOW_UNENCRYPTED_RESTORE = os.environ.get("BACKUP_ALLOW_UNENCRYPTED_RESTORE", "true").lower() in (
+BACKUP_ALLOW_UNENCRYPTED_RESTORE = os.environ.get("BACKUP_ALLOW_UNENCRYPTED_RESTORE", "false").lower() in (
     "1",
     "true",
     "yes",

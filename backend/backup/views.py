@@ -135,16 +135,25 @@ class BackupStatusView(_BackupBase):
         )
         # اسم قاعدة البيانات والمضيف بيانات بنية داخلية لا يحتاجها من لا
         # يدير النسخ — تُعرض لمن يملك backup:manage على مستوى الشركة فقط.
+        company_wide = can_manage and permission_is_company_wide(
+            request.user, _admin_company(request), "backup", "manage"
+        )
+        # حجم القاعدة وأدوات pg_dump بيانات بنية داخلية (حجم قاعدة كل
+        # الشركات وما هو مثبَّت على السيرفر) — تُعرض لمدير النسخ على مستوى
+        # الشركة وحده، لا لدور فرعي حمل backup:view.
         infrastructure = (
-            {"database": s["NAME"], "host": s["HOST"]}
-            if can_manage and permission_is_company_wide(request.user, _admin_company(request), "backup", "manage")
+            {
+                "database": s["NAME"],
+                "host": s["HOST"],
+                "size_bytes": services.database_size_bytes(),
+                "pg_tools": services.pg_tools_available(),
+            }
+            if company_wide
             else {}
         )
         return Response(
             {
                 **infrastructure,
-                "size_bytes": services.database_size_bytes(),
-                "pg_tools": services.pg_tools_available(),
                 # هل يملك الطالب الصلاحية الإدارية على مستوى الشركة؟ (تنزيل
                 # نسخة كاملة / استعادة / تصفير) — الواجهة تخفي بها الأزرار
                 # وتشرح الرفض لدور فرعي قبل أن يجرّبه.
@@ -202,8 +211,20 @@ class BackupSettingsView(_BackupBase):
             except BackupError as exc:
                 return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         settings_obj = services.get_backup_settings(company)
+        previous_dir = settings_obj.secondary_dir
         settings_obj.secondary_dir = path_str
         settings_obj.save(update_fields=["secondary_dir", "updated_at"])
+        # وجهة النسخة الثانية قرار إداري حساس (نسخ كاملة تُكتب على مسار
+        # آخر) وكان تغييره يمر بلا أي أثر في سجل التدقيق.
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="backup_settings",
+            object_id=settings_obj.pk,
+            label=path_str or "إيقاف النسخة الثانية",
+            details={"previous_secondary_dir": previous_dir, "secondary_dir": path_str},
+        )
         payload = _secondary_payload(request)
         payload["warning"] = warning
         payload["detail"] = "تم حفظ مجلد النسخة الثانية." if path_str else "تم إيقاف النسخة الثانية."

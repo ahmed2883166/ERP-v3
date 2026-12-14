@@ -109,6 +109,13 @@ class AssetComponentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         read_only_fields = ["status", "disposed_at", "created_at"]
 
     def validate(self, attrs):
+        # المكوّن جزء من تكلفة أصله: نقل صف المكوّن إلى أصل آخر يترك تكلفة
+        # الأصل الأول منتفخة والثاني ناقصة بلا قيد ولا أثر. النقل الحقيقي =
+        # استبعاد من الأول وإضافة للثاني عبر مساري الاستبعاد والإضافة.
+        if self.instance is not None and "asset" in attrs and attrs["asset"].pk != self.instance.asset_id:
+            raise serializers.ValidationError(
+                {"asset": "لا يمكن نقل مكوّن إلى أصل آخر — استبعده من أصله وأضفه إلى الأصل الآخر."}
+            )
         asset = attrs.get("asset", getattr(self.instance, "asset", None))
         cost = attrs.get("original_cost", getattr(self.instance, "original_cost", None))
         salvage = attrs.get("salvage_value", getattr(self.instance, "salvage_value", Decimal("0")))
@@ -321,6 +328,25 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         acquired = attrs.get("acquisition_date", getattr(instance, "acquisition_date", None))
         if start and acquired and start < acquired:
             raise serializers.ValidationError({"depreciation_start_date": "بداية الإهلاك لا تسبق تاريخ الاقتناء."})
+        # تاريخ الاقتناء لا يقع بعد نهاية آخر سنة مالية معرَّفة للشركة: لا
+        # فترة محاسبية له، وقيد الاقتناء لا يُرحَّل، ويظهر في السجل أصل
+        # بتاريخ لم يأتِ (كان 2030 يُقبل بلا حد).
+        if acquired is not None:
+            company = attrs.get("company") or getattr(instance, "company", None) or self.context.get("company")
+            last_end = (
+                company.fiscal_years.order_by("-end_date").values_list("end_date", flat=True).first()
+                if company is not None
+                else None
+            )
+            if last_end is not None and acquired > last_end:
+                raise serializers.ValidationError(
+                    {
+                        "acquisition_date": (
+                            f"تاريخ الاقتناء بعد نهاية آخر سنة مالية ({last_end}) — "
+                            "أنشئ السنة المالية أولًا أو صحّح التاريخ."
+                        )
+                    }
+                )
         return attrs
 
     def create(self, validated_data):
@@ -723,6 +749,26 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             )
             if any(field in attrs and attrs[field] != getattr(instance, field) for field in locked):
                 raise serializers.ValidationError("حركة مكتملة أو ملغاة لا تُعدَّل — أنشئ حركة تصحيحية بدلًا من تعديلها.")
+        if instance is not None and instance.status == "OPEN":
+            # حركة مفتوحة تُعدَّل بقواعد الإنشاء نفسها: كان التعديل المباشر
+            # يتجاوزها كلها (أصل الحركة، واختلاف الوجهة عن المكان الحالي)
+            # فيُفتح نقل بلا وجهة حقيقية أو يُنقل أصل لم تُلتقط لقطته.
+            if "asset" in attrs and attrs["asset"].pk != instance.asset_id:
+                raise serializers.ValidationError(
+                    {"asset": "لا يمكن تغيير أصل حركة قائمة — ألغِ الحركة وأنشئ حركة للأصل الصحيح."}
+                )
+            to_branch = attrs.get("to_branch", instance.to_branch)
+            to_employee = attrs.get("to_employee", instance.to_employee)
+            to_custodian = attrs.get("to_custodian", instance.to_custodian)
+            to_location = attrs.get("to_location", instance.to_location)
+            changed = (
+                (to_branch is not None and to_branch.pk != instance.from_branch_id)
+                or to_employee is not None
+                or (bool(to_custodian) and to_custodian != instance.from_custodian)
+                or (bool(to_location) and to_location != instance.from_location)
+            )
+            if not changed:
+                raise serializers.ValidationError("الوجهة مطابقة للمكان الحالي — لا شيء يُنقل.")
         return attrs
 
 

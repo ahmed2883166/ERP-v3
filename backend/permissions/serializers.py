@@ -5,6 +5,7 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import Permission, Role, RolePermission, UserRole
 from .services import (
+    DEFAULT_ROLES,
     PermissionEscalation,
     assert_branch_within_actor,
     assert_can_assign_role,
@@ -100,6 +101,13 @@ class RoleWriteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
                 duplicates = duplicates.exclude(pk=role.pk)
             if duplicates.exists():
                 raise serializers.ValidationError({"code": "كود الدور مستخدم بالفعل في الشركة — اختر كودًا آخر."})
+        # أكواد الأدوار الافتراضية محجوزة للبذر: دور يُنشأ من الواجهة بكود
+        # admin صار يأخذ كل الصلاحيات (172) عند أول migrate عبر
+        # grant_missing_admin_permissions — تصعيد صلاحيات بمجرد اختيار كود.
+        if instance is None and attrs.get("code") in {code for code, *_rest in DEFAULT_ROLES}:
+            raise serializers.ValidationError(
+                {"code": "كود محجوز لدور افتراضي — اختر كودًا آخر؛ الأدوار الافتراضية تُنشأ تلقائيًا للشركة."}
+            )
         codes = attrs.get("permission_codes", None)
         if codes is None and role is not None:
             codes = role_permission_codes(role)

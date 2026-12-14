@@ -4,7 +4,7 @@ from django.db import transaction
 from django.db.models import F, Sum
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin, NonNegativeLineMixin
+from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin, NonNegativeLineMixin
 
 from core.permissions import default_branch_for_create
 from core.validation import line_tax_rate_error
@@ -2336,3 +2336,41 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             notes=validated_data.get("notes", ""),
             created_by=self.context["request"].user,
         )
+
+
+class SalesInvoiceReasonSerializer(serializers.Serializer):
+    """سبب إجراء على فاتورة بيع (إلغاء/إرجاع لمسودة/رفض/عكس).
+
+    كان الـView يقرأ `request.data.get("reason", "")` مباشرة: قيمة غير
+    نصية تصل إلى الخدمة، وحقول مجهولة تُسقَط بصمت.
+    """
+
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+class SalesInvoicePostSerializer(serializers.Serializer):
+    """ترحيل فاتورة بيع: تجاوز حد الائتمان Boolean صريح لا نص."""
+
+    allow_over_limit = serializers.BooleanField(required=False, default=False)
+
+
+class SalesOrderConvertSerializer(serializers.Serializer):
+    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل ""."""
+
+    invoice_date = BlankableDateField()
+
+
+class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """إثبات إيراد من دفعة مقدمة: مبلغ موجب وتاريخ إثبات اختياري."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    recognition_date = BlankableDateField()
+    revenue_account_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="4000")
+    notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+
+
+class OpeningStockReverseSerializer(serializers.Serializer):
+    """عكس افتتاح مخزون: سبب موثّق اختياري بطول محدود."""
+
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")

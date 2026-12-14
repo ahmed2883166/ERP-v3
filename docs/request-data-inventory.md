@@ -5,13 +5,21 @@
 
 - إجمالي المواضع المرشَّحة: **183** (في 32 موديول) — منها **23** تمرّر الحمولة لمسلسل أصلًا (ليست عيوبًا)
 - عيوب حقيقية: **160**
-- مُصلَحة: **59**
-- باقية: **101** — منها **48** تلمس فلوسًا أو أرصدة (أولوية أولى)
+- مُصلَحة: **67**
+- باقية: **93** — منها **40** تلمس فلوسًا أو أرصدة (أولوية أولى)
 
 ## مُصلَحة
 
 | الموديول | الـViewSet | الإجراء |
 |---|---|---|
+| retail | OpeningStockViewSet | reverse |
+| retail | SalesInvoiceViewSet | cancel |
+| retail | SalesInvoiceViewSet | post |
+| retail | SalesInvoiceViewSet | reject |
+| retail | SalesInvoiceViewSet | return_to_draft |
+| retail | SalesInvoiceViewSet | reverse |
+| retail | SalesOrderViewSet | convert_to_invoice |
+| retail | CustomerAdvanceViewSet | recognize |
 | treasury | TreasuryAccountViewSet | perform_create |
 | treasury | TreasuryFxTransactionViewSet | post |
 | treasury | TreasuryFxTransactionViewSet | post_unrealized |
@@ -93,17 +101,9 @@
 | petty_cash | PettyCashFundViewSet | expense |
 | petty_cash | PettyCashFundViewSet | handover |
 | petty_cash | PettyCashFundViewSet | settle |
-| retail | CustomerAdvanceViewSet | recognize |
-| retail | OpeningStockViewSet | reverse |
 | retail | PosPreviewView | post |
 | retail | PosSaleView | post |
 | retail | PosSessionViewSet | close |
-| retail | SalesInvoiceViewSet | cancel |
-| retail | SalesInvoiceViewSet | post |
-| retail | SalesInvoiceViewSet | reject |
-| retail | SalesInvoiceViewSet | return_to_draft |
-| retail | SalesInvoiceViewSet | reverse |
-| retail | SalesOrderViewSet | convert_to_invoice |
 | retail | StockAdjustmentViewSet | post |
 | retail | StockCountSessionViewSet | add_line |
 | retail | StockCountSessionViewSet | approve |

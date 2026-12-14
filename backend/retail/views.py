@@ -52,10 +52,12 @@ from .models import (
 )
 from .serializers import (
     CategorySerializer,
+    CustomerAdvanceRecognizeSerializer,
     CustomerAdvanceSerializer,
     CustomerReceiptSerializer,
     DeliveryNoteSerializer,
     InventoryValuationAssessmentSerializer,
+    OpeningStockReverseSerializer,
     OpeningStockSerializer,
     PosSessionSerializer,
     ProductBatchSerializer,
@@ -63,7 +65,10 @@ from .serializers import (
     ProductSerialSerializer,
     SalesInvoiceAdjustmentItemSerializer,
     SalesInvoiceAdjustmentSerializer,
+    SalesInvoicePostSerializer,
+    SalesInvoiceReasonSerializer,
     SalesInvoiceSerializer,
+    SalesOrderConvertSerializer,
     SalesOrderSerializer,
     SalesQuotationSerializer,
     SalesReturnSerializer,
@@ -240,6 +245,13 @@ class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModel
         return qs
 
 
+def _validated(serializer_class, request, context=None):
+    """حمولة الطلب عبر مسلسل: تحقق نوعي ورفض الحقول المجهولة."""
+    serializer = serializer_class(data=request.data, context=context or {})
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
 class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """افتتاح مخزون مخصص — إنشاء بالخدمة، لا تعديل/حذف مباشر، العكس موثق."""
 
@@ -281,7 +293,7 @@ class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         try:
             entry = reverse_opening_stock(
                 self.get_object(),
-                reason=request.data.get("reason", ""),
+                reason=_validated(OpeningStockReverseSerializer, request).get("reason", ""),
                 created_by=request.user,
                 branch=self.get_active_branch(),
             )
@@ -673,7 +685,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             cancel_approved_sales_invoice(
                 invoice,
                 user=request.user,
-                reason=request.data.get("reason", ""),
+                reason=_validated(SalesInvoiceReasonSerializer, request).get("reason", ""),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -687,7 +699,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             return_sales_invoice_to_draft(
                 invoice,
                 user=request.user,
-                reason=request.data.get("reason", ""),
+                reason=_validated(SalesInvoiceReasonSerializer, request).get("reason", ""),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -700,7 +712,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             reject_sales_invoice(
                 invoice,
                 user=request.user,
-                reason=request.data.get("reason", ""),
+                reason=_validated(SalesInvoiceReasonSerializer, request).get("reason", ""),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -723,7 +735,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         invoice = self.get_object()
         # التجاوز الصريح لحد الائتمان: يحتاج إذن اعتماد المبيعات
         # (retail:approve) + إقرار واضح من المستخدم.
-        allow_over_limit = str(request.data.get("allow_over_limit")).lower() in ("1", "true", "yes")
+        allow_over_limit = _validated(SalesInvoicePostSerializer, request).get("allow_over_limit", False)
         if allow_over_limit and not user_has_permission(request.user, invoice.company, "retail", "approve"):
             return Response(
                 {"detail": "تجاوز حد الائتمان يحتاج صلاحية اعتماد المبيعات."}, status=status.HTTP_403_FORBIDDEN
@@ -738,7 +750,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
     def reverse(self, request, pk=None):
         # العكس قرار خطير: سبب مكتوب مطلوب ويُسجَّل في التدقيق (الترحيل
         # نفسه يطلب تأكيدًا؛ العكس كان يمرّ بلا سبب ولا أثر في السجل).
-        reason = str(request.data.get("reason") or "").strip()
+        reason = str(_validated(SalesInvoiceReasonSerializer, request).get("reason") or "").strip()
         if not reason:
             return Response(
                 {"detail": "عكس الفاتورة يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
@@ -1127,7 +1139,7 @@ class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMi
             invoice = convert_order_to_invoice(
                 order,
                 created_by=request.user,
-                invoice_date=request.data.get("invoice_date") or None,
+                invoice_date=_validated(SalesOrderConvertSerializer, request).get("invoice_date") or None,
                 branch=self.get_active_branch(),
             )
         except ValueError as exc:
@@ -2212,12 +2224,13 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
         advance = self.get_object()
         try:
+            payload = _validated(CustomerAdvanceRecognizeSerializer, request, context=self.get_serializer_context())
             recognize_customer_advance(
                 advance,
-                amount=request.data.get("amount"),
-                recognition_date=request.data.get("recognition_date") or None,
-                revenue_account_code=request.data.get("revenue_account_code") or "4000",
-                notes=request.data.get("notes", ""),
+                amount=payload["amount"],
+                recognition_date=payload.get("recognition_date") or None,
+                revenue_account_code=payload.get("revenue_account_code") or "4000",
+                notes=payload.get("notes") or "",
                 created_by=request.user,
             )
         except (ValueError, TypeError) as exc:

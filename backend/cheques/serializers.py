@@ -159,13 +159,13 @@ class ChequeUpdateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
         return value
 
 
-class ChequeDepositSerializer(serializers.Serializer):
+class ChequeDepositSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """إيداع الشيك للتحصيل: تاريخ إيداع اختياري."""
 
     deposit_date = serializers.DateField(required=False, allow_null=True)
 
 
-class ChequeAllocationSerializer(serializers.Serializer):
+class ChequeAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تخصيص جزء من الشيك على فاتورة مفتوحة."""
 
     invoice = serializers.IntegerField(min_value=1)

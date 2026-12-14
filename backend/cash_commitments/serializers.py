@@ -1,8 +1,13 @@
 """مسلسلات الالتزامات النقدية المجدولة."""
 
+from decimal import Decimal
+
 from rest_framework import serializers
 
+from accounting.models import ChartOfAccount
+from core.models import Currency
 from core.serializers import CompanyScopedRelatedFieldsMixin
+from treasury.models import TreasuryAccount
 
 from .models import CashCommitment, CashCommitmentPayment
 
@@ -67,3 +72,44 @@ class CashCommitmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "created_at",
         ]
         read_only_fields = ["company", "status", "created_at"]
+
+
+class CashCommitmentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """إنشاء التزام نقدي مجدول: الحمولة تُفحص كمسلسل قبل الخدمة.
+
+    كان الـView يقرأ `request.data` مباشرة: مبلغ نصي أو صفري يصل إلى الخدمة،
+    وحقل مجهول يمرّ صامتًا، والعملة والحساب المستحق بلا تضييق على شركة الطلب
+    (التضييق هنا من CompanyScopedRelatedFieldsMixin).
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    type = serializers.ChoiceField(
+        choices=CashCommitment.Type.choices, required=False, default=CashCommitment.Type.OTHER
+    )
+    title = serializers.CharField(max_length=500)
+    description = serializers.CharField(required=False, allow_blank=True, default="")
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all())
+    exchange_rate = serializers.DecimalField(
+        max_digits=18, decimal_places=6, required=False, allow_null=True, min_value=Decimal("0.000001")
+    )
+    due_date = serializers.DateField()
+    payable_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+
+
+class CashCommitmentPaySerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """دفعة على التزام نقدي — المبلغ موجب وحساب الخزينة من شركة الطلب."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    payment_date = serializers.DateField(required=False, allow_null=True)
+    exchange_rate = serializers.DecimalField(
+        max_digits=18, decimal_places=6, required=False, allow_null=True, min_value=Decimal("0.000001")
+    )
+
+
+class CashCommitmentCancelSerializer(serializers.Serializer):
+    """إلغاء التزام قائم — سبب اختياري بطول محدود."""
+
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")

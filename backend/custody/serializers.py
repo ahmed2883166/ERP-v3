@@ -1,8 +1,13 @@
 """مسلسلات العهد."""
 
+from decimal import Decimal
+
 from rest_framework import serializers
 
+from accounting.models import ChartOfAccount
 from core.serializers import CompanyScopedRelatedFieldsMixin
+from hr.models import Employee
+from treasury.models import TreasuryAccount
 
 from .models import Custody, CustodySettlement, CustodySettlementLine
 
@@ -91,3 +96,56 @@ class CustodySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "reversal_journal",
             "created_at",
         ]
+
+
+class CustodyCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """صرف عهدة: الحمولة تُفحص كمسلسل قبل الخدمة (مبلغ موجب، موظف وخزينة من شركة الطلب)."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    employee = serializers.PrimaryKeyRelatedField(queryset=Employee.objects.all())
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    purpose = serializers.CharField(max_length=500)
+    issue_date = serializers.DateField()
+
+
+class CustodySettlementLineInputSerializer(serializers.Serializer):
+    expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    receipt_ref = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    # الشاشة ترسل ملاحظة حرة للسطر؛ لا عمود لها في الموديل، فتُقبل وتُهمل
+    # (كانت تمرّ صامتة قبل التحويل للمسلسل، ورفضها الآن يكسر حفظ التسوية).
+    note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+
+
+class CustodySettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تسوية عهدة: سطور مصروفات موثقة و/أو مرتجع نقدي إلى الخزينة."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    lines = CustodySettlementLineInputSerializer(many=True, required=False, default=list)
+    # نص لأن الشاشة ترسل "" حين لا مرتجع؛ يُحوَّل إلى رقم في validate.
+    returned_amount = serializers.CharField(required=False, allow_blank=True, default="")
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    settlement_date = serializers.DateField(required=False, allow_null=True)
+
+    def validate_returned_amount(self, value):
+        text = (value or "").strip()
+        if not text:
+            return None
+        try:
+            amount = Decimal(text)
+        except Exception:
+            raise serializers.ValidationError("المرتجع النقدي غير صحيح.") from None
+        if amount < 0:
+            raise serializers.ValidationError("المرتجع النقدي لا يكون سالبًا.")
+        return amount
+
+    def validate(self, attrs):
+        returned = attrs.get("returned_amount")
+        if returned and attrs.get("treasury_account") is None:
+            raise serializers.ValidationError({"treasury_account": "المرتجع النقدي يحتاج حساب خزينة."})
+        if not attrs.get("lines") and not returned:
+            raise serializers.ValidationError({"lines": "أضف سطر مصروف واحدًا على الأقل أو مرتجعًا نقديًا."})
+        return attrs

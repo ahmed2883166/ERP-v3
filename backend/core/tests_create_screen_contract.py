@@ -24,21 +24,42 @@ from cheques.serializers import ChequeSerializer
 from contracting.serializers import (
     BOQItemSerializer,
     ContractSerializer,
+    ContractingInvoiceAdjustmentItemSerializer,
     ProgressBillingSerializer,
     ProjectSerializer,
     SubcontractorCertificateSerializer,
     SubcontractorSerializer,
 )
-from logistics.serializers import ShipmentSerializer, TripSerializer, VehicleSerializer
-from partners.serializers import CustomerSerializer, SupplierSerializer
+from logistics.serializers import (
+    DriverCustodySerializer,
+    DriverSerializer,
+    InsuranceReleaseSerializer,
+    OwnerAdvanceSerializer,
+    OwnerClaimSerializer,
+    ShipmentSerializer,
+    TransportInvoiceAdjustmentItemSerializer,
+    TripExpenseSerializer,
+    TripSerializer,
+    VehicleSerializer,
+    WaybillExtraChargeSerializer,
+    WaybillSerializer,
+)
+from partners.serializers import (
+    CustomerSerializer,
+    PaymentTermSerializer,
+    SupplierSerializer,
+)
 from price_lists.serializers import PriceListSerializer
 from petty_cash.serializers import PettyCashFundCreateSerializer
 from purchasing.serializers import (
+    BranchPurchasePolicySerializer,
+    GoodsReceiptNoteSerializer,
     PurchaseInvoiceSerializer,
     PurchaseOrderSerializer,
     PurchaseReturnSerializer,
     SupplierAdvanceSerializer,
     SupplierPaymentSerializer,
+    SupplierQuoteSerializer,
     SupplierRFQSerializer,
 )
 from retail.serializers import (
@@ -47,6 +68,7 @@ from retail.serializers import (
     DeliveryNoteSerializer,
     InventoryValuationAssessmentSerializer,
     OpeningStockSerializer,
+    PosSessionSerializer,
     ProductSerializer,
     SalesInvoiceSerializer,
     SalesOrderSerializer,
@@ -57,8 +79,58 @@ from retail.serializers import (
     StockTransferSerializer,
 )
 from restaurant.serializers import MenuItemSerializer, RestaurantOrderSerializer
-from treasury.serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
+from treasury.serializers import (
+    TreasuryAccountSerializer,
+    TreasuryFxTransactionSerializer,
+    TreasuryTransactionSerializer,
+    TreasuryTransferSerializer,
+)
 from warehouses.serializers import WarehouseTransferSerializer
+
+from accounting.serializers import (
+    JournalEntrySerializer,
+)
+
+from approvals.serializers import (
+    FinancialApprovalRequestSerializer,
+)
+
+from backup.serializers import (
+    BackupScheduleSerializer,
+)
+
+from core.serializers import (
+    BranchSerializer,
+)
+
+from currency.serializers import (
+    ExchangeRateSerializer,
+)
+
+from hr.serializers import (
+    BonusLineSerializer,
+    BonusRunSerializer,
+    BusinessTripSerializer,
+    EmployeeBonusSerializer,
+    EmployeeDisciplinarySerializer,
+    EmployeeInsuranceEventSerializer,
+    EndOfServiceSettlementSerializer,
+    RecruitmentCandidateSerializer,
+    RecruitmentRequestSerializer,
+    SalaryIncreaseDecisionSerializer,
+)
+
+from services.serializers import (
+    ServiceContractSerializer,
+    ServiceOrderSerializer,
+    ServiceWorkOrderMaterialSerializer,
+)
+
+from tax.serializers import (
+    TaxCodeSerializer,
+    VatReturnSerializer,
+    WithholdingTaxRateSerializer,
+)
 
 PAGES = Path(settings.BASE_DIR).parent / "frontend" / "src" / "pages"
 
@@ -112,7 +184,37 @@ def _skip_value(text, i, end):
     return i
 
 
-def _object_keys(text, brace):
+def _state_keys(text, name, position, depth=0):
+    """مفاتيح كائن حالة مُهيّأ في الشاشة (`useState({...})` أو `const x = {...}`).
+
+    الشاشات التي تبني الحمولة بـ`{...form}` لا يمكن قراءة مفاتيحها من الكائن
+    وحده؛ تُقرأ من تهيئة الحالة. تُختار التهيئة الأقرب قبل موضع الحمولة، لأن
+    الصفحة الواحدة قد تحمل أكثر من حالة بالاسم نفسه في مكوّنات مختلفة.
+    """
+    if depth > 3:
+        return []
+    best = None
+    for pattern in (
+        r"useState<[^>]*>\(\s*\{",
+        r"useState\(\s*\{",
+        rf"(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=]+)?=\s*\{{",
+    ):
+        for match in re.finditer(pattern, text):
+            if match.start() >= position:
+                continue
+            line_start = text.rfind("\n", 0, match.start())
+            head = text[line_start : match.start()]
+            if "useState" in pattern and f"[{name}" not in head and f", {name}" not in head:
+                continue
+            if best is None or match.start() > best:
+                best = match.start()
+    if best is None:
+        return []
+    brace = text.index("{", best)
+    return _object_keys(text, brace, depth + 1)
+
+
+def _object_keys(text, brace, depth=0):
     end = _matching(text, brace, "{", "}")
     if end < 0:
         return []
@@ -135,6 +237,15 @@ def _object_keys(text, brace):
                 if text[i] == quote:
                     break
                 i += 1
+        elif depth == 0 and text[i : i + 3] == "...":
+            spread = re.match(r"\.\.\.\s*([A-Za-z_$][\w$]*)", text[i:])
+            if spread:
+                keys.extend(_state_keys(text, spread.group(1), brace, depth + 1))
+                i += len(spread.group(0)) - 1
+                i += 1
+                continue
+            i += 1
+            continue
         elif depth == 0 and re.match(r"[A-Za-z_$]", char):
             ident = re.match(r"[A-Za-z_$][\w$]*", text[i:]).group(0)
             after = i + len(ident)
@@ -150,6 +261,25 @@ def _object_keys(text, brace):
             i = after - 1
         i += 1
     return keys
+
+
+def _var_keys(text, name, position):
+    """مفاتيح كائن متغيّر معرَّف قبل الاستخدام (`const payload = {...}`).
+
+    الحمولة تُبنى أحيانًا في متغيّر ثم تُمرَّر للنداء؛ تُقرأ من تعريفه الأقرب
+    قبل موضع النداء.
+    """
+    best = None
+    pattern = rf"(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=]+)?=\s*\{{"
+    for match in re.finditer(pattern, text):
+        if match.start() >= position:
+            continue
+        if best is None or match.start() > best:
+            best = match.start()
+    if best is None:
+        return None
+    brace = text.index("{", best)
+    return _object_keys(text, brace)
 
 
 def _const_keys(text, name):
@@ -169,6 +299,11 @@ def _call_keys(text, endpoint):
         first = body.split(",", 1)[0].strip()
         if not (first.startswith('"') and first.strip('"') == endpoint):
             continue
+        rest = body.split(",", 1)[1].strip() if "," in body else ""
+        if rest and not rest.startswith("{"):
+            name = re.match(r"([A-Za-z_$][\w$]*)", rest)
+            if name:
+                return _var_keys(text, name.group(1), open_paren)
         brace = body.find("{")
         if brace < 0:
             continue
@@ -203,6 +338,12 @@ def payload_keys(page, locator):
     return _call_keys(text, value)
 
 
+# شاشات إنشاء خارج العقد لأن الـView يقرأ request.data مباشرة (لا مسلسل
+# يحكم الحمولة، فمقارنتها بمسلسل القراءة تعطي إنذارًا كاذبًا). كل واحدة منها
+# عيب من نفس نوع صندوق النثرية: صندوق بلا تحقق. تُحوَّل لمسلسل ثم تدخل العقد.
+#   - /logistics/owner-settlements/ (OwnerSettlementViewSet.create)
+#   - /logistics/insurance-releases/ (InsuranceReleaseViewSet.create)
+#
 # (ملف الشاشة، مكان الحمولة، المسلسل، حقول زائدة مشروعة)
 SCREENS = [
     ("Partners.tsx", ("const", "payload"), CustomerSerializer, frozenset()),
@@ -237,6 +378,7 @@ SCREENS = [
     ),
     ("StockCounts.tsx", ("apiPost", "/retail/stock-counts/"), StockCountSessionSerializer, frozenset()),
     ("RFQs.tsx", ("apiPost", "/purchasing/rfqs/"), SupplierRFQSerializer, frozenset()),
+    ("RFQs.tsx", ("apiPost", "/purchasing/quotes/"), SupplierQuoteSerializer, frozenset()),
     # ——— الدفعة الأولى: شاشات إنشاء بفورم حقيقي ———
     ("OpeningStock.tsx", ("apiPost", "/retail/opening-stock/"), OpeningStockSerializer, frozenset()),
     ("Treasury.tsx", ("apiPost", "/treasury/accounts/"), TreasuryAccountSerializer, frozenset()),
@@ -261,6 +403,74 @@ SCREENS = [
         PettyCashFundCreateSerializer,
         frozenset(),
     ),
+    ("Journals.tsx", ("apiPost", "/accounting/journals/"), JournalEntrySerializer, frozenset()),
+    ("approvals/Requests.tsx", ("apiPost", "/approvals/requests/"), FinancialApprovalRequestSerializer, frozenset()),
+    ("backup/Backup.tsx", ("apiPost", "/backup/schedules/"), BackupScheduleSerializer, frozenset()),
+    (
+        "contracting/BillingAdjustments.tsx",
+        ("apiPost", "/contracting/invoice-adjustment-items/"),
+        ContractingInvoiceAdjustmentItemSerializer,
+        frozenset(),
+    ),
+    ("Companies.tsx", ("apiPost", "/core/branches/"), BranchSerializer, frozenset()),
+    ("currency/Currency.tsx", ("apiPost", "/currency/rates/"), ExchangeRateSerializer, frozenset()),
+    ("hr/Employees.tsx", ("apiPost", "/hr/employee-bonuses/"), EmployeeBonusSerializer, frozenset()),
+    ("hr/Employees.tsx", ("apiPost", "/hr/employee-disciplinary/"), EmployeeDisciplinarySerializer, frozenset()),
+    ("hr/Recruitment.tsx", ("apiPost", "/hr/recruitment-requests/"), RecruitmentRequestSerializer, frozenset()),
+    ("hr/Recruitment.tsx", ("apiPost", "/hr/recruitment-candidates/"), RecruitmentCandidateSerializer, frozenset()),
+    (
+        "hr/SalaryIncreases.tsx",
+        ("apiPost", "/hr/salary-increase-decisions/"),
+        SalaryIncreaseDecisionSerializer,
+        frozenset(),
+    ),
+    ("hr/EndOfService.tsx", ("apiPost", "/hr/eos-settlements/"), EndOfServiceSettlementSerializer, frozenset()),
+    ("hr/BonusRuns.tsx", ("apiPost", "/hr/bonus-runs/"), BonusRunSerializer, frozenset()),
+    ("hr/BonusRuns.tsx", ("apiPost", "/hr/bonus-lines/"), BonusLineSerializer, frozenset()),
+    ("hr/BusinessTrips.tsx", ("apiPost", "/hr/business-trips/"), BusinessTripSerializer, frozenset()),
+    (
+        "hr/EmployeeFamilyBenefits.tsx",
+        ("apiPost", "/hr/employee-insurance-events/"),
+        EmployeeInsuranceEventSerializer,
+        frozenset(),
+    ),
+    ("logistics/index.tsx", ("apiPost", "/logistics/vehicles/"), VehicleSerializer, frozenset()),
+    ("logistics/index.tsx", ("apiPost", "/logistics/drivers/"), DriverSerializer, frozenset()),
+    ("logistics/trips.tsx", ("apiPost", "/logistics/trips/"), TripSerializer, frozenset()),
+    ("logistics/trips.tsx", ("apiPost", "/logistics/trip-expenses/"), TripExpenseSerializer, frozenset()),
+    ("logistics/index.tsx", ("apiPost", "/logistics/waybills/"), WaybillSerializer, frozenset()),
+    ("logistics/index.tsx", ("apiPost", "/logistics/waybill-additions/"), WaybillExtraChargeSerializer, frozenset()),
+    ("logistics/index.tsx", ("apiPost", "/logistics/claims/"), OwnerClaimSerializer, frozenset()),
+    ("logistics/index.tsx", ("apiPost", "/logistics/driver-custodies/"), DriverCustodySerializer, frozenset()),
+    ("logistics/index.tsx", ("apiPost", "/logistics/owner-advances/"), OwnerAdvanceSerializer, frozenset()),
+    ("logistics/index.tsx", ("apiPost", "/logistics/insurance-releases/"), InsuranceReleaseSerializer, frozenset()),
+    (
+        "logistics/index.tsx",
+        ("apiPost", "/logistics/invoice-adjustment-items/"),
+        TransportInvoiceAdjustmentItemSerializer,
+        frozenset(),
+    ),
+    ("Partners.tsx", ("apiPost", "/partners/payment-terms/"), PaymentTermSerializer, frozenset()),
+    (
+        "procurement/GoodsReceipts.tsx",
+        ("apiPost", "/purchasing/goods-receipts/"),
+        GoodsReceiptNoteSerializer,
+        frozenset(),
+    ),
+    (
+        "procurement/BranchPurchasePolicies.tsx",
+        ("apiPost", "/purchasing/branch-purchase-policies/"),
+        BranchPurchasePolicySerializer,
+        frozenset(),
+    ),
+    ("Pos.tsx", ("apiPost", "/retail/pos-sessions/"), PosSessionSerializer, frozenset()),
+    ("services/index.tsx", ("apiPost", "/services/contracts/"), ServiceContractSerializer, frozenset()),
+    ("services/index.tsx", ("apiPost", "/services/orders/"), ServiceOrderSerializer, frozenset()),
+    ("services/index.tsx", ("apiPost", "/services/materials/"), ServiceWorkOrderMaterialSerializer, frozenset()),
+    ("tax/TaxCodes.tsx", ("apiPost", "/tax/tax-codes/"), TaxCodeSerializer, frozenset()),
+    ("tax/Withholding.tsx", ("apiPost", "/tax/wht-rates/"), WithholdingTaxRateSerializer, frozenset()),
+    ("tax/VatReturn.tsx", ("apiPost", "/tax/vat-returns/"), VatReturnSerializer, frozenset()),
+    ("Treasury.tsx", ("apiPost", "/treasury/fx-transactions/"), TreasuryFxTransactionSerializer, frozenset()),
 ]
 
 
@@ -311,6 +521,104 @@ NOT_SENT = {
     ("Treasury.tsx", "TreasuryAccountSerializer"): {
         "branch": "فرع الخزينة يُشتق من فرع المستخدم في الخادم.",
         "is_active": "إيقاف/تفعيل الخزينة إجراء مستقل في القائمة.",
+    },
+    ("Journals.tsx", "JournalEntrySerializer"): {
+        "created_by": "المُنشئ يُسجَّل من المستخدم في الخادم.",
+        "currency": "القيد اليدوي بعملة الشركة؛ القيود بعملة أجنبية تأتي من مستنداتها.",
+        "exchange_rate": "سعر الصرف يأتي مع القيد الأجنبي من مستنده، لا يُدخل يدويًا.",
+        "reversal_of": "يُملأ في القيد المعاكس الذي يولّده الخادم.",
+        "source_type": "مصدر القيد يُسجَّل من المستند المُرحَّل، لا من شاشة القيد اليدوي.",
+        "source_id": "رقم المصدر يُسجَّل من المستند المُرحَّل.",
+    },
+    ("backup/Backup.tsx", "BackupScheduleSerializer"): {
+        "is_active": "إيقاف/تفعيل الجدولة إجراء مستقل في القائمة.",
+    },
+    ("Companies.tsx", "BranchSerializer"): {
+        "is_main": "الفرع الرئيسي يُحدَّد عند إنشاء الشركة، ولا يُغيَّر من شاشة الفرع.",
+    },
+    ("hr/Recruitment.tsx", "RecruitmentRequestSerializer"): {
+        "department": "الإدارة تُملأ من طلب التوظيف في مسار الاعتماد، لا من فورم الإنشاء السريع.",
+        "justification": "المبرر يُكتب في مسار الاعتماد؛ الإنشاء السريع يسجّل الوظيفة والعدد.",
+        "position": "المسمى الوظيفي يأتي من الوظيفة المختارة (job_position) لا نصًا حرًا.",
+    },
+    ("hr/Recruitment.tsx", "RecruitmentCandidateSerializer"): {
+        "notes": "ملاحظات المرشح تُضاف من صفحة المرشح بعد التسجيل، لا من فورم الإضافة السريعة.",
+    },
+    ("hr/EndOfService.tsx", "EndOfServiceSettlementSerializer"): {
+        "expense_account": "حساب المصروف يُحلّ من إعدادات الأصول/الرواتب الافتراضية في الخادم.",
+        "notes": "الملاحظات تُضاف بعد إنشاء المسودة من شاشة التسوية نفسها.",
+    },
+    ("hr/BusinessTrips.tsx", "BusinessTripSerializer"): {
+        "expense_account": "حساب المصروف يُحلّ من الإعدادات الافتراضية في الخادم.",
+        "payable_account": "حساب الالتزام يُحلّ من الإعدادات الافتراضية في الخادم.",
+    },
+    ("hr/EmployeeFamilyBenefits.tsx", "EmployeeInsuranceEventSerializer"): {
+        "notes": "الملاحظات تُضاف من صفحة حدث التأمين بعد تسجيله.",
+    },
+    ("logistics/index.tsx", "VehicleSerializer"): {
+        "driver_name": "اسم السائق حقل عرض يُشتق من السائق المرتبط بالعربية.",
+    },
+    ("logistics/trips.tsx", "TripSerializer"): {
+        "branch": "الفرع يُشتق من مستخدم الإنشاء/المركبة في الخادم.",
+        "driver_name": "اسم السائق حقل عرض يُشتق من السائق المرتبط.",
+    },
+    ("logistics/trips.tsx", "TripExpenseSerializer"): {
+        "notes": "ملاحظات المصروف تُضاف من صفحة الرحلة بعد تسجيل المصروف.",
+    },
+    ("logistics/index.tsx", "WaybillSerializer"): {
+        "delegate": "المندوب يُملأ عند إسناد البوليصة للسائق من شاشة الإسناد.",
+        "delivery_date": "تاريخ التسليم يُسجَّل عند إتمام التسليم، لا عند إنشاء البوليصة.",
+        "price_overridden": "يُضبط تلقائيًا في الخادم عند تجاوز سعر المسار.",
+        "route_price": "سعر المسار يُحسب من جدول أسعار المسارات المختار.",
+    },
+    ("logistics/index.tsx", "WaybillExtraChargeSerializer"): {
+        "receipt": "صورة الإيصال تُرفع من مرفقات المستند لا من فورم الرسم.",
+    },
+    ("logistics/index.tsx", "DriverCustodySerializer"): {
+        "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم.",
+        "notes": "ملاحظات العهدة تُضاف من صفحة العهدة بعد تسجيلها.",
+    },
+    ("logistics/index.tsx", "OwnerAdvanceSerializer"): {
+        "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم.",
+        "notes": "ملاحظات الدفعة تُضاف من صفحة الدفعة بعد تسجيلها.",
+    },
+    ("logistics/index.tsx", "InsuranceReleaseSerializer"): {
+        "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم.",
+        "notes": "ملاحظات الإفراج تُضاف من صفحة الإفراج بعد تسجيله.",
+    },
+    ("procurement/GoodsReceipts.tsx", "GoodsReceiptNoteSerializer"): {
+        "warehouse": "المخزن يُحلّ إلى المخزن الافتراضي للفرع في الخدمة — إضافة اختيار مخزن تحتاج قرارًا (المستند مرتبط بأمر شراء بلا مخزن).",
+        "received_by": "رابط مستخدم؛ الشاشة تسجّل الاسم الحر received_by_name.",
+        "notes": "ملاحظات الإذن تُضاف من صفحة الإذن بعد الحفظ.",
+    },
+    ("procurement/BranchPurchasePolicies.tsx", "BranchPurchasePolicySerializer"): {
+        "notes": "ملاحظات السياسة تُضاف بعد إنشائها من شاشة السياسة نفسها.",
+    },
+    ("services/index.tsx", "ServiceContractSerializer"): {
+        "total_amount": "محسوب من السعر وطريقة الفوترة في الخادم.",
+    },
+    ("services/index.tsx", "ServiceOrderSerializer"): {
+        "actual_hours": "الساعات الفعلية تُسجَّل عند إكمال أمر الشغل.",
+        "checklist": "قائمة المهام تُملأ أثناء التنفيذ من صفحة الأمر.",
+        "completion_notes": "ملاحظات الإنجاز تُكتب عند إكمال الأمر.",
+    },
+    ("services/index.tsx", "ServiceWorkOrderMaterialSerializer"): {
+        "batch": "التشغيلة تُحدَّد عند الصرف من المخزون لا عند إضافة الخامة.",
+        "location": "الموقع يُحدَّد عند الصرف من المخزون.",
+        "serial_numbers": "السيريالات تُحدَّد عند الصرف من المخزون.",
+    },
+    ("tax/TaxCodes.tsx", "TaxCodeSerializer"): {
+        "is_active": "تفعيل/تعطيل كود الضريبة إجراء مستقل في القائمة.",
+    },
+    ("tax/Withholding.tsx", "WithholdingTaxRateSerializer"): {
+        "is_active": "تفعيل/تعطيل نسبة الخصم إجراء مستقل في القائمة.",
+    },
+    ("tax/VatReturn.tsx", "VatReturnSerializer"): {
+        "adjustment": "التسوية تُحفظ بتحديث منفصل على نفس الشاشة بعد إنشاء الإقرار.",
+        "adjustment_reason": "سبب التسوية يُحفظ مع التسوية في التحديث المنفصل.",
+    },
+    ("RFQs.tsx", "SupplierQuoteSerializer"): {
+        "notes": "ملاحظات العرض تُضاف من صفحة عرض السعر بعد حفظه، لا من فورم الإضافة السريع.",
     },
     ("cheques/Cheques.tsx", "ChequeSerializer"): {
         "related_invoice_id": "ربط الشيك بالفاتورة يتم من إجراء التوريد/التحصيل، لا عند إنشاء الشيك.",

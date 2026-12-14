@@ -104,10 +104,13 @@ class AccountantDefaultRoleTests(TestCase):
     def test_legacy_role_field_grants_nothing_without_assignment(self):
         """بعد 0017: حقل User.role تسمية فقط، والصلاحيات من الإسناد وحده.
 
-        هجرة 0017 حوّلت كل دور مخزّن إلى إسناد صريح، ومسار إنشاء المستخدم في
-        الشاشة ينشئ الإسناد مع المستخدم (core.serializers.UserSerializer.create).
-        فمستخدم يُنشأ بحقل role بلا إسناد لا يأخذ شيئًا: لا قناة صلاحيات ثانية
-        غير ظاهرة في شاشة الأدوار.
+        هجرة 0017 تحوّل كل دور مخزّن إلى إسناد صريح لكل من كان الاحتياطي
+        يخدمه (admin, accountant, finance_manager, hr, sales, viewer)،
+        وتنشئ صف الدور الناقص إن لم يكن مزروعًا — مثبتًا في
+        permissions.tests_legacy_role_migration_0017. فمن ينشأ بعدها بحقل
+        role بلا إسناد لا يأخذ شيئًا: لا قناة صلاحيات ثانية غير ظاهرة.
+        مسار إنشاء المستخدم من الشاشة ينشئ الإسناد مع المستخدم
+        (core.serializers.UserSerializer.create).
         """
         legacy = User.objects.create_user(
             username="legacy_accountant",

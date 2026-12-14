@@ -70,11 +70,24 @@ export default function GoodsReceiptsPage() {
   const [orderId, setOrderId] = useState("");
   const [receiptDate, setReceiptDate] = useState(today());
   const [receiverName, setReceiverName] = useState("");
+  // المخزن المستلم: فارغ = المخزن الافتراضي لفرع أمر الشراء. شركة فيها أكثر
+  // من مخزن تحتاج تحديد المستودع الذي دخلته البضاعة.
+  const [warehouse, setWarehouse] = useState("");
   const [draftLines, setDraftLines] = useState<ReceiptDraftLine[]>([]);
 
   const orders = useLoad<OrderWithBranch[]>(
     () => apiGet<OrderWithBranch[]>(`/purchasing/orders/?company=${companyId}`),
     [companyId],
+  );
+  const selectedOrder = (orders.data ?? []).find((o) => String(o.id) === orderId);
+  const warehouses = useLoad<{ id: number; name: string }[]>(
+    () =>
+      selectedOrder?.branch
+        ? apiGet<{ id: number; name: string }[]>(
+            `/warehouses/warehouses/?company=${companyId}&branch=${selectedOrder.branch}`,
+          )
+        : Promise.resolve([] as { id: number; name: string }[]),
+    [companyId, selectedOrder?.branch],
   );
   const receipts = useLoad<GoodsReceipt[]>(
     () => apiGet<GoodsReceipt[]>(`/purchasing/goods-receipts/?company=${companyId}`),
@@ -147,6 +160,7 @@ export default function GoodsReceiptsPage() {
         purchase_order: order.id,
         receipt_date: receiptDate,
         received_by_name: receiverName,
+        warehouse: warehouse ? Number(warehouse) : null,
         lines: valid.map((l) => ({
           purchase_order_line: l.purchase_order_line,
           received_quantity: l.quantity,
@@ -215,6 +229,15 @@ export default function GoodsReceiptsPage() {
               <label className="field">
                 <span>اسم المستلِم</span>
                 <input value={receiverName} onChange={(e) => setReceiverName(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>المخزن المستلم</span>
+                <select value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
+                  <option value="">— المخزن الافتراضي للفرع —</option>
+                  {(warehouses.data ?? []).map((w) => (
+                    <option key={w.id} value={String(w.id)}>{w.name}</option>
+                  ))}
+                </select>
               </label>
             </div>
             {draftLines.length > 0 && (

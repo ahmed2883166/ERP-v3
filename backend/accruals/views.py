@@ -10,17 +10,21 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from permissions.permissions import ModulePermission
-from treasury.models import TreasuryAccount
 
 from .models import Accrual, AccrualPayment, Amortization, Prepayment
 from .serializers import (
+    AccrualCreateSerializer,
+    AccrualInstallmentsSerializer,
+    AccrualPaySerializer,
     AccrualPaymentSerializer,
+    AccrualReverseSerializer,
     AccrualSerializer,
     AmortizationSerializer,
+    AmortizeMonthSerializer,
+    PrepaymentCreateSerializer,
     PrepaymentSerializer,
 )
 from .services import (
@@ -72,18 +76,15 @@ def _require_branch(request):
     return branch
 
 
-def _expense_account(request, company):
-    try:
-        return ChartOfAccount.objects.get(pk=request.data.get("expense_account"), company=company)
-    except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
-        return None
+def _validated(serializer_class, request):
+    """حمولة الطلب عبر مسلسل، بلا حاجة إلى سياق كائن.
 
-
-def _treasury_account(request, company, key="treasury_account"):
-    try:
-        return TreasuryAccount.objects.get(pk=request.data.get(key), company=company)
-    except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-        return None
+    الإجراءات التي لا تحمل شركة (عكس، شهر استهلاك، جدول أقساط) تحتاج
+    رفض الحقول المجهولة والأنواع الخاطئة بلا تمرير كائن؛ القيمة
+    المرجعة validated_data."""
+    serializer = serializer_class(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
 
 
 class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -115,16 +116,18 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     def create(self, request, *args, **kwargs):
         """تسجيل مصروف مستحق (مدين المصروف / دائن 2120)."""
         company = self.get_company()
-        account = _expense_account(request, company)
-        if account is None:
-            return Response({"detail": "حساب المصروف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        # الحمولة تُفحص كمسلسل قبل الخدمة: مبلغ موجب، تاريخ استحقاق مطلوب،
+        # وحساب المصروف من شركة الطلب (كان get بلا تضييق).
+        serializer = AccrualCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         accrual = record_accrual(
             company=company,
-            expense_account=account,
-            amount=request.data.get("amount"),
-            description=request.data.get("description") or "",
-            due_date=request.data.get("due_date"),
-            record_date=request.data.get("record_date"),
+            expense_account=data["expense_account"],
+            amount=data["amount"],
+            description=data.get("description") or "",
+            due_date=data["due_date"],
+            record_date=data.get("record_date"),
             created_by=request.user,
             branch=_require_branch(request),
         )
@@ -135,18 +138,18 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     def pay(self, request, pk=None):
         """دفع (جزئي أو كامل) من الاستحقاق — مدين 2120 / دائن الخزينة."""
         accrual = self.get_object()
-        company = self.get_company()
-        treasury_account = _treasury_account(request, company)
-        if treasury_account is None:
-            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AccrualPaySerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        treasury_account = data["treasury_account"]
         # نطاق الفرع: مستخدم محدود بفرع لا يدفع استحقاقًا من خزينة فرع
         # آخر ولو عرف رقم حسابها (نفس قاعدة الخزينة والعهد والنثريات).
         assert_treasury_in_branch(treasury_account, branch_from_request(request))
         payment = pay_accrual(
             accrual,
             treasury_account=treasury_account,
-            amount=request.data.get("amount"),
-            payment_date=request.data.get("payment_date"),
+            amount=data["amount"],
+            payment_date=data.get("payment_date"),
             created_by=request.user,
             branch=branch_from_request(request),
         )
@@ -157,10 +160,11 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     def reverse(self, request, pk=None):
         """عكس تسجيل استحقاق بلا دفعات (عكس قيد التسجيل)."""
         accrual = self.get_object()
+        data = _validated(AccrualReverseSerializer, request)
         accrual = reverse_accrual(
             accrual.pk,
             actor=request.user,
-            reversal_date=request.data.get("reversal_date") or request.data.get("entry_date") or None,
+            reversal_date=data.get("reversal_date") or data.get("entry_date") or None,
         )
         return Response(self.get_serializer(accrual).data)
 
@@ -174,7 +178,8 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
 
             if not user_has_permission(request.user, accrual.company, "accruals", "create"):
                 return Response({"detail": "الصلاحية غير كافية."}, status=status.HTTP_403_FORBIDDEN)
-            set_accrual_installments(accrual, request.data.get("installments"), actor=request.user)
+            data = _validated(AccrualInstallmentsSerializer, request)
+            set_accrual_installments(accrual, data["installments"], actor=request.user)
             accrual.refresh_from_db()
         return Response(
             {
@@ -241,62 +246,38 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     def create(self, request, *args, **kwargs):
         """تسجيل مصروف مقدم (مدين 1300 / دائن الخزينة)."""
         company = self.get_company()
-        account = _expense_account(request, company)
-        if account is None:
-            return Response({"detail": "حساب المصروف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        treasury_account = _treasury_account(request, company)
-        if treasury_account is None:
-            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = PrepaymentCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        treasury_account = data["treasury_account"]
         # نطاق الفرع: صرف المصروف المقدم من خزينة فرع آخر مرفوض لمستخدم
         # محدود بفرع.
         branch = _require_branch(request)
         assert_treasury_in_branch(treasury_account, branch)
-        raw_start = request.data.get("start_month")
-        if not raw_start:
-            return Response(
-                {"detail": "تاريخ بداية المصروف المقدم (start_month) مطلوب."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        start_month = self._parse_date(raw_start)
-        if start_month is None:
-            return Response(
-                {"detail": "تاريخ بداية المصروف المقدم غير صحيح — أدخل التاريخ بصيغة YYYY-MM-DD."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
         prep = record_prepayment(
             company=company,
-            expense_account=account,
-            total_amount=request.data.get("total_amount"),
-            months=request.data.get("months"),
-            start_month=start_month,
-            description=request.data.get("description") or "",
+            expense_account=data["expense_account"],
+            total_amount=data["total_amount"],
+            months=data["months"],
+            start_month=data["start_month"],
+            description=data.get("description") or "",
             treasury_account=treasury_account,
-            record_date=request.data.get("record_date"),
+            record_date=data.get("record_date"),
             created_by=request.user,
             branch=branch,
         )
         return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
-
-    @staticmethod
-    def _parse_date(value):
-        import datetime
-
-        if not value:
-            return None
-        try:
-            return datetime.date.fromisoformat(str(value)[:10])
-        except ValueError:
-            return None
 
     @_service_error
     @action(detail=True, methods=["post"])
     def amortize(self, request, pk=None):
         """استهلاك شهر واحد من المصروف المقدم."""
         prep = self.get_object()
+        data = _validated(AmortizeMonthSerializer, request)
         row = amortize_prepayment(
             prep,
-            request.data.get("year"),
-            request.data.get("month"),
+            data["year"],
+            data["month"],
             created_by=request.user,
             branch=branch_from_request(request),
         )
@@ -345,10 +326,11 @@ class AmortizationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOn
     def reverse(self, request, pk=None):
         """عكس قسط استهلاك (عكس قيد القسط)."""
         row = self.get_object()
+        data = _validated(AccrualReverseSerializer, request)
         row = reverse_amortization(
             row.pk,
             actor=request.user,
-            reversal_date=request.data.get("reversal_date") or request.data.get("entry_date") or None,
+            reversal_date=data.get("reversal_date") or data.get("entry_date") or None,
             branch=branch_from_request(request),
         )
         return Response(self.get_serializer(row).data)
@@ -367,10 +349,11 @@ class AmortizationRunView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "حدد الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        data = _validated(AmortizeMonthSerializer, request)
         result = run_amortization(
             company,
-            request.data.get("year"),
-            request.data.get("month"),
+            data["year"],
+            data["month"],
             user=request.user,
             branch=branch_from_request(request),
         )

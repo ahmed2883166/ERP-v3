@@ -190,3 +190,58 @@ class ForeignOpeningBalanceTests(TestCase):
         summary = compute_summary(recon)
         self.assertEqual(summary["book_balance"], Decimal("150.00"))
         self.assertEqual(summary["difference"], Decimal("0.00"))
+
+class CompletedReconciliationProtectsItsMonthTests(TestCase):
+    """(11) مطابقة مكتملة تحمي شهرها من قيد رجعي."""
+
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.branch = self.company.branches.filter(is_main=True).first()
+        self.bank = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="بنك مقفول",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+        )
+        self.expense = get_account(self.company, "5000")
+        self.recon = create_reconciliation(
+            company=self.company,
+            treasury_account=self.bank,
+            year=2026,
+            month=3,
+            statement_balance=Decimal("0"),
+            created_by=self.user,
+        )
+        complete_reconciliation(self.recon, user=self.user)
+        self.recon.refresh_from_db()
+        self.assertEqual(self.recon.status, BankReconciliation.Status.COMPLETED)
+
+    def _post(self, day):
+        return post_journal(
+            company=self.company,
+            entry_date=day,
+            description="قيد اختبار",
+            lines=[
+                {"account": self.expense, "debit": Decimal("100")},
+                {"account": get_account(self.company, "1010"), "credit": Decimal("100")},
+            ],
+            confirm_negative_treasury=True,
+        )
+
+    def test_backdated_entry_inside_completed_month_is_refused(self):
+        with self.assertRaisesMessage(ValueError, "مطابقة بنكية مكتملة"):
+            self._post(datetime.date(2026, 3, 15))
+
+    def test_entry_outside_the_month_is_allowed(self):
+        entry = self._post(datetime.date(2026, 4, 2))
+        self.assertIsNotNone(entry.pk)
+
+    def test_reopening_the_reconciliation_allows_the_entry(self):
+        from .services import reopen_reconciliation
+
+        reopen_reconciliation(self.recon, user=self.user)
+        self.recon.refresh_from_db()
+        self.assertEqual(self.recon.status, BankReconciliation.Status.DRAFT)
+        entry = self._post(datetime.date(2026, 3, 15))
+        self.assertIsNotNone(entry.pk)

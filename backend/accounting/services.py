@@ -474,6 +474,40 @@ def _check_period_open(company: Company, entry_date):
             )
 
 
+def _assert_reconciliation_period_not_closed(company, entry_date, prepared):
+    """لا ترحيل بتاريخ داخل شهر مطابقة بنكية مكتملة على أحد حسابات القيد.
+
+    المطابقة المكتملة لقطة مصدَّقة على الشهر (رصيد الكشف، المعلّق،
+    الفرق). قيد رجعي يتسلل بعدها بنفس الشهر يجعل أرقامها المعتمدة
+    باطلة بلا أثر ظاهر، فيُرفض الترحيل حتى تُعاد المطابقة للفتح.
+    """
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date)
+    account_ids = {line[0].pk for line in prepared if line and line[0] is not None}
+    if not account_ids:
+        return
+    from reconciliation.models import BankReconciliation
+
+    recon = (
+        BankReconciliation.objects.filter(
+            company=company,
+            status=BankReconciliation.Status.COMPLETED,
+            year=entry_date.year,
+            month=entry_date.month,
+            treasury_account__account_id__in=account_ids,
+        )
+        .select_related("treasury_account")
+        .first()
+    )
+    if recon is None:
+        return
+    raise ValueError(
+        f"مطابقة بنكية مكتملة لحساب «{recon.treasury_account.name}» عن "
+        f"{recon.year}/{recon.month:02d} — لا يمكن الترحيل بتاريخ {entry_date} داخلها. "
+        "أعد فتح المطابقة ثم أعد إكمالها بعد الترحيل."
+    )
+
+
 def period_open_for(company: Company, entry_date) -> bool:
     """قراءة فقط (بلا أقفال صفوف): هل يغطي التاريخَ فترة مفتوحة؟
 
@@ -957,6 +991,8 @@ def post_journal(
                 total_debit += -diff
         else:
             raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
+
+    _assert_reconciliation_period_not_closed(company, entry_date, prepared)
 
     negative_warnings = []
     if check_negative_treasury:

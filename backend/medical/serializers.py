@@ -96,7 +96,27 @@ class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         ]
         read_only_fields = ["company", "status", "created_at"]
 
+    # موعد انتهى (تم/لم يحضر) أو أُلغي مستند تاريخي: لا يُنقل مريضه ولا
+    # طبيبه ولا تاريخه — وإلا انتقل موعد منتهٍ إلى مريض آخر أو إلى يوم
+    # آخر فصار سجل الزيارة والانتظار كذبًا. الملاحظات وحدها تُعدَّل.
+    _LOCKED_WHEN_CLOSED = (
+        Appointment.Status.COMPLETED,
+        Appointment.Status.CANCELLED,
+        Appointment.Status.NO_SHOW,
+    )
+    _LOCKED_FIELDS = ("patient", "doctor", "department", "appointment_date", "duration_minutes")
+
     def validate(self, attrs):
+        if self.instance is not None and self.instance.status in self._LOCKED_WHEN_CLOSED:
+            changed = [
+                field
+                for field in self._LOCKED_FIELDS
+                if field in attrs and attrs[field] != getattr(self.instance, field)
+            ]
+            if changed:
+                raise serializers.ValidationError(
+                    "الموعد " + self.instance.get_status_display() + " — لا يُعدَّل مريضه أو طبيبه أو تاريخه بعد إغلاقه."
+                )
         doctor = attrs.get("doctor") or getattr(self.instance, "doctor", None)
         start = attrs.get("appointment_date") or getattr(self.instance, "appointment_date", None)
         duration = attrs.get("duration_minutes") or getattr(self.instance, "duration_minutes", 30)

@@ -105,7 +105,7 @@ class ReverseDispensedInvoiceTests(MedicalBase):
         self.assertFalse(JournalEntry.objects.filter(source_type="medicine_writeoff").exists())
         self.assertEqual(VisitInvoice.objects.get(pk=posted["id"]).status, VisitInvoice.Status.POSTED)
 
-    def test_second_write_off_for_same_visit_refused(self):
+    def test_second_reversal_of_reissued_invoice_allowed_without_second_write_off(self):
         visit, posted = self._dispensed_posted_visit()
         payload = {"write_off_dispensed_medicine": True, "write_off_reason": "إتلاف"}
         resp = self.client.post(
@@ -124,7 +124,8 @@ class ReverseDispensedInvoiceTests(MedicalBase):
             payload,
             format="json",
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("سبق شطب", str(resp.data))
+        # العكس يمرّ: تكلفة الدواء مشطوبة سلفًا، فلا شطب ثانٍ ولا رفض للعكس.
+        self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(JournalEntry.objects.filter(source_type="medicine_writeoff").count(), 1)
-        self.assertEqual(VisitInvoice.objects.get(pk=reissued["id"]).status, VisitInvoice.Status.POSTED)
+        self.assertEqual(VisitInvoice.objects.get(pk=reissued["id"]).status, VisitInvoice.Status.REVERSED)
+        self.assertEqual(Visit.objects.get(pk=visit["id"]).status, Visit.Status.OPEN)

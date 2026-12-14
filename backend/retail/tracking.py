@@ -16,7 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 
 
-from .models import ProductBatch, ProductSerial
+from .models import Product, ProductBatch, ProductSerial
 from django.utils import timezone
 
 CENT = Decimal("0.01")
@@ -316,8 +316,12 @@ def return_serials_to_supplier(*, company, branch, product, serial_numbers):
     return rows
 
 
-def move_serials(*, to_branch, serial_numbers, company, product):
-    """نقل سيريالات متاحة إلى فرع آخر (تحويل مخزون)."""
+def move_serials(*, to_branch, serial_numbers, company, product, from_branch=None):
+    """نقل سيريالات متاحة إلى فرع آخر (تحويل مخزون).
+
+    from_branch فرع التحويل المصدر: سيريال في فرع ثالث كان يُنقل
+    بمعرفة رقمه وحده، فيخرج من فرع لم يشحنه شيء ويظهر في الوجهة.
+    """
     serials = _clean_serials(serial_numbers)
     if not serials:
         raise ValueError(f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال المنقولة.")
@@ -330,12 +334,55 @@ def move_serials(*, to_branch, serial_numbers, company, product):
         row = by_number[number]
         if row.product_id != product.pk:
             raise ValueError(f"السيريال {number} لا يخص المنتج {product.name}.")
+        if from_branch is not None and row.branch_id != from_branch.pk:
+            raise ValueError(f"السيريال {number} ليس في فرع التحويل المصدر — لا يُنقل من فرع آخر.")
         if row.status != ProductSerial.Status.AVAILABLE:
             raise ValueError(f"السيريال {number} ليس متاحًا للنقل (حالته: {row.get_status_display()}).")
     for row in rows:
         row.branch = to_branch
         row.save(update_fields=["branch"])
     return rows
+
+
+def consume_tracked_stock(*, company, branch, product, quantity):
+    """صرف داخلي لكمية من منتج متتبع (صرف دواء من روشتة، صرف مواد لمشروع).
+
+    المنتج المتتبع بالتشغيلة يُصرف من تشغيلات الفرع بأقدم صلاحية أولًا
+    وبلا تشغيلة منتهية (المسار التلقائي نفسه في consume_batch_fifo)،
+    والمنتج المتتبع بالسيريال يُصرف من السيريالات المتاحة في الفرع
+    بأقدم إدخال وتُعلَّم مباعة — فلا يبقى سيريال «متاحًا» بعد خروجه
+    ولا يُصرف سيريال من فرع آخر. يعيد أرقام السيريالات المصروفة
+    (قائمة فارغة للمنتج غير المتتبع أو المتتبع بالتشغيلة).
+    """
+    quantity = Decimal(str(quantity))
+    if quantity <= 0:
+        raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
+    mode = getattr(product, "tracking_mode", None)
+    if mode == Product.TrackingMode.BATCH:
+        consume_batch_fifo(company=company, branch=branch, product=product, quantity=quantity)
+        return []
+    if mode == Product.TrackingMode.SERIAL:
+        if quantity != quantity.to_integral_value():
+            raise ValueError(f"كمية {product.name} المتتبع بالسيريال يجب أن تكون عددًا صحيحًا.")
+        needed = int(quantity)
+        rows = list(
+            ProductSerial.objects.select_for_update()
+            .filter(
+                company=company,
+                branch=branch,
+                product=product,
+                status=ProductSerial.Status.AVAILABLE,
+            )
+            .order_by("id")
+        )
+        if len(rows) < needed:
+            raise ValueError(
+                f"السيريالات المتاحة من {product.name} في هذا الفرع {len(rows)} والمطلوب {needed} — لم يُصرف شيء."
+            )
+        chosen = rows[:needed]
+        sell_serials(chosen)
+        return [row.serial_number for row in chosen]
+    return []
 
 
 def near_expiry_batches(company, days=30):

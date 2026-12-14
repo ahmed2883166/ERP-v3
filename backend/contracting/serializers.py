@@ -22,6 +22,7 @@ from .models import (
     SubcontractorContract,
     SubcontractorContractLine,
     SubcontractorPayment,
+    SubcontractorRetentionRelease,
 )
 
 
@@ -456,6 +457,44 @@ class SubcontractorPaymentSerializer(
         if contract is not None and certificate is not None and certificate.contract_id != contract.pk:
             raise serializers.ValidationError({"certificate": "الشهادة تخص عقدًا آخر غير عقد الدفعة."})
         return attrs
+
+
+class SubcontractorRetentionReleaseSerializer(
+    DisplayNumberMixin,
+    CompanyCurrencyGuardMixin,
+    CompanyScopedRelatedFieldsMixin,
+    serializers.ModelSerializer,
+):
+    """صرف محجوز ضمان مقاول باطن — إنشاء عبر الخدمة وقراءة فقط بعدها."""
+
+    contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+    subcontractor_name = serializers.CharField(source="contract.subcontractor.name", read_only=True)
+    retention_held = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SubcontractorRetentionRelease
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "contract",
+            "contract_number",
+            "subcontractor_name",
+            "treasury_account",
+            "treasury_transaction",
+            "number",
+            "release_date",
+            "amount",
+            "retention_held",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["company", "branch", "treasury_transaction", "number", "created_at"]
+
+    def get_retention_held(self, obj):
+        from .services import subcontractor_retention_held
+
+        return str(subcontractor_retention_held(obj.contract))
 
 
 class SubcontractorCertificateSerializer(

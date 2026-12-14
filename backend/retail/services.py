@@ -3613,6 +3613,7 @@ def post_stock_transfer(
         elif tracking == Product.TrackingMode.SERIAL:
             move_serials(
                 to_branch=transfer.to_branch,
+                from_branch=transfer.from_branch,
                 serial_numbers=list(line.serial_numbers or []),
                 company=transfer.company,
                 product=line.product,

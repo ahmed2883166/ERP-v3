@@ -15,7 +15,7 @@ from core.models import User
 from core.services import create_company_with_setup
 from custody.models import Custody
 from hr.models import Employee
-from modules.services import activate_activity, activate_core_modules
+from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
 
@@ -25,7 +25,6 @@ class CustodyPayloadTests(TestCase):
         self.company = create_company_with_setup(name="شركة عهد")
         seed_default_chart(self.company)
         activate_core_modules(self.company)
-        activate_activity(self.company, "custody")
         roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(

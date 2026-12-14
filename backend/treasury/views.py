@@ -346,7 +346,7 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
                 treasury_account=account,
                 kind=data["kind"],
                 amount=data["amount"],
-                transaction_date=data["transaction_date"],
+                transaction_date=data.get("transaction_date"),
                 description=data.get("description") or "",
                 counterpart_account=counterpart,
                 created_by=request.user,
@@ -514,7 +514,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
                 currency=data["currency"],
                 amount_fc=data["amount_fc"],
                 exchange_rate=data["exchange_rate"],
-                transaction_date=data["transaction_date"],
+                transaction_date=data.get("transaction_date"),
                 description=data.get("description") or "",
                 counterpart_account=data["counterpart_account"],
                 created_by=request.user,
@@ -538,7 +538,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
                 currency=data["currency"],
                 amount_fc=data["amount_fc"],
                 exchange_rate=data["exchange_rate"],
-                transaction_date=data["transaction_date"],
+                transaction_date=data.get("transaction_date"),
             )
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

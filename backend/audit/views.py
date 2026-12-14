@@ -10,6 +10,21 @@ from core.permissions import CompanyScopedMixin, branch_read_scope, branch_scope
 from .models import AuditLog
 from .serializers import AuditLogSerializer
 
+# أحداث إدارة الشركة نفسها (أدوار وصلاحيات، نسخ واستعادة وتصفير، إعدادات
+# الشركة): لا فرع لها، فهي تظهر في كل الفروع بقاعدة الصف بلا فرع.
+# مستخدم مقيّد بفرع يرى حركة فرعه لا قرارات إدارة الشركة: من أنشأ دورًا
+# بصلاحيات كل الفروع، ومن أخذ نسخة كاملة، ومن صفّر البرنامج.
+COMPANY_WIDE_RESOURCES = frozenset(
+    {
+        "role",
+        "user_role",
+        "backup",
+        "restore",
+        "reset",
+        "company",
+    }
+)
+
 
 def _int_param(value, label):
     """معرّف رقمي من الـquery string — نص غير رقمي = 400 لا 500."""
@@ -49,6 +64,7 @@ class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             from hr.audit_trail import HR_COMPANY_WIDE_RESOURCES
 
             qs = qs.exclude(resource_type__in=HR_COMPANY_WIDE_RESOURCES)
+            qs = qs.exclude(resource_type__in=COMPANY_WIDE_RESOURCES)
         params = self.request.query_params
         user_id = params.get("user")
         if user_id:

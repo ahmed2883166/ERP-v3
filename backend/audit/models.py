@@ -56,6 +56,7 @@ class AuditLog(models.Model):
         CALCULATE = "calculate", "احتساب"
         RECALCULATE = "recalculate", "إعادة احتساب"
         EXPORT = "export", "تصدير ملف"
+        IMPORT = "import", "استيراد ملف"
 
     # قابلة للفراغ: تصفير شركة يفصل سجلها التدقيقي عنها ولا يمحوه،
     # فيبقى الدليل بعد حذف الشركة (company=NULL).

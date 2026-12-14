@@ -297,8 +297,10 @@ def _prune_dir(directory, prefix, keep, company=None):
     لا تفرّغ المجلد أبدًا، فآخر نسخة تبقى دائمًا (النسخة هي شبكة الأمان
     الأخيرة، وحذفها يجعل التقليم نفسه سببَ فقدان البيانات).
 
-    company: يقتصر التقليم على ملفات تلك الشركة وملفات ما قبل معرّف الشركة
-    (بلا وسم) — فلا يمحو جدولُ شركةٍ احتياطيَّ شركةٍ أخرى.
+    company: يقتصر التقليم على ملفات تلك الشركة الموسومة (c<id>). الملفات
+    بلا وسم لا تُحذف ولا تُحسب في نافذة الاحتفاظ: الوسم الغائب يعني «لا
+    نعرف لمن»، وقد تكون نسخة شركة أخرى من إصدار سابق — تقليمُ شركةٍ يمحو
+    احتياطيَّ شركةٍ أخرى هو أسوأ ما يمكن أن يفعله التقليم.
     """
     files = sorted(
         Path(directory).glob(f"{prefix}*.dump"),
@@ -307,7 +309,7 @@ def _prune_dir(directory, prefix, keep, company=None):
     )
     company_id = company if isinstance(company, int) else getattr(company, "pk", None)
     if company_id is not None:
-        files = [path for path in files if backup_file_company_id(path.name) in (None, company_id)]
+        files = [path for path in files if backup_file_company_id(path.name) == company_id]
     keep = max(1, int(keep or 0))
     for old in files[keep:]:
         try:
@@ -881,6 +883,76 @@ def restore_to_database(path, target_db):
         _restore_plain_to_database(plain, target_db)
 
 
+def applied_migrations(db_name):
+    """أسماء الترحيلات المطبَّقة داخل قاعدة بعينها: {(app, name)}."""
+    s = db_settings()
+    with psycopg.connect(
+        dbname=db_name,
+        user=s["USER"],
+        password=s["PASSWORD"],
+        host=s["HOST"],
+        port=int(s["PORT"]),
+        autocommit=True,
+    ) as conn:
+        exists = conn.execute("SELECT to_regclass('public.django_migrations') IS NOT NULL").fetchone()[0]
+        if not exists:
+            return set()
+        rows = conn.execute("SELECT app, name FROM django_migrations").fetchall()
+    return {(row[0], row[1]) for row in rows}
+
+
+def migration_gap(db_name):
+    """(مفقودة, مجهولة) بين ترحيلات النسخة المستعادة وما يعرفه هذا الإصدار.
+
+    مفقودة: ترحيلات في الكود غير مطبَّقة في القاعدة (نسخة أقدم).
+    مجهولة: ترحيلات في القاعدة لا يعرفها الكود (نسخة من إصدار أحدث).
+    """
+    from django.db.migrations.loader import MigrationLoader
+
+    known = set(MigrationLoader(None, ignore_no_migrations=True).disk_migrations.keys())
+    applied = applied_migrations(db_name)
+    return sorted(known - applied), sorted(applied - known)
+
+
+def migrate_database(db_name):
+    """تشغيل الترحيلات على قاعدة محددة (القاعدة المؤقتة للاستعادة)."""
+    from django.core.management import call_command
+    from django.db import connections
+
+    alias = "restore_target"
+    config = dict(connections.databases["default"])
+    config["NAME"] = db_name
+    config["ATOMIC_REQUESTS"] = False
+    connections.databases[alias] = config
+    try:
+        call_command("migrate", database=alias, interactive=False, verbosity=0)
+    except Exception as exc:
+        raise BackupError(f"تعذّر إكمال ترحيلات النسخة المستعادة: {exc}") from exc
+    finally:
+        try:
+            connections[alias].close()
+        finally:
+            connections.databases.pop(alias, None)
+
+
+def ensure_schema_current(db_name):
+    """مخطط القاعدة المستعادة يطابق الكود: ترحيلات ناقصة تُكمَل، وأحدث تُرفض.
+
+    استعادة نسخة أقدم كانت تبدّل القاعدة كما هي، فيقوم البرنامج على مخطط
+    قديم بلا أعمدة/جداول أضافتها الترحيلات اللاحقة. الإكمال يحدث في
+    القاعدة المؤقتة قبل التبديل، فأي فشل لا يمسّ قاعدة العمل.
+    """
+    missing, unknown = migration_gap(db_name)
+    if unknown:
+        names = ", ".join(f"{app}.{name}" for app, name in unknown[:5])
+        raise BackupError(
+            "النسخة المستعادة من إصدار أحدث من هذا البرنامج — فيها ترحيلات لا يعرفها "
+            f"الكود الحالي ({names}). حدّث البرنامج أولًا ثم أعد الاستعادة."
+        )
+    if missing:
+        migrate_database(db_name)
+
+
 def _restore_plain_to_database(path, target_db):
     ok, reason = validate_backup(path)
     if not ok:
@@ -917,6 +989,10 @@ def _restore_plain_to_database(path, target_db):
                 "فشلت الاستعادة في القاعدة المؤقتة: " + (detail[-1] if detail else "خطأ غير معروف من pg_restore.")
             )
         verify_database(target_db)
+        # نسخة قديمة تحمل مخطط إصدار سابق: تُكمل ترحيلاتها في القاعدة
+        # المؤقتة قبل التبديل، ونسخة من إصدار أحدث تُرفض صراحة. كان
+        # التبديل يتم بلا هذه الخطوة فيقوم البرنامج على جداول ناقصة.
+        ensure_schema_current(target_db)
     except Exception:
         _drop_database_quiet(target_db)
         raise

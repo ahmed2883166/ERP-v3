@@ -19,6 +19,7 @@ from hr.models import (
     SalaryIncreaseDecision,
 )
 from hr.services import approve_salary_increase, change_employee_salary
+from hr.services import salary_for_date
 from hr.tests import HrTestBase
 
 JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
@@ -201,7 +202,10 @@ class SameMonthIncreaseTests(HrTestBase):
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{first}/apply/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         employee = Employee.objects.get(company=self.company, code="E001")
-        self.assertEqual(employee.basic_salary, Decimal("11000.00"))
+        # السريان يناير 2027 مستقبلي: الزيادة في السجل التاريخي وحده
+        # (مراجعة 15/12 — بند D4).
+        self.assertEqual(employee.basic_salary, Decimal("10000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 1)), Decimal("11000.00"))
 
         # قرار ثانٍ بنفس تاريخ السريان: تطبيقه كان يحسب من الراتب الأصلي فيمحو الأول.
         resp = self.client.post(
@@ -224,7 +228,7 @@ class SameMonthIncreaseTests(HrTestBase):
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{second}/apply/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         employee.refresh_from_db()
-        self.assertEqual(employee.basic_salary, Decimal("11000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 1)), Decimal("11000.00"))
         self.assertEqual(SalaryIncreaseDecision.objects.get(pk=second).status, "approved")
 
 

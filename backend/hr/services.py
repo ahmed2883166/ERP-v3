@@ -3021,9 +3021,14 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             changed_by=actor,
         )
         employee._salary_history_update = True
-        employee.basic_salary = new_salary
-        employee.save(update_fields=("basic_salary", "updated_at"))
-        sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
+        # سريان مستقبلي: السجل التاريخي وحده يحمل الزيادة حتى تاريخ سريانها
+        # (الاحتساب يقرأ التاريخية)، وبطاقة الموظف وأجر التأمين يبقيان على
+        # الراتب الساري اليوم. كانا يُرفعان فورًا فتُحسب تأمينات وضريبة
+        # الشهر الحالي — وأجر التأمين في شهر المراجعة — من زيادة لم تسرِ.
+        if effective <= timezone.localdate():
+            employee.basic_salary = new_salary
+            employee.save(update_fields=("basic_salary", "updated_at"))
+            sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
         SalaryIncreaseLine.objects.create(
             decision=decision, employee=employee, previous_salary=previous, new_salary=new_salary, history=history
         )

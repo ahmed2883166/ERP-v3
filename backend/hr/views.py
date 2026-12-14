@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse
@@ -64,6 +65,7 @@ from .models import (
     TaxTableVersion,
 )
 from .payslips import (
+    mask_account,
     BANK_FILE_STATUSES,
     bank_csv,
     bank_transfer_rows,
@@ -285,6 +287,20 @@ class _EmployeeRecordBranchMixin(BranchScopedMixin):
         super().perform_update(serializer)
 
 
+def assert_company_wide_hr_config(viewset, verb, what):
+    """حارس بيانات HR على مستوى الشركة: مستخدم مقيّد بفرع لا يكتبها.
+
+    الدرجات والوظائف وقواعد المرتبات ودوراتها وإدارات الهيكل بيانات شركة
+    واحدة: تعديلها من مستخدم فرعي (دوره مسند على فرع) يغيّر رواتب/تأمينات
+    كل الفروع وهو لا يراها أصلًا. القراءة تبقى كما هي، والكتابة لصاحب
+    صلاحية كل الفروع (نفس قاعدة دورة المرتبات: can_view_all_branches).
+    """
+    company = viewset.get_company() if hasattr(viewset, "get_company") else None
+    user = getattr(viewset.request, "user", None)
+    if not can_view_all_branches(user, company):
+        raise PermissionDenied(f"{verb} {what} يحتاج صلاحية كل الفروع — البيانات على مستوى الشركة لا الفرع.")
+
+
 class DepartmentViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "department"
     audit_fields = hr_audit_fields(Department)
@@ -303,6 +319,26 @@ class DepartmentViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, vie
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def perform_update(self, serializer):
+        """لا نقل إدارة إلى فرع آخر ولا ربطها بإدارة فرع آخر لمستخدم فرعي.
+
+        الإدارة تظهر في فرعها وحده؛ نقلها يعني إخراجها من نطاق من أنشأها
+        وإدخالها في هيكل فرع لا يملكه. صاحب كل الفروع ينقل كما يشاء.
+        """
+        company = self.get_company()
+        if not can_view_all_branches(self.request.user, company):
+            new_branch = serializer.validated_data.get("branch")
+            if new_branch is not None and new_branch.pk != serializer.instance.branch_id:
+                raise PermissionDenied("نقل إدارة إلى فرع آخر يحتاج صلاحية كل الفروع.")
+            new_parent = serializer.validated_data.get("parent")
+            if (
+                new_parent is not None
+                and new_parent.branch_id is not None
+                and new_parent.branch_id != serializer.instance.branch_id
+            ):
+                raise PermissionDenied("ربط إدارة بإدارة فرع آخر يحتاج صلاحية كل الفروع.")
+        super().perform_update(serializer)
+
 
 class JobGradeViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "job_grade"
@@ -319,6 +355,18 @@ class JobGradeViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("hr", "delete"),
     }
 
+    def perform_create(self, serializer):
+        assert_company_wide_hr_config(self, "إضافة", "درجة وظيفية")
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        assert_company_wide_hr_config(self, "تعديل", "درجة وظيفية")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        assert_company_wide_hr_config(self, "حذف", "درجة وظيفية")
+        super().perform_destroy(instance)
+
 
 class JobPositionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "job_position"
@@ -334,6 +382,18 @@ class JobPositionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
     }
+
+    def perform_create(self, serializer):
+        assert_company_wide_hr_config(self, "إضافة", "وظيفة")
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        assert_company_wide_hr_config(self, "تعديل", "وظيفة")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        assert_company_wide_hr_config(self, "حذف", "وظيفة")
+        super().perform_destroy(instance)
 
 
 class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -846,6 +906,16 @@ class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewse
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
         leave = self.get_object()
+        # قفل صف الموظف قبل الفحص: اعتمادان متزامنان لإجازتين متداخلتين
+        # كانا يمرّان فحص التداخل معًا قبل أن يحفظ أيٌّ منهما، فتُعتمد
+        # الاثنتان ويتجاوز مجموعهما الرصيد. القفل يجعل الثاني ينتظر حتى
+        # يثبت الأول، ثم يقرأ الإجازة المعتمدة فيرفض.
+        with transaction.atomic():
+            Employee.objects.select_for_update().filter(pk=leave.employee_id).first()
+            leave = LeaveRequest.objects.select_for_update().get(pk=leave.pk)
+            return self._approve_locked(request, leave)
+
+    def _approve_locked(self, request, leave):
         if leave.status != LeaveRequest.Status.PENDING:
             raise DRFValidationError("طلب الإجازة ليس قيد المراجعة.")
         if (
@@ -1036,6 +1106,20 @@ class PayrollRuleSetViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelView
             qs = qs.filter(country=country)
         return qs
 
+    # قواعد المرتبات تحمل نسب التأمينات وحدودها لكل مرتبات الشركة:
+    # تعديلها من مستخدم فرع يغيّر صافي كل الموظفين في كل الفروع.
+    def perform_create(self, serializer):
+        assert_company_wide_hr_config(self, "إضافة", "قواعد مرتبات")
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        assert_company_wide_hr_config(self, "تعديل", "قواعد مرتبات")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        assert_company_wide_hr_config(self, "حذف", "قواعد مرتبات")
+        super().perform_destroy(instance)
+
 
 class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = PayrollCycle.objects.select_related("rule_set").all()
@@ -1070,6 +1154,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             raise PermissionDenied(f"{verb} دورة المرتبات يحتاج صلاحية كل الفروع — الدورة مستند على مستوى الشركة.")
 
     def perform_create(self, serializer):
+        self._assert_company_wide_cycle("إنشاء")
         company = self.get_company()
         if company is not None:
             cycle = serializer.save(company=company, created_by=self.request.user)
@@ -1088,6 +1173,8 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     def perform_update(self, serializer):
         # تعديل بيانات الدورة نفسها (الفترة/تاريخ الصرف/القواعد) كان بلا
         # أثر: تتغير بيانات الدورة قبل الترحيل ولا يعرف أحد من عدّلها.
+        # والدورة مستند شركة: تعديلها من مستخدم فرع يمسّ مرتبات كل الفروع.
+        self._assert_company_wide_cycle("تعديل")
         before = audit_values(serializer.instance, _PAYROLL_CYCLE_AUDIT_FIELDS)
         cycle = serializer.save()
         log_model_change(
@@ -1102,6 +1189,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         )
 
     def perform_destroy(self, instance):
+        self._assert_company_wide_cycle("حذف")
         cycle_id, company, label = instance.pk, instance.company, _payroll_cycle_label(instance)
         instance.delete()
         log_model_change(
@@ -1239,8 +1327,33 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             raise DRFValidationError({"file": "الصيغة المدعومة xlsx أو csv (أو json للمعاينة)."})
         data = bank_transfer_rows(cycle, branch=self._payslip_scope())
         if file_format == "json":
-            # معاينة الشاشة: صفوف وما استُبعد وأسبابه — لا ملف ولا أثر تنزيل.
-            return Response(data)
+            # معاينة الشاشة: صفوف وما استُبعد وأسبابه — لا ملف.
+            # الرقم كاملًا لا يخرج في المعاينة: من يفتح الشاشة قبل الاعتماد
+            # يرى آخر ٤ خانات فقط (كالقسيمة)، والملف الكامل لا يُنشأ إلا من
+            # دورة معتمدة. ولكل معاينة أثر تدقيق كالتنزيل: من نظر إلى
+            # أرقام حسابات الموظفين ومتى.
+            preview = {
+                **data,
+                "rows": [{**row, "reference": mask_account(row.get("reference"))} for row in data["rows"]],
+                "masked": True,
+            }
+            log_model_change(
+                instance=cycle,
+                fields=_PAYROLL_CYCLE_AUDIT_FIELDS,
+                action="export",
+                resource_type="payroll_cycle",
+                user=request.user,
+                company=cycle.company,
+                label=_payroll_cycle_label(cycle),
+                details={
+                    "format": "json",
+                    "preview": True,
+                    "rows": data["count"],
+                    "total": data["total"],
+                    "excluded": len(data["problems"]),
+                },
+            )
+            return Response(preview)
         if cycle.status not in BANK_FILE_STATUSES:
             raise DRFValidationError(
                 "ملف التحويل البنكي يُنشأ من دورة معتمدة على الأقل؛ اعتمد الدورة أولًا حتى لا يخرج ملف بأموال لم تُعتمد."

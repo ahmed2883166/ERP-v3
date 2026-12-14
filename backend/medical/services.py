@@ -1128,8 +1128,7 @@ def collect_visit_payment(
         raise ValueError(f"تاريخ التحصيل ({payment_date}) في المستقبل — لا يُسجَّل قبض لم يحدث بعد.")
     if invoice.invoice_date and payment_date < invoice.invoice_date:
         raise ValueError(
-            f"تاريخ التحصيل ({payment_date}) قبل تاريخ الفاتورة ({invoice.invoice_date}) — "
-            "لا يُقبض مبلغ قبل استحقاقه."
+            f"تاريخ التحصيل ({payment_date}) قبل تاريخ الفاتورة ({invoice.invoice_date}) — لا يُقبض مبلغ قبل استحقاقه."
         )
     if kind == VisitPayment.Kind.PATIENT:
         outstanding = patient_outstanding(invoice)

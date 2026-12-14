@@ -146,6 +146,9 @@ class SecureTransportSettingsTests(TestCase):
         env["SECRET_KEY"] = "x" * 60
         env["ALLOWED_HOSTS"] = "erp.example.com"
         env["CORS_ALLOWED_ORIGINS"] = "https://erp.example.com"
+        # إعدادات الإنتاج تفرض FIELD_ENCRYPTION_KEY (حارس settings) — يُمرَّر
+        # كما يمرّره .env الحقيقي، وإلا وقف التحميل قبل فحص الكوكيز.
+        env["FIELD_ENCRYPTION_KEY"] = "secure-transport-test-key-not-a-real-fernet-key"
         env.setdefault("DATABASE_URL", "postgres://postgres:@/erp_v3?host=/tmp/pgdata2")
         completed = subprocess.run(
             [sys.executable, "-c", SECURE_SETTINGS_SCRIPT, BACKEND_DIR],

@@ -18,6 +18,12 @@ class BackupScheduleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
     def get_overdue(self, obj):
         return obj.is_overdue()
 
+    def validate_keep_n(self, value):
+        """الاحتفاظ بأقل من نسخة واحدة يمحو كل النسخ — يُرفض."""
+        if value < 1:
+            raise serializers.ValidationError("الاحتفاظ يجب أن يكون نسخة واحدة على الأقل (1 أو أكثر).")
+        return value
+
     class Meta:
         model = BackupSchedule
         fields = [

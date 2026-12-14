@@ -413,6 +413,8 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         for cell in sheet[1]:
             cell.font = Font(bold=True)
             cell.alignment = Alignment(horizontal="center", vertical="center")
+        from core.excel import neutralise_formula_cells
+
         status_labels = {value: label for value, label in Employee.Status.choices}
         for employee in queryset:
             sheet.append(
@@ -427,6 +429,9 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                     status_labels.get((employee.status or "").lower(), employee.status or "—"),
                 ]
             )
+            # أسماء الموظفين والأكواد بيانات مستخدم: خلية تبدأ بـ«=» أو «+»
+            # تُثبَّت نصًا حتى لا تُنفَّذ كصيغة عند فتح الملف.
+            neutralise_formula_cells(sheet[sheet.max_row])
         for index, width in enumerate([14, 34, 22, 24, 20, 14, 16, 14], start=1):
             sheet.column_dimensions[get_column_letter(index)].width = width
         for row in sheet.iter_rows(min_row=2, min_col=7, max_col=7):
@@ -579,6 +584,27 @@ class PayrollComponentViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVi
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
     }
+
+    def _assert_company_wide(self, verb):
+        """بنود المرتبات إعداد على مستوى الشركة كلها — لا يعدّلها دور فرعي."""
+        from permissions.services import permission_is_company_wide
+
+        if not permission_is_company_wide(self.request.user, self.get_company(), "hr", verb):
+            raise PermissionDenied(
+                "بنود المرتبات إعداد على مستوى الشركة كلها — يحتاج صلاحية hr من دور عام غير مقيّد بفرع، لا من دور فرعي."
+            )
+
+    def perform_create(self, serializer):
+        self._assert_company_wide("edit")
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self._assert_company_wide("edit")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        self._assert_company_wide("delete")
+        return super().perform_destroy(instance)
 
     def destroy(self, request, *args, **kwargs):
         """بند مسند لموظفين لا يُحذف (حماية المراجع في قاعدة البيانات) —
@@ -1360,6 +1386,15 @@ class LeavePolicyView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
+        # سياسة الإجازات أساس رصيد كل الموظفين في كل الفروع — دور فرعي
+        # لا يغيّرها ولو حمل hr:edit داخل فرعه.
+        from permissions.services import permission_is_company_wide
+
+        if not permission_is_company_wide(request.user, company, "hr", "edit"):
+            return Response(
+                {"detail": "سياسة الإجازات على مستوى الشركة كلها — تعديلها يحتاج صلاحية hr من دور عام."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         policy = leave_policy_for(company)
         serializer = LeavePolicySerializer(policy, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)

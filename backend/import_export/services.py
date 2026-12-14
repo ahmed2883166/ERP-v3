@@ -656,11 +656,16 @@ def _export_rows(entity_key, company, branch=None):
 
 def build_workbook(headers, rows):
     """يبني ملف .xlsx في الذاكرة من عناوين وصفوف."""
+    from core.excel import neutralise_formula_cells
+
     wb = Workbook()
     ws = wb.active
     ws.append(headers)
     for row in rows:
         ws.append([_workbook_cell(v) for v in row])
+        # تحييد حقن الصيغ: بيانات مستخدم (اسم عميل/مورد/موظف) تبدأ بـ«=»
+        # أو «+» أو «-» أو «@» تُكتب نصًا صريحًا لا صيغةً تُنفَّذ.
+        neutralise_formula_cells(ws[ws.max_row])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)

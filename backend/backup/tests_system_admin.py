@@ -143,8 +143,17 @@ class BackupSystemAdminTests(TestCase):
         self.assertEqual(resp.status_code, 403, resp.content)
         self.assertEqual(self._detail(resp), system_admin_message(ACTION_DOWNLOAD))
 
-    def test_admin_can_download_stored_backup(self):
+    def test_admin_cannot_download_stored_backup(self):
+        """نسخة كاملة من قاعدة البيانات (كل الشركات): المشرف العام وحده."""
         self._stored_backup()
+        self._as(self.admin)
+        resp = self.client.get(f"/api/backup/auto/{STORED_BACKUP}/")
+        self.assertEqual(resp.status_code, 403, resp.content)
+
+    def test_superuser_can_download_stored_backup(self):
+        self._stored_backup()
+        self.admin.is_superuser = True
+        self.admin.save(update_fields=["is_superuser"])
         self._as(self.admin)
         resp = self.client.get(f"/api/backup/auto/{STORED_BACKUP}/")
         self.assertEqual(resp.status_code, 200)
@@ -234,9 +243,17 @@ class BackupSystemAdminTests(TestCase):
         self.assertEqual(self._detail(resp), "لا توجد شركة نشطة.")
         self.assertEqual(BackupSchedule.objects.count(), 0)
 
-    def test_company_admin_can_still_download(self):
-        """تنزيل حقيقي (pg_dump) كما كان — في اختبار مستقل: واجهة التنزيل
+    def test_company_admin_cannot_download_whole_database(self):
+        """نسخة قاعدة البيانات كاملة تحتوي بيانات كل الشركات — للمشرف العام وحده."""
+        self._as(self.admin)
+        download = self.client.get("/api/backup/download/")
+        self.assertEqual(download.status_code, 403, download.content)
+
+    def test_superuser_downloads_whole_database(self):
+        """تنزيل حقيقي (pg_dump) للمشرف العام — اختبار مستقل: واجهة التنزيل
         خارج معاملة الطلب (non_atomic_requests) فلا يتبع ردَّها استعلام."""
+        self.admin.is_superuser = True
+        self.admin.save(update_fields=["is_superuser"])
         self._as(self.admin)
         download = self.client.get("/api/backup/download/")
         self.assertEqual(download.status_code, 200)
@@ -267,9 +284,10 @@ class BackupSystemAdminTests(TestCase):
         self.assertTrue(status.data["system_admin"])
         resp = self.client.put("/api/backup/settings/", {"secondary_dir": ""}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        # التنزيل آخر طلب في الاختبار (واجهة خارج معاملة الطلب).
+        # التنزيل آخر طلب في الاختبار (واجهة خارج معاملة الطلب): نسخة القاعدة
+        # الكاملة للمشرف العام وحده، ودور عام على شركة واحدة لا يكفي.
         download = self.client.get("/api/backup/download/")
-        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.status_code, 403)
 
     def test_branch_all_holder_is_allowed_even_if_role_on_branch(self):
         self._as(self.branch_all_user)

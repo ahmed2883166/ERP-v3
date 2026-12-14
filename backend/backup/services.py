@@ -290,12 +290,25 @@ def get_backup_settings(company):
     return settings_obj
 
 
-def _prune_dir(directory, prefix, keep):
+def _prune_dir(directory, prefix, keep, company=None):
+    """حذف النسخ القديمة والاحتفاظ بآخر `keep` نسخة — ولا تقل عن نسخة واحدة.
+
+    keep=0 (أو أي قيمة أقل من 1) كان يمحو كل النسخ المجدولة: سياسة الاحتفاظ
+    لا تفرّغ المجلد أبدًا، فآخر نسخة تبقى دائمًا (النسخة هي شبكة الأمان
+    الأخيرة، وحذفها يجعل التقليم نفسه سببَ فقدان البيانات).
+
+    company: يقتصر التقليم على ملفات تلك الشركة وملفات ما قبل معرّف الشركة
+    (بلا وسم) — فلا يمحو جدولُ شركةٍ احتياطيَّ شركةٍ أخرى.
+    """
     files = sorted(
         Path(directory).glob(f"{prefix}*.dump"),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
+    company_id = company if isinstance(company, int) else getattr(company, "pk", None)
+    if company_id is not None:
+        files = [path for path in files if backup_file_company_id(path.name) in (None, company_id)]
+    keep = max(1, int(keep or 0))
     for old in files[keep:]:
         try:
             old.unlink()
@@ -370,7 +383,10 @@ def copy_to_secondary(company, primary_path, *, prefix, keep):
         dest_dir, _ = validate_secondary_dir(settings_obj.secondary_dir)
         dest = dest_dir / Path(primary_path).name
         shutil.copy2(primary_path, dest)
-        _prune_dir(dest_dir, _company_tag(prefix, company), keep)
+        # نفس بادئة الملفات الفعلية (بلا وسم شركة): الوسم يُطابق داخل
+        # _prune_dir بحسب معرّف الشركة في اسم الملف — وبادئة موسومة كانت
+        # لا تطابق ملفًا بلا وسم فلا يُقلَّم شيء في الوجهة الثانية أبدًا.
+        _prune_dir(dest_dir, prefix, keep, company=company)
         result.update(ok=True, path=str(dest))
     except Exception as exc:  # فشل الثانية يُسجَّل ولا يكسر الأساسية
         result["error"] = str(exc)
@@ -490,7 +506,7 @@ def prune_scheduled_backups(keep=7, company=None):
     مع `company` يقتصر الحذف على ملفات تلك الشركة وحدها: جدول شركة لا
     يمحو احتياطي شركة أخرى مهما كان الاحتفاظ صغيرًا.
     """
-    _prune_dir(backup_dir(), _company_tag(SCHEDULED_BACKUP_PREFIX, company), keep)
+    _prune_dir(backup_dir(), SCHEDULED_BACKUP_PREFIX, keep, company=company)
 
 
 SCHEDULED_BACKUP_MAX_ATTEMPTS = 3
@@ -672,7 +688,7 @@ def _run_scheduled_backup_locked(schedule):
 
 
 def prune_auto_backups(keep=AUTO_BACKUP_KEEP, company=None):
-    _prune_dir(backup_dir(), _company_tag(AUTO_BACKUP_PREFIX, company), keep)
+    _prune_dir(backup_dir(), AUTO_BACKUP_PREFIX, keep, company=company)
 
 
 def list_auto_backups(company=None):
@@ -1350,17 +1366,27 @@ def perform_wipe(company, *, actor):
 
     بيانات الشركات الأخرى لا تُمسّ، وسجل التدقيق لا يُمحى: صفوفه
     تُفصل عن الشركة المحذوفة (company=NULL) وتبقى بفعلها وفاعلها
-    وبيانها وتفاصيلها — ومنها حدث التصفير نفسه. يعيد ملخص ما حُذف.
+    وبيانها وتفاصيلها — ومنها حدث التصفير نفسه. ويعيد البرنامج إلى حالة
+    جديدة فعلًا: مستخدمو الشركة (عدا من طلب التصفير) يُحذفون، وتُحذف
+    جلساتهم ورموز دخولهم وأجهزتهم وتحديات مصادقتهم الثنائية. يعيد ملخص
+    ما حُذف.
 
     actor: من طلب المسح. إلزامي عن قصد: مسح كل بيانات شركة إجراء
     إداري على مستوى الشركة لا على مستوى فرع، فلا يُسمح به لدور مقيّد بفرع.
     """
-    from core.models import User
+    from rest_framework.authtoken.models import Token
+
+    from core.models import MfaChallenge, MfaDevice, User
+    from core.session_auth import revoke_sessions_for_users
 
     assert_system_backup_admin(actor, company, action=ACTION_RESET)
 
     scoped = _company_scoped_querysets(company)
     counts = {model._meta.label: qs.count() for model, qs in scoped.items()}
+    # حسابات الشركة قبل المسح: حذف صف الشركة يجعل company على مستخدميها
+    # NULL (SET_NULL)، فلا يمكن تعدادهم بعده.
+    company_user_ids = list(User.objects.filter(company=company).values_list("pk", flat=True))
+    other_user_ids = [pk for pk in company_user_ids if pk != getattr(actor, "pk", None)]
     with transaction.atomic():
         # فصل سجل التدقيق عن الشركة قبل حذفها (PROTECT يمنع الحذف
         # وهو مرتبط بها) — تحديث خام مقصود هنا وحده، بلا حذف أي صف.
@@ -1375,6 +1401,17 @@ def perform_wipe(company, *, actor):
         # بينما الحذف المنفصل يجد قاعدة لم يعد فيها أي صف يشير للهدف.
         for model in _wipe_order(list(scoped)):
             scoped[model].delete()
+        # الحسابات والجلسات والرموز والمصادقة الثنائية: التصفير يعيد البرنامج
+        # إلى حالة جديدة، فلا يبقى مستخدم شركة يدخل بحساب قديم، ولا جلسة
+        # مفتوحة، ولا رمز API صالح، ولا جهاز مصادقة ثنائية. يبقى حساب من
+        # طلب التصفير وحده (ليدخل من جديد بكلمة مروره) — بلا جلسات ولا رموز
+        # ولا أجهزة، فيُطلب منه تسجيل المصادقة الثنائية من جديد.
+        Token.objects.filter(user_id__in=company_user_ids).delete()
+        revoke_sessions_for_users(company_user_ids)
+        MfaDevice.objects.filter(user_id__in=company_user_ids).delete()
+        MfaChallenge.objects.filter(user_id__in=company_user_ids).delete()
+        if other_user_ids:
+            User.objects.filter(pk__in=other_user_ids).delete()
     remaining = {
         model._meta.label: qs.count() for model, qs in _company_scoped_querysets(company).items() if qs.count()
     }
@@ -1382,6 +1419,7 @@ def perform_wipe(company, *, actor):
         "deleted": counts,
         "total_deleted": sum(counts.values()),
         "remaining": remaining,
+        "users_deleted": len(other_user_ids),
         "users_kept": User.objects.count(),
     }
 

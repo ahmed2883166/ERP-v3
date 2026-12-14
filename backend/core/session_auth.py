@@ -101,6 +101,39 @@ def revoke_user_sessions(user) -> int:
     return deleted
 
 
+def revoke_sessions_for_users(user_ids) -> int:
+    """يحذف جلسات مجموعة مستخدمين (تصفير شركة) — نفس قاعدة revoke_user_sessions."""
+    from django.contrib.sessions.models import Session
+    from django.utils import timezone
+
+    if "sessions.backends.db" not in str(settings.SESSION_ENGINE):
+        return 0
+    wanted = {str(pk) for pk in user_ids}
+    if not wanted:
+        return 0
+    deleted = 0
+    for session in Session.objects.filter(expire_date__gte=timezone.now()).iterator():
+        if str(session.get_decoded().get("_auth_user_id") or "") in wanted:
+            session.delete()
+            deleted += 1
+    return deleted
+
+
+def _revoke_exchanged_token(request) -> bool:
+    """الرمز الذي بدّل نفسه بجلسة يُحذف — لا يبقى صالحًا بعد التبادل.
+
+    بلا هذا الحذف كانت الجلسة تُفتح والرمز يبقى صالحًا إلى الأبد: نسخة
+    مسروقة من localStorage تظل طريق دخول دائمًا حتى بعد «الترحيل» للجلسة.
+    """
+    from rest_framework.authtoken.models import Token
+
+    token = getattr(request, "auth", None)
+    if isinstance(token, Token):
+        token.delete()
+        return True
+    return False
+
+
 def auth_payload(request, user):
     """جسم رد موحّد لمسارات الدخول/تغيير كلمة المرور/الإعداد.
 
@@ -141,4 +174,6 @@ def exchange_session(request):
     if not session_auth_enabled():
         return Response({"user": UserSerializer(request.user).data, "auth_mode": MODE_TOKEN})
     start_session(request, request.user)
+    # بعد فتح الجلسة: الرمز الذي جاء به الطلب يُبطل (لا يبقى طريق دخول ثانٍ).
+    _revoke_exchanged_token(request)
     return Response({"user": UserSerializer(request.user).data, "auth_mode": MODE_SESSION})

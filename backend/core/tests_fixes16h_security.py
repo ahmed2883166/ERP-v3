@@ -60,6 +60,9 @@ class CorsSettingsTests(TestCase):
             "DATABASE_URL": "postgres://erp:erp@localhost:5432/erp_v3",
             "SECRET_KEY": "x" * 50,
             "ALLOWED_HOSTS": "example.com",
+            # مفتاح الحقول إلزامي في الإنتاج (حارس settings) — الاختبار يقرأ
+            # إعدادات الإنتاج، فيمرّره كما يمرّره .env الحقيقي.
+            "FIELD_ENCRYPTION_KEY": "cors-settings-test-key-not-a-real-fernet-key",
         }
         base.pop("CORS_ALLOWED_ORIGINS", None)
         base.update(env)

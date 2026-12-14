@@ -173,6 +173,10 @@ class BackupTests(TestCase):
         self.assertEqual(resp.data["auto_backups"], [])
 
     def test_download_is_real_pg_dump(self):
+        # نسخة القاعدة كاملة (كل الشركات): المشرف العام وحده — تغيير مقصود
+        # في دفعة 2، واختبارات backup.tests_system_admin تحدّثت معه.
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
         resp = self.client.get("/api/backup/download/")
         self.assertEqual(resp.status_code, 200)
         body = b"".join(resp.streaming_content)
@@ -361,7 +365,9 @@ class BackupTests(TestCase):
         admin = User.objects.get(username="admin")
         self.assertIsNone(admin.company)
         self.assertTrue(admin.check_password(ADMIN_PASSWORD))
-        self.assertTrue(User.objects.filter(username="viewer").exists())
+        # التصفير يعيد البرنامج لحالة جديدة: مستخدمو الشركة عدا من طلبه
+        # يُحذفون (دفعة 2)، فلا يبقى حساب قديم يدخل بعد المسح.
+        self.assertFalse(User.objects.filter(username="viewer").exists())
         # الرمز استُخدم، والنسخة التلقائية ما زالت على القرص.
         req = ResetRequest.objects.get(user=self.user)
         self.assertIsNotNone(req.used_at)

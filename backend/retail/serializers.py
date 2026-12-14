@@ -2440,9 +2440,19 @@ class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
 
 
 class PosPreviewSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """إجماليات السلة قبل البيع: نفس بنود البيع بلا فرع ولا دفع."""
+    """إجماليات السلة قبل البيع.
+
+    شاشة البيع ترسل نفس جسم البيع (branch، payment_method، treasury_account)
+    إلى المعاينة أيضًا — هذه الحقول مقبولة هنا وتُهمَل لأن المعاينة لا تكتب
+    شيئًا ولا تفتح جلسة؛ رفضها كان يكسر شاشة البيع.
+    """
 
     company = serializers.PrimaryKeyRelatedField(read_only=True)
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    payment_method = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
     customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all(), required=False, allow_null=True)
     items = PosItemSerializer(many=True)
     invoice_discount = serializers.DecimalField(

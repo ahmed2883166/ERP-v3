@@ -1251,6 +1251,8 @@ export function EmployeeExtras({
   const [discDate, setDiscDate] = useState(today());
   const [discType, setDiscType] = useState("warning");
   const [discReason, setDiscReason] = useState("");
+  // خصم مالي على الجزاء: الخادم يقبله والشاشة كانت لا ترسله فيُسجَّل الجزاء بلا خصم.
+  const [discDeduction, setDiscDeduction] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -1300,8 +1302,10 @@ export function EmployeeExtras({
         action_date: discDate,
         action: discType,
         description: discReason,
+        deduction_amount: discDeduction ? Number(discDeduction) : 0,
       });
       setDiscReason("");
+      setDiscDeduction("");
       setReloadKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر حفظ الجزاء");
@@ -1461,6 +1465,17 @@ export function EmployeeExtras({
                 value={discReason}
                 onChange={(e) => setDiscReason(e.target.value)}
                 required
+              />
+            </label>
+            <label className="field">
+              <span>مبلغ الخصم (اختياري)</span>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={discDeduction}
+                onChange={(e) => setDiscDeduction(e.target.value)}
+                placeholder="صفر = بلا خصم مالي"
               />
             </label>
             <div className="form-actions">

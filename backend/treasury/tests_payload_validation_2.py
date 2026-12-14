@@ -96,10 +96,11 @@ class TreasuryLeftoverPayloadTests(TestCase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("bogus", resp.data)
 
-    def test_post_unrealized_accepts_empty_date(self):
+    def test_post_unrealized_requires_a_date(self):
         resp = self.client.post(
             "/api/treasury/fx-transactions/post-unrealized/",
             {"as_of": ""},
             format="json",
         )
-        self.assertIn(resp.status_code, (200, 201), resp.content)
+        # الخدمة تشترط تاريخًا للتقييم — "" تعني «لا تاريخ» فتردّ 400.
+        self.assertEqual(resp.status_code, 400, resp.content)

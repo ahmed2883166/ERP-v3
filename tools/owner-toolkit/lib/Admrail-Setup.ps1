@@ -98,6 +98,25 @@ function Get-PrerequisiteReport {
         }
     }
 
+    # Django فعليًا: استيراد حقيقي داخل بايثون البرنامج، لا مجرد وجود بايثون.
+    if ($pythonStatus.Found -and $pythonStatus.PipOk -and $appRoot) {
+        try {
+            $djangoStatus = Get-DjangoImportStatus -AppRoot $appRoot
+            if ($djangoStatus.Ok) {
+                $items += [pscustomobject]@{ Name = "Django"; Status = "OK"; Detail = $djangoStatus.Message; Hint = ""; Link = "" }
+            } else {
+                $items += [pscustomobject]@{
+                    Name = "Django"; Status = "FAIL"
+                    Detail = $djangoStatus.Message
+                    Hint = "اضغط «إعداد كامل بضغطة واحدة» — يثبّت مكتبات requirements.txt تلقائيًا ثم يتحقق مرة أخرى."
+                    Link = ""
+                }
+            }
+        } catch {
+            $items += [pscustomobject]@{ Name = "Django"; Status = "WARN"; Detail = ("تعذّر فحص استيراد Django: " + $_.Exception.Message); Hint = "اضغط «إعداد كامل بضغطة واحدة»."; Link = "" }
+        }
+    }
+
     # Node.js (لبناء الواجهة فقط) — يُثبَّت تلقائيًا إن كان مطلوبًا وناقصًا
     $nodeStatus = Get-NodeRuntimeStatus
     $frontendBuilt = $false
@@ -106,9 +125,9 @@ function Get-PrerequisiteReport {
         $items += [pscustomobject]@{ Name = "Node.js"; Status = "OK"; Detail = ("Node.js " + $nodeStatus.Version + " — npm: " + $nodeStatus.NpmPath); Hint = ""; Link = "" }
     } elseif ($nodeStatus.Found) {
         $items += [pscustomobject]@{
-            Name = "Node.js"; Status = "WARN"
-            Detail = ("الموجود Node.js " + $nodeStatus.Version + " وهو أقدم من " + $script:MinimumNodeVersion + ".")
-            Hint = "اضغط «تثبيت Node.js تلقائيًا» — نسخة أحدث داخل مجلد الأداة بلا صلاحيات مسؤول."
+            Name = "Node.js"; Status = $(if ($frontendBuilt) { "WARN" } else { "FAIL" })
+            Detail = ("Node قديم (" + $nodeStatus.Version + ") — محتاج 18 أو أحدث.")
+            Hint = $(if ($frontendBuilt) { "الواجهة مبنية بالفعل — لا حاجة إليه الآن، يُحدَّث فقط لإعادة البناء." } else { "اضغط «تثبيت Node.js تلقائيًا»، أو ضع مجلد frontend\dist جاهزًا وتخطَّ البناء كله." })
             Link = ""
         }
     } elseif ($frontendBuilt) {
@@ -125,8 +144,8 @@ function Get-PrerequisiteReport {
     if ($appRoot) {
         $items += [pscustomobject]@{
             Name = "الواجهة المبنية"; Status = $(if ($frontendBuilt) { "OK" } else { "FAIL" })
-            Detail = $(if ($frontendBuilt) { "frontend\dist\index.html موجود." } else { "frontend\dist غير موجود — البرنامج لا يفتح بلا بناء الواجهة." })
-            Hint = $(if ($frontendBuilt) { "" } else { "اضغط «بناء الواجهة» (يحتاج Node.js)." })
+            Detail = $(if ($frontendBuilt) { "الواجهة موجودة — تخطي البناء (frontend\dist\index.html)." } else { "frontend\dist غير موجود — البرنامج لا يفتح بلا بناء الواجهة." })
+            Hint = $(if ($frontendBuilt) { "" } else { "ضع مجلد frontend\dist جاهزًا (بلا Node إطلاقًا)، أو اضغط «بناء الواجهة» بعد تثبيت Node 18+." })
             Link = ""
         }
         $envPath = Get-EnvFilePath -AppRoot $appRoot

@@ -17,7 +17,7 @@
 
 $script:MinimumPythonVersion   = "3.12"
 $script:PythonInstallerVersion = "3.12.10"   # آخر إصدار 3.12 فيه مثبّت ويندوز رسمي (بعدها إصدارات أمنية بلا مثبّتات)
-$script:MinimumNodeVersion     = "20.0"
+$script:MinimumNodeVersion     = "18.0"
 $script:NodeFallbackVersion    = "v26.15.0"  # يُستخدم لو تعذّر قراءة قائمة إصدارات Node (بلا إنترنت)
 $script:MinimumPostgresMajor   = 19
 
@@ -1094,4 +1094,147 @@ function Install-ErpPrerequisites {
     $postgres = Get-PostgresLocalStatus -AppRoot $appRoot
     Say (Get-PostgresGuidanceText -Status $postgres)
     return [pscustomobject]@{ Items = $results; Postgres = $postgres }
+}
+
+
+function Get-DjangoImportStatus {
+    <# هل Django يُستورد فعليًا داخل بايثون البرنامج؟ استيراد حقيقي لا مجرد وجود بايثون. #>
+    param([string]$AppRoot)
+    $python = $null
+    try { $python = Get-PythonExe -AppRoot $AppRoot } catch { }
+    if (-not $python) {
+        return [pscustomobject]@{ Ok = $false; Version = ""; Message = "بايثون غير موجود — اضغط «إعداد كامل بضغطة واحدة»." }
+    }
+    $probe = Invoke-Process -FilePath $python -Arguments @("-c", "import django; print(django.get_version())") -WorkingDirectory $AppRoot -TimeoutSec 120
+    if ($probe.ExitCode -eq 0) {
+        $version = ($probe.Output | Out-String).Trim()
+        return [pscustomobject]@{ Ok = $true; Version = $version; Message = ("Django " + $version + " يُستورد بنجاح.") }
+    }
+    $text = ((($probe.Error | Out-String) + " " + ($probe.Output | Out-String))).Trim()
+    if ($text.Length -gt 240) { $text = $text.Substring(0, 240) }
+    if (-not $text) { $text = "لا رسالة من بايثون." }
+    return [pscustomobject]@{ Ok = $false; Version = ""; Message = ("Django لا يُستورد: " + $text) }
+}
+
+function Get-NodeVersionProblem {
+    <#
+      رسالة واضحة عن سبب عدم صلاحية Node.js لبناء الواجهة، أو $null لو صالح.
+      الغرض: التوقف برسالة دقيقة قبل المحاولة، بدل «فشل بناء الواجهة» العامة.
+    #>
+    param($Status)
+    if (-not $Status) { $Status = Get-NodeRuntimeStatus }
+    if (-not $Status.Found) {
+        return "Node.js غير مثبت — بناء الواجهة يحتاج Node 18 أو أحدث."
+    }
+    if (-not (Test-VersionAtLeast $Status.Version $script:MinimumNodeVersion)) {
+        return ("Node قديم (" + $Status.Version + ") — محتاج 18 أو أحدث.")
+    }
+    return $null
+}
+
+function Install-ErpFullSetup {
+    <#
+      إعداد كامل بضغطة واحدة: بايثون، ثم مكتبات requirements.txt، ثم الواجهة المبنية،
+      ثم تحقق نهائي حقيقي باستيراد Django. ينتهي بحالة واحدة واضحة: Ok=True ورسالة
+      «جاهز»، أو Ok=False وسطر واحد يقول المطلوب. لا يسأل أي سؤال ولا يترك المستخدم
+      يبحث عن زر آخر.
+    #>
+    param([switch]$Force, [switch]$WhatIf, [scriptblock]$OnLine)
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $items = @()
+    $appRoot = $null
+    try { $appRoot = Get-AppRoot } catch { }
+
+    # 1) بايثون
+    Say "الخطوة 1 من 4: بايثون ..."
+    $python = Install-PythonRuntime -Force:$Force -WhatIf:$WhatIf -OnLine $OnLine
+    $items += [pscustomobject]@{ Name = "Python"; Result = $python }
+    if (-not $python.Ok) {
+        return [pscustomobject]@{
+            Ok = $false
+            Items = $items
+            Postgres = $null
+            Message = ("توقف عند بايثون — " + $python.Message + " أعد المحاولة، وإن تكرر نزّل Python " + $script:PythonInstallerVersion + " يدويًا من " + $script:DownloadLinks.Python)
+        }
+    }
+
+    # 2) مكتبات requirements.txt — هذا ما كان ناقصًا فظهر «Django غير موجود»
+    Say "الخطوة 2 من 4: مكتبات بايثون (requirements.txt) ..."
+    if ($WhatIf) {
+        Say "وضع المعاينة: كان سيُنفَّذ pip install -r requirements.txt."
+        $requirements = [pscustomobject]@{ Ok = $true; Message = "معاينة: تثبيت المكتبات." }
+    } else {
+        try {
+            Install-ErpPythonRequirements -OnLine $OnLine
+            $requirements = [pscustomobject]@{ Ok = $true; Message = "حزم requirements.txt مثبتة." }
+        } catch {
+            $requirements = [pscustomobject]@{ Ok = $false; Message = $_.Exception.Message }
+        }
+    }
+    $items += [pscustomobject]@{ Name = "مكتبات بايثون"; Result = $requirements }
+    if (-not $requirements.Ok) {
+        return [pscustomobject]@{
+            Ok = $false
+            Items = $items
+            Postgres = $null
+            Message = ("توقف عند مكتبات بايثون — " + $requirements.Message + " تأكد من الإنترنت ثم أعد المحاولة.")
+        }
+    }
+
+    # 3) الواجهة المبنية (Node.js يُثبَّت تلقائيًا إن كان البناء لازمًا)
+    Say "الخطوة 3 من 4: الواجهة المبنية ..."
+    if ($appRoot -and (Test-FrontendBuilt -AppRoot $appRoot)) {
+        # الواجهة جاهزة: لا Node ولا npm ولا بناء. هذا المسار مقصود لأجهزة بلا Node أصلًا.
+        Say "الواجهة موجودة — تخطي البناء."
+        $frontend = [pscustomobject]@{ Ok = $true; Message = "الواجهة موجودة — تخطي البناء." }
+    } elseif ($WhatIf) {
+        $frontend = [pscustomobject]@{ Ok = $true; Message = "معاينة: بناء الواجهة." }
+    } else {
+        try {
+            $nodeStatus = Get-NodeRuntimeStatus
+            $nodeProblem = Get-NodeVersionProblem -Status $nodeStatus
+            if ($nodeProblem -and $nodeStatus.Found) {
+                # Node موجود لكنه قديم: نقول السبب بالظبط ونتوقف، ولا نحاول بناء يفشل برسالة عامة.
+                throw ($nodeProblem + " حدّثه من زر «تثبيت Node.js تلقائيًا»، أو ضع مجلد frontend\dist جاهزًا وتخطَّ البناء كله.")
+            }
+            if ($nodeProblem) {
+                Say "Node.js مطلوب لبناء الواجهة — تثبيت تلقائي ..."
+                $node = Install-NodeRuntime -Force:$Force -OnLine $OnLine
+                if (-not $node.Ok) { throw ($nodeProblem + " " + $node.Message) }
+                $nodeProblem = Get-NodeVersionProblem -Status (Get-NodeRuntimeStatus)
+                if ($nodeProblem) { throw $nodeProblem }
+            }
+            Build-ErpFrontend -OnLine $OnLine
+            $frontend = [pscustomobject]@{ Ok = $true; Message = "الواجهة بُنيت." }
+        } catch {
+            $frontend = [pscustomobject]@{ Ok = $false; Message = $_.Exception.Message }
+        }
+    }
+    $items += [pscustomobject]@{ Name = "الواجهة المبنية"; Result = $frontend }
+    if (-not $frontend.Ok) {
+        return [pscustomobject]@{
+            Ok = $false
+            Items = $items
+            Postgres = $null
+            Message = ("توقف عند الواجهة — " + $frontend.Message + " أعد المحاولة، وإن تكرر نزّل Node.js LTS من " + $script:DownloadLinks.Node)
+        }
+    }
+
+    # 4) تحقق نهائي حقيقي: استيراد Django داخل بايثون البرنامج
+    Say "الخطوة 4 من 4: تحقق نهائي (استيراد Django) ..."
+    $django = Get-DjangoImportStatus -AppRoot $appRoot
+    $items += [pscustomobject]@{ Name = "استيراد Django"; Result = [pscustomobject]@{ Ok = $django.Ok; Message = $django.Message } }
+    if (-not $django.Ok) {
+        return [pscustomobject]@{ Ok = $false; Items = $items; Postgres = $null; Message = ("التحقق فشل — " + $django.Message + " أعد المحاولة، وإن تكرر ابعت نص الخطأ ده للمورّد.") }
+    }
+
+    $postgres = $null
+    try { $postgres = Get-PostgresLocalStatus -AppRoot $appRoot } catch { }
+    Say (Get-PostgresGuidanceText -Status $postgres)
+    return [pscustomobject]@{
+        Ok = $true
+        Items = $items
+        Postgres = $postgres
+        Message = ("جاهز — " + $django.Message + " والواجهة مبنية. الخطوة التالية: «الإعداد الأول» لضبط قاعدة البيانات.")
+    }
 }

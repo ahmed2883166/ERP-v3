@@ -46,6 +46,7 @@ try {
     Check "3.12.10 أحدث من 3.12" { Test-VersionAtLeast "3.12.10" "3.12" }
     Check "3.10.11 أقدم من 3.12" { -not (Test-VersionAtLeast "3.10.11" "3.12") }
     Check "v26.15.0 أحدث من 20" { Test-VersionAtLeast "v26.15.0" "20.0" }
+    Check "v18.0.0 يطابق الحد الأدنى 18" { Test-VersionAtLeast "v18.0.0" $script:MinimumNodeVersion }
     Check "نص فارغ ليس إصدارًا" { -not (Test-VersionAtLeast "" "3.12") }
 
     Write-Host "2) قرار تثبيت Python"
@@ -58,7 +59,8 @@ try {
 
     Write-Host "3) قرار تثبيت Node.js"
     Check "غير مثبت -> تثبيت" { (Get-NodeInstallDecision -DetectedVersion "").Action -eq "Install" }
-    Check "v18.20.0 -> تثبيت" { (Get-NodeInstallDecision -DetectedVersion "v18.20.0").Action -eq "Install" }
+    Check "v17.9.0 (أقدم من 18) -> تثبيت" { (Get-NodeInstallDecision -DetectedVersion "v17.9.0").Action -eq "Install" }
+    Check "v18.20.0 (18 أو أحدث) -> تخطٍّ" { (Get-NodeInstallDecision -DetectedVersion "v18.20.0").Action -eq "Skip" }
     Check "v26.15.0 -> تخطٍّ" { (Get-NodeInstallDecision -DetectedVersion "v26.15.0").Action -eq "Skip" }
     Check "قرار Node يذكر عدم الحاجة لصلاحيات مسؤول" { (Get-NodeInstallDecision -DetectedVersion "").Reason -match "مسؤول" }
 

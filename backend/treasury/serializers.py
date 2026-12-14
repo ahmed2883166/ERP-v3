@@ -216,13 +216,13 @@ class TreasuryFxCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     counterpart_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
 
 
-class TreasuryAccountOpeningDateSerializer(serializers.Serializer):
+class TreasuryAccountOpeningDateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تاريخ الرصيد الافتتاحي: تاريخ حقيقي أو "" (يُترك للخدمة)."""
 
     opening_date = BlankableDateField()
 
 
-class ConfirmNegativeTreasurySerializer(serializers.Serializer):
+class ConfirmNegativeTreasurySerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تأكيد الرصيد السالب Boolean صريح — نص "false" ماكانش يعني رفضًا."""
 
     confirm_negative_treasury = serializers.BooleanField(required=False, allow_null=True, default=None)
@@ -236,7 +236,7 @@ class TreasuryFxPreviewSerializer(TreasuryFxCreateSerializer):
     )
 
 
-class UnrealizedAsOfSerializer(serializers.Serializer):
+class UnrealizedAsOfSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تاريخ الفروق غير المحققة — as_of أو date، يقبل ""."""
 
     as_of = BlankableDateField()

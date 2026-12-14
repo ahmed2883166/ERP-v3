@@ -175,7 +175,8 @@ class TreasuryTransactionCreateSerializer(CompanyScopedRelatedFieldsMixin, seria
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     kind = serializers.ChoiceField(choices=TreasuryTransaction.Kind.choices)
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
-    transaction_date = serializers.DateField()
+    # اختياري: الخدمة تعتمد تاريخ اليوم عند غيابه (سلوك قائم لا نغيّره).
+    transaction_date = BlankableDateField()
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     counterpart_account = serializers.PrimaryKeyRelatedField(
         queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
@@ -211,7 +212,8 @@ class TreasuryFxCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all())
     amount_fc = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     exchange_rate = serializers.DecimalField(max_digits=18, decimal_places=6, min_value=Decimal("0.000001"))
-    transaction_date = serializers.DateField()
+    # اختياري: الخدمة تعتمد تاريخ اليوم عند غيابه.
+    transaction_date = BlankableDateField()
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     counterpart_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
 
@@ -225,8 +227,9 @@ class TreasuryAccountOpeningDateSerializer(serializers.Serializer):
     opening_date = BlankableDateField()
 
 
-class ConfirmNegativeTreasurySerializer(serializers.Serializer):
-    # يقرأ علم التأكيد من جسم فيه حقول أخرى (company وغيرها).
+class ConfirmNegativeTreasurySerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    # يقرأ علم التأكيد من جسم فيه company — تُقبل كصدى للقراءة فقط.
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
 
     """تأكيد الرصيد السالب Boolean صريح — نص "false" ماكانش يعني رفضًا."""
 
@@ -241,8 +244,9 @@ class TreasuryFxPreviewSerializer(TreasuryFxCreateSerializer):
     )
 
 
-class UnrealizedAsOfSerializer(serializers.Serializer):
-    # يقرأ التاريخ من جسم فيه company — لا يرفض بقية الحقول.
+class UnrealizedAsOfSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    # يقرأ التاريخ من جسم فيه company — تُقبل كصدى ويُرفض أي حقل مجهول آخر.
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
 
     """تاريخ الفروق غير المحققة — as_of أو date، يقبل ""."""
 

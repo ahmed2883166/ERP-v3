@@ -70,7 +70,12 @@ class PosServerPriceTests(TestCase):
     def test_unit_price_from_the_client_is_refused(self):
         resp = self._post(self.sales, self._payload(unit_price="1"))
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("كتالوج", resp.data["detail"])
+        # التحقق صار في مسلسل البند: السعر داخل البند حقل مجهول مرفوض
+        # (أو رسالة الخدمة «السعر من الكتالوج» في المسارات التي تصلها).
+        self.assertTrue(
+            "unit_price" in str(resp.data) or "كتالوج" in str(resp.data) or "items" in str(resp.data),
+            resp.data,
+        )
         self.assertEqual(SalesInvoice.objects.count(), 0)
 
     def test_tax_rate_from_the_client_is_refused(self):

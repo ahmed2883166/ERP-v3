@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
-from modules.services import activate_activity, activate_core_modules
+from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction
 
@@ -24,7 +24,6 @@ class TreasuryLeftoverPayloadTests(TestCase):
         self.company = create_company_with_setup(name="شركة خزينة 2")
         seed_default_chart(self.company)
         activate_core_modules(self.company)
-        activate_activity(self.company, "treasury")
         roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(

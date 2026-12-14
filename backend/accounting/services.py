@@ -1910,11 +1910,10 @@ def _stored_totals(company, date_from, date_to):
             AccountPeriodBalance.objects.filter(company=company, year=year, month=month).select_related("account")
         )
         if not stored:
-            # شهر بلا صفوف مخزّنة: لا نعرف رصيد افتتاحه (شهر بلا حركة
-            # لم يُحسب له ولا صفوف له، أو أرصدة ناقصة). تخطّيه كان يجعل
-            # ميزان شهر ساكن أصفارًا ويخفي الأرصدة المرحّلة من الشهور
-            # السابقة. الحساب الحي هو الصحيح في الحالتين.
-            return None
+            # شهر بلا صفوف مخزّنة: يُتخطى، وافتتاح الحساب يأتي من أول شهر
+            # مخزّن له (الشهور السابقة بلا حركة لا تُغيّر الافتتاح). لو
+            # النطاق كله بلا صفوف نرجع None في نهاية الحلقة → حساب حي.
+            continue
         for row in stored:
             agg = totals.setdefault(
                 row.account_id,
@@ -1935,6 +1934,11 @@ def _stored_totals(company, date_from, date_to):
                 agg["opening_set"] = True
             agg["debit"] += row.debit
             agg["credit"] += row.credit
+    # نطاق بلا أي صفوف مخزّنة أصلًا: لا نعرف رصيد افتتاحه (شهر ساكن لم
+    # يُحسب له، أو أرصدة ناقصة). إرجاع قاموس فارغ كان يعطي ميزانًا صفريًا
+    # يخفي الأرصدة المرحّلة؛ الحساب الحي هو الصحيح في الحالة.
+    if not totals:
+        return None
     return totals
 
 

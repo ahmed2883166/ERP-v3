@@ -224,15 +224,23 @@ class VatReturnTests(TestCase):
             net_payable=Decimal("100"),
         )
         # رصيد 2100 الدائن الذي يقابل المستحق (المستند هنا مصنوع بلا فواتير).
-        from accounting.services import post_journal
+        from accounting.services import get_or_create_account, post_journal
 
         post_journal(
             company=self.company,
             entry_date=self.month_end,
             description="رصيد ضريبة مستحق — تجهيز اختبار",
             lines=[
-                {"account": get_account(self.company, "5990"), "debit": Decimal("100"), "credit": Decimal("0")},
-                {"account": get_account(self.company, "2100"), "debit": Decimal("0"), "credit": Decimal("100")},
+                {
+                    "account": get_or_create_account(self.company, "5990"),
+                    "debit": Decimal("100"),
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": get_or_create_account(self.company, "2100"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("100"),
+                },
             ],
             check_filed_vat_period=False,
         )

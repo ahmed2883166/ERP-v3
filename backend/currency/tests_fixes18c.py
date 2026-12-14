@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from accounting.services import get_account, post_journal
+from accounting.services import get_account, get_or_create_account, post_journal
 from core.models import Branch
 from retail.costing import receive_stock, transfer_stock
 from retail.models import Product, StockCostLayer
@@ -44,8 +44,16 @@ class Fixes18cTests(TestCase):
             entry_date=datetime.date(2026, 12, 20),
             description="رصيد ضريبة مدخلات قابل للاسترداد — تجهيز اختبار",
             lines=[
-                {"account": get_account(self.company, "2100"), "debit": Decimal("100"), "credit": Decimal("0")},
-                {"account": get_account(self.company, "5990"), "debit": Decimal("0"), "credit": Decimal("100")},
+                {
+                    "account": get_or_create_account(self.company, "2100"),
+                    "debit": Decimal("100"),
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": get_or_create_account(self.company, "5990"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("100"),
+                },
             ],
             check_filed_vat_period=False,
         )

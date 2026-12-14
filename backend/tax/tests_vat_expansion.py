@@ -160,15 +160,23 @@ class VatReturnExpansionTests(TestCase):
         # سنتها أولًا كما يحدث فعليًا قبل تسوية إقرار تلك السنة.
         create_fiscal_year(self.company, end2.year)
         # رصيد 2100 المدين المقابل للاسترداد (الإقرار الثاني مصنوع بلا فواتير).
-        from accounting.services import get_account, post_journal
+        from accounting.services import get_or_create_account, post_journal
 
         post_journal(
             company=self.company,
             entry_date=end2,
             description="رصيد ضريبة مدخلات قابل للاسترداد — تجهيز اختبار",
             lines=[
-                {"account": get_account(self.company, "2100"), "debit": Decimal("50"), "credit": Decimal("0")},
-                {"account": get_account(self.company, "5990"), "debit": Decimal("0"), "credit": Decimal("50")},
+                {
+                    "account": get_or_create_account(self.company, "2100"),
+                    "debit": Decimal("50"),
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": get_or_create_account(self.company, "5990"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("50"),
+                },
             ],
             check_filed_vat_period=False,
         )

@@ -16,8 +16,11 @@ from retail.tests import RetailInvoiceTests
 
 
 class ReturnPriceAndPosAtomicTests(TestCase):
-    def setUp(self):
-        RetailInvoiceTests.setUp(self)
+    # نفس تهيئة ومساعدات اختبارات فواتير التجزئة، بلا إعادة تشغيل اختباراتها.
+    setUp = RetailInvoiceTests.setUp
+    _create_invoice = RetailInvoiceTests._create_invoice
+    _post_approved = RetailInvoiceTests._post_approved
+    _stock = RetailInvoiceTests._stock
 
     def test_return_price_above_invoice_price_is_refused(self):
         resp = self._create_invoice(quantity="2")

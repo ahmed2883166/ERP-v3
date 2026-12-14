@@ -47,15 +47,23 @@ class VatSettlementDateTests(TestCase):
         )
         # رصيد 2100 الذي يقابل المستحق (الإقرار هنا مصنوع بلا فواتير):
         # حارس التسوية يرفض سدادًا أو استردادًا بلا رصيد.
+        from accounting.services import get_or_create_account, post_journal
+
         amount = Decimal(net)
-        tax_line = {"account": get_account(self.company, "2100"), "debit": Decimal("0"), "credit": Decimal("0")}
-        other_line = {"account": get_account(self.company, "5990"), "debit": Decimal("0"), "credit": Decimal("0")}
+        tax_line = {
+            "account": get_or_create_account(self.company, "2100"),
+            "debit": Decimal("0"),
+            "credit": Decimal("0"),
+        }
+        other_line = {
+            "account": get_or_create_account(self.company, "5990"),
+            "debit": Decimal("0"),
+            "credit": Decimal("0"),
+        }
         if amount > 0:
             tax_line["credit"], other_line["debit"] = amount, amount
         else:
             tax_line["debit"], other_line["credit"] = -amount, -amount
-        from accounting.services import post_journal
-
         post_journal(
             company=self.company,
             entry_date=self.jan_end,

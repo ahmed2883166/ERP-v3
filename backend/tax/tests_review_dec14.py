@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from accounting.services import get_account, post_journal
+from accounting.services import get_account, get_or_create_account, post_journal
 from tax import tests as tax_tests
 from tax.services import create_vat_return, settle_vat_return, submit_vat_return
 from treasury.models import TreasuryAccount
@@ -48,8 +48,16 @@ class VatSettlementBalanceGuardTests(TestCase):
             entry_date=self.month_end,
             description="استهلاك رصيد الضريبة — اختبار حارس التسوية",
             lines=[
-                {"account": get_account(self.company, "5990"), "debit": Decimal("140"), "credit": Decimal("0")},
-                {"account": get_account(self.company, "2100"), "debit": Decimal("0"), "credit": Decimal("140")},
+                {
+                    "account": get_or_create_account(self.company, "5990"),
+                    "debit": Decimal("140"),
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": get_or_create_account(self.company, "2100"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("140"),
+                },
             ],
             check_filed_vat_period=False,
         )

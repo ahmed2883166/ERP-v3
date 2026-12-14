@@ -487,18 +487,32 @@ def _customer_invoice_carrying_remaining(
         stored_qs = stored_qs.filter(receipt__receipt_date__lte=as_of_date)
     if branch is not None:
         stored_qs = stored_qs.filter(invoice__branch=branch)
-    # استرداد نقدي على إيصال يعيد فتح ما سدده (A4) — يُخصم تناسبيًا من
-    # تخصيصات إيصاله قبل حساب المتبقي.
+    # استرداد نقدي على إيصال يعيد فتح ما سدده (A4)، والرصيد الافتتاحي
+    # أقدم دين (A13). نقد الإيصال = مبلغه ناقص استرداداته، يُقسَّم بعدها
+    # بين ما سدده من فواتير ومتبقيه غير المخصص:
+    #   - التخصيصات تُخفَّض بنسبة ما تبقى من نقد الإيصال،
+    #   - والباقي غير المخصص يدخل المجمع (كان يُسقَط بالكامل لأن
+    #     الإيصال المخصص جزئيًا كان يُستثنى من المجمع).
     refunds = _customer_refunds_by_receipt(company, customer=customer, as_of_date=as_of_date, branch=branch)
-    stored, refund_leftover = _net_allocations_by_refunds(
-        list(
-            stored_qs.values("receipt_id", "invoice_id").annotate(
-                total=Sum(Coalesce(F("settled_base"), F("amount")))
+    allocation_rows = {}
+    for row in stored_qs.values("receipt_id", "invoice_id").annotate(
+        total=Sum(Coalesce(F("settled_base"), F("amount")))
+    ):
+        allocation_rows.setdefault(row["receipt_id"], []).append((row["invoice_id"], row["total"] or Decimal("0")))
+    stored = {}
+    refund_leftover = Decimal("0")
+    cash_left_by_receipt = {}
+    for receipt_id, items in allocation_rows.items():
+        allocated = sum((amount for _invoice_id, amount in items), Decimal("0"))
+        refund = refunds.get((customer.pk, receipt_id), Decimal("0"))
+        cash_left_by_receipt[receipt_id] = (allocated - min(refund, allocated), allocated, refund)
+        factor = Decimal("1")
+        if refund > 0 and allocated > 0:
+            factor = (allocated - min(refund, allocated)) / allocated
+        for invoice_id, amount in items:
+            stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + (amount * factor).quantize(
+                CENT, rounding=ROUND_HALF_UP
             )
-        ),
-        refunds,
-        customer.pk,
-    )
     allocated_qs = ReceiptAllocation.objects.filter(
         receipt__company=company,
         receipt__customer_id=customer.pk,
@@ -508,10 +522,8 @@ def _customer_invoice_carrying_remaining(
     if branch is not None:
         allocated_qs = allocated_qs.filter(receipt__branch=branch)
     allocated_ids = set(allocated_qs.values_list("receipt_id", flat=True))
-    pool_qs = (
-        CustomerReceipt.objects.filter(company=company, customer=customer)
-        .exclude(pk__in=allocated_ids)
-        .select_related("treasury_transaction__journal_entry")
+    pool_qs = CustomerReceipt.objects.filter(company=company, customer=customer).select_related(
+        "treasury_transaction__journal_entry"
     )
     if as_of_date is not None:
         pool_qs = pool_qs.filter(receipt_date__lte=as_of_date)
@@ -521,14 +533,18 @@ def _customer_invoice_carrying_remaining(
     for receipt in pool_qs:
         if not treasury_journal_is_effective(receipt.treasury_transaction):
             continue
-        amount = receipt.settled_base if receipt.settled_base is not None else receipt.amount
+        # مبلغ الإيصال كاملًا: settled_base يحمل الجزء المخصص وحده.
+        receipt_total = receipt.amount
+        if receipt.settled_base is not None and receipt.settled_base > receipt_total:
+            receipt_total = receipt.settled_base
         refund = refunds.get((customer.pk, receipt.pk), Decimal("0"))
-        if refund > 0:
-            reduce = min(refund, amount)
-            pool += amount - reduce
-            refund_leftover += refund - reduce
-        else:
-            pool += amount
+        cash = max(Decimal("0"), receipt_total - refund)
+        settled, _allocated, _refund = cash_left_by_receipt.get(receipt.pk, (Decimal("0"), Decimal("0"), refund))
+        remainder = cash - min(settled, cash)
+        if remainder > 0:
+            pool += remainder
+        # استرداد أكبر من مبلغ الإيصال: الزيادة رصيد مدين بلا فاتورة.
+        refund_leftover += max(Decimal("0"), refund - receipt_total)
     # opening_balance: قيمة تاريخية يمرّرها تقرير الأعمار حتى لا
     # يستهلك تحصيلٌ قديم تعديلًا افتتاحيًا مؤرخًا بعد تاريخ التقرير.
     return _carrying_from_parts(
@@ -673,8 +689,25 @@ def _carrying_from_parts(
         if branch is None
         else Decimal("0")
     )
-    opening_consumed = min(opening, pool) if opening > 0 and pool > 0 else Decimal("0")
-    pool -= opening_consumed
+    # نسخة محلية: تخصيصات الإيصالات تُخفَّض أدناه.
+    stored = dict(stored)
+    # الرصيد الافتتاحي أقدم دين، فيُستهلك من كل النقد المحصَّل — من
+    # التخصيصات المخزَّنة ومن المجمع معًا — لا من المجمع وحده (A13).
+    opening_consumed = Decimal("0")
+    if opening > 0:
+        cash_collected = pool + sum(stored.values(), Decimal("0"))
+        opening_consumed = min(opening, cash_collected)
+        pool_used = min(pool, opening_consumed)
+        pool -= pool_used
+        stored_used = opening_consumed - pool_used
+        if stored_used > 0:
+            for invoice in posted:
+                if stored_used <= 0:
+                    break
+                take = min(stored.get(invoice.pk, Decimal("0")), stored_used)
+                if take > 0:
+                    stored[invoice.pk] = stored[invoice.pk] - take
+                    stored_used -= take
     # رصيد افتتاحي دائن (سالب) = مقدم من العميل: يُستهلك على أقدم
     # الفواتير أولًا قبل تجمع الإيصالات — مرآة SUP-02 للموردين.
     advance = -opening if opening < 0 else Decimal("0")

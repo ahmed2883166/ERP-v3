@@ -17,6 +17,7 @@ from core.services import create_company_with_setup
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
 
 
 class TreasuryPayloadTests(TestCase):
@@ -43,6 +44,17 @@ class TreasuryPayloadTests(TestCase):
             name="البنك",
             kind=TreasuryAccount.Kind.BANK,
             account=get_account(self.company, "1010"),
+        )
+        # تمويل الصندوق: التحويل والحركة من رصيد صفر يردّان 409
+        # (negative_treasury_confirmation_required) لا 201.
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal("100000"),
+            transaction_date=datetime.date.today(),
+            description="تمويل",
+            created_by=self.user,
         )
         self.today = str(datetime.date.today())
 

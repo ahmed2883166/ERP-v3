@@ -18,14 +18,16 @@ from core.permissions import (
     assert_treasury_in_branch,
     branch_from_request,
 )
-from partners.models import Customer, Supplier
-from treasury.models import TreasuryAccount
 
 from .models import Cheque
-from .serializers import ChequeSerializer
+from .serializers import (
+    ChequeClearSerializer,
+    ChequeCreateSerializer,
+    ChequeDepositSerializer,
+    ChequeSerializer,
+    ChequeUpdateSerializer,
+)
 from .services import (
-    BANK_NAME_MAX,
-    INVOICE_NUMBER_MAX,
     bounce_cheque,
     cancel_cheque,
     clear_cheque,
@@ -38,23 +40,6 @@ from django.db import transaction
 from django.utils import timezone
 
 READ = ("cheques", "view")
-
-# قيم التأكيد الصريح كما في core.confirmations — "false" نصًا ليست تأكيدًا.
-_TRUE_VALUES = {"1", "true", "yes", "on"}
-
-
-def _confirmed(value):
-    """علم تأكيد من الطلب: True أو None (لا تأكيد) فقط.
-
-    تمرير القيمة كما وصلت إلى الخدمة كان يجعل "false" نصًا تعني تأكيدًا
-    (bool("false") == True). None يترك القرار لوسيط الطلب الذي يقرأ
-    الترويسة/الحمولة بنفسه.
-    """
-    if value is None or value is False:
-        return None
-    if value is True:
-        return True
-    return True if str(value).strip().lower() in _TRUE_VALUES else None
 
 
 def _service_error(func):
@@ -132,44 +117,31 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         company = self.get_company()
         if company is None:
             return Response({"detail": "الشركة غير موجودة."}, status=status.HTTP_400_BAD_REQUEST)
-        data = request.data
-        customer = supplier = account = None
-        if data.get("customer"):
-            try:
-                customer = Customer.objects.get(pk=data["customer"], company=company)
-            except (Customer.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "العميل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        if data.get("supplier"):
-            try:
-                supplier = Supplier.objects.get(pk=data["supplier"], company=company)
-            except (Supplier.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "المورّد غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        if data.get("treasury_account"):
-            try:
-                account = TreasuryAccount.objects.get(pk=data["treasury_account"], company=company)
-            except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "حساب البنك غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        # الحمولة تُفحص كمسلسل قبل الخدمة: نوع الشيك من قائمة، والمبلغ موجب،
+        # والطرفان وحساب البنك من شركة الطلب، والحقول المجهولة مرفوضة.
+        serializer = ChequeCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data.get("treasury_account")
+        if account is not None:
             assert_treasury_in_branch(account, branch_from_request(request))
-        try:
-            cheque = create_cheque(
-                company=company,
-                kind=data.get("kind"),
-                cheque_number=data.get("cheque_number"),
-                bank_name=data.get("bank_name"),
-                amount=data.get("amount"),
-                issue_date=data.get("issue_date"),
-                due_date=data.get("due_date"),
-                customer=customer,
-                supplier=supplier,
-                related_invoice_id=data.get("related_invoice_id") or None,
-                related_invoice_number=data.get("related_invoice_number") or "",
-                treasury_account=account,
-                notes=data.get("notes") or "",
-                branch=self.get_branch_for_create(),
-                created_by=request.user,
-            )
-        except (TypeError, ValueError) as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        cheque = create_cheque(
+            company=company,
+            kind=data["kind"],
+            cheque_number=data["cheque_number"],
+            bank_name=data["bank_name"],
+            amount=data["amount"],
+            issue_date=data["issue_date"],
+            due_date=data["due_date"],
+            customer=data.get("customer"),
+            supplier=data.get("supplier"),
+            related_invoice_id=data.get("related_invoice_id") or None,
+            related_invoice_number=data.get("related_invoice_number") or "",
+            treasury_account=account,
+            notes=data.get("notes") or "",
+            branch=self.get_branch_for_create(),
+            created_by=request.user,
+        )
         return Response(ChequeSerializer(cheque).data, status=status.HTTP_201_CREATED)
 
     @_service_error
@@ -187,49 +159,28 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                     {"detail": "لا يمكن تعديل شيك بعد تحصيله أو ارتداده أو إلغائه."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            allowed = {"bank_name", "notes", "related_invoice_number", "treasury_account"}
-            data = {k: v for k, v in request.data.items() if k in allowed}
+            # نفس تحقق الإنشاء على الحقول القابلة للتعديل، في مسلسل:
+            # كان الفلتر يسقط أي حقل آخر بصمت، واسم بنك فارغ أو رقم فاتورة
+            # أطول من الحقل (خطأ قاعدة بيانات 500) كان يمر.
+            serializer = ChequeUpdateSerializer(data=request.data, partial=True, context=self.get_serializer_context())
+            serializer.is_valid(raise_exception=True)
+            data = serializer.validated_data
             changed = []
-            # نفس تحقق الإنشاء على الحقول القابلة للتعديل: بلا هذا كان
-            # تعديل جزئي يقبل اسم بنك فارغًا أو رقم فاتورة أطول من الحقل
-            # (خطأ قاعدة بيانات 500) بعد أن رفضه مسار الإنشاء.
             if "bank_name" in data:
-                bank_name = str(data["bank_name"] or "").strip()
-                if not bank_name:
-                    return Response({"detail": "اسم البنك مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
-                if len(bank_name) > BANK_NAME_MAX:
-                    return Response(
-                        {"detail": f"اسم البنك أطول من {BANK_NAME_MAX} حرفًا."}, status=status.HTTP_400_BAD_REQUEST
-                    )
-                cheque.bank_name = bank_name
+                cheque.bank_name = data["bank_name"].strip()
                 changed.append("bank_name")
             if "related_invoice_number" in data:
                 number = "" if data["related_invoice_number"] is None else str(data["related_invoice_number"])
-                number = number.strip()
-                if len(number) > INVOICE_NUMBER_MAX:
-                    return Response(
-                        {"detail": f"رقم الفاتورة المرتبطة أطول من {INVOICE_NUMBER_MAX} حرفًا."},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-                cheque.related_invoice_number = number
+                cheque.related_invoice_number = number.strip()
                 changed.append("related_invoice_number")
             if "notes" in data:
                 cheque.notes = "" if data["notes"] is None else str(data["notes"])
                 changed.append("notes")
             if "treasury_account" in data:
-                if data["treasury_account"]:
-                    try:
-                        account = TreasuryAccount.objects.get(pk=data["treasury_account"], company=self.get_company())
-                    except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-                        return Response({"detail": "حساب البنك غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-                    if account.kind != TreasuryAccount.Kind.BANK:
-                        return Response(
-                            {"detail": "حساب البنك يجب أن يكون من نوع بنك."}, status=status.HTTP_400_BAD_REQUEST
-                        )
+                account = data["treasury_account"]
+                if account is not None:
                     assert_treasury_in_branch(account, branch_from_request(request))
-                    cheque.treasury_account = account
-                else:
-                    cheque.treasury_account = None
+                cheque.treasury_account = account
                 changed.append("treasury_account")
             if changed:
                 cheque.save(update_fields=changed)
@@ -240,10 +191,12 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
     def deposit(self, request, pk=None):
         """إيداع الشيك في البنك للتحصيل — بلا أي قيد محاسبي."""
         cheque = self.get_object()
+        serializer = ChequeDepositSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         cheque = deposit_cheque(
             cheque,
             user=request.user,
-            deposit_date=request.data.get("deposit_date") or None,
+            deposit_date=serializer.validated_data.get("deposit_date") or None,
             active_branch=self.get_active_branch(),
         )
         return Response(ChequeSerializer(cheque).data)
@@ -253,22 +206,22 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
     def clear(self, request, pk=None):
         cheque = self.get_object()
         active_branch = self.get_active_branch()
-        account = None
-        if request.data.get("treasury_account"):
-            try:
-                account = TreasuryAccount.objects.get(pk=request.data["treasury_account"], company=self.get_company())
-            except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "حساب البنك غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = ChequeClearSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data.get("treasury_account")
+        if account is not None:
             assert_treasury_in_branch(account, active_branch)
         cheque = clear_cheque(
             cheque,
             user=request.user,
             treasury_account=account,
-            clear_date=request.data.get("clear_date") or None,
-            allocations=request.data.get("allocations"),
+            clear_date=data.get("clear_date") or None,
+            allocations=data.get("allocations") or None,
             # تأكيد الرصيد السالب يُقرأ من الطلب نفسه: بلا تمريره كانت
             # الخدمة تعتمد على سياق الطلب وحده، ومسار غير وسيط لا يراه.
-            confirm_negative_treasury=_confirmed(request.data.get("confirm_negative_treasury")),
+            # False نصًا كانت تعني تأكيدًا سابقًا؛ الآن Boolean صريح.
+            confirm_negative_treasury=True if data.get("confirm_negative_treasury") else None,
             active_branch=active_branch,
         )
         return Response(ChequeSerializer(cheque).data)

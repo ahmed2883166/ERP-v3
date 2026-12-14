@@ -264,6 +264,60 @@ SCREENS = [
 ]
 
 
+# حقول يقبلها المسلسل ولا ترسلها الشاشة — وكل حقل هنا له سبب مكتوب.
+#
+# سبب وجود القائمة: المستند كان يُسجَّل ناقصًا بلا أن يشتكي أحد (تسوية مخزون
+# بلا نوع، تحويل بلا مخزن، عميل بلا رقم ضريبي). أي حقل قابل للكتابة في
+# المسلسل ولا ترسله الشاشة يُفشل الاختبار حتى يُضاف للشاشة أو يُشرح هنا.
+# الاستثناء الصامت ممنوع: الاستثناء بلا سبب يُفشل الاختبار، والاستثناء الذي
+# صار حرفه للقراءة فقط (أو اختفى) يُفشل الاختبار أيضًا حتى يُحذف.
+NOT_SENT = {
+    ("Partners.tsx", "CustomerSerializer"): {
+        "is_active": "تعطيل/تفعيل العميل إجراء مستقل في القائمة، لا خيار في فورم الإنشاء.",
+    },
+    ("Partners.tsx", "SupplierSerializer"): {
+        "is_active": "تعطيل/تفعيل المورد إجراء مستقل في القائمة، لا خيار في فورم الإنشاء.",
+        "confirm_duplicate_name": "يُرسل من نافذة تأكيد تحذير تكرار الاسم بعد رفض الخادم الأول، لا من الحفظ الأول.",
+    },
+    ("Products.tsx", "ProductSerializer"): {
+        "is_active": "تفعيل/تعطيل الصنف إجراء مستقل في القائمة.",
+    },
+    ("Invoices.tsx", "SalesInvoiceSerializer"): {
+        "discount_total": "محسوب من خصومات البنود في الخادم — إرساله يفتح باب تلاعب في الإجمالي.",
+        "discount_total_fc": "محسوب بالعملة الأجنبية في الخادم مثل discount_total.",
+        "exchange_rate": "يُحدَّد من سعر صرف تاريخ الفاتورة في الخادم، لا يُدخل يدويًا من الشاشة.",
+        "payments": "الدفعة مع الفاتورة تُسجَّل من شاشة سند القبض، لا من فورم الفاتورة.",
+        "sales_order": "الفاتورة من أمر بيع تُنشأ من مسار الأمر نفسه، لا من فورم الفاتورة الحر.",
+    },
+    ("SalesOrders.tsx", "SalesOrderSerializer"): {
+        "discount_total": "محسوب من خصومات البنود في الخادم.",
+        "quotation": "أمر البيع من عرض سعر يُنشأ من مسار عرض السعر.",
+    },
+    ("SalesReturns.tsx", "SalesReturnSerializer"): {
+        "discount_total": "محسوب من خصومات البنود في الخادم.",
+    },
+    ("Quotations.tsx", "SalesQuotationSerializer"): {
+        "discount_total": "محسوب من خصومات البنود في الخادم.",
+    },
+    ("PurchaseInvoices.tsx", "PurchaseInvoiceSerializer"): {
+        "exchange_rate": "يُحدَّد من سعر صرف تاريخ الفاتورة في الخادم، لا يُدخل يدويًا من الشاشة.",
+    },
+    ("PriceLists.tsx", "PriceListSerializer"): {
+        "lines": "بنود القائمة تُضاف بعد حفظ الهيدر من صفحة القائمة نفسها (سعر وسريان لكل بند).",
+    },
+    ("StockCounts.tsx", "StockCountSessionSerializer"): {
+        "lines": "الإنشاء يرسل products (عدّ أعمى بلا كمية دفترية)؛ lines تُستخدم في التعديل بعد بدء الجرد.",
+    },
+    ("Treasury.tsx", "TreasuryAccountSerializer"): {
+        "branch": "فرع الخزينة يُشتق من فرع المستخدم في الخادم.",
+        "is_active": "إيقاف/تفعيل الخزينة إجراء مستقل في القائمة.",
+    },
+    ("cheques/Cheques.tsx", "ChequeSerializer"): {
+        "related_invoice_id": "ربط الشيك بالفاتورة يتم من إجراء التوريد/التحصيل، لا عند إنشاء الشيك.",
+    },
+}
+
+
 # شاشات الإنشاء المبنية من قالب عام واحد (CrudPage في Stubs.tsx): نقطة النهاية ← المسلسل.
 STUB_SCREENS = {
     "/logistics/vehicles/": VehicleSerializer,
@@ -317,6 +371,27 @@ class CreateScreenContractTests(SimpleTestCase):
             if missing:
                 problems.append(f"{page} / {serializer_class.__name__}: {missing}")
         self.assertEqual(problems, [], "حقول مطلوبة في الخادم ولا ترسلها الشاشة:\n" + "\n".join(problems))
+
+    def test_every_writable_field_is_sent_or_explained(self):
+        """كل حقل قابل للكتابة في المسلسل: ترسله الشاشة أو له سبب مكتوب في NOT_SENT."""
+        problems = []
+        for page, locator, serializer_class, _extra in SCREENS:
+            keys = set(payload_keys(page, locator) or [])
+            serializer = serializer_class()
+            writable = {name for name, field in serializer.fields.items() if not field.read_only}
+            explained = NOT_SENT.get((page, serializer_class.__name__), {})
+            unexplained = sorted(writable - keys - set(explained))
+            if unexplained:
+                problems.append(f"{page} / {serializer_class.__name__}: لا ترسلها الشاشة ولا سبب لها {unexplained}")
+            without_reason = sorted(name for name, reason in explained.items() if not str(reason).strip())
+            if without_reason:
+                problems.append(f"{page} / {serializer_class.__name__}: استثناء بلا سبب {without_reason}")
+            stale = sorted(set(explained) - writable)
+            if stale:
+                problems.append(
+                    f"{page} / {serializer_class.__name__}: استثناء لحقل للقراءة فقط أو غير موجود {stale} — احذفه"
+                )
+        self.assertEqual(problems, [], "حقول يقبلها الخادم ولا ترسلها الشاشة:\n" + "\n".join(problems))
 
     def test_every_field_the_screen_sends_is_known_to_the_serializer(self):
         problems = []

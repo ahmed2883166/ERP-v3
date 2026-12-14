@@ -39,6 +39,12 @@ export default function PriceListsPage() {
   const [name, setName] = useState("");
   const [listKind, setListKind] = useState<"SALE" | "PURCHASE">("SALE");
   const [target, setTarget] = useState("");
+  // سريان القائمة على مستوى الهيدر (سريان البند يظل لكل بند على حدة)،
+  // والافتراضية تُستخدم تلقائيًا عند عدم وجود قائمة أخرى مناسبة.
+  const [listValidFrom, setListValidFrom] = useState("");
+  const [listValidTo, setListValidTo] = useState("");
+  const [isDefault, setIsDefault] = useState(false);
+  const [notes, setNotes] = useState("");
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [lineProduct, setLineProduct] = useState("");
   const [linePrice, setLinePrice] = useState("");
@@ -73,6 +79,10 @@ export default function PriceListsPage() {
         company: companyId,
         name: name.trim(),
         kind: listKind,
+        is_default: isDefault,
+        valid_from: listValidFrom || null,
+        valid_to: listValidTo || null,
+        notes: notes.trim() || null,
       };
       if (target) {
         if (listKind === "SALE") body.customer = Number(target);
@@ -81,6 +91,10 @@ export default function PriceListsPage() {
       await apiPost<PriceList>("/price_lists/price-lists/", body);
       setName("");
       setTarget("");
+      setListValidFrom("");
+      setListValidTo("");
+      setIsDefault(false);
+      setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/price-lists");
@@ -193,7 +207,27 @@ export default function PriceListsPage() {
                   ))}
                 </select>
               </label>
+              <label className="field">
+                <span>سارية من</span>
+                <DateInput value={listValidFrom} onChange={(v) => setListValidFrom(v)} />
+              </label>
+              <label className="field">
+                <span>سارية إلى</span>
+                <DateInput value={listValidTo} onChange={(v) => setListValidTo(v)} />
+              </label>
+              <label className="field">
+                <span>الافتراضية</span>
+                <input
+                  type="checkbox"
+                  checked={isDefault}
+                  onChange={(e) => setIsDefault(e.target.checked)}
+                />
+              </label>
             </div>
+            <label className="field">
+              <span>ملاحظات</span>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+            </label>
             <ErrorBox message={formError} />
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={saving}>

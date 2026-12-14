@@ -45,9 +45,20 @@ export default function DeliveryNotesPage() {
   const [branch, setBranch] = useState("");
   const [deliveryDate, setDeliveryDate] = useState(today());
   const [notes, setNotes] = useState("");
+  // المخزن الذي تخرج منه البضاعة — بدونه يخرج التسليم من المخزن الافتراضي
+  // للفرع، وهذا خطأ لو الفرع فيه أكثر من مخزن.
+  const [warehouse, setWarehouse] = useState("");
   const [lines, setLines] = useState<NoteLineDraft[]>([
     { order_line: "", product: "", quantity: 0, batch: "", serial_numbers: "" },
   ]);
+
+  const warehouses = useLoad<{ id: number; name: string }[]>(
+    () =>
+      branch
+        ? apiGet<{ id: number; name: string }[]>(`/warehouses/warehouses/?company=${companyId}&branch=${branch}`)
+        : Promise.resolve([] as { id: number; name: string }[]),
+    [companyId, branch],
+  );
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -111,6 +122,7 @@ export default function DeliveryNotesPage() {
         branch: branch ? Number(branch) : null,
         sales_order: orderId ? Number(orderId) : null,
         delivery_date: deliveryDate,
+        warehouse: warehouse ? Number(warehouse) : null,
         notes: notes || undefined,
         lines: valid.map((l) => ({
           order_line: Number(l.order_line),
@@ -178,6 +190,15 @@ export default function DeliveryNotesPage() {
                     <option key={b.id} value={String(b.id)}>
                       {b.name}
                     </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>المخزن</span>
+                <select value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
+                  <option value="">— المخزن الافتراضي للفرع —</option>
+                  {(warehouses.data ?? []).map((w) => (
+                    <option key={w.id} value={String(w.id)}>{w.name}</option>
                   ))}
                 </select>
               </label>

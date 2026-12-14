@@ -40,6 +40,11 @@ export default function ProductsPage() {
   );
   // تتبع المخزون (الحزمة ب): بدون تتبع / تشغيلة / سيريال.
   const [trackingMode, setTrackingMode] = useState("NONE");
+  // طريقة تقييم المخزون: فارغة = طريقة الشركة الافتراضية. بدونها كل صنف
+  // جديد يُقيَّم بالطريقة الافتراضية مهما كان نوعه.
+  const [costMethod, setCostMethod] = useState("");
+  const [standardCost, setStandardCost] = useState("");
+  const [reorderLevel, setReorderLevel] = useState("");
   // المنتج الجاري تعديله (null = إضافة جديدة).
   const [editingId, setEditingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -130,6 +135,10 @@ export default function ProductsPage() {
         tax_code: taxCode ? Number(taxCode) : null,
         // منتج الخدمة لا مخزون له فلا وضع تتبع.
         tracking_mode: isService ? "NONE" : trackingMode,
+        cost_method: costMethod || null,
+        // التكلفة المعيارية تُستخدم مع طريقة STD فقط.
+        standard_cost: costMethod === "STD" && standardCost ? Number(standardCost) : 0,
+        reorder_level: reorderLevel ? Number(reorderLevel) : 0,
       };
       if (editingId) {
         await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
@@ -249,6 +258,44 @@ export default function ProductsPage() {
               <option value="BATCH">تشغيلة (رقم + صلاحية)</option>
               <option value="SERIAL">سيريال (وحدة بوحدة)</option>
             </select>
+          </label>
+          <label className="field">
+            <span>طريقة تقييم المخزون</span>
+            <select
+              value={costMethod}
+              disabled={isService}
+              onChange={(e) => setCostMethod(e.target.value)}
+            >
+              <option value="">— طريقة الشركة الافتراضية —</option>
+              <option value="FIFO">الوارد أولًا يُصرف أولًا (FIFO)</option>
+              <option value="AVG">المتوسط المرجح المتحرك</option>
+              <option value="STD">التكلفة المعيارية</option>
+            </select>
+          </label>
+          {costMethod === "STD" && (
+            <label className="field">
+              <span>التكلفة المعيارية</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={standardCost}
+                onChange={(e) => setStandardCost(e.target.value)}
+                placeholder="صفر = سعر الشراء"
+              />
+            </label>
+          )}
+          <label className="field">
+            <span>حد إعادة الطلب</span>
+            <input
+              type="number"
+              step="0.001"
+              min="0"
+              value={reorderLevel}
+              onChange={(e) => setReorderLevel(e.target.value)}
+              disabled={isService}
+              placeholder="صفر = بلا حد"
+            />
           </label>
           <div className="form-actions">
             <button className="btn btn-primary" type="submit" disabled={saving}>

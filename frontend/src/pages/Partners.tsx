@@ -31,6 +31,9 @@ function PartnerSection({
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
+  // الرقم الضريبي مطلوب للفاتورة الإلكترونية، والعنوان يظهر في المستندات.
+  const [taxNumber, setTaxNumber] = useState("");
+  const [address, setAddress] = useState("");
   const [openingBalance, setOpeningBalance] = useState("");
   const [creditLimit, setCreditLimit] = useState("");
   const [discountPercent, setDiscountPercent] = useState("");
@@ -67,6 +70,8 @@ function PartnerSection({
     setName("");
     setPhone("");
     setEmail("");
+    setTaxNumber("");
+    setAddress("");
     setOpeningBalance("");
     setCreditLimit("");
     setDiscountPercent("");
@@ -82,6 +87,8 @@ function PartnerSection({
     setName(p.name);
     setPhone(p.phone ?? "");
     setEmail(p.email ?? "");
+    setTaxNumber(p.tax_number ?? "");
+    setAddress(p.address ?? "");
     setOpeningBalance(p.opening_balance != null ? String(p.opening_balance) : "");
     setCreditLimit(p.credit_limit != null ? String(p.credit_limit) : "");
     setDiscountPercent(p.discount_percent != null ? String(p.discount_percent) : "");
@@ -141,24 +148,26 @@ function PartnerSection({
     setFormError(null);
     setSaving(true);
     try {
+      // الرصيد الافتتاحي يُرسَل عند الإنشاء فقط؛ في التعديل يُستبعد
+      // (undefined يُحذف من JSON) لأن إرساله بقيمة مختلفة ترفضه الخلفية 400،
+      // والتعديل الحقيقي عبر إجراء «تعديل الرصيد الافتتاحي» أدناه.
+      // حقول الائتمان والخصم للعميل فقط؛ undefined للمورد فلا يُرسل.
       const payload: Record<string, unknown> = {
         company: companyId,
         name,
         phone: phone || null,
         email: email || null,
+        tax_number: taxNumber.trim(),
+        address: address.trim(),
         payment_term: paymentTerm ? Number(paymentTerm) : null,
+        opening_balance: editingId ? undefined : openingBalance ? Number(openingBalance) : 0,
+        credit_limit: isCustomer ? (creditLimit ? Number(creditLimit) : 0) : undefined,
+        discount_percent: isCustomer ? (discountPercent ? Number(discountPercent) : 0) : undefined,
+        discount_fixed: isCustomer ? (discountFixed ? Number(discountFixed) : 0) : undefined,
       };
-      // الرصيد الافتتاحي يُرسَل عند الإنشاء فقط؛ في التعديل يُستبعد
-      // تمامًا (إرساله بقيمة مختلفة ترفضه الخلفية 400)، والتعديل
-      // الحقيقي عبر إجراء «تعديل الرصيد الافتتاحي» أدناه.
-      if (!editingId) {
-        payload.opening_balance = openingBalance ? Number(openingBalance) : 0;
-      }
-      if (isCustomer) {
-        payload.credit_limit = creditLimit ? Number(creditLimit) : 0;
-        payload.discount_percent = discountPercent ? Number(discountPercent) : 0;
-        payload.discount_fixed = discountFixed ? Number(discountFixed) : 0;
-      }
+      // الرصيد الافتتاحي لا يُرسل عند التعديل: المفتاح يُحذف تمامًا بدل
+      // إرسال undefined (اختبار الشاشة يتحقق من غياب المفتاح).
+      if (editingId) delete payload.opening_balance;
       if (editingId) {
         await apiPut<Partner>(`${endpoint}${editingId}/?company=${companyId}`, payload);
       } else {
@@ -188,6 +197,14 @@ function PartnerSection({
         <label className="field">
           <span>البريد الإلكتروني</span>
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>الرقم الضريبي</span>
+          <input value={taxNumber} onChange={(e) => setTaxNumber(e.target.value)} dir="ltr" />
+        </label>
+        <label className="field">
+          <span>العنوان</span>
+          <input value={address} onChange={(e) => setAddress(e.target.value)} />
         </label>
         <label className="field">
           <span>الرصيد الافتتاحي</span>

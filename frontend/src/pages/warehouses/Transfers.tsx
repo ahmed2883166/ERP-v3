@@ -45,6 +45,7 @@ export default function WarehouseTransfersPage() {
   const [fromWarehouse, setFromWarehouse] = useState("");
   const [toWarehouse, setToWarehouse] = useState("");
   const [transferDate, setTransferDate] = useState(today());
+  const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<QtyLineDraft[]>([{ product: "", quantity: 1 }]);
 
   const warehouses = useLoad<Warehouse[]>(
@@ -136,6 +137,7 @@ export default function WarehouseTransfersPage() {
         from_warehouse: Number(fromWarehouse),
         to_warehouse: Number(toWarehouse),
         transfer_date: transferDate,
+        notes: notes.trim() || null,
         lines: valid.map((l) => ({ product: Number(l.product), quantity: l.quantity })),
       });
     } catch (err) {
@@ -148,6 +150,7 @@ export default function WarehouseTransfersPage() {
     // حُفظت المسودة: يُفرَّغ النموذج فورًا حتى لا يُدخل المستخدم نفس
     // التحويل مرة أخرى فيتكرر.
     setLines([{ product: "", quantity: 1 }]);
+    setNotes("");
     try {
       await warehousesApi.postTransfer(created.id);
       setNotice(`أُنشئ التحويل ${created.number ?? created.id} ورُحّل.`);
@@ -232,6 +235,10 @@ export default function WarehouseTransfersPage() {
               <label className="field">
                 <span>التاريخ</span>
                 <DateInput value={transferDate} onChange={setTransferDate} />
+              </label>
+              <label className="field">
+                <span>ملاحظات</span>
+                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
               </label>
             </div>
             {fromWh && availableQty(fromWh.id) !== null && (

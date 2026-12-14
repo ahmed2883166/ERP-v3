@@ -35,6 +35,11 @@ interface TransferLineExt {
   in_transit_quantity?: string;
 }
 
+interface WarehouseOption {
+  id: number;
+  name: string;
+}
+
 type TransferExt = Omit<StockTransfer, "lines"> & {
   lines: TransferLineExt[];
   has_discrepancy?: boolean;
@@ -69,6 +74,11 @@ export default function TransfersPage() {
   const [fromBranch, setFromBranch] = useState("");
   const [toBranch, setToBranch] = useState("");
   const [transferDate, setTransferDate] = useState(today());
+  // المخزن داخل الفرع: التحويل داخل نفس الفرع مسموح فقط بين مخزنين مختلفين،
+  // وبين فرعين مختلفين المخزن اختياري (الافتراضي للفرع يُستخدم إن تُرك فارغًا).
+  const [fromWarehouse, setFromWarehouse] = useState("");
+  const [toWarehouse, setToWarehouse] = useState("");
+  const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<QtyLineDraft[]>([{ product: "", quantity: 1 }]);
 
   // تأكيد الاستلام لتحويل مشحون واحد في كل مرة.
@@ -78,6 +88,21 @@ export default function TransfersPage() {
   const [receiverName, setReceiverName] = useState("");
   const [receiveError, setReceiveError] = useState<string | null>(null);
   const [receiving, setReceiving] = useState(false);
+
+  const fromWarehouses = useLoad<WarehouseOption[]>(
+    () =>
+      fromBranch
+        ? apiGet<WarehouseOption[]>(`/warehouses/warehouses/?company=${companyId}&branch=${fromBranch}`)
+        : Promise.resolve([] as WarehouseOption[]),
+    [companyId, fromBranch],
+  );
+  const toWarehouses = useLoad<WarehouseOption[]>(
+    () =>
+      toBranch
+        ? apiGet<WarehouseOption[]>(`/warehouses/warehouses/?company=${companyId}&branch=${toBranch}`)
+        : Promise.resolve([] as WarehouseOption[]),
+    [companyId, toBranch],
+  );
 
   const transfers = useLoad<TransferExt[]>(
     () => apiGet<TransferExt[]>(`/retail/transfers/?company=${companyId}`),
@@ -95,7 +120,11 @@ export default function TransfersPage() {
     if (lineError) return setFormError(lineError);
     const valid = lines.filter((l) => l.product);
     if (!fromBranch || !toBranch) return setFormError("اختر فرع المصدر وفرع الوجهة.");
-    if (fromBranch === toBranch) return setFormError("فرع المصدر والوجهة هما نفس الفرع.");
+    // داخل الفرع نفسه: لازم مخزنين مختلفين (نقل بين مخازن الفرع).
+    if (fromBranch === toBranch) {
+      if (!fromWarehouse || !toWarehouse) return setFormError("تحويل داخل الفرع نفسه يحتاج مخزن المصدر ومخزن الوجهة.");
+      if (fromWarehouse === toWarehouse) return setFormError("مخزن المصدر ومخزن الوجهة هما نفس المخزن.");
+    }
     if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
     setFormError(null);
     setSaving(true);
@@ -105,9 +134,13 @@ export default function TransfersPage() {
         from_branch: fromBranch ? Number(fromBranch) : null,
         to_branch: toBranch ? Number(toBranch) : null,
         transfer_date: transferDate,
+        from_warehouse: fromWarehouse ? Number(fromWarehouse) : null,
+        to_warehouse: toWarehouse ? Number(toWarehouse) : null,
+        notes: notes.trim() || null,
         lines: valid.map((l) => ({ product: Number(l.product), quantity: l.quantity })),
       });
       setLines([{ product: "", quantity: 1 }]);
+      setNotes("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/transfers");
@@ -212,10 +245,32 @@ export default function TransfersPage() {
                 {branchOptions(toBranch, setToBranch)}
               </label>
               <label className="field">
+                <span>مخزن المصدر</span>
+                <select value={fromWarehouse} onChange={(e) => setFromWarehouse(e.target.value)}>
+                  <option value="">— المخزن الافتراضي للفرع —</option>
+                  {(fromWarehouses.data ?? []).map((w) => (
+                    <option key={w.id} value={String(w.id)}>{w.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>مخزن الوجهة</span>
+                <select value={toWarehouse} onChange={(e) => setToWarehouse(e.target.value)}>
+                  <option value="">— المخزن الافتراضي للفرع —</option>
+                  {(toWarehouses.data ?? []).map((w) => (
+                    <option key={w.id} value={String(w.id)}>{w.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={transferDate} onChange={(v) => setTransferDate(v)} required />
               </label>
             </div>
+            <label className="field">
+              <span>ملاحظات</span>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+            </label>
             <h3 className="sub-title">البنود</h3>
             <QtyLinesEditor
               lines={lines}

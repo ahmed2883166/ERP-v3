@@ -423,16 +423,18 @@ def _resolve_branch_scope(user, branch):
 
 
 def _legacy_permissions(user, company):
-    """احتياطي: حقل User.role القديم حين لا توجد إسنادات أدوار أصلًا."""
-    if getattr(user, "company_id", None) != company.pk:
-        return set()
-    legacy = (getattr(user, "role", "") or "").lower()
-    if legacy == "admin":
-        return {p.code for p in Permission.objects.select_related("module")}
-    if legacy == "viewer":
-        return {p.code for p in Permission.objects.filter(action="view").select_related("module")}
-    pairs = DEFAULT_ROLE_PERMISSIONS.get(legacy, [])
-    return {f"{module}:{action}" for module, action in pairs}
+    """الاحتياطي القديم للحقل `User.role` — أُفرغ بعد هجرة 0017.
+
+    كان يمنح المستخدم بلا إسناد صلاحيات الدور المكتوب في الحقل. صار هذا
+    قناة صلاحيات ثانية غير ظاهرة في شاشة الأدوار: سحب دور من مستخدم لا
+    يلغيها ما دام الحقل كما هو. هجرة permissions.0017 حوّلت كل دور مخزّن
+    إلى إسناد صريح بنفس الصلاحيات (صفر فقدان وصول)، فالاحتياطي هنا بلا
+    أثر ويُعاد تفريغه حتى لا يُستعمل مرة أخرى.
+
+    يُبقى الاسم لأن get_user_permissions يناديها، ولأن إعادة إحياء القناة
+    يجب أن تكون قرارًا مكتوبًا لا سطرًا يُنسى.
+    """
+    return set()
 
 
 def get_user_permissions(user, company, branch=UNSET_BRANCH):
@@ -875,10 +877,11 @@ def _legacy_fallback_applies(user, company):
 def is_effective_admin(user, company):
     """هل يملك المستخدم سلطة الإدارة فعلًا في الشركة؟
 
-    ثلاثة مصادر، بنفس ترتيب حساب الصلاحيات في get_user_permissions:
-    المشرف العام، وحامل دور admin بإسناد صريح، ومن حقل دوره القديم admin
-    بلا إسنادات — هذا الأخير يأخذ من _legacy_permissions كل صلاحيات كل
-    الموديولات، فهو مدير فعلي وإن لم يحمل إسنادًا.
+    مصدران فقط: المشرف العام، وحامل دور admin بإسناد صريح — نفس مصدر
+    حساب الصلاحيات في get_user_permissions. حقل User.role القديم لم يبق
+    مصدرًا: هجرة permissions.0017 حوّلت أصحابه إلى إسنادات صريحة،
+    والاحتياطي صار بلا أثر، فعدّ «مديرًا» بحقل لا يمنح شيئًا كان يترك
+    الشركة بلا مدير فعلي بعد إغلاق آخر مدير حقيقي.
     """
     if user is None or getattr(user, "pk", None) is None:
         return False
@@ -886,9 +889,7 @@ def is_effective_admin(user, company):
         return True
     if company is None:
         return False
-    if _holds_admin_role(user, company):
-        return True
-    return _legacy_fallback_applies(user, company) and (getattr(user, "role", "") or "").lower() == "admin"
+    return _holds_admin_role(user, company)
 
 
 def assert_can_manage_admin_account(actor, target, company, *, verb="تعديل"):
@@ -930,10 +931,8 @@ def assert_not_last_admin(target, company):
 def _active_admins(company):
     """المستخدمون النشطون الذين يديرون النظام فعلًا في نطاق الشركة.
 
-    نفس مصادر is_effective_admin: مشرف عام، أو حامل دور admin مسند داخل
-    الشركة، أو مدير قديم بلا إسنادات فيها (احتياطي User.role=admin). لو
-    غاب الصنف الثالث من العدّاد لمرّ إيقاف المدير الأخير الفعلي لأنه لا
-    يُرى هنا.
+    نفس مصدرَي is_effective_admin: مشرف عام، أو حامل دور admin مسند داخل
+    الشركة. حقل الدور القديم لم يبق مصدرًا (هجرة permissions.0017).
     """
     from core.models import User
 
@@ -947,7 +946,6 @@ def _active_admins(company):
             user_roles__role__company=company,
             user_roles__role__code="admin",
         )
-        | (Q(company=company, role="admin") & ~Q(user_roles__company=company))
     ).distinct()
 
 

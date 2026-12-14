@@ -113,8 +113,9 @@ class RoleDeleteLegacyFallbackGuardTests(TestCase):
             company=self.company,
             branch=self.branch,
         )
-        # مستخدم بلا أي إسناد: صلاحياته من حقل الدور القديم وحده.
-        self.assertIn("accounting:post", get_user_permissions(legacy, self.company, self.branch))
+        # مستخدم بلا أي إسناد: حقل الدور القديم لا يمنح صلاحيات (هجرة 0017)،
+        # والحارس يبقى: حذف الدور يُبقي حقلًا يشير إلى كود بلا دور.
+        self.assertEqual(get_user_permissions(legacy, self.company, self.branch), set())
         response = self.client.delete(f"/api/permissions/roles/{role.pk}/")
         self.assertEqual(response.status_code, 403, response.content)
         self.assertIn("حقل الدور القديم", str(response.data["detail"]))

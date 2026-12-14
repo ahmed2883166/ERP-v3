@@ -103,3 +103,14 @@ class CommitmentPayloadTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("bogus", resp.data)
+
+    def test_cancel_rejects_unknown_field(self):
+        """الإلغاء مسلسل لا يتجاهل حقولًا مجهولة بدل إسقاطها بصمت."""
+        commitment_id = self._create().data["id"]
+        resp = self.client.post(
+            f"/api/cash_commitments/commitments/{commitment_id}/cancel/",
+            {"reason": "تأجيل", "amount": "100"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("amount", resp.data)

@@ -109,7 +109,10 @@ class CashCommitmentPaySerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     )
 
 
-class CashCommitmentCancelSerializer(serializers.Serializer):
-    """إلغاء التزام قائم — سبب اختياري بطول محدود."""
+class CashCommitmentCancelSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """إلغاء التزام قائم — سبب اختياري بطول محدود.
+
+    يرث المزيج لرفض الحقول المجهولة: مسلسل DRF العادي يتجاهلها بصمت.
+    """
 
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")

@@ -247,3 +247,64 @@ class InvoiceLineTaxAndDiscountGuardTests(TestCase):
         """بلا سعر صريح: الخصم 104 على بند قيمته 114 كان يمر ويخرج الفاتورة 10."""
         resp = self._post({"product": self.product.pk, "quantity": "1", "discount_amount": "104"})
         self.assertEqual(resp.status_code, 400, resp.content)
+
+
+class ReturnOnDraftInvoiceTests(TestCase):
+    """مرتجع على فاتورة مسودة غير مرحّلة يُرفض — لا قيد ولا نقد بلا بيع مرحّل."""
+
+    def setUp(self):
+        from partners.services import create_customer_with_opening
+
+        from retail.models import Stock
+
+        self.company, self.branch, self.user = make_company()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف",
+            sku="DRF-1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
+
+    def test_return_against_draft_invoice_refused(self):
+        from retail.models import SalesInvoice, SalesInvoiceLine, SalesReturn, SalesReturnLine
+        from retail.services import post_sales_return
+
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            invoice_date=datetime.date.today(),
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.DRAFT,
+        )
+        line = SalesInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("1"),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        ret = SalesReturn.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_invoice=invoice,
+            return_date=datetime.date.today(),
+        )
+        SalesReturnLine.objects.create(
+            sales_return=ret,
+            product=self.product,
+            invoice_line=line,
+            quantity=Decimal("1"),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        with self.assertRaises(ValueError) as ctx:
+            post_sales_return(ret, created_by=self.user)
+        self.assertIn("غير مرحّلة", str(ctx.exception))
+        ret.refresh_from_db()
+        self.assertEqual(ret.status, SalesReturn.Status.DRAFT)

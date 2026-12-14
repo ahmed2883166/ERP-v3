@@ -2573,6 +2573,10 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.currency_id is not None:
         raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
+    # الفاتورة الأصلية يجب أن تكون مرحّلة: مرتجع على مسودة لم تُرحَّل بعد
+    # كان يُرحَّل ويصرف نقدًا مقابل بيع لم يدخل الدفاتر ولا خرج من المخزون.
+    if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.status != SalesInvoice.Status.POSTED:
+        raise ValueError("الفاتورة الأصلية غير مرحّلة — لا يُرحَّل مرتجع عليها؛ رحّل الفاتورة أولًا أو احذف المسودة.")
     # فرع المرتجع هو فرع الفاتورة الأصلية حتمًا: لا إجراء تحويل بين
     # الفروع موثقًا هنا، وردّ المخزون/القيد على فرع آخر يفصل تقارير
     # المبيعات والمرتجعات والمخزون بين الفروع. يُفحص قبل أي حركة.
@@ -2597,6 +2601,8 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
         if line.invoice_line_id and line.invoice_line.invoice.currency_id is not None:
             raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
+        if line.invoice_line_id and line.invoice_line.invoice.status != SalesInvoice.Status.POSTED:
+            raise ValueError("بند الفاتورة الأصلية غير مرحّل — لا يُرحَّل مرتجع عليه.")
         # بند بلا ربط ببند فاتورة: منتجه يجب أن يكون في الفاتورة الأصلية
         # وبكمية لا تتجاوز المباع، وإلا عاد للمخزون ما لم يخرج منها.
         if sales_return.sales_invoice_id is not None and not line.invoice_line_id:

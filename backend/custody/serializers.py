@@ -113,9 +113,9 @@ class CustodySettlementLineInputSerializer(serializers.Serializer):
     expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     receipt_ref = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
-    # الشاشة ترسل ملاحظة حرة للسطر؛ لا عمود لها في الموديل، فتُقبل وتُهمل
-    # (كانت تمرّ صامتة قبل التحويل للمسلسل، ورفضها الآن يكسر حفظ التسوية).
-    note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    # لا حقل «ملاحظة» هنا: الموديل بلا عمود لها، وقبولها صامتًا يعني كتابة
+    # المستخدم تضيع وهو يظنها محفوظة. الشاشة أُزيل منها الحقل، وأي عميل
+    # يرسله يُرفض بحقل مجهول بدل أن يفقده بصمت.
 
 
 class CustodySettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

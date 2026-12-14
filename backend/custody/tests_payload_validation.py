@@ -97,7 +97,7 @@ class CustodyPayloadTests(TestCase):
         resp = self.client.post(
             f"/api/custody/custodies/{custody_id}/settle/",
             {
-                "lines": [{"expense_account": expense.pk, "amount": "200", "receipt_ref": "R-1", "note": ""}],
+                "lines": [{"expense_account": expense.pk, "amount": "200", "receipt_ref": "R-1"}],
                 "returned_amount": "300",
                 "treasury_account": self.treasury.pk,
                 "settlement_date": str(datetime.date.today()),
@@ -105,3 +105,19 @@ class CustodyPayloadTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_settlement_line_with_unknown_field_is_refused(self):
+        """«ملاحظة» السطر لا عمود لها في الموديل: تُرفض بدل أن تضيع بصمت."""
+        custody_id = self._issue().data["id"]
+        expense = get_account(self.company, "6100")
+        resp = self.client.post(
+            f"/api/custody/custodies/{custody_id}/settle/",
+            {
+                "lines": [{"expense_account": expense.pk, "amount": "200", "receipt_ref": "R-1", "note": "ملاحظة"}],
+                "returned_amount": "0",
+                "treasury_account": self.treasury.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("lines", resp.data)

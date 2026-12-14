@@ -33,7 +33,6 @@ interface SettleLineDraft {
   expense_account: string;
   amount: string;
   receipt_ref: string;
-  note: string;
 }
 
 export default function CustodyPage() {
@@ -64,7 +63,7 @@ export default function CustodyPage() {
 
   const [settleId, setSettleId] = useState<number | null>(null);
   const [settleLines, setSettleLines] = useState<SettleLineDraft[]>([
-    { expense_account: "", amount: "", receipt_ref: "", note: "" },
+    { expense_account: "", amount: "", receipt_ref: "" },
   ]);
   const [returnedAmount, setReturnedAmount] = useState("0");
   const [settlementDate, setSettlementDate] = useState(today());
@@ -145,7 +144,6 @@ export default function CustodyPage() {
           expense_account: Number(l.expense_account),
           amount: l.amount,
           receipt_ref: l.receipt_ref,
-          note: l.note || undefined,
         })),
         returned_amount: returnedAmount,
         // المرتجع يعود لحساب الخزينة الذي صُرفت منه العهدة أصلًا
@@ -160,7 +158,7 @@ export default function CustodyPage() {
             : "."),
       );
       setSettleId(null);
-      setSettleLines([{ expense_account: "", amount: "", receipt_ref: "", note: "" }]);
+      setSettleLines([{ expense_account: "", amount: "", receipt_ref: "" }]);
       setReturnedAmount("0");
       await refresh();
     } catch (err) {
@@ -384,22 +382,13 @@ export default function CustodyPage() {
                     }}
                     required />
                 </label>
-                <label>
-                  ملاحظة
-                  <input type="text" value={line.note}
-                    onChange={(e) => {
-                      const next = [...settleLines];
-                      next[i].note = e.target.value;
-                      setSettleLines(next);
-                    }} />
-                </label>
               </div>
             ))}
             <button
               type="button"
               className="btn-small"
               onClick={() =>
-                setSettleLines([...settleLines, { expense_account: "", amount: "", receipt_ref: "", note: "" }])
+                setSettleLines([...settleLines, { expense_account: "", amount: "", receipt_ref: "" }])
               }
             >
               + سطر مصروف

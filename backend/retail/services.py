@@ -140,6 +140,31 @@ def _count_lines_audit(session) -> list:
     return rows
 
 
+def _allocate_discount(totals, subtotal, discount_total):
+    """توزيع خصم المستند على البنود بنسبة إجمالي كل بند، بلا فقد قرش.
+
+    التقريب النصفي لكل حصة على حدة يترك فرقًا بين مجموع الحصص والخصم؛
+    الفرق (بالسنت) يُضاف/يُخصم من البنود الأكبر أولًا حتى يتطابق المجموع.
+    """
+    if subtotal <= 0 or not totals:
+        return [Decimal("0")] * len(totals)
+    raw = [discount_total * total / subtotal for total in totals]
+    shares = [value.quantize(CENT, rounding=ROUND_HALF_UP) for value in raw]
+    diff = discount_total - sum(shares, Decimal("0"))
+    if diff != 0:
+        # الأكبر أولًا: فرق قرش لا يغيّر نسبة بند صغير تغييرًا ملموسًا.
+        order = sorted(range(len(totals)), key=lambda i: totals[i], reverse=True)
+        step = CENT if diff > 0 else -CENT
+        index = 0
+        while diff != 0 and index < len(order) * 1000:
+            target = order[index % len(order)]
+            if shares[target] + step >= 0:
+                shares[target] += step
+                diff -= step
+            index += 1
+    return shares
+
+
 def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     """إجماليات مستند من بنوده (بعد خصم البنود).
 
@@ -156,14 +181,19 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
         raise ValueError("الخصم لا يمكن أن يكون سالبًا.")
     if discount_total > subtotal:
         raise ValueError("خصم المستند أكبر من إجمالي البنود.")
+    # حصص الخصم توزَّع بأكبر البواقي: مجموع الحصص = خصم المستند بالضبط.
+    # تقريب حصة كل بند على حدة كان يُسقط/يزيد قرشًا (20/20 بخصم 0.05:
+    # حصة كل بند 0.025 صارت 0.03 فصار مجموع الحصص 0.06 لا 0.05)، فينحرف
+    # أساس الضريبة لكل بند عن نسبته الحقيقية (18.60 بدل 18.67 في بند
+    # واحد كبير) وتختلف ضريبة البند قرشًا عن الصحيح.
+    shares = _allocate_discount(
+        [line.line_total or Decimal("0") for line in lines],
+        subtotal,
+        discount_total,
+    )
     tax_total = Decimal("0")
-    for line in lines:
-        share = (
-            (line.line_total / subtotal * discount_total).quantize(CENT, rounding=ROUND_HALF_UP)
-            if subtotal > 0
-            else Decimal("0")
-        )
-        base = line.line_total - share
+    for line, share in zip(lines, shares):
+        base = (line.line_total or Decimal("0")) - share
         tax_total += (base * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
     net = subtotal - discount_total
     return (

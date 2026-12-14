@@ -70,3 +70,121 @@ class TransferSerialsSourceBranchTests(TestCase):
         transfer = self._transfer(["SRC-1"])
         post_stock_transfer(transfer, created_by=self.user)
         self.assertEqual(ProductSerial.objects.get(serial_number="SRC-1").branch_id, self.branch2.pk)
+
+
+class DocumentDiscountAllocationTests(TestCase):
+    """خصم المستند: حصص البنود تتطابق مع الخصم تمامًا فلا تنحرف الضريبة."""
+
+    def _lines(self, totals, rate="15"):
+        from types import SimpleNamespace
+
+        return [SimpleNamespace(line_total=Decimal(t), tax_rate=Decimal(rate)) for t in totals]
+
+    def test_shares_sum_to_header_discount(self):
+        from retail.services import _allocate_discount
+
+        shares = _allocate_discount([Decimal("20"), Decimal("20")], Decimal("40"), Decimal("0.05"))
+        self.assertEqual(sum(shares), Decimal("0.05"))
+        self.assertEqual(shares, [Decimal("0.02"), Decimal("0.03")])
+
+    def test_big_line_tax_not_inflated_by_small_line_rounding(self):
+        """بندان 18.67 و1.33 بخصم 0.30: الحصة الصحيحة 0.14/0.16 لا 0.14/0.14."""
+        from retail.services import compute_doc_totals
+
+        subtotal, discount, tax_total, total = compute_doc_totals(
+            self._lines(["18.67", "1.33"]), invoice_discount=Decimal("0.30")
+        )
+        self.assertEqual(subtotal, Decimal("20.00"))
+        self.assertEqual(discount, Decimal("0.30"))
+        # الأساس الصحيح: 18.67 − 0.14 = 18.53 ← ضريبة 2.78، و1.33 − 0.16 = 1.17 ← 0.18
+        self.assertEqual(tax_total, Decimal("2.96"))
+        self.assertEqual(total, Decimal("22.66"))
+
+    def test_no_discount_keeps_per_line_tax_policy(self):
+        from retail.services import compute_doc_totals
+
+        _, _, tax_total, _ = compute_doc_totals(self._lines(["0.89", "0.89", "0.89"], rate="14"))
+        self.assertEqual(tax_total, Decimal("0.36"))
+
+
+class BatchLineAdjustmentTests(TestCase):
+    """تسوية ببند تشغيلة تُرحَّل فعلًا ولو كان للمنتج أكثر من تشغيلة."""
+
+    def setUp(self):
+        from core.models import User
+        from permissions.services import assign_role, seed_default_roles
+        from rest_framework.test import APIClient
+
+        from retail.tracking import receive_batch
+
+        self.company, self.branch, self.user = make_company()
+        roles = seed_default_roles(self.company)
+        self.approver = User.objects.create_user(
+            username="approver2", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+        )
+        assign_role(self.approver, roles["accountant"], self.company, self.branch)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="دواء",
+            sku="ADJ-BATCH",
+            purchase_price=Decimal("10"),
+            sale_price=Decimal("20"),
+            tracking_mode=Product.TrackingMode.BATCH,
+        )
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("10"),
+            source_type="test",
+            source_id="adj-a",
+        )
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("10"),
+            source_type="test",
+            source_id="adj-b",
+        )
+        self.batch_a = receive_batch(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            batch_number="A",
+            expiry_date=None,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("10"),
+        )
+        self.batch_b = receive_batch(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            batch_number="B",
+            expiry_date=None,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("10"),
+        )
+
+    def test_batch_line_adjustment_posts_with_multiple_batches(self):
+        resp = self.client.post(
+            "/api/retail/adjustments/",
+            {
+                "branch": self.branch.pk,
+                "adjustment_date": str(datetime.date.today()),
+                "lines": [{"product": self.product.pk, "batch": self.batch_a.pk, "counted_quantity": "8"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.client.force_authenticate(user=self.approver)
+        resp = self.client.post(f"/api/retail/adjustments/{resp.data['id']}/post/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.batch_a.refresh_from_db()
+        self.batch_b.refresh_from_db()
+        self.assertEqual(self.batch_a.quantity, Decimal("8"))
+        self.assertEqual(self.batch_b.quantity, Decimal("5"))

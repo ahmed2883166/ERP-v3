@@ -835,7 +835,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     tax_code=line_data.get("tax_code"),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
-                    batch=line_data.get("batch"),
+                    batch=batch,
                 )
                 if serial_numbers:
                     from .tracking import validate_serials_for_sale
@@ -1798,9 +1798,17 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 # الخدمة) لا صف Stock واحد: منتج له رصيد في أكثر من مخزن
                 # كان أول صف أصغر من المجموع فيُرفض الترحيل دائمًا برسالة
                 # «تغيّر الرصيد الدفتري منذ الجرد».
-                system_quantity = Stock.objects.filter(
-                    company=company, branch=adjustment.branch, product=product
-                ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                batch = line_data.get("batch")
+                if batch is not None:
+                    # بند تشغيلة: الدفتري رصيد التشغيلة وحدها (نفس ما
+                    # تقارنه الخدمة عند الترحيل) — إجمالي الفرع هنا كان
+                    # يجعل الترحيل يُرفض دائمًا «تغيّر الرصيد الدفتري»
+                    # متى كان للمنتج أكثر من تشغيلة.
+                    system_quantity = batch.quantity
+                else:
+                    system_quantity = Stock.objects.filter(
+                        company=company, branch=adjustment.branch, product=product
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
                 StockAdjustmentLine.objects.create(
                     adjustment=adjustment,
                     product=product,

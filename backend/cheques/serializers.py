@@ -51,6 +51,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "clearance_payment_id",
             "notes",
             "cleared_at",
+            "deposit_date",
             "bounced_at",
             "created_at",
         ]
@@ -71,6 +72,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "clearance_receipt_id",
             "clearance_payment_id",
             "cleared_at",
+            "deposit_date",
             "bounced_at",
             "created_at",
             "is_overdue",

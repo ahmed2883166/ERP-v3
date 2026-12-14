@@ -289,6 +289,56 @@ def _validate_invoice_link(kind, invoice_id, *, company):
         raise ValueError("الفاتورة المرتبطة غير موجودة.")
 
 
+@transaction.atomic
+def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
+    """إيداع شيك في البنك للتحصيل — انتقال حالة بلا أي قيد.
+
+    الشيك المودع ليس نقدًا بعد: لا يرحّل قيدًا، ولا يمسّ 1010 ولا ذمة
+    العميل/المورّد ولا أعمارها، ولا يُحتسب في «المعلّق» ولا في
+    «المحصّل» — له خانة ثالثة حتى يُحصَّل (CLEARED) أو يرتد (BOUNCED).
+    """
+    # قفل الصف وإعادة القراءة (نمط clear_cheque): إيداع متزامن مع
+    # تحصيل/إلغاء آخر يتسلسل ويرى الحالة الجديدة.
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
+        raise ValueError(f"لا يمكن إيداع شيك حالته {cheque.get_status_display()}.")
+    deposit_date = deposit_date or timezone.localdate()
+    if isinstance(deposit_date, str):
+        from django.utils.dateparse import parse_date
+
+        try:
+            parsed = parse_date(deposit_date)
+        except ValueError:
+            parsed = None
+        if parsed is None:
+            raise ValueError(f"تاريخ الإيداع غير صالح: {deposit_date} — أدخل تاريخًا صحيحًا بصيغة YYYY-MM-DD.")
+        deposit_date = parsed
+    if deposit_date > timezone.localdate():
+        raise ValueError("تاريخ الإيداع لا يمكن أن يكون في المستقبل.")
+    if deposit_date < cheque.issue_date:
+        raise ValueError(f"تاريخ الإيداع ({deposit_date}) يسبق تاريخ إصدار الشيك ({cheque.issue_date}).")
+    cheque.status = Cheque.Status.UNDER_COLLECTION
+    cheque.deposit_date = deposit_date
+    cheque.save(update_fields=["status", "deposit_date"])
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="update",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "event": "cheque_deposited",
+            "kind": cheque.kind,
+            "partner": cheque.partner_name,
+            "deposit_date": str(deposit_date),
+        },
+    )
+    return cheque
+
+
 def refresh_due_cheques(company):
     """نقل الشيكات بانتظار الاستحقاق التي بلغت تاريخ استحقاقها إلى
     حالة «مستحق». يُستدعى عند عرض القوائم — لا تحصيل تلقائي أبدًا."""
@@ -326,7 +376,11 @@ def clear_cheque(
     # الممرَّر (لا استبداله) حتى يرى المتصل الحالة والقيد الجديدين.
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
-    if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
+    if cheque.status not in (
+        Cheque.Status.PENDING,
+        Cheque.Status.UNDER_COLLECTION,
+        Cheque.Status.DUE,
+    ):
         raise ValueError(f"لا يمكن تحصيل/صرف شيك حالته {cheque.get_status_display()}.")
     account = treasury_account or cheque.treasury_account
     _require_bank_account(account)
@@ -356,6 +410,9 @@ def clear_cheque(
     # شهر قادم قبل نهايته — يُرفض.
     if clear_date > timezone.localdate():
         raise ValueError("تاريخ التحصيل/الصرف لا يمكن أن يكون في المستقبل.")
+    # تحصيل قبل الإيداع غير ممكن: الشيك لم يكن في البنك بعد.
+    if cheque.deposit_date is not None and clear_date < cheque.deposit_date:
+        raise ValueError(f"تاريخ التحصيل/الصرف ({clear_date}) يسبق تاريخ إيداع الشيك ({cheque.deposit_date}).")
     if cheque.kind == Cheque.Kind.RECEIVED:
         from retail.services import create_customer_receipt
 
@@ -458,7 +515,11 @@ def bounce_cheque(cheque, *, user=None, active_branch=None):
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
     _assert_cheque_in_scope(cheque, active_branch)
-    if cheque.status in (Cheque.Status.PENDING, Cheque.Status.DUE):
+    if cheque.status in (
+        Cheque.Status.PENDING,
+        Cheque.Status.UNDER_COLLECTION,
+        Cheque.Status.DUE,
+    ):
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
         cheque.save(update_fields=["status", "bounced_at"])
@@ -535,7 +596,11 @@ def cancel_cheque(cheque, *, user=None, active_branch=None):
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
     _assert_cheque_in_scope(cheque, active_branch)
-    if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
+    if cheque.status not in (
+        Cheque.Status.PENDING,
+        Cheque.Status.UNDER_COLLECTION,
+        Cheque.Status.DUE,
+    ):
         raise ValueError(f"لا يمكن إلغاء شيك حالته {cheque.get_status_display()}.")
     cheque.status = Cheque.Status.CANCELLED
     cheque.save(update_fields=["status"])
@@ -562,6 +627,11 @@ def due_cheques(company):
     return {
         "due_today": qs.filter(due_date=today),
         "overdue": qs.filter(due_date__lt=today),
+        # الشيكات المودعة للتحصيل: لا معلّقة ولا محصّلة — خانة ثالثة.
+        "under_collection": Cheque.objects.filter(
+            company=company,
+            status=Cheque.Status.UNDER_COLLECTION,
+        ).select_related("customer", "supplier", "treasury_account"),
         "due_soon": Cheque.objects.filter(
             company=company,
             status__in=(Cheque.Status.PENDING, Cheque.Status.DUE),

@@ -5,9 +5,12 @@ from rest_framework import serializers
 from rest_framework.reverse import reverse
 
 from accounting.models import ChartOfAccount
+from core.models import Branch
 from core.numbering import display_number
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from core.permissions import default_branch_for_create
+from partners.models import Supplier
+from treasury.models import TreasuryAccount
 from .models import (
     Driver,
     DriverCustody,
@@ -895,6 +898,91 @@ class OwnerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "created_at",
             "updated_at",
         ]
+
+
+class OwnerSettlementCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تسوية صاحب العربية: الحمولة تُفحص كمسلسل قبل الخدمة.
+
+    كان الـView يقرأ `request.data` مباشرة: بلا تحقق على مستوى الحقل، حقل
+    مجهول يمرّ صامتًا، وصاحب عربية أو خزينة بلا فحص ملكية على مستوى الحقل.
+    الخدمة تبقى صاحبة قواعد التسوية (البوالص، الخصومات، الصافي).
+    """
+
+    # صدى الشركة: الشاشات ترسل company مع الحفظ؛ تُقبل المطابقة وتُسقَط.
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    owner = serializers.PrimaryKeyRelatedField(
+        queryset=Supplier.objects.all(), error_messages={"does_not_exist": "صاحب العربية غير موجود."}
+    )
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    settlement_date = serializers.DateField(required=False, allow_null=True)
+    waybill_ids = serializers.ListField(child=serializers.IntegerField(), allow_empty=False)
+    # عناصر الخصم: معرّف وحده أو {id, amount} — الشكلان يقبلهما خدمة التسوية.
+    claims = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
+    custodies = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
+    advances = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_waybill_ids(self, value):
+        if not value:
+            raise serializers.ValidationError("اختر بوليصة واحدة على الأقل للتسوية.")
+        return value
+
+    def _validate_items(self, value):
+        for item in value:
+            if isinstance(item, dict):
+                if "id" not in item:
+                    raise serializers.ValidationError("كل عنصر خصم يحتاج معرّفًا (id).")
+            elif not isinstance(item, int) or isinstance(item, bool):
+                raise serializers.ValidationError("عنصر الخصم معرّف رقمي أو كائن فيه id.")
+        return value
+
+    def validate_claims(self, value):
+        return self._validate_items(value)
+
+    def validate_custodies(self, value):
+        return self._validate_items(value)
+
+    def validate_advances(self, value):
+        return self._validate_items(value)
+
+    def validate(self, attrs):
+        company = self._company()
+        if company is not None:
+            owner = attrs.get("owner")
+            if owner is not None and owner.company_id != company.pk:
+                raise serializers.ValidationError({"owner": "صاحب العربية ليس من شركة الطلب."})
+            treasury = attrs.get("treasury_account")
+            if treasury is not None and treasury.company_id != company.pk:
+                raise serializers.ValidationError({"treasury_account": "حساب الخزينة ليس من شركة الطلب."})
+        return attrs
+
+
+class InsuranceReleaseCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """الإفراج عن مستحقات التأمين: الحمولة تُفحص كمسلسل قبل الخدمة."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    owner = serializers.PrimaryKeyRelatedField(
+        queryset=Supplier.objects.all(), error_messages={"does_not_exist": "صاحب العربية غير موجود."}
+    )
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
+    release_date = serializers.DateField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        company = self._company()
+        if company is not None:
+            owner = attrs.get("owner")
+            if owner is not None and owner.company_id != company.pk:
+                raise serializers.ValidationError({"owner": "صاحب العربية ليس من شركة الطلب."})
+            treasury = attrs.get("treasury_account")
+            if treasury is not None and treasury.company_id != company.pk:
+                raise serializers.ValidationError({"treasury_account": "حساب الخزينة ليس من شركة الطلب."})
+        return attrs
 
 
 class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

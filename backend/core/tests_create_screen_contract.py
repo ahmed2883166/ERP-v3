@@ -43,6 +43,8 @@ from logistics.serializers import (
     VehicleSerializer,
     WaybillExtraChargeSerializer,
     WaybillSerializer,
+    OwnerSettlementCreateSerializer,
+    InsuranceReleaseCreateSerializer,
 )
 from partners.serializers import (
     CustomerSerializer,
@@ -338,12 +340,6 @@ def payload_keys(page, locator):
     return _call_keys(text, value)
 
 
-# شاشات إنشاء خارج العقد لأن الـView يقرأ request.data مباشرة (لا مسلسل
-# يحكم الحمولة، فمقارنتها بمسلسل القراءة تعطي إنذارًا كاذبًا). كل واحدة منها
-# عيب من نفس نوع صندوق النثرية: صندوق بلا تحقق. تُحوَّل لمسلسل ثم تدخل العقد.
-#   - /logistics/owner-settlements/ (OwnerSettlementViewSet.create)
-#   - /logistics/insurance-releases/ (InsuranceReleaseViewSet.create)
-#
 # (ملف الشاشة، مكان الحمولة، المسلسل، حقول زائدة مشروعة)
 SCREENS = [
     ("Partners.tsx", ("const", "payload"), CustomerSerializer, frozenset()),
@@ -448,6 +444,18 @@ SCREENS = [
         "logistics/index.tsx",
         ("apiPost", "/logistics/invoice-adjustment-items/"),
         TransportInvoiceAdjustmentItemSerializer,
+        frozenset(),
+    ),
+    (
+        "logistics/index.tsx",
+        ("apiPost", "/logistics/owner-settlements/"),
+        OwnerSettlementCreateSerializer,
+        frozenset(),
+    ),
+    (
+        "logistics/index.tsx",
+        ("apiPost", "/logistics/insurance-releases/"),
+        InsuranceReleaseCreateSerializer,
         frozenset(),
     ),
     ("Partners.tsx", ("apiPost", "/partners/payment-terms/"), PaymentTermSerializer, frozenset()),
@@ -582,12 +590,18 @@ NOT_SENT = {
         "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم.",
         "notes": "ملاحظات الدفعة تُضاف من صفحة الدفعة بعد تسجيلها.",
     },
+    ("logistics/index.tsx", "OwnerSettlementCreateSerializer"): {
+        "notes": "ملاحظات التسوية تُضاف بعد إنشائها من صفحة التسوية.",
+    },
+    ("logistics/index.tsx", "InsuranceReleaseCreateSerializer"): {
+        "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم (الخدمة تفرضه).",
+        "notes": "ملاحظات الإفراج تُضاف بعد تسجيله من صفحة الإفراج.",
+    },
     ("logistics/index.tsx", "InsuranceReleaseSerializer"): {
         "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم.",
         "notes": "ملاحظات الإفراج تُضاف من صفحة الإفراج بعد تسجيله.",
     },
     ("procurement/GoodsReceipts.tsx", "GoodsReceiptNoteSerializer"): {
-        "warehouse": "المخزن يُحلّ إلى المخزن الافتراضي للفرع في الخدمة — إضافة اختيار مخزن تحتاج قرارًا (المستند مرتبط بأمر شراء بلا مخزن).",
         "received_by": "رابط مستخدم؛ الشاشة تسجّل الاسم الحر received_by_name.",
         "notes": "ملاحظات الإذن تُضاف من صفحة الإذن بعد الحفظ.",
     },

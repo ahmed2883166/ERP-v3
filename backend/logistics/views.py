@@ -16,7 +16,6 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.models import Branch
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -55,6 +54,8 @@ from .serializers import (
     OwnerAdvanceSerializer,
     OwnerAgreementSerializer,
     OwnerClaimSerializer,
+    InsuranceReleaseCreateSerializer,
+    OwnerSettlementCreateSerializer,
     OwnerSettlementSerializer,
     RoutePriceSerializer,
     ShipperProfileSerializer,
@@ -581,39 +582,36 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     @_err
     def create(self, request, *args, **kwargs):
         company = self.get_company()
-        owner = Supplier.objects.filter(pk=request.data.get("owner"), company=company).first()
-        if owner is None:
-            raise DRFValidationError({"owner": "صاحب العربية غير موجود."})
-        treasury = None
-        if request.data.get("treasury_account"):
-            treasury = TreasuryAccount.objects.filter(
-                pk=request.data.get("treasury_account"), company=company, is_active=True
-            ).first()
-            if treasury is None:
-                raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود."})
-        branch = branch_from_request(request) or getattr(request.user, "branch", None)
-        if request.data.get("branch"):
-            # فرع التسوية من الطلب يُفحص بنفس قاعدة الفرع النشط: فرع الشركة
-            # وحده يكفي للربط، لا للعمل فيه — كان طلب فرع آخر يُنشئ التسوية
-            # ويصرفها ثم يُرجع 404 عند إعادة القراءة بنطاق الفرع.
-            branch = Branch.objects.filter(pk=request.data.get("branch"), company=company).first()
-            if branch is None:
-                raise DRFValidationError({"branch": "الفرع غير موجود."})
-            if not can_view_all_branches(request.user, company) and branch.pk != getattr(
-                request.user, "branch_id", None
-            ):
-                raise PermissionDenied("ليس لديك صلاحية العمل في فرع آخر.")
+        serializer = OwnerSettlementCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        owner = data["owner"]
+        treasury = data.get("treasury_account")
+        branch = data.get("branch") or branch_from_request(request) or getattr(request.user, "branch", None)
+        # فرع التسوية من الطلب يُفحص بنفس قاعدة الفرع النشط: فرع الشركة
+        # وحده يكفي للربط، لا للعمل فيه — كان طلب فرع آخر يُنشئ التسوية
+        # ويصرفها ثم يُرجع 404 عند إعادة القراءة بنطاق الفرع.
+        if branch is not None and branch.company_id != company.pk:
+            raise DRFValidationError({"branch": "الفرع غير موجود."})
+        if (
+            branch is not None
+            and not can_view_all_branches(request.user, company)
+            and branch.pk != getattr(request.user, "branch_id", None)
+        ):
+            raise PermissionDenied("ليس لديك صلاحية العمل في فرع آخر.")
+        if treasury is not None and not treasury.is_active:
+            raise DRFValidationError({"treasury_account": "حساب الخزينة غير نشط."})
         settlement = create_owner_settlement(
             company=company,
             branch=branch,
             owner=owner,
-            waybill_ids=request.data.get("waybill_ids") or request.data.get("waybills"),
-            settlement_date=_date(request.data.get("settlement_date"), "settlement_date"),
+            waybill_ids=data["waybill_ids"],
+            settlement_date=data.get("settlement_date"),
             treasury_account=treasury,
-            claim_items=request.data.get("claim_items") or request.data.get("claims"),
-            custody_items=request.data.get("custody_items") or request.data.get("custodies"),
-            advance_items=request.data.get("advance_items") or request.data.get("advances"),
-            notes=request.data.get("notes") or "",
+            claim_items=data.get("claims"),
+            custody_items=data.get("custodies"),
+            advance_items=data.get("advances"),
+            notes=data.get("notes") or "",
             actor=request.user,
         )
         fresh = self.get_queryset().get(pk=settlement.pk)
@@ -640,20 +638,20 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     @_err
     def create(self, request, *args, **kwargs):
         company = self.get_company()
-        owner = Supplier.objects.filter(pk=request.data.get("owner"), company=company).first()
-        treasury = TreasuryAccount.objects.filter(
-            pk=request.data.get("treasury_account"), company=company, is_active=True
-        ).first()
-        if owner is None or treasury is None:
-            raise DRFValidationError("اختر صاحب العربية وحساب الخزينة.")
+        serializer = InsuranceReleaseCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        treasury = data["treasury_account"]
+        if not treasury.is_active:
+            raise DRFValidationError({"treasury_account": "حساب الخزينة غير نشط."})
         release = release_insurance(
             company=company,
-            branch=branch_from_request(request) or getattr(request.user, "branch", None),
-            owner=owner,
-            amount=request.data.get("amount"),
-            release_date=_date(request.data.get("release_date"), "release_date"),
+            branch=data.get("branch") or branch_from_request(request) or getattr(request.user, "branch", None),
+            owner=data["owner"],
+            amount=data["amount"],
+            release_date=data.get("release_date"),
             treasury_account=treasury,
-            notes=request.data.get("notes") or "",
+            notes=data.get("notes") or "",
             actor=request.user,
         )
         return Response(self.get_serializer(release).data, status=status.HTTP_201_CREATED)

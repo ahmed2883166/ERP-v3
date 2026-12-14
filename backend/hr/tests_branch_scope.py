@@ -716,7 +716,8 @@ class BonusRunBranchScopeTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         run_id = resp.data["id"]
         resp = self.client.post(f"/api/hr/bonus-runs/{run_id}/approve/", {}, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        # دورة الشركة لم تعد ظاهرة لمستخدم الفرع (قائمة مثل قرار الزيادة): 404.
+        self.assertIn(resp.status_code, (403, 404), resp.content)
         self.assertFalse(BonusLine.objects.filter(run_id=run_id).exists())
 
     def test_company_level_approval_generates_lines_for_every_branch(self):

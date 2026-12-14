@@ -93,7 +93,10 @@ class SalaryHistoryTests(HrTestBase):
             change_employee_salary(employee, "14000", datetime.date(2027, 3, 1), "correction")
         self.assertEqual(employee.salary_history.count(), 2)
         employee.refresh_from_db()
-        self.assertEqual(employee.basic_salary, Decimal("13000.00"))
+        # راتبا التغييرين بسريان 2027 (مستقبلي): البطاقة تبقى على الساري اليوم،
+        # والسجل يحمل الجديد لكل تاريخ سريانه (مراجعة 14/12).
+        self.assertEqual(employee.basic_salary, Decimal("10000.00"))
+        self.assertEqual(salary_for_date(employee, datetime.date(2027, 3, 1)), Decimal("13000.00"))
 
     def test_salary_change_affects_future_payroll_not_past_period(self):
         employee = self._employee(

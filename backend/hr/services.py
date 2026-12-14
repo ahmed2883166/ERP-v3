@@ -255,6 +255,32 @@ def calculate_component(
     return money(amount)
 
 
+def _insurance_configuration_for(cycle, employee):
+    """قواعد التأمينات لموظف في دورة — مصدر واحد لسطور INS-EMP/INS-EMPR
+    وللإجماليات في كتلة الشهر الجزئي (كانت تقرأ configuration الخام فتعطي
+    السعودي النسب الأساسية بدل شريحة المعاش والجنسية).
+
+    لا تحلّ الضريبة: كتلة الشهر الجزئي تحتاج التأمينات وحدها.
+    """
+    rule_set = cycle.rule_set
+    if rule_set is None:
+        raise ValidationError("دورة المرتبات بلا مجموعة قواعد؛ اختر مجموعة قواعد سارية قبل الاحتساب.")
+    configuration = rule_set.configuration if isinstance(rule_set.configuration, dict) else {}
+    if cycle.company.country == "SA":
+        # GOSI: سعودي وغير سعودي بنسب مختلفة حسب جنسية الموظف، والشريحة
+        # المتصاعدة للنظام الجديد حسب تاريخ نهاية الدورة.
+        return pack_insurance_config(
+            "SA",
+            is_saudi_national=employee.is_saudi_national,
+            on_date=cycle.period_end,
+            is_new_law=getattr(employee, "is_gosi_new_law", False),
+        )
+    insurance = configuration.get("insurance") or {}
+    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
+        return configuration.get("insurance_expat") or insurance
+    return insurance
+
+
 def _rule_configuration_for(cycle, employee):
     """إعدادات الاحتساب لدورة وموظف: قواعد التأمينات + ضريبة الإصدار الساري.
 
@@ -265,15 +291,8 @@ def _rule_configuration_for(cycle, employee):
     if rule_set is None:
         raise ValidationError("دورة المرتبات بلا مجموعة قواعد؛ اختر مجموعة قواعد سارية قبل الاحتساب.")
     configuration = rule_set.configuration.copy() if isinstance(rule_set.configuration, dict) else {}
+    configuration["insurance"] = _insurance_configuration_for(cycle, employee)
     if cycle.company.country == "SA":
-        # GOSI: سعودي وغير سعودي بنسب مختلفة حسب جنسية الموظف، والشريحة
-        # المتصاعدة للنظام الجديد حسب تاريخ نهاية الدورة.
-        configuration["insurance"] = pack_insurance_config(
-            "SA",
-            is_saudi_national=employee.is_saudi_national,
-            on_date=cycle.period_end,
-            is_new_law=getattr(employee, "is_gosi_new_law", False),
-        )
         configuration["tax"] = None
     else:
         configuration["tax"] = resolve_tax_config(cycle.company.country, cycle.period_end)
@@ -467,6 +486,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         EmployeeComponent.objects.filter(
             employee_id__in=employee_ids,
             is_active=True,
+            component__is_active=True,
             effective_from__lte=cycle.period_end,
         )
         .filter(_models_q_end(cycle.period_start))
@@ -1134,6 +1154,14 @@ def approve_cycle(cycle_id, actor=None):
         cycle.created_by_id,
         actor,
         "لا يمكن لمن أنشأ دورة المرتبات اعتمادها بنفسه؛ يعتمدها مستخدم آخر.",
+        exc=ValidationError,
+    )
+    # فصل الاعتماد عن الاحتساب: من حسب الدورة لا يعتمدها، ولو أنشأها غيره.
+    assert_not_self_approval(
+        cycle.company_id,
+        cycle.calculated_by_id,
+        actor,
+        "لا يمكن لمن احتسب دورة المرتبات اعتمادها بنفسه؛ يعتمدها مستخدم آخر.",
         exc=ValidationError,
     )
     if not cycle.results.exists():
@@ -2034,11 +2062,14 @@ def _open_insurance_debt(company, employee):
 
 @transaction.atomic
 def _insurance_rates(cycle, employee):
-    """(نسبة الموظف، نسبة صاحب العمل، الحد الأدنى، الحد الأقصى) من قواعد الدورة."""
-    configuration = (cycle.rule_set.configuration or {}) if cycle.rule_set_id else {}
-    insurance = configuration.get("insurance") or {}
-    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
-        insurance = configuration.get("insurance_expat") or insurance
+    """(نسبة الموظف، نسبة صاحب العمل، الحد الأدنى، الحد الأقصى) من قواعد الدورة.
+
+    من نفس إعدادات الاحتساب التي بنت سطور INS-EMP/INS-EMPR: قراءة
+    configuration الخام لمجموعة القواعد كانت تعطي السعودي النسب الأساسية
+    (9.75/11.75) في كتلة الشهر الجزئي بينما القسيمة تحسب بشريحة المعاش
+    والجنسية (10.75/12.75) — نسبتان في قسيمة واحدة.
+    """
+    insurance = _insurance_configuration_for(cycle, employee) or {}
     employee_rate = Decimal(str(insurance.get("employee_rate") or 0))
     employer_rate = Decimal(str(insurance.get("employer_rate") or 0))
     min_base = Decimal(str(insurance.get("min_base") or 0))
@@ -2214,9 +2245,13 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
     # رغم أنه ليس ضمن choices النموذج، وتغيير ذلك خارج نطاق الإصلاح.
     history.save()
     employee._salary_history_update = True
-    employee.basic_salary = history.new_salary
-    employee.save(update_fields=["basic_salary", "updated_at"])
-    sync_insurance_wage_with_basic(employee, new_basic=history.new_salary, effective_date=history.effective_date)
+    # تغيير مستقبلي يبقى في السجل حتى تاريخ سريانه: بطاقة الموظف تعكس
+    # الراتب الساري اليوم، لا الزيادة المقررة بعد سنة (كانت تُرفع فورًا
+    # فتُخصم منها تأمينات وضريبة الشهر الحالي، والاحتساب يقرأ التاريخية).
+    if effective_date <= timezone.localdate():
+        employee.basic_salary = history.new_salary
+        employee.save(update_fields=["basic_salary", "updated_at"])
+        sync_insurance_wage_with_basic(employee, new_basic=history.new_salary, effective_date=history.effective_date)
     # تغيير الراتب قرار مالي على الموظف: قديم ← جديد وتاريخ السريان والسبب.
     log_action(
         user=actor,
@@ -2274,6 +2309,22 @@ def disburse_loan(
         raise ValidationError("هذه السلفة مسددة بالكامل؛ لا تُصرف مرة أخرى.")
     if loan.disbursement_transaction_id:
         raise ValidationError("تم صرف هذه السلفة من قبل.")
+    # موظف منتهي الخدمة لا تُصرف له سلفة جديدة: السلفة تُخصم من مرتب لن
+    # يأتي، وتُسوَّى في نهاية الخدمة كمديونية بلا مصدر.
+    terminated_status = (
+        Employee.Status.RESIGNED,
+        Employee.Status.RETIRED,
+    )
+    terminated_employment = (
+        Employee.EmploymentStatus.RESIGNED,
+        Employee.EmploymentStatus.RETIRED,
+    )
+    if (
+        loan.employee.status in terminated_status
+        or loan.employee.employment_status in terminated_employment
+        or (loan.employee.termination_date and loan.employee.termination_date <= timezone.localdate())
+    ):
+        raise ValidationError("الموظف منتهي الخدمة؛ لا تُصرف له سلفة. سوِّ مستحقاته في تسوية نهاية الخدمة.")
     if disbursement_date is None:
         # سلفة مجدولة بتاريخ إصدار مستقبلي تُصرف في تاريخها لا قبله.
         disbursement_date = max(timezone.localdate(), loan.issue_date)
@@ -3056,6 +3107,14 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
     unused_leave_days = Decimal(str(unused_leave_days))
     if unused_leave_days < 0:
         raise ValidationError("أيام الإجازة غير المستخدمة لا يمكن أن تكون سالبة.")
+    # سقف طبيعي: لا يُدفع بدل إجازة أكثر مما استحقه الموظف فعلًا. يوم
+    # واحد زائد في الإدخال كان يضاعف المبلغ (10,000 يوم = 3,333,333.33).
+    accrued_leave = accumulated_annual_leave(employee, end_date=termination_date)
+    if unused_leave_days > accrued_leave:
+        raise ValidationError(
+            f"أيام الإجازة غير المستخدمة ({unused_leave_days}) تتجاوز الرصيد المتراكم "
+            f"للموظف حتى تاريخ الانتهاء ({accrued_leave})؛ راجع الرصيد قبل التسوية."
+        )
     unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
     loan_deduction = money(
         EmployeeLoan.objects.filter(
@@ -3587,11 +3646,18 @@ def approve_bonus_run(run_id, actor=None, branch=None):
 
 
 @transaction.atomic
-def release_bonus_run(run_id, actor=None):
+def release_bonus_run(run_id, actor=None, branch=None):
     """فك قفل سطور سحبتها دورة مرتبات لم تُعتمد بعد (تُدرج في دورة لاحقة)."""
     run = BonusRun.objects.select_for_update().get(pk=run_id)
     if run.status != BonusRun.Status.APPROVED:
         raise ValidationError("فك القفل لدورة مكافآت معتمدة لم تُدرج بعد فقط.")
+    _assert_company_document_branch(
+        branch,
+        scope=run.scope,
+        department=run.department,
+        employees=run.employees.all(),
+        document="دورة المكافآت",
+    )
     claimed_cycles = {
         line.included_cycle_id
         for line in run.lines.filter(included_at__isnull=True, included_cycle__isnull=False).only("included_cycle_id")

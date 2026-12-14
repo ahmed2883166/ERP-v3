@@ -169,8 +169,9 @@ export default function RFQsPage() {
     if (valid.length === 0) return setQuoteError("أدخل سعرًا واحدًا على الأقل.");
     setQuoteError(null);
     try {
+      // بلا company: مسلسل عرض السعر لا يعرفها (شركتها من طلب العرض) ويردّ
+      // «حقل غير معروف» فيفشل حفظ العرض.
       await apiPost<SupplierQuote>("/purchasing/quotes/", {
-        company: companyId,
         rfq: rfq.id,
         supplier: quoteSupplier ? Number(quoteSupplier) : null,
         status: "SENT",

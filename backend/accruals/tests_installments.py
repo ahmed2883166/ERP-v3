@@ -24,7 +24,8 @@ class AccrualInstallmentTests(AccrualsTestBase):
         resp = self._schedule(data["id"], ["2025-01-31"])
 
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("كائن", str(resp.data))
+        # المسلسل المتداخل يرفض السطر غير الكائن برسالة حقل قبل الخدمة.
+        self.assertTrue("installments" in resp.data or "كائن" in str(resp.data), resp.data)
         self.assertEqual(Accrual.objects.get(pk=data["id"]).installments.count(), 0)
 
     def test_installment_before_record_date_refused(self):

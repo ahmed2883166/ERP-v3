@@ -59,6 +59,9 @@ from .serializers import (
     InventoryValuationAssessmentSerializer,
     OpeningStockReverseSerializer,
     OpeningStockSerializer,
+    PosPreviewSerializer,
+    PosSaleSerializer,
+    PosSessionCloseSerializer,
     PosSessionSerializer,
     ProductBatchSerializer,
     ProductSerializer,
@@ -73,8 +76,15 @@ from .serializers import (
     SalesQuotationSerializer,
     SalesReturnSerializer,
     StockAdjustmentSerializer,
+    StockAdjustmentPostSerializer,
+    StockCountAddLineSerializer,
+    StockCountApproveSerializer,
     StockCountSessionSerializer,
+    StockCountSubmitSerializer,
     StockCostLayerSerializer,
+    StockTransferPostSerializer,
+    StockTransferReceiveSerializer,
+    StockTransferShipSerializer,
     StockMovementSerializer,
     StockSerializer,
     StockTransferReceiptSerializer,
@@ -798,43 +808,27 @@ class PosSaleView(APIView):
 
     def post(self, request):
         from core.permissions import company_from_request
-        from partners.models import Customer
-        from treasury.models import TreasuryAccount
 
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            branch = Branch.objects.get(pk=request.data.get("branch"), company=company)
-        except Exception:
-            return Response({"detail": "الفرع غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = _validated(PosSaleSerializer, request, context={"request": request})
+        branch = payload["branch"]
         if not can_view_all_branches(request.user, company) and branch.pk != request.user.branch_id:
             return Response({"detail": "ليس لديك صلاحية البيع في هذا الفرع."}, status=status.HTTP_403_FORBIDDEN)
-        treasury_account = None
-        if request.data.get("treasury_account"):
-            try:
-                treasury_account = TreasuryAccount.objects.get(pk=request.data["treasury_account"], company=company)
-            except TreasuryAccount.DoesNotExist:
-                return Response({"detail": "حساب الخزينة غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
-        customer = None
-        if request.data.get("customer"):
-            customer = Customer.objects.filter(pk=request.data["customer"], company=company).first()
-        items = request.data.get("items") or []
-        if not items:
-            return Response({"detail": "لا توجد أصناف للبيع."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             invoice = pos_sale(
                 company=company,
                 branch=branch,
-                payment_method=request.data.get("payment_method", "CASH"),
-                treasury_account=treasury_account,
-                items=items,
-                payments=request.data.get("payments"),
-                customer=customer,
-                invoice_discount=request.data.get("invoice_discount") or "0",
+                payment_method=payload["payment_method"],
+                treasury_account=payload.get("treasury_account"),
+                items=payload["items"],
+                payments=payload.get("payments"),
+                customer=payload.get("customer"),
+                invoice_discount=payload.get("invoice_discount") or "0",
                 created_by=request.user,
                 can_override_price=user_has_permission(request.user, company, "retail", "approve"),
-                price_overrides=request.data.get("price_overrides"),
+                price_overrides=payload.get("price_overrides"),
             )
         except (ValueError, Product.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -854,24 +848,18 @@ class PosPreviewView(APIView):
 
     def post(self, request):
         from core.permissions import company_from_request
-        from partners.models import Customer
 
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        items = request.data.get("items") or []
-        if not items:
-            return Response({"detail": "لا توجد أصناف."}, status=status.HTTP_400_BAD_REQUEST)
-        customer = None
-        if request.data.get("customer"):
-            customer = Customer.objects.filter(pk=request.data["customer"], company=company).first()
+        payload = _validated(PosPreviewSerializer, request, context={"request": request})
         try:
             totals = preview_pos_sale(
                 company=company,
-                items=items,
-                customer=customer,
-                invoice_discount=request.data.get("invoice_discount") or "0",
-                price_overrides=request.data.get("price_overrides"),
+                items=payload["items"],
+                customer=payload.get("customer"),
+                invoice_discount=payload.get("invoice_discount") or "0",
+                price_overrides=payload.get("price_overrides"),
                 can_override_price=user_has_permission(request.user, company, "retail", "approve"),
             )
         except (ValueError, Product.DoesNotExist) as exc:
@@ -1533,7 +1521,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             ship_stock_transfer(
                 transfer,
                 created_by=request.user,
-                shipped_date=request.data.get("shipped_date") or None,
+                shipped_date=_validated(StockTransferShipSerializer, request).get("shipped_date") or None,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1552,14 +1540,15 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         if denied is not None:
             return denied
         try:
+            payload = _validated(StockTransferReceiveSerializer, request)
             receipt = receive_stock_transfer(
                 transfer,
-                lines_data=request.data.get("lines") or [],
-                receipt_date=request.data.get("receipt_date") or None,
+                lines_data=payload["lines"],
+                receipt_date=payload.get("receipt_date") or None,
                 received_by=request.user,
-                received_by_name=request.data.get("received_by_name") or "",
-                close_transfer=bool(request.data.get("close_transfer")),
-                notes=request.data.get("notes") or "",
+                received_by_name=payload.get("received_by_name") or "",
+                close_transfer=payload.get("close_transfer", False),
+                notes=payload.get("notes") or "",
                 created_by=request.user,
             )
         except ValueError as exc:
@@ -1589,9 +1578,11 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
 
             company = self.get_company()
 
+            payload = _validated(StockTransferPostSerializer, request)
+
             def explicit_warehouse(key, branch, label):
                 # مخزن صريح غير صالح يُرفض — لا يتحول لافتراضي بصمت.
-                warehouse_id = request.data.get(key)
+                warehouse_id = payload.get(key)
                 if not warehouse_id:
                     return None
                 warehouse = Warehouse.objects.filter(pk=warehouse_id, company=company).first()
@@ -1707,11 +1698,12 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         try:
             # تمرير المعرفات كما هي للخدمة: هي تتحقق من وجود المخزن
             # والموقع وتبعيتهما، فلا يتحول معرف خاطئ صامتًا إلى تسوية فرع.
+            payload = _validated(StockAdjustmentPostSerializer, request)
             post_stock_adjustment(
                 adjustment,
                 created_by=request.user,
-                warehouse=request.data.get("warehouse") or None,
-                location=request.data.get("location") or None,
+                warehouse=payload.get("warehouse") or None,
+                location=payload.get("location") or None,
             )
         except (TypeError, ValueError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1753,16 +1745,9 @@ class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
 
     @action(detail=True, methods=["post"])
     def close(self, request, pk=None):
-        from decimal import Decimal
 
         session = self.get_object()
-        try:
-            counted = Decimal(str(request.data.get("counted_cash")))
-        except Exception:
-            return Response(
-                {"detail": "أدخل النقدية المعدودة."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        counted = _validated(PosSessionCloseSerializer, request)["counted_cash"]
         try:
             close_pos_session(session, counted_cash=counted, closed_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
@@ -2005,12 +1990,13 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
         session = self.get_object()
         if session.status != StockCountSession.Status.DRAFT:
             return Response({"detail": "لا تُضاف بنود لجلسة جرد ليست مسودة."}, status=status.HTTP_400_BAD_REQUEST)
-        product = Product.objects.filter(pk=request.data.get("product"), company=session.company).first()
+        payload = _validated(StockCountAddLineSerializer, request)
+        product = Product.objects.filter(pk=payload["product"], company=session.company).first()
         if product is None:
             return Response({"detail": "المنتج غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
         batch = None
-        if request.data.get("batch"):
-            batch = ProductBatch.objects.filter(pk=request.data["batch"], company=session.company).first()
+        if payload.get("batch"):
+            batch = ProductBatch.objects.filter(pk=payload["batch"], company=session.company).first()
             if batch is None:
                 return Response({"detail": "التشغيلة غير موجودة في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
             if batch.product_id != product.pk:
@@ -2030,7 +2016,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             session=session,
             product=product,
             batch=batch,
-            defaults={"counted_quantity": request.data.get("counted_quantity")},
+            defaults={"counted_quantity": payload.get("counted_quantity")},
         )
         # بند يُضاف أو كميته تتغيّر في مسودة الجرد حدث مستقل — لا تعديل
         # على مستند جرد بلا أثر.
@@ -2069,7 +2055,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
         """إدخال الكميات المعدودة (أعمى): [{line_id, counted_quantity}] —
         يحفظ العدّ ثم ينقل الجلسة للمراجعة."""
         session = self.get_object()
-        counts = request.data.get("counts") or []
+        counts = _validated(StockCountSubmitSerializer, request)["counts"]
         try:
             save_counted_quantities(session, counts=counts, user=request.user)
             submit_count_session(session, created_by=request.user, branch=self.get_active_branch())
@@ -2089,7 +2075,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             approve_count_session(
                 session,
                 created_by=request.user,
-                reason=str(request.data.get("reason") or "").strip(),
+                reason=str(_validated(StockCountApproveSerializer, request).get("reason") or "").strip(),
                 branch=self.get_active_branch(),
             )
         except ValueError as exc:

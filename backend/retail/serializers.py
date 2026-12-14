@@ -2379,7 +2379,7 @@ class OpeningStockReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
 
-class PosItemSerializer(serializers.Serializer):
+class PosItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """بند سلة نقطة البيع: الصنف والكمية والخصم فقط (السعر من الكتالوج)."""
 
     product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
@@ -2389,7 +2389,7 @@ class PosItemSerializer(serializers.Serializer):
     )
 
 
-class PosPriceOverrideSerializer(serializers.Serializer):
+class PosPriceOverrideSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تعديل سعر معتمد لصنف في السلة (يحتاج صلاحية الاعتماد في الخدمة)."""
 
     product = serializers.IntegerField(min_value=1)
@@ -2456,19 +2456,19 @@ class PosPreviewSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializ
         return value
 
 
-class PosSessionCloseSerializer(serializers.Serializer):
+class PosSessionCloseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """إغلاق وردية: النقدية المعدودة رقم غير سالب."""
 
     counted_cash = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0"))
 
 
-class StockTransferShipSerializer(serializers.Serializer):
+class StockTransferShipSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """شحن تحويل مخزون: تاريخ الشحن اختياري ويقبل ""."""
 
     shipped_date = BlankableDateField()
 
 
-class StockTransferReceiveLineSerializer(serializers.Serializer):
+class StockTransferReceiveLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """سطر استلام: بند التحويل والكمية المستلمة (وسيريالاتها إن وُجدت)."""
 
     transfer_line = serializers.IntegerField(min_value=1)
@@ -2476,7 +2476,7 @@ class StockTransferReceiveLineSerializer(serializers.Serializer):
     serial_numbers = serializers.ListField(child=serializers.CharField(max_length=100), required=False)
 
 
-class StockTransferReceiveSerializer(serializers.Serializer):
+class StockTransferReceiveSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """استلام تحويل مخزون: كميات الوجهة وتاريخ الاستلام ومن استلم."""
 
     receipt_date = BlankableDateField()
@@ -2486,21 +2486,21 @@ class StockTransferReceiveSerializer(serializers.Serializer):
     lines = StockTransferReceiveLineSerializer(many=True)
 
 
-class StockTransferPostSerializer(serializers.Serializer):
+class StockTransferPostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """ترحيل تحويل مخزون: مخزن المصدر والوجهة اختياريان (الافتراضي للفرع)."""
 
     from_warehouse = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     to_warehouse = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
 
-class StockAdjustmentPostSerializer(serializers.Serializer):
+class StockAdjustmentPostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """ترحيل تسوية مخزون: المخزن والموقع اختياريان وتُتحقق منهما الخدمة."""
 
     warehouse = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     location = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
 
-class StockCountAddLineSerializer(serializers.Serializer):
+class StockCountAddLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """بند جلسة جرد: المنتج والكمية المعدودة والتشغيلة إن لزمت."""
 
     product = serializers.IntegerField(min_value=1)
@@ -2510,20 +2510,20 @@ class StockCountAddLineSerializer(serializers.Serializer):
     )
 
 
-class StockCountEntrySerializer(serializers.Serializer):
+class StockCountEntrySerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """سطر إدخال عدّ: معرّف السطر والكمية المعدودة."""
 
     line_id = serializers.IntegerField(min_value=1)
     counted_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0"))
 
 
-class StockCountSubmitSerializer(serializers.Serializer):
+class StockCountSubmitSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """إدخال كميات العدّ الأعمى ثم نقل الجلسة للمراجعة."""
 
     counts = StockCountEntrySerializer(many=True)
 
 
-class StockCountApproveSerializer(serializers.Serializer):
+class StockCountApproveSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """اعتماد جلسة جرد: سبب مكتوب اختياري."""
 
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")

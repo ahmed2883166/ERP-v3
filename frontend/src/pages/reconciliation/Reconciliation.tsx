@@ -405,9 +405,17 @@ export default function ReconciliationPage() {
               <Loading />
             ) : summary ? (
               <div>
+                {summary.currency_code && (
+                  <p className="muted">
+                    هذه المطابقة بعملة الحساب ({summary.currency_code}): رصيد الكشف
+                    والبنود والفرق كلها بالـ{summary.currency_code}، والرصيد الدفتري
+                    محسوب بعملة الحساب من حركات العملة الأجنبية المرحّلة.
+                  </p>
+                )}
                 <div className="form-grid">
                   <span>
                     الرصيد الدفتري: <strong>{fmtMoney(summary.book_balance)}</strong>
+                    {summary.currency_code ? ` ${summary.currency_code}` : ""}
                   </span>
                   <span>
                     إيداعات بالطريق:{" "}
@@ -475,7 +483,16 @@ export default function ReconciliationPage() {
                     {summary.blockers.map((b) => (
                       <div key={b.kind}>
                         {b.title} ({b.count}):{" "}
-                        {b.items.map((i) => i.label).join("، ")}
+                        {b.items
+                          .map((i) => (i.detail ? `${i.label} — ${i.detail}` : i.label))
+                          .join("، ")}
+                        {b.kind === "foreign_manual_entries" && (
+                          <div className="muted">
+                            قيود مسجّلة على حساب البنك بعملة الشركة ولا يمكن
+                            مقارنتها بكشف بعملة الحساب — اعكسها أو سجّلها على
+                            حساب بعملة الشركة، ثم أعد المطابقة.
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

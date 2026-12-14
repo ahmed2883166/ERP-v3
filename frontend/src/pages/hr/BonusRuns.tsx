@@ -1,6 +1,16 @@
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
-import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee, type PayrollComponent } from "../../api";
+import {
+  apiDelete,
+  apiGet,
+  apiPatch,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type Department,
+  type Employee,
+  type PayrollComponent,
+} from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -49,6 +59,12 @@ export default function BonusRunsPage() {
   const [calculation, setCalculation] = useState("fixed");
   const [value, setValue] = useState("");
   const [selectedRun, setSelectedRun] = useState<number | null>(null);
+  // سطور المكافآت: الدورة تولّدها من النطاق عند الاعتماد، أو تُدخل يدويًا
+  // في المسودة (سطر لكل موظف بمبلغ مختلف). الخادم يسمح بالإضافة والتعديل
+  // في المسودة فقط، والإجمالي محسوب من السطور فلا يتضارب.
+  const [lineAmounts, setLineAmounts] = useState<Record<number, string>>({});
+  const [newLineEmployee, setNewLineEmployee] = useState("");
+  const [newLineAmount, setNewLineAmount] = useState("");
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null); setBusy(true);
@@ -56,6 +72,9 @@ export default function BonusRunsPage() {
     catch (err) { setError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء"); }
     finally { setBusy(false); }
   };
+
+  // اسم بديل: داخل لوحة التفاصيل يوجد متغير محلي باسم run (الدورة المختارة).
+  const performRun = run;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -184,17 +203,103 @@ export default function BonusRunsPage() {
                 بنود دورة «{run.title}» — {run.lines.length} موظف بإجمالي {fmtMoney(run.total_amount)}
               </h3>
               <div className="table-wrap"><table className="table">
-                <thead><tr><th>الموظف</th><th>المبلغ</th><th>الحالة</th></tr></thead>
+                <thead><tr><th>الموظف</th><th>المبلغ</th><th>الحالة</th>{run.status === "draft" && canEdit && <th>تعديل</th>}</tr></thead>
                 <tbody>
-                  {run.lines.map((l) => (
-                    <tr key={l.id}>
-                      <td>{l.employee_name}</td>
-                      <td>{fmtMoney(l.amount)}</td>
-                      <td>{l.included_at ? "أُدرجت في دورة مرتبات" : l.included_cycle ? "مسحوبة بانتظار اعتماد الدورة" : "لم تُسحب بعد"}</td>
-                    </tr>
-                  ))}
+                  {run.lines.map((l) => {
+                    const editable = run.status === "draft" && canEdit;
+                    const value = lineAmounts[l.id] ?? String(l.amount);
+                    return (
+                      <tr key={l.id}>
+                        <td>{l.employee_name}</td>
+                        <td>
+                          {editable ? (
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={value}
+                              style={{ maxWidth: 120 }}
+                              onChange={(e) => setLineAmounts({ ...lineAmounts, [l.id]: e.target.value })}
+                            />
+                          ) : (
+                            fmtMoney(l.amount)
+                          )}
+                        </td>
+                        <td>{l.included_at ? "أُدرجت في دورة مرتبات" : l.included_cycle ? "مسحوبة بانتظار اعتماد الدورة" : "لم تُسحب بعد"}</td>
+                        {editable && (
+                          <td className="row-actions">
+                            <button
+                              className="btn btn-sm btn-outline-secondary"
+                              disabled={busy || Number(value) === Number(l.amount)}
+                              onClick={() =>
+                                void performRun(async () => {
+                                  await apiPatch(`/hr/bonus-lines/${l.id}/`, { amount: Number(value) });
+                                  setLineAmounts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[l.id];
+                                    return next;
+                                  });
+                                })
+                              }
+                            >
+                              حفظ
+                            </button>{" "}
+                            <button
+                              className="btn btn-sm btn-outline-danger"
+                              disabled={busy}
+                              onClick={() => {
+                                if (!window.confirm(`حذف بند ${l.employee_name} من دورة «${run.title}»؟`)) return;
+                                void performRun(() => apiDelete(`/hr/bonus-lines/${l.id}/`));
+                              }}
+                            >
+                              حذف
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table></div>
+              {run.status === "draft" && canEdit && (
+                <div className="form-grid" style={{ marginTop: "0.75rem" }}>
+                  <label className="field">
+                    <span>إضافة بند: الموظف</span>
+                    <select value={newLineEmployee} onChange={(e) => setNewLineEmployee(e.target.value)}>
+                      <option value="">— اختر الموظف —</option>
+                      {(employees.data ?? [])
+                        .filter((emp) => emp.status === "active")
+                        .filter((emp) => !run.lines.some((l) => l.employee_name === emp.full_name_ar))
+                        .map((emp) => (
+                          <option key={emp.id} value={String(emp.id)}>{emp.full_name_ar} ({emp.code})</option>
+                        ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>المبلغ</span>
+                    <input type="number" step="0.01" min="0" value={newLineAmount} onChange={(e) => setNewLineAmount(e.target.value)} />
+                  </label>
+                  <div className="form-actions">
+                    <button
+                      className="btn btn-outline-secondary"
+                      disabled={busy || !newLineEmployee || !(Number(newLineAmount) > 0)}
+                      onClick={() =>
+                        void performRun(async () => {
+                          await apiPost("/hr/bonus-lines/", {
+                            run: run.id,
+                            employee: Number(newLineEmployee),
+                            amount: Number(newLineAmount),
+                          });
+                          setNewLineEmployee("");
+                          setNewLineAmount("");
+                        })
+                      }
+                    >
+                      إضافة البند
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })()}

@@ -353,7 +353,11 @@ class PrepaymentStartDateTests(AccrualsTestBase):
         txns_before = TreasuryTransaction.objects.filter(treasury_account=self.cash).count()
         resp = self._post_prepayment(None)
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("تاريخ بداية المصروف المقدم", resp.data["detail"])
+        # التحقق صار في مسلسل الإدخال: رسالة الحقل بدل رسالة خدمة عامة.
+        self.assertTrue(
+            "start_month" in resp.data or "تاريخ بداية المصروف المقدم" in str(resp.data),
+            resp.data,
+        )
         self._assert_nothing_posted(journals_before, txns_before)
 
     def test_empty_start_month_returns_400(self):
@@ -363,7 +367,11 @@ class PrepaymentStartDateTests(AccrualsTestBase):
         txns_before = TreasuryTransaction.objects.filter(treasury_account=self.cash).count()
         resp = self._post_prepayment("")
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("تاريخ بداية المصروف المقدم", resp.data["detail"])
+        # التحقق صار في مسلسل الإدخال: رسالة الحقل بدل رسالة خدمة عامة.
+        self.assertTrue(
+            "start_month" in resp.data or "تاريخ بداية المصروف المقدم" in str(resp.data),
+            resp.data,
+        )
         self._assert_nothing_posted(journals_before, txns_before)
 
     def test_invalid_start_month_returns_400(self):
@@ -375,7 +383,11 @@ class PrepaymentStartDateTests(AccrualsTestBase):
                 txns_before = TreasuryTransaction.objects.filter(treasury_account=self.cash).count()
                 resp = self._post_prepayment(bad)
                 self.assertEqual(resp.status_code, 400, resp.content)
-                self.assertIn("تاريخ بداية المصروف المقدم", resp.data["detail"])
+                # التحقق صار في مسلسل الإدخال: رسالة الحقل بدل رسالة خدمة عامة.
+                self.assertTrue(
+                    "start_month" in resp.data or "تاريخ بداية المصروف المقدم" in str(resp.data),
+                    resp.data,
+                )
                 self._assert_nothing_posted(journals_before, txns_before)
 
     def test_service_rejects_none_start_month(self):

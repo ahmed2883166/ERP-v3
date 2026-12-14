@@ -150,6 +150,10 @@ jobs:
           sudo apt-get install -y gnupg
           wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/keyrings/pgdg.gpg
           sudo sh -c 'echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          # صور الـrunner بتحط مستودعات طرف تالت (زي packages.microsoft.com)
+          # بترجع 403 أحيانًا وبتفشّل apt-get update كله قبل أي اختبار.
+          # مش محتاجينها: نشيلها فما يفضلش غير أوبونتو و PGDG.
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* /etc/apt/sources.list.d/packages_microsoft* || true
           sudo apt-get update
           sudo apt-get install -y postgresql-client-19
           pg_dump --version

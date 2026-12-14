@@ -920,7 +920,8 @@ class AssetReplaceComponentSerializer(CompanyScopedRelatedFieldsMixin, serialize
     replacement_date = serializers.DateField()
     new_code = serializers.CharField(max_length=64)
     new_name = serializers.CharField(max_length=255)
-    new_cost = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    # استبدال الضمان قد يكون بلا تكلفة (قيمته من valuation_amount) — الصفر مسموح.
+    new_cost = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0"))
     new_life_months = serializers.IntegerField(min_value=1)
     new_salvage = serializers.DecimalField(
         max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")

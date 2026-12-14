@@ -4,13 +4,26 @@
 لا تحقق على مستوى الحقل، حقل مجهول يمرّ صامتًا، ورسالة خدمة بدل رسالة حقل.
 
 - إجمالي المواضع: **183** (في 32 موديول)
-- مُصلَحة: **35**
-- باقية: **148** — منها **74** تلمس فلوسًا أو أرصدة (أولوية أولى)
+- مُصلَحة: **48**
+- باقية: **135** — منها **61** تلمس فلوسًا أو أرصدة (أولوية أولى)
 
 ## مُصلَحة
 
 | الموديول | الـViewSet | الإجراء |
 |---|---|---|
+| assets | AssetCountViewSet | create |
+| assets | AssetCountViewSet | mark_line |
+| assets | AssetImpairmentReversalViewSet | create |
+| assets | AssetImpairmentReversalViewSet | reverse |
+| assets | AssetInsuranceClaimViewSet | approve |
+| assets | AssetInsuranceClaimViewSet | collect |
+| assets | AssetInsuranceClaimViewSet | create |
+| assets | AssetInsuranceClaimViewSet | reverse_collection |
+| assets | AssetInsuranceClaimViewSet | settle |
+| assets | AssetPhysicalInventoryViewSet | create |
+| assets | AssetPhysicalInventoryViewSet | mark_line |
+| assets | AssetPhysicalInventoryViewSet | resolve_line |
+| assets | DepreciationRunView | post |
 | assets | AssetMovementViewSet | create |
 | assets | AssetViewSet | acquire_cash |
 | assets | AssetViewSet | acquire_invoice |
@@ -54,19 +67,6 @@
 | accounting | AccountingSettingsView | patch |
 | accounting | JournalEntryViewSet | create |
 | accounting | OpeningEntryView | post |
-| assets | AssetCountViewSet | create |
-| assets | AssetCountViewSet | mark_line |
-| assets | AssetImpairmentReversalViewSet | create |
-| assets | AssetImpairmentReversalViewSet | reverse |
-| assets | AssetInsuranceClaimViewSet | approve |
-| assets | AssetInsuranceClaimViewSet | collect |
-| assets | AssetInsuranceClaimViewSet | create |
-| assets | AssetInsuranceClaimViewSet | reverse_collection |
-| assets | AssetInsuranceClaimViewSet | settle |
-| assets | AssetPhysicalInventoryViewSet | create |
-| assets | AssetPhysicalInventoryViewSet | mark_line |
-| assets | AssetPhysicalInventoryViewSet | resolve_line |
-| assets | DepreciationRunView | post |
 | contracting | BillingCollectionViewSet | create |
 | contracting | ContractingInvoiceAdjustmentViewSet | perform_create |
 | contracting | DirectExpenseViewSet | create |

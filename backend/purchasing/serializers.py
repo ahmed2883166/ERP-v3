@@ -577,6 +577,30 @@ class PurchaseReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
                 )
             except ValueError as exc:
                 raise serializers.ValidationError(str(exc)) from exc
+        # بند المرتجع المرتبط ببند فاتورة يعكس سعره وضريبته بالضبط (A1) —
+        # يُرفض هنا برسالة 400 بدل ترحيل يخفّض الذمة بسعر حر.
+        for line in lines or []:
+            invoice_line = line.get("invoice_line")
+            if invoice_line is None:
+                continue
+            if "unit_cost" in line and Decimal(str(line["unit_cost"])) != Decimal(str(invoice_line.unit_cost)):
+                raise serializers.ValidationError(
+                    {
+                        "lines": (
+                            f"سعر بند المرتجع ({line['unit_cost']}) لا يساوي سعر بند فاتورة الشراء "
+                            f"({invoice_line.unit_cost}) — المرتجع يعكس الفاتورة بسعرها."
+                        )
+                    }
+                )
+            if "tax_rate" in line and Decimal(str(line["tax_rate"])) != Decimal(str(invoice_line.tax_rate)):
+                raise serializers.ValidationError(
+                    {
+                        "lines": (
+                            f"نسبة ضريبة بند المرتجع ({line['tax_rate']}%) لا تساوي نسبة ضريبة بند الفاتورة "
+                            f"({invoice_line.tax_rate}%)."
+                        )
+                    }
+                )
         return attrs
 
     def create(self, validated_data):

@@ -1087,6 +1087,13 @@ def validate_purchase_return_invoice_match(company_id, branch_id, supplier_id, i
         raise ValueError("مورّد المرتجع لا يطابق مورّد فاتورة الشراء المرتبطة.")
     if invoice.branch_id != branch_id:
         raise ValueError("فرع المرتجع لا يطابق فرع فاتورة الشراء المرتبطة — يُردّ المرتجع على فرع الشراء نفسه.")
+    # فاتورة مسودة أو معكوسة لا ذمة لها ولا طبقة مخزون: المرتجع عليها
+    # كان يُرفض لاحقًا برسالة نقص مخزون مضلِّلة، أو — على AVG/STD —
+    # يخفّض ذمة مورّد لم تُستحق بعد.
+    if invoice.status == invoice.Status.DRAFT:
+        raise ValueError("فاتورة الشراء المرتبطة مسودة — رحّل الفاتورة أولًا، لا مرتجع على فاتورة لم تُرحَّل.")
+    if invoice.status != invoice.Status.POSTED:
+        raise ValueError("فاتورة الشراء المرتبطة معكوسة — لا مرتجع على فاتورة معكوسة؛ أصدر فاتورة جديدة.")
 
 
 def _return_invoice_line(pr, line):
@@ -1114,6 +1121,33 @@ def _return_invoice_line(pr, line):
     raise ValueError(
         f"حدّد بند فاتورة الشراء الذي يخصه مرتجع {line.product.name} — الفاتورة فيها أكثر من بند للمنتج نفسه."
     )
+
+
+def _validate_return_prices(lines, resolved_invoice_lines) -> None:
+    """بند المرتجع المرتبط بفاتورة يعكس سعر الفاتورة وضريبتها بالضبط.
+
+    الذمة تُخفَّض بما كان مستحقًا للمورّد على بند الفاتورة، لا بسعر
+    يكتبه المستخدم في المرتجع: مرتجع 4 وحدات اشتراها بـ100 وسعرها
+    في المرتجع 250 كان يخصم 1000 من 2000 — أكثر مما اشتراه أصلًا —
+    ويفتح 600 إيرادًا وهميًا على 4200. نفس المنطق للضريبة: نسبة
+    أعلى من نسبة الفاتورة تُعكس من 2100 بما لم تُفوتر به.
+    مرتجع مستقل بلا فاتورة يبقى بسعره الحر (لا فاتورة يعكسها).
+    """
+    for line in lines:
+        invoice_line = resolved_invoice_lines.get(line.pk)
+        if invoice_line is None:
+            continue
+        if Decimal(str(line.unit_cost)) != Decimal(str(invoice_line.unit_cost)):
+            raise ValueError(
+                f"سعر بند المرتجع ({line.unit_cost}) لا يساوي سعر بند فاتورة الشراء "
+                f"({invoice_line.unit_cost}) للمنتج {line.product.name} — المرتجع يعكس الفاتورة، "
+                "وسعر مختلف يخفّض ذمة المورّد بما لم يُشترَ."
+            )
+        if Decimal(str(line.tax_rate)) != Decimal(str(invoice_line.tax_rate)):
+            raise ValueError(
+                f"نسبة ضريبة بند المرتجع ({line.tax_rate}%) لا تساوي نسبة ضريبة بند فاتورة الشراء "
+                f"({invoice_line.tax_rate}%) للمنتج {line.product.name} — الضريبة المرتجعة تُعكس بنسبة الفاتورة."
+            )
 
 
 def _validate_return_quantities(pr, lines):
@@ -1326,6 +1360,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # سقف كمية بند الفاتورة الأصلية قبل أي خصم مخزون (AVG/STD
     # يسحبان من الرصيد العام فلا يحميهما رصيد المخزن وحده).
     resolved_invoice_lines = _validate_return_quantities(pr, lines)
+    _validate_return_prices(lines, resolved_invoice_lines)
     # مرتجع فاتورة أجنبية: بنود المرتجع بعملة الفاتورة؛ الإجماليات
     # بالأساسي بسعر صرف الفاتورة الأصلي، والذمة تُخفَّض بقيمتها
     # الدفترية (الأصلي + إعادة التقييم التراكمية) والفرق عملة محقق.

@@ -2341,7 +2341,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         )
 
 
-class SalesInvoiceReasonSerializer(serializers.Serializer):
+class SalesInvoiceReasonSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """سبب إجراء على فاتورة بيع (إلغاء/إرجاع لمسودة/رفض/عكس).
 
     كان الـView يقرأ `request.data.get("reason", "")` مباشرة: قيمة غير
@@ -2351,13 +2351,13 @@ class SalesInvoiceReasonSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
 
-class SalesInvoicePostSerializer(serializers.Serializer):
+class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """ترحيل فاتورة بيع: تجاوز حد الائتمان Boolean صريح لا نص."""
 
     allow_over_limit = serializers.BooleanField(required=False, default=False)
 
 
-class SalesOrderConvertSerializer(serializers.Serializer):
+class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل ""."""
 
     invoice_date = BlankableDateField()
@@ -2373,7 +2373,7 @@ class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serial
     notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
 
 
-class OpeningStockReverseSerializer(serializers.Serializer):
+class OpeningStockReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """عكس افتتاح مخزون: سبب موثّق اختياري بطول محدود."""
 
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")

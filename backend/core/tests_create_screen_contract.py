@@ -84,8 +84,9 @@ from restaurant.serializers import MenuItemSerializer, RestaurantOrderSerializer
 from treasury.serializers import (
     TreasuryAccountSerializer,
     TreasuryFxTransactionSerializer,
-    TreasuryTransactionSerializer,
-    TreasuryTransferSerializer,
+    TreasuryTransactionCreateSerializer,
+    TreasuryTransferCreateSerializer,
+    TreasuryFxCreateSerializer,
 )
 from warehouses.serializers import WarehouseTransferSerializer
 
@@ -363,7 +364,6 @@ SCREENS = [
     ("Transfers.tsx", ("apiPost", "/retail/transfers/"), StockTransferSerializer, frozenset()),
     ("DeliveryNotes.tsx", ("apiPost", "/retail/delivery-notes/"), DeliveryNoteSerializer, frozenset()),
     ("PriceLists.tsx", ("const", "body"), PriceListSerializer, frozenset()),
-    ("Treasury.tsx", ("apiPost", "/treasury/transfers/"), TreasuryTransferSerializer, frozenset()),
     ("CustomerAdvances.tsx", ("apiPost", "/retail/customer-advances/"), CustomerAdvanceSerializer, frozenset()),
     ("SupplierAdvances.tsx", ("apiPost", "/purchasing/supplier-advances/"), SupplierAdvanceSerializer, frozenset()),
     (
@@ -378,7 +378,9 @@ SCREENS = [
     # ——— الدفعة الأولى: شاشات إنشاء بفورم حقيقي ———
     ("OpeningStock.tsx", ("apiPost", "/retail/opening-stock/"), OpeningStockSerializer, frozenset()),
     ("Treasury.tsx", ("apiPost", "/treasury/accounts/"), TreasuryAccountSerializer, frozenset()),
-    ("Treasury.tsx", ("apiPost", "/treasury/transactions/"), TreasuryTransactionSerializer, frozenset()),
+    ("Treasury.tsx", ("apiPost", "/treasury/transactions/"), TreasuryTransactionCreateSerializer, frozenset()),
+    ("Treasury.tsx", ("apiPost", "/treasury/transfers/"), TreasuryTransferCreateSerializer, frozenset()),
+    ("Treasury.tsx", ("apiPost", "/treasury/fx-transactions/"), TreasuryFxCreateSerializer, frozenset()),
     ("cheques/Cheques.tsx", ("apiPost", "/cheques/cheques/"), ChequeSerializer, frozenset()),
     (
         "warehouses/Transfers.tsx",
@@ -525,6 +527,12 @@ NOT_SENT = {
     },
     ("StockCounts.tsx", "StockCountSessionSerializer"): {
         "lines": "الإنشاء يرسل products (عدّ أعمى بلا كمية دفترية)؛ lines تُستخدم في التعديل بعد بدء الجرد.",
+    },
+    ("Treasury.tsx", "TreasuryTransactionCreateSerializer"): {
+        "confirm_revenue_counterpart": "تأكيد صريح يُرسل من نافذة تأكيد «القبض إيرادًا» فقط، لا من الحفظ الأول.",
+    },
+    ("Treasury.tsx", "TreasuryTransferCreateSerializer"): {
+        "draft": "الشاشة ترحّل التحويل فورًا؛ حفظ مسودة تحويل متاح من الـAPI فقط.",
     },
     ("Treasury.tsx", "TreasuryAccountSerializer"): {
         "branch": "فرع الخزينة يُشتق من فرع المستخدم في الخادم.",

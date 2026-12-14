@@ -1,5 +1,9 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
+from accounting.models import ChartOfAccount
+from core.models import Currency
 from core.serializers import CompanyScopedRelatedFieldsMixin, OptionalTextFieldsMixin
 
 from core.permissions import company_from_request
@@ -157,3 +161,56 @@ class TreasuryFxTransactionSerializer(OptionalTextFieldsMixin, serializers.Model
             "treasury_transaction",
             "reversal_transaction",
         ]
+
+
+class TreasuryTransactionCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """حركة خزينة: الحمولة تُفحص كمسلسل قبل الخدمة.
+
+    كان الـView يقرأ `request.data` مباشرة: مبلغ نصي أو صفري يصل إلى الخدمة،
+    ونوع الحركة (قبض/صرف) غير مقيَّد بقائمة، والحساب المقابل بلا تضييق على
+    شركة الطلب. نطاق الفرع وقرار «القبض إيرادًا» يبقيان في الـView.
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    kind = serializers.ChoiceField(choices=TreasuryTransaction.Kind.choices)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    transaction_date = serializers.DateField()
+    description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
+    counterpart_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
+    # تأكيد صريح لاعتبار القبض إيرادًا؛ الواجهة ترسله من نافذة التأكيد فقط.
+    confirm_revenue_counterpart = serializers.BooleanField(required=False, default=False)
+
+
+class TreasuryTransferCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تحويل بين حسابي خزينة: المبلغ موجب والحسابان من شركة الطلب."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    from_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    to_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    transfer_date = serializers.DateField()
+    description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
+    # حفظ كمسودة بدل الترحيل الفوري.
+    draft = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        if attrs["from_account"].pk == attrs["to_account"].pk:
+            raise serializers.ValidationError({"to_account": "حساب المصدر وحساب الوجهة نفس الحساب."})
+        return attrs
+
+
+class TreasuryFxCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """حركة خزينة بعملة أجنبية: المبلغ الأجنبي وسعر الصرف والحساب المقابل مطلوبة."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    kind = serializers.ChoiceField(choices=TreasuryTransaction.Kind.choices)
+    currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all())
+    amount_fc = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    exchange_rate = serializers.DecimalField(max_digits=18, decimal_places=6, min_value=Decimal("0.000001"))
+    transaction_date = serializers.DateField()
+    description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
+    counterpart_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())

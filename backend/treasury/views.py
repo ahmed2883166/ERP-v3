@@ -22,6 +22,9 @@ from .serializers import (
     TreasuryFxTransactionSerializer,
     TreasuryTransactionSerializer,
     TreasuryTransferSerializer,
+    TreasuryTransactionCreateSerializer,
+    TreasuryTransferCreateSerializer,
+    TreasuryFxCreateSerializer,
 )
 from .services import (
     TreasuryLinkError,
@@ -287,14 +290,10 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
 
     def create(self, request, *args, **kwargs):
         company = self.get_company()
-        data = request.data
-        try:
-            account = TreasuryAccount.objects.get(pk=data.get("treasury_account"), company=company)
-        except (TreasuryAccount.DoesNotExist, ValueError, TypeError):
-            return Response(
-                {"detail": "حساب الخزينة غير موجود."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        serializer = TreasuryTransactionCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data["treasury_account"]
         # نطاق الفرع: مستخدم محدود بفرع (نشط/افتراضي) لا يرحّل قبضًا
         # أو صرفًا على حساب فرع آخر ولو عرف رقمه. الحساب بلا فرع
         # (قديم) يبقى متاحًا كظهوره في قوائم كل الفروع.
@@ -304,24 +303,15 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
                 {"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        counterpart = None
-        counterpart_id = data.get("counterpart_account")
-        if counterpart_id:
-            try:
-                counterpart = ChartOfAccount.objects.get(pk=counterpart_id, company=company)
-            except (ChartOfAccount.DoesNotExist, ValueError, TypeError):
-                return Response(
-                    {"detail": "الحساب المقابل غير موجود."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        counterpart = data.get("counterpart_account")
         # قبض على حساب إيراد: قرار صريح لا افتراضي. الافتراضي صار الحساب
         # الوسيط 1990، فمن يختار إيرادًا بعينه يقصد اعتبار القبض إيرادًا —
         # ويُطلب تأكيد صريح في الطلب كي لا يمرّ الإيراد الوهمي بصمت.
         if (
             counterpart is not None
-            and str(data.get("kind") or "").upper() == "RECEIPT"
+            and data["kind"] == TreasuryTransaction.Kind.RECEIPT
             and counterpart.kind == ChartOfAccount.Kind.REVENUE
-            and str(data.get("confirm_revenue_counterpart") or "").lower() not in ("1", "true", "yes")
+            and not data.get("confirm_revenue_counterpart")
         ):
             return Response(
                 {
@@ -337,9 +327,9 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
             txn = post_treasury_transaction(
                 company=company,
                 treasury_account=account,
-                kind=data.get("kind"),
-                amount=data.get("amount"),
-                transaction_date=data.get("transaction_date"),
+                kind=data["kind"],
+                amount=data["amount"],
+                transaction_date=data["transaction_date"],
                 description=data.get("description") or "",
                 counterpart_account=counterpart,
                 created_by=request.user,
@@ -380,32 +370,25 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
 
     def create(self, request, *args, **kwargs):
         company = self.get_company()
-        data = request.data
-        accounts = {}
+        serializer = TreasuryTransferCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        accounts = {"from_account": data["from_account"], "to_account": data["to_account"]}
         active_branch = self.get_active_branch()
-        for field in ("from_account", "to_account"):
-            try:
-                account = TreasuryAccount.objects.get(pk=data.get(field), company=company)
-                if (
-                    active_branch is not None
-                    and account.branch_id is not None
-                    and account.branch_id != active_branch.pk
-                ):
-                    return Response(
-                        {"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-                accounts[field] = account
-            except (TreasuryAccount.DoesNotExist, ValueError, TypeError):
-                return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        for account in accounts.values():
+            if active_branch is not None and account.branch_id is not None and account.branch_id != active_branch.pk:
+                return Response(
+                    {"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         try:
             if data.get("draft"):
                 transfer = create_treasury_transfer_draft(
                     company=company,
                     from_account=accounts["from_account"],
                     to_account=accounts["to_account"],
-                    amount=data.get("amount"),
-                    transfer_date=data.get("transfer_date"),
+                    amount=data["amount"],
+                    transfer_date=data["transfer_date"],
                     description=data.get("description") or "",
                     created_by=request.user,
                 )
@@ -415,8 +398,8 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
                 company=company,
                 from_account=accounts["from_account"],
                 to_account=accounts["to_account"],
-                amount=data.get("amount"),
-                transfer_date=data.get("transfer_date"),
+                amount=data["amount"],
+                transfer_date=data["transfer_date"],
                 description=data.get("description") or "",
                 created_by=request.user,
             )
@@ -503,31 +486,20 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        data = request.data
+        serializer = TreasuryFxCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         try:
-            account = self._account(company, data.get("treasury_account"))
-            if account is None:
-                raise ValueError("حساب الخزينة مطلوب.")
-            from core.models import Currency
-
-            try:
-                currency = Currency.objects.get(pk=data.get("currency"))
-            except (Currency.DoesNotExist, ValueError, TypeError):
-                raise ValueError("العملة غير موجودة.")
-            try:
-                counterpart = ChartOfAccount.objects.get(pk=data.get("counterpart_account"), company=company)
-            except (ChartOfAccount.DoesNotExist, ValueError, TypeError):
-                raise ValueError("الحساب المقابل غير موجود.")
             doc = create_treasury_fx(
                 company=company,
-                treasury_account=account,
-                kind=data.get("kind"),
-                currency=currency,
-                amount_fc=data.get("amount_fc"),
-                exchange_rate=data.get("exchange_rate"),
-                transaction_date=data.get("transaction_date"),
+                treasury_account=data["treasury_account"],
+                kind=data["kind"],
+                currency=data["currency"],
+                amount_fc=data["amount_fc"],
+                exchange_rate=data["exchange_rate"],
+                transaction_date=data["transaction_date"],
                 description=data.get("description") or "",
-                counterpart_account=counterpart,
+                counterpart_account=data["counterpart_account"],
                 created_by=request.user,
             )
         except (ValueError, TypeError) as exc:

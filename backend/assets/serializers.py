@@ -920,7 +920,8 @@ class AssetReplaceComponentSerializer(CompanyScopedRelatedFieldsMixin, serialize
     replacement_date = serializers.DateField()
     new_code = serializers.CharField(max_length=64)
     new_name = serializers.CharField(max_length=255)
-    new_cost = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    # استبدال الضمان قد يكون بلا تكلفة (قيمته من valuation_amount) — الصفر مسموح.
+    new_cost = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0"))
     new_life_months = serializers.IntegerField(min_value=1)
     new_salvage = serializers.DecimalField(
         max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
@@ -1147,5 +1148,21 @@ class AssetPhysicalLineResolveSerializer(CompanyScopedRelatedFieldsMixin, serial
 class AssetDepreciationRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تشغيل الإهلاك الشهري: سنة وشهر صحيحان."""
 
-    year = serializers.IntegerField(min_value=2000, max_value=2200)
-    month = serializers.IntegerField(min_value=1, max_value=12)
+    year = serializers.IntegerField(
+        min_value=2000,
+        max_value=2200,
+        error_messages={
+            "min_value": "السنة غير صحيحة.",
+            "max_value": "السنة غير صحيحة.",
+            "invalid": "السنة غير صحيحة.",
+        },
+    )
+    month = serializers.IntegerField(
+        min_value=1,
+        max_value=12,
+        error_messages={
+            "min_value": "الشهر غير صحيح.",
+            "max_value": "الشهر غير صحيح.",
+            "invalid": "الشهر غير صحيح.",
+        },
+    )

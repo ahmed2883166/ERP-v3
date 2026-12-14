@@ -1022,3 +1022,147 @@ class AssetMovementCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers
     to_location = serializers.CharField(max_length=255, required=False, allow_blank=True, allow_null=True)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
     notes = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
+
+
+class AssetCountCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """إنشاء جرد أصول: تاريخ الجرد مطلوب وملاحظات اختيارية."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    count_date = serializers.DateField()
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
+
+
+class AssetCountMarkLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عدّ سطر جرد: موجود/غير موجود وملاحظة اختيارية.
+
+    `found` بلا افتراض صريح كان bool(None) = False، فيُصفَّر السطر إن
+    لم يُرسل الحقل؛ الآن الحقل Boolean حقيقي، والملاحظة لا تُمس إن لم
+    تُرسل.
+    """
+
+    found = serializers.BooleanField(required=False, default=False)
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+
+class AssetImpairmentReversalCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس اضمحلال: الأصل من شركة الطلب، والقيمة القابلة للاسترداد موجبة،
+    والمكوّن داخل الأصل."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    asset = serializers.PrimaryKeyRelatedField(queryset=Asset.objects.all())
+    component = serializers.PrimaryKeyRelatedField(
+        queryset=AssetComponent.objects.all(), required=False, allow_null=True
+    )
+    recoverable_value = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0"))
+    event_date = serializers.DateField()
+    notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+
+    def validate(self, attrs):
+        component = attrs.get("component")
+        asset = attrs.get("asset")
+        if component is not None and asset is not None and component.asset_id != asset.pk:
+            raise serializers.ValidationError({"component": "المكوّن لا ينتمي إلى هذا الأصل."})
+        return attrs
+
+
+class AssetReversalDateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تاريخ عكس اختياري (وإلا تاريخ اليوم) — يقبل "" كما ترسله الشاشة."""
+
+    reversal_date = BlankableDateField()
+
+
+class AssetInsuranceClaimCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """مطالبة تأمين: الأصل من شركة الطلب، والمبلغ المطالب موجب، ونوع الحادث
+    من قائمة النموذج، وخسارة التلف لا تكون سالبة."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    asset = serializers.PrimaryKeyRelatedField(queryset=Asset.objects.all())
+    incident_date = serializers.DateField()
+    claimed_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    incident_type = serializers.ChoiceField(
+        choices=AssetInsuranceClaim.IncidentType.choices, required=False, default="DAMAGE"
+    )
+    description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
+    damage_loss_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0"), required=False, default=Decimal("0")
+    )
+    post_damage_loss = serializers.BooleanField(required=False, default=False)
+
+
+class AssetInsuranceApproveSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """اعتماد التعويض: المبلغ المعتمد موجب وتاريخ الاعتماد مطلوب."""
+
+    approved_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    approval_date = serializers.DateField()
+
+
+class AssetInsuranceCollectSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تحصيل التعويض: مبلغ موجب وتاريخ تحصيل وحساب خزينة من شركة الطلب."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    collection_date = serializers.DateField()
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+
+
+class AssetInsuranceReverseCollectionSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تحصيل: معرّف التحصيل داخل المطالبة."""
+
+    collection = serializers.IntegerField(min_value=1)
+
+
+class AssetInsuranceSettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تسوية مطالبة: المبلغ المتفق عليه موجب وتاريخ التسوية مطلوب."""
+
+    settlement_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    settlement_date = serializers.DateField()
+
+
+class AssetPhysicalInventoryCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """جرد فعلي: تاريخ الجرد مطلوب، والفرع اختياري ومن شركة الطلب."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    count_date = serializers.DateField()
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
+
+
+class AssetPhysicalLineMarkSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عدّ سطر جرد فعلي: ما يُرسل يُحدَّث، وما لا يُرسل يبقى كما هو."""
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    counted_branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    counted_location = serializers.CharField(max_length=255, required=False, allow_blank=True, allow_null=True)
+    counted_custodian = serializers.CharField(max_length=255, required=False, allow_blank=True, allow_null=True)
+    found = serializers.BooleanField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+
+class AssetPhysicalLineResolveSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """معالجة فرق جرد: القرار مطلوب والملاحظة اختيارية."""
+
+    resolution = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+class AssetDepreciationRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تشغيل الإهلاك الشهري: سنة وشهر صحيحان."""
+
+    year = serializers.IntegerField(
+        min_value=2000,
+        max_value=2200,
+        error_messages={
+            "min_value": "السنة غير صحيحة.",
+            "max_value": "السنة غير صحيحة.",
+            "invalid": "السنة غير صحيحة.",
+        },
+    )
+    month = serializers.IntegerField(
+        min_value=1,
+        max_value=12,
+        error_messages={
+            "min_value": "الشهر غير صحيح.",
+            "max_value": "الشهر غير صحيح.",
+            "invalid": "الشهر غير صحيح.",
+        },
+    )

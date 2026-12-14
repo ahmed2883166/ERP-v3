@@ -50,6 +50,9 @@ from .serializers import (
     AssetCategorySerializer,
     AssetChangeEstimateSerializer,
     AssetComponentSerializer,
+    AssetCountCreateSerializer,
+    AssetCountMarkLineSerializer,
+    AssetDepreciationRunSerializer,
     AssetCountLineSerializer,
     AssetCountSerializer,
     AssetDepreciationSerializer,
@@ -58,15 +61,25 @@ from .serializers import (
     AssetEstimateChangeSerializer,
     AssetDisposalSerializer,
     AssetImpairSerializer,
+    AssetImpairmentReversalCreateSerializer,
     AssetImpairmentReversalSerializer,
+    AssetInsuranceApproveSerializer,
+    AssetInsuranceClaimCreateSerializer,
+    AssetInsuranceCollectSerializer,
+    AssetInsuranceReverseCollectionSerializer,
+    AssetInsuranceSettleSerializer,
     AssetInsuranceClaimSerializer,
     AssetMovementCreateSerializer,
     AssetMovementSerializer,
+    AssetPhysicalInventoryCreateSerializer,
+    AssetPhysicalLineMarkSerializer,
+    AssetPhysicalLineResolveSerializer,
     AssetPhysicalInventoryLineSerializer,
     AssetPhysicalInventorySerializer,
     AssetProductionCreateSerializer,
     AssetProductionSerializer,
     AssetReplaceComponentSerializer,
+    AssetReversalDateSerializer,
     AssetReplacementSerializer,
     AssetRevalueSerializer,
     AssetSerializer,
@@ -715,25 +728,16 @@ class AssetImpairmentReversalViewSet(
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        company = self.get_company()
-        try:
-            asset = Asset.objects.get(pk=request.data.get("asset"), company=company)
-        except (Asset.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "الأصل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        component = None
-        component_id = request.data.get("component")
-        if component_id:
-            try:
-                component = AssetComponent.objects.get(pk=component_id, asset=asset)
-            except (AssetComponent.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "المكوّن غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetImpairmentReversalCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         reversal = create_impairment_reversal(
-            asset,
-            recoverable_value=request.data.get("recoverable_value"),
-            event_date=request.data.get("event_date"),
+            data["asset"],
+            recoverable_value=data["recoverable_value"],
+            event_date=data["event_date"],
             user=request.user,
-            component=component,
-            notes=request.data.get("notes") or "",
+            component=data.get("component"),
+            notes=data.get("notes") or "",
             branch=write_branch_from_request(request),
         )
         return Response(AssetImpairmentReversalSerializer(reversal).data, status=status.HTTP_201_CREATED)
@@ -751,10 +755,12 @@ class AssetImpairmentReversalViewSet(
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         """إلغاء عكس مرحّل بقيد عكسي (تاريخ الإلغاء اختياري)."""
+        serializer = AssetReversalDateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         reversal = reverse_impairment_reversal(
             self.get_object(),
             user=request.user,
-            reversal_date=request.data.get("reversal_date") or None,
+            reversal_date=serializer.validated_data.get("reversal_date") or None,
             branch=write_branch_from_request(request),
         )
         return Response(AssetImpairmentReversalSerializer(reversal).data)
@@ -803,11 +809,14 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @_service_error
     def create(self, request, *args, **kwargs):
+        serializer = AssetCountCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         count = create_asset_count(
             self.get_company(),
-            count_date=request.data.get("count_date"),
+            count_date=data["count_date"],
             user=request.user,
-            notes=request.data.get("notes") or "",
+            notes=data.get("notes") or "",
             branch=write_branch_from_request(request),
         )
         serializer = AssetCountSerializer(count, context=self.get_serializer_context())
@@ -853,8 +862,12 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             raise DRFValidationError({"detail": "سطر أصل تابع لفرع آخر خارج نطاقك."})
         if count.status != AssetCount.Status.DRAFT:
             raise DjangoValidationError("الجرد مكتمل — لا يمكن تعديل الأسطر.")
-        line.found = bool(request.data.get("found"))
-        line.notes = request.data.get("notes") or line.notes
+        serializer = AssetCountMarkLineSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        line.found = data["found"]
+        if "notes" in data:
+            line.notes = data["notes"] or line.notes
         line.save(update_fields=["found", "notes"])
         return Response(AssetCountLineSerializer(line).data)
 
@@ -870,11 +883,10 @@ class DepreciationRunView(APIView):
         company = getattr(request.user, "company", None)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            year = int(request.data.get("year"))
-            month = int(request.data.get("month"))
-        except (TypeError, ValueError):
-            return Response({"detail": "أدخل السنة والشهر."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetDepreciationRunSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        year = serializer.validated_data["year"]
+        month = serializer.validated_data["month"]
         return Response(
             run_monthly_depreciation(
                 company,
@@ -1010,16 +1022,11 @@ class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, views
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        from core.models import Branch
-
         company = self.get_company()
-        branch = None
-        branch_id = request.data.get("branch")
-        if branch_id:
-            try:
-                branch = Branch.objects.get(pk=branch_id, company=company)
-            except (Branch.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "الفرع غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetPhysicalInventoryCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        branch = data.get("branch")
         scope = write_branch_from_request(request)
         if scope is not None:
             if branch is not None and branch.pk != scope.pk:
@@ -1027,10 +1034,10 @@ class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, views
             branch = scope
         inventory = create_physical_inventory(
             company,
-            count_date=request.data.get("count_date"),
+            count_date=data["count_date"],
             branch=branch,
             user=request.user,
-            notes=request.data.get("notes") or "",
+            notes=data.get("notes") or "",
         )
         return Response(AssetPhysicalInventorySerializer(inventory).data, status=status.HTTP_201_CREATED)
 
@@ -1051,24 +1058,18 @@ class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, views
     @_service_error
     @action(detail=True, methods=["post"], url_path="lines/(?P<line_id>[^/.]+)/mark")
     def mark_line(self, request, pk=None, line_id=None):
-        from core.models import Branch
-
         inventory = self.get_object()
         line = inventory.lines.get(pk=line_id)
-        counted_branch = None
-        branch_id = request.data.get("counted_branch")
-        if branch_id:
-            try:
-                counted_branch = Branch.objects.get(pk=branch_id, company=inventory.company)
-            except (Branch.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "فرع العدّ غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetPhysicalLineMarkSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         line = update_physical_line(
             line,
-            counted_branch=counted_branch,
-            counted_location=request.data.get("counted_location") if "counted_location" in request.data else None,
-            counted_custodian=request.data.get("counted_custodian") if "counted_custodian" in request.data else None,
-            found=request.data.get("found") if "found" in request.data else None,
-            notes=request.data.get("notes") if "notes" in request.data else None,
+            counted_branch=data.get("counted_branch"),
+            counted_location=data.get("counted_location") if "counted_location" in data else None,
+            counted_custodian=data.get("counted_custodian") if "counted_custodian" in data else None,
+            found=data.get("found") if "found" in data else None,
+            notes=data.get("notes") if "notes" in data else None,
         )
         return Response(AssetPhysicalInventoryLineSerializer(line).data)
 
@@ -1077,10 +1078,13 @@ class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, views
     def resolve_line(self, request, pk=None, line_id=None):
         inventory = self.get_object()
         line = inventory.lines.get(pk=line_id)
+        serializer = AssetPhysicalLineResolveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         line = resolve_physical_line(
             line,
-            resolution=request.data.get("resolution") or "",
-            note=request.data.get("note") or "",
+            resolution=data.get("resolution") or "",
+            note=data.get("note") or "",
             user=request.user,
         )
         return Response(AssetPhysicalInventoryLineSerializer(line).data)
@@ -1123,19 +1127,17 @@ class AssetInsuranceClaimViewSet(
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        company = self.get_company()
-        try:
-            asset = Asset.objects.get(pk=request.data.get("asset"), company=company)
-        except (Asset.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "الأصل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AssetInsuranceClaimCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         claim = create_insurance_claim(
-            asset,
-            incident_date=request.data.get("incident_date"),
-            claimed_amount=request.data.get("claimed_amount"),
-            incident_type=request.data.get("incident_type") or "DAMAGE",
-            description=request.data.get("description") or "",
-            damage_loss_amount=request.data.get("damage_loss_amount") or 0,
-            post_damage_loss=bool(request.data.get("post_damage_loss")),
+            data["asset"],
+            incident_date=data["incident_date"],
+            claimed_amount=data["claimed_amount"],
+            incident_type=data["incident_type"],
+            description=data.get("description") or "",
+            damage_loss_amount=data.get("damage_loss_amount") or 0,
+            post_damage_loss=bool(data.get("post_damage_loss")),
             user=request.user,
             branch=write_branch_from_request(request),
         )
@@ -1144,10 +1146,13 @@ class AssetInsuranceClaimViewSet(
     @_service_error
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
+        serializer = AssetInsuranceApproveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         claim = approve_insurance_claim(
             self.get_object(),
-            approved_amount=request.data.get("approved_amount"),
-            approval_date=request.data.get("approval_date"),
+            approved_amount=data["approved_amount"],
+            approval_date=data["approval_date"],
             user=request.user,
             branch=write_branch_from_request(request),
         )
@@ -1156,12 +1161,16 @@ class AssetInsuranceClaimViewSet(
     @_service_error
     @action(detail=True, methods=["post"])
     def collect(self, request, pk=None):
-        _assert_treasury_branch(self, request.data.get("treasury_account"))
+        serializer = AssetInsuranceCollectSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data["treasury_account"]
+        _assert_treasury_branch(self, account.pk)
         collect_insurance_claim(
             self.get_object(),
-            amount=request.data.get("amount"),
-            collection_date=request.data.get("collection_date"),
-            treasury_account_id=request.data.get("treasury_account"),
+            amount=data["amount"],
+            collection_date=data["collection_date"],
+            treasury_account_id=account.pk,
             user=request.user,
             branch=write_branch_from_request(request),
         )
@@ -1180,7 +1189,9 @@ class AssetInsuranceClaimViewSet(
     @action(detail=True, methods=["post"], url_path="reverse-collection")
     def reverse_collection(self, request, pk=None):
         claim = self.get_object()
-        collection = claim.collections.filter(pk=request.data.get("collection")).first()
+        serializer = AssetInsuranceReverseCollectionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        collection = claim.collections.filter(pk=serializer.validated_data["collection"]).first()
         if collection is None:
             return Response({"detail": "التحصيل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         reverse_insurance_collection(collection, user=request.user, branch=write_branch_from_request(request))
@@ -1202,10 +1213,13 @@ class AssetInsuranceClaimViewSet(
     @_service_error
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
+        serializer = AssetInsuranceSettleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         claim = settle_insurance_claim(
             self.get_object(),
-            settlement_amount=request.data.get("settlement_amount"),
-            settlement_date=request.data.get("settlement_date"),
+            settlement_amount=data["settlement_amount"],
+            settlement_date=data["settlement_date"],
             user=request.user,
             branch=write_branch_from_request(request),
         )

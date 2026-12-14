@@ -192,7 +192,7 @@ class SupplierSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMix
         return attrs
 
 
-class OpeningBalanceAdjustSerializer(serializers.Serializer):
+class OpeningBalanceAdjustSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تعديل الرصيد الافتتاحي لشريك: مبلغ غير سالب وسبب موثّق.
 
     كان الـView يمرّر `request.data.get("new_opening_balance")` كما وصل،

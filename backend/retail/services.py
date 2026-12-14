@@ -3315,6 +3315,10 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None, br
     branch: الفرع النشط للطلب (None = كل الفروع) — عرض فرع آخر مرفوض.
     """
     assert_document_branch(quotation, branch, label="عرض السعر")
+    # قفل صف العرض قبل فحص الحالة (مثل تحويل الأمر إلى فاتورة):
+    # تحويلان متزامنان كانا ينشئان أمرَي بيع لنفس العرض فيتضاعف البيع.
+    locked = SalesQuotation.objects.select_for_update().get(pk=quotation.pk)
+    quotation.status = locked.status
     if quotation.status != SalesQuotation.Status.ACCEPTED:
         raise ValueError("لا يمكن تحويل عرض غير مقبول إلى أمر بيع.")
     number = _next_number(quotation.company, "sales_order_counter", "SO")

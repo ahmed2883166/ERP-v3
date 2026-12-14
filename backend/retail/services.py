@@ -600,7 +600,7 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         stored_qs = stored_qs.filter(invoice__branch=branch)
     # استرداد نقدي على إيصال يعيد فتح ما سدده (A4) — يُخصم تناسبيًا من
     # تخصيصات إيصاله قبل حساب المتبقي.
-    refunds = _customer_refunds_by_receipt(company, customer_ids=customer_ids, as_of_date=as_of_date, branch=branch)
+    refunds = _customer_refunds_by_receipt(company, as_of_date=as_of_date, branch=branch)
     allocation_rows = defaultdict(list)
     for row in stored_qs.values("receipt__customer_id", "receipt_id", "invoice_id").annotate(
         total=Sum(Coalesce(F("settled_base"), F("amount")))
@@ -2740,6 +2740,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             invoiced_products[invoice_line.product_id] = invoiced_products.get(
                 invoice_line.product_id, Decimal("0")
             ) + Decimal(str(invoice_line.quantity))
+    requested_by_product = {}
     for line in lines:
         if line.invoice_line_id and line.invoice_line.invoice.branch_id != sales_return.branch_id:
             raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
@@ -2753,9 +2754,15 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             sold = invoiced_products.get(line.product_id)
             if sold is None:
                 raise ValueError(f"المنتج {line.product.name} ليس في الفاتورة الأصلية — لا يمكن ردّه عليها.")
-            if line.quantity > sold:
+            # سطران لنفس المنتج يُجمعان: مرتجعان بـ2 على مباع 2 كانا
+            # يمرّان كلٌّ على حدة فيُرد 4 من 2 (A8).
+            requested_by_product[line.product_id] = requested_by_product.get(
+                line.product_id, Decimal("0")
+            ) + Decimal(str(line.quantity))
+            if requested_by_product[line.product_id] > sold:
                 raise ValueError(
-                    f"كمية المرتجع من {line.product.name} ({line.quantity}) تتجاوز الكمية المباعة ({sold})."
+                    f"كمية المرتجع من {line.product.name} ({requested_by_product[line.product_id]}) "
+                    f"تتجاوز الكمية المباعة ({sold})."
                 )
     # قفل الفاتورة الأصلية يسلسل المرتجعات الجزئية عليها، فلا يعكس
     # مرتجعان متزامنان نصيب البنود المرنة نفسه مرتين.
@@ -2799,6 +2806,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         source_id=sales_return.number,
         kind=StockMovement.Kind.SALES_RETURN,
     )
+    # بنود المرتجع الحالي على بند الفاتورة نفسه تُجمَع: سطران بـ2 على بند
+    # مباعه 2 كانا يمرّان كلٌّ على حدة فيُرد 4 من 2 (A8).
+    requested_by_invoice_line = {}
     for line in lines:
         if line.invoice_line_id:
             invoice_line = locked_invoice_lines.get(line.invoice_line_id) or line.invoice_line
@@ -2806,11 +2816,14 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 invoice_line=line.invoice_line,
                 sales_return__status=SalesReturn.Status.POSTED,
             ).aggregate(total=_Sum("quantity"))["total"] or Decimal("0")
-            if returned_so_far + line.quantity > invoice_line.quantity:
+            requested_by_invoice_line[line.invoice_line_id] = requested_by_invoice_line.get(
+                line.invoice_line_id, Decimal("0")
+            ) + Decimal(str(line.quantity))
+            if returned_so_far + requested_by_invoice_line[line.invoice_line_id] > invoice_line.quantity:
                 raise ValueError(
                     f"كمية المرتجع من {line.product.name} "
-                    f"({returned_so_far + line.quantity}) تتجاوز الكمية المباعة "
-                    f"({invoice_line.quantity})."
+                    f"({returned_so_far + requested_by_invoice_line[line.invoice_line_id]}) "
+                    f"تتجاوز الكمية المباعة ({invoice_line.quantity})."
                 )
 
     # سقف إجمالي المرتجع: فحص الكمية أدناه لا يرى بنودًا غير مرتبطة

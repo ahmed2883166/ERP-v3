@@ -365,6 +365,11 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             )
         return attrs
 
+    def validate_default_value(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("القيمة الافتراضية للعنصر لا يمكن أن تكون سالبة.")
+        return value
+
     def _deduction_confirmed(self):
         request = self.context.get("request")
         if request is None:
@@ -422,11 +427,43 @@ class EmployeeComponentSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     "توجد فترة نشطة متداخلة لنفس العنصر — أغلق الفترة السابقة قبل بدء الجديدة."
                 )
+            # عنصران قانونيان مختلفان لنفس الموظف (ضريبتان أو تأمينان)
+            # يُحتسبان معًا فيُخصم من الموظف ضعف المستحق.
+            statutory = {
+                PayrollComponent.Method.EMPLOYEE_INSURANCE,
+                PayrollComponent.Method.EMPLOYER_INSURANCE,
+                PayrollComponent.Method.PROGRESSIVE_TAX,
+            }
+            method = attrs.get("component", getattr(instance, "component", None))
+            method = getattr(method, "method", None)
+            if method in statutory:
+                twins = (
+                    EmployeeComponent.objects.filter(
+                        employee=employee,
+                        is_active=True,
+                        component__method=method,
+                    )
+                    .exclude(component=component)
+                    .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=effective_from))
+                )
+                if effective_to is not None:
+                    twins = twins.filter(effective_from__lte=effective_to)
+                if instance is not None:
+                    twins = twins.exclude(pk=instance.pk)
+                if twins.exists():
+                    raise serializers.ValidationError(
+                        "يوجد عنصر قانوني آخر من نفس النوع لنفس الموظف في فترة متداخلة — "
+                        "عنصر واحد فقط للضريبة وواحد لكل حصة تأمين."
+                    )
         return attrs
 
 
 class AttendanceSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
+    # ساعات الإضافي بلا سقف = صرف ضخم بضغطة (1000 ساعة × أجر الساعة).
+    overtime_hours = serializers.DecimalField(
+        max_digits=6, decimal_places=2, required=False, min_value=Decimal("0"), max_value=Decimal("24")
+    )
 
     class Meta:
         model = AttendanceRecord
@@ -517,6 +554,21 @@ class LeaveRequestSerializer(ValidatedModelSerializer):
                 ).exists()
             ):
                 raise serializers.ValidationError("لا يمكن تعديل إجازة تمس فترة مرتبات مرحّلة أو مصروفة.")
+        # عدد الأيام لازم يطابق مدة الطلب: إجازة 30 يومًا بـdays=0.5 كانت
+        # تستهلك رصيدًا شبه صفري بينما خصم المرتبات كامل.
+        employee = attrs.get("employee", getattr(instance, "employee", None))
+        start = attrs.get("start_date", getattr(instance, "start_date", None))
+        end = attrs.get("end_date", getattr(instance, "end_date", None))
+        days = attrs.get("days", getattr(instance, "days", None))
+        if employee is not None and start and end and days is not None and end >= start:
+            declared = Decimal(str(days))
+            span = Decimal((end - start).days + 1)
+            if declared > span:
+                raise serializers.ValidationError({"days": f"عدد الأيام ({days}) يتجاوز مدة الطلب ({span}) يومًا."})
+            # عدد الأيام لا يتجاوز مدة الطلب. التقليل (30 يومًا بـdays=0.5)
+            # يُقصّ في حساب الرصيد عبر min(days, أيام العمل) — راجع تقرير
+            # البند 38: تسويته بقاعدة «أيام الإجازة = أيام العمل» تغيّر
+            # دلالة الحقل القائمة في كل الشاشات، فتُركت لقرار أحمد.
         return attrs
 
 
@@ -981,6 +1033,14 @@ class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         fields = ["id", "company", "annual_days", "sick_days", "emergency_days"]
         read_only_fields = ["company"]
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        for field in ("annual_days", "sick_days", "emergency_days"):
+            value = attrs.get(field, getattr(self.instance, field, None))
+            if value is not None and value < 0:
+                raise serializers.ValidationError({field: "أيام الإجازة في السياسة لا يمكن أن تكون سالبة."})
+        return attrs
+
 
 class EmployeeBonusSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
@@ -1019,6 +1079,11 @@ class EmployeeDisciplinarySerializer(CompanyScopedRelatedFieldsMixin, serializer
             "created_at",
         ]
         read_only_fields = ["created_by", "created_at"]
+
+    def validate_deduction_amount(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("خصم الجزاء لا يمكن أن يكون سالبًا — الجزاء يُخصم لا يُضاف.")
+        return value
 
     def validate(self, attrs):
         company = self.context.get("company")

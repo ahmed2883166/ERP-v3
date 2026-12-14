@@ -702,16 +702,28 @@ def _assert_leave_balance(leave):
         requested = Decimal(str(leave.days))
     except (InvalidOperation, TypeError, ValueError):
         return
+    from hr.services import _leave_working_days
+
+    total_working = _leave_working_days(leave.employee, leave.start_date, leave.end_date)
+    if total_working <= 0:
+        return
+    daily = requested / total_working
     years = {leave.start_date.year, leave.end_date.year}
     for year in sorted(years):
         balances = leave_balance(leave.employee, year=year)["balances"]
         entry = balances.get(leave.kind)
         if not entry:
             continue
+        # نصيب السنة من الطلب وحده: إجازة 15 يومًا عابرة لنهاية السنة
+        # برصيد 10 لكل سنة كانت تُرفض بمقارنة الطلب كله بكل سنة.
+        seg_start = max(leave.start_date, date(year, 1, 1))
+        seg_end = min(leave.end_date, date(year, 12, 31))
+        portion = _leave_working_days(leave.employee, seg_start, seg_end) * daily
         available = Decimal(entry["remaining"])
-        if requested > available:
+        if portion > available:
             raise DRFValidationError(
-                f"رصيد الإجازة المتاح {available} يوم، والطلب {requested} يوم. عدّل عدد الأيام أو ارفض الطلب."
+                f"رصيد الإجازة المتاح في {year} هو {available} يوم، ونصيب الطلب من السنة "
+                f"{portion.quantize(Decimal('0.01'))} يوم. عدّل عدد الأيام أو ارفض الطلب."
             )
 
 
@@ -769,6 +781,21 @@ class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewse
         )
 
     def perform_destroy(self, instance):
+        """الإجازة المعتمدة داخل فترة مرتبات مرحّلة/مصروفة لا تُحذف.
+
+        حذفها يغيّر رصيد الإجازات وبدل نهاية الخدمة بعد أن دُفع المرتب
+        على أساسها؛ التصحيح بعكس الدورة أو بطلب جديد.
+        """
+        if (
+            instance.status == LeaveRequest.Status.APPROVED
+            and PayrollCycle.objects.filter(
+                company=instance.employee.company,
+                status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+                period_start__lte=instance.end_date,
+                period_end__gte=instance.start_date,
+            ).exists()
+        ):
+            raise DRFValidationError("لا تُحذف إجازة معتمدة تمس فترة مرتبات مرحّلة أو مصروفة — اعكس الدورة أولًا.")
         leave_id, company, label = instance.pk, instance.employee.company, _leave_label(instance)
         instance.delete()
         log_model_change(
@@ -925,6 +952,20 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
 
     def get_company(self):
         return None
+
+    def perform_update(self, serializer):
+        """الإصدار الضريبي غير قابل للتعديل: تمديده فوق إصدار لاحق يُنشئ
+        تداخلًا، وتقصيره يفتح فجوة، والحذف يكسر إعادة احتساب فترة تاريخية."""
+        raise DRFValidationError("إصدار الجدول الضريبي لا يُعدَّل بعد إنشائه — أضف إصدارًا جديدًا بتاريخ سريان.")
+
+    def perform_destroy(self, instance):
+        used = PayrollCycle.objects.filter(
+            period_start__lte=instance.valid_to or date.max,
+            period_end__gte=instance.valid_from,
+        ).exists()
+        if used:
+            raise DRFValidationError("الإصدار مستخدم في دورة مرتبات — لا يُحذف؛ أضف إصدارًا جديدًا بدلًا منه.")
+        super().perform_destroy(instance)
 
 
 class PayrollRuleSetViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -1207,6 +1248,14 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
                 "available_balance": str(available_liability_balance(company, branch_from_request(request))),
             }
         )
+
+    def perform_update(self, serializer):
+        """التسوية حركة خزينة مرحّلة: تعديل مبلغها يفصل السجل عن القيد."""
+        raise DRFValidationError("تسوية التزام المرتبات لا تُعدَّل بعد إنشائها — اعكسها وأنشئ تسوية جديدة.")
+
+    def perform_destroy(self, instance):
+        """حذف التسوية يحرّر رصيد 2200 ظاهريًا لصرف آخر بلا أثر مقابل."""
+        raise DRFValidationError("تسوية التزام المرتبات لا تُحذف — اعكسها؛ حركة الخزينة وقيد 2200 يبقيان.")
 
     @_service_error
     def create(self, request, *args, **kwargs):
@@ -1918,6 +1967,23 @@ class BonusLineViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMi
             qs = qs.filter(run_id=self.request.query_params["run"])
         return self.apply_branch_filter(qs)
 
+    def _assert_run_draft(self, instance):
+        """سطور المكافآت تُعدَّل/تُحذف في مسودة الدورة فقط.
+
+        حارس «المسودة فقط» كان على التعديل وحده؛ حذف سطر من دورة معتمدة
+        أو مُدرجة يترك المرتبات مدفوعة بسطر لم يبق له مستند.
+        """
+        if instance.run.status != BonusRun.Status.DRAFT:
+            raise DRFValidationError("سطور المكافآت تُعدَّل أو تُحذف في مسودة الدورة فقط — الدورة معتمدة أو مُدرجة.")
+
+    def perform_update(self, serializer):
+        self._assert_run_draft(serializer.instance)
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        self._assert_run_draft(instance)
+        super().perform_destroy(instance)
+
 
 class BusinessTripViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "business_trip"
@@ -2040,6 +2106,17 @@ class EmployeeInsuranceEventViewSet(_EmployeeChildViewSet):
     audit_branch_path = "employee__branch"
     queryset = EmployeeInsuranceEvent.objects.select_related("employee").all()
     serializer_class = EmployeeInsuranceEventSerializer
+
+    def perform_update(self, serializer):
+        """حدث تأميني يغيّر ملف الموظف (is_insured / أجر الاشتراك) عبر الخدمة.
+
+        PATCH على السطر كان يعدّل الحدث وحده ويترك ملف الموظف على الحدث
+        القديم، فيُخصم تأمين على أساس غير الذي في السجل.
+        """
+        raise DRFValidationError("أحداث التأمين سجل — لا تُعدَّل؛ سجّل حدثًا جديدًا يعدّل الملف.")
+
+    def perform_destroy(self, instance):
+        raise DRFValidationError("أحداث التأمين سجل — لا تُحذف؛ سجّل حدثًا جديدًا يعكس أثرها.")
 
     @_service_error
     def create(self, request, *args, **kwargs):

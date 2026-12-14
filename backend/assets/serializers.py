@@ -263,6 +263,21 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
                             "استخدم تغيير تقدير مؤرخًا بسبب وتاريخ سريان."
                         }
                     )
+            # حسابات الأصل جزء من القيد المرحّل: تغيير مجمع الإهلاك بعد
+            # الاقتناء يجعل الاستبعاد يُدين الحساب الجديد ويترك القديم
+            # معلقًا، وتغيير حساب الأصل يفصل 1400 عن السجل.
+            for field in (
+                "category",
+                "asset_account",
+                "accumulated_depreciation_account",
+                "depreciation_expense_account",
+                "disposal_gain_account",
+                "disposal_loss_account",
+            ):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {field: "لا تُغيَّر حسابات/فئة الأصل بعد الاقتناء — الأثر المحاسبي مرحّل بالفعل؛ صحّح بقيد تسوية."}
+                    )
         comps = attrs.get("components_data") or []
         cost = attrs.get("original_cost", getattr(instance, "original_cost", None))
         if cost is not None and Decimal(str(cost)) <= 0:
@@ -691,6 +706,24 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "created_at",
             "completed_at",
         ]
+
+    def validate(self, attrs):
+        """حركة مكتملة/ملغاة لا تُعدَّل حقولها: الأثر رُحّل بالفعل."""
+        attrs = super().validate(attrs)
+        instance = self.instance
+        if instance is not None and instance.status != "OPEN":
+            locked = (
+                "asset",
+                "movement_date",
+                "to_branch",
+                "to_employee",
+                "to_custodian",
+                "to_location",
+                "reason",
+            )
+            if any(field in attrs and attrs[field] != getattr(instance, field) for field in locked):
+                raise serializers.ValidationError("حركة مكتملة أو ملغاة لا تُعدَّل — أنشئ حركة تصحيحية بدلًا من تعديلها.")
+        return attrs
 
 
 class AssetPhysicalInventoryLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

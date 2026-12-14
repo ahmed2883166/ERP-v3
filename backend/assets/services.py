@@ -1052,6 +1052,12 @@ def _reverse_installments_after(asset, up_to_date, user=None):
         entries[entry.pk] = entry
     for entry in entries.values():
         reverse_journal(entry, created_by=user)
+    if entries:
+        # القيد المجمّع يحمل إهلاك كل وحدات الأصل في الشهر: عكسه لأجل وحدة
+        # واحدة كان يمحو نصيب بقية الوحدات حتى إعادة تشغيل يدوية، فيظهر
+        # الأصل بلا إهلاك عن أيام عملها. تُرحَّل المستحقات لكل الوحدات
+        # حتى تاريخ الحدث مرة أخرى.
+        post_partial_depreciation(asset, up_to_date, user=user)
     return len(entries)
 
 
@@ -1416,6 +1422,20 @@ def change_asset_estimate(
         new_monthly_amount=new_monthly,
         created_by=user,
     )
+
+    # سريان مستقبلي: الحدث مسجّل بتاريخه، والسجل الحالي يبقى على تقديره
+    # القديم حتى تاريخ السريان — وإلا تغيّر إهلاك الشهور الحالية قبل أوانه.
+    if effective_date > timezone.localdate():
+        log_action(
+            user=user,
+            company=asset.company,
+            action="create",
+            resource_type="asset_estimate_change",
+            object_id=record.pk,
+            label=f"{asset.code} — تغيير تقدير مؤجل من {effective_date}",
+            details={"reason": reason, "effective_date": str(effective_date)},
+        )
+        return record
 
     # تحديث السجل الحالي بالتقييم الجديد: تُثبَّت تخريدية كل وحدة
     # كما هي موزعة الآن (فلا يعيد توزيعُ القصّ أثرَ التغيير)،
@@ -2465,7 +2485,9 @@ def register_report(company, branch=None):
                 "is_acquired": asset.is_acquired,
             }
         )
-        if asset.status != Asset.Status.DISPOSED:
+        # غير المقتنى خارج الإجماليات أيضًا: لا قيد 1400 له بعد، فإدخاله
+        # يضخّم تكلفة السجل والقيمة الدفترية عن الدفتر.
+        if asset.status != Asset.Status.DISPOSED and asset.is_acquired:
             totals["cost"] += asset.original_cost
             totals["accumulated"] += accumulated
             totals["net_book_value"] += nbv
@@ -2800,8 +2822,12 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
     if amount <= 0:
         raise ValueError("مبلغ الانخفاض يجب أن يكون أكبر من صفر.")
     event_date = _as_date(event_date, "تاريخ الانخفاض")
-    if component is not None and component.asset_id != asset.pk:
-        raise ValueError("المكوّن لا يتبع هذا الأصل.")
+    if component is not None:
+        component = AssetComponent.objects.select_for_update().get(pk=component.pk)
+        if component.asset_id != asset.pk:
+            raise ValueError("المكوّن لا يتبع هذا الأصل.")
+        if component.status != AssetComponent.Status.ACTIVE:
+            raise ValueError("المكوّن غير نشط (مستبعد أو مستبدَل) — لا انخفاض قيمة على وحدة خارج السجل.")
     _check_adjustment_date(asset, component, event_date, "انخفاض القيمة")
     _check_no_later_value_events(asset, component, event_date, "انخفاض القيمة")
     _cost, _salv, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
@@ -2810,6 +2836,15 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
     # فلا تكون سقفًا إضافيًا على مبلغه.
     if amount > historical_nbv:
         raise ValueError(f"مبلغ الانخفاض ({amount}) يتجاوز القيمة الدفترية في تاريخ الحدث ({historical_nbv}).")
+    # القيمة الدفترية لا تنزل تحت التخريدية: الاستبعاد يقصّ المجمع عند
+    # (التكلفة − التخريدية)، فاضمحلال يهبط تحت التخريدية يترك فرقًا
+    # دائنًا معلقًا على المجمع بعد إقفال الأصل.
+    salvage_floor = max(ZERO, historical_nbv - Decimal(str(_salv)))
+    if amount > salvage_floor:
+        raise ValueError(
+            f"مبلغ الانخفاض ({amount}) يتجاوز القيمة الدفترية فوق التخريدية ({salvage_floor}); "
+            "الانخفاض لا يهبط بالقيمة الدفترية تحت القيمة التخريدية."
+        )
     entry = post_journal(
         company=asset.company,
         entry_date=event_date,
@@ -3733,6 +3768,17 @@ def resolve_physical_line(line, resolution, note="", user=None):
             raise ValueError("تأكيد النقل لسطر منقول فقط.")
         if line.asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
             raise ValueError("للأصل نقل مفتوح — أكمله أو ألغه قبل تسوية الجرد.")
+        # الأصل تحرّك بعد الجرد؟ تأكيد النقل يُنشئ حركة من «المتوقع» إلى
+        # «المعدود»، فلو تغيّر مكان الأصل بعد العد لأعاده لمكان قديم.
+        asset = line.asset
+        if (
+            asset.branch_id != line.expected_branch_id
+            or (asset.location or "") != (line.expected_location or "")
+            or (asset.custodian or "") != (line.expected_custodian or "")
+        ):
+            raise ValueError(
+                "مكان الأصل تغيّر بعد الجرد — أعد الجرد أو صحّح العدّ؛ تأكيد النقل الآن يعيد الأصل لمكان قديم."
+            )
         movement = create_asset_movement(
             line.inventory.company,
             line.asset,
@@ -3847,6 +3893,17 @@ def create_insurance_claim(
     claimed = _q(claimed_amount)
     if claimed <= 0:
         raise ValueError("المبلغ المطالب به يجب أن يكون أكبر من صفر.")
+    # مطالبتان لنفس الحادث تعني تعويضًا يُثبت ويُقبض مرتين لنفس التلف.
+    duplicate = (
+        AssetInsuranceClaim.objects.filter(asset=asset, incident_date=incident_date, incident_type=incident_type)
+        .exclude(status=AssetInsuranceClaim.Status.REJECTED)
+        .first()
+    )
+    if duplicate is not None:
+        raise ValueError(
+            f"توجد مطالبة تأمين قائمة لنفس الحادث (#{duplicate.pk}) بنفس التاريخ والنوع — "
+            "عدّلها أو ارفضها بدل إنشاء مطالبة ثانية."
+        )
     damage = _q(damage_loss_amount or ZERO)
     if damage < 0:
         raise ValueError("خسارة التلف لا يمكن أن تكون سالبة.")

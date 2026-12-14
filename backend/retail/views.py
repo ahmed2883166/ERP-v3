@@ -343,17 +343,17 @@ class StockMovementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadO
 
     @action(detail=False, methods=["get"], url_path="ledger")
     def ledger(self, request):
-        """سجل حركة مخزون لمنتج (مثل أودو): رصيد افتتاحي + كل حركة
-        (داخل/خارج) + رصيد جارٍ. ?product=<id>&date_from=&date_to=
-        &branch=&kind= — المنتج إلزامي."""
+        """سجل حركة مخزون: رصيد افتتاحي + كل حركة (داخل/خارج) + رصيد جارٍ.
+        ?product=<id>&date_from=&date_to=&branch=&kind= — المنتج اختياري:
+        بلا منتج يعرض حركات كل الأصناف في الفترة (الفلتر اختياري لا شرط)."""
 
         product_id = request.query_params.get("product")
-        if not product_id:
-            return Response({"detail": "حدّد المنتج."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            product = Product.objects.get(pk=product_id, company=self.get_company())
-        except Product.DoesNotExist:
-            return Response({"detail": "المنتج غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        product = None
+        if product_id:
+            try:
+                product = Product.objects.get(pk=product_id, company=self.get_company())
+            except Product.DoesNotExist:
+                return Response({"detail": "المنتج غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         params = request.query_params
         # الفرع النشط (ترويسة/معامل/فرع المستخدم): فرع آخر يُرفض، و?branch=
         # ليس مرشحًا حرًا يُقرأ به دفتر حركة فرع آخر.

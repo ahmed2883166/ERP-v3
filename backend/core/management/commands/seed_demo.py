@@ -248,7 +248,13 @@ class Command(BaseCommand):
         company.save(update_fields=["tax_number", "phone", "address"])
         seed_default_chart(company)
         activate_core_modules(company)
-        activate_activity(company, "retail")
+        # كل الأنشطة مفعّلة: شركة العرض تُفحص على كل الشاشات، وموديول غير
+        # مفعّل يرد 403 فيبدو كأن صلاحيات المالك ناقصة.
+        for activity in ("retail", "services", "logistics", "medical", "restaurant", "contracting"):
+            try:
+                activate_activity(company, activity)
+            except Exception as exc:  # noqa: BLE001 - نشاط غير معروف لا يوقف الزرع
+                self._say("تخطّي النشاط " + activity + ": " + str(exc))
         seed_company_hr_defaults(company)
         create_fiscal_year(company, today.year)
         self._say("الشركة: " + company.name + " — السنة المالية " + str(today.year))

@@ -84,8 +84,19 @@ class PriceListLine(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(price__gte=0), name="ck_price_list_line_price_nonnegative"),
             models.CheckConstraint(condition=Q(min_quantity__gt=0), name="ck_price_list_line_min_quantity_positive"),
+            # السعر غير المجدول: بند واحد لكل (قائمة، منتج، حد أدنى).
+            models.UniqueConstraint(
+                fields=("price_list", "product", "min_quantity"),
+                condition=Q(valid_from__isnull=True),
+                name="uq_price_line_base",
+            ),
+            # السعر المجدول: بند لكل تاريخ سريان — فسعر لاحق لنفس المنتج
+            # والحد الأدنى كان يرفضه القيد القديم (قائمة، منتج، حد أدنى).
+            models.UniqueConstraint(
+                fields=("price_list", "product", "min_quantity", "valid_from"),
+                name="uq_price_line_scheduled",
+            ),
         ]
-        unique_together = [("price_list", "product", "min_quantity")]
         ordering = ["product__name", "-min_quantity"]
 
     def __str__(self):

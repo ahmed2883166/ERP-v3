@@ -291,9 +291,15 @@ def compute_landed_allocations(doc) -> list:
     from retail.models import ProductBatch, Stock, StockCostLayer
 
     invoice = doc.purchase_invoice
-    lines = list(invoice.lines.select_related("product", "goods_receipt_line__goods_receipt").all())
-    if not lines:
+    all_lines = list(invoice.lines.select_related("product", "goods_receipt_line__goods_receipt").all())
+    # التكلفة الإضافية (نولون/جمارك/نقل) تُحمَّل على البضاعة وحدها:
+    # بند خدمة لا طبقة مخزون له ولا تكلفة مبيعات، فتحميله يرمي نصيبه
+    # في 5000 بلا أصل يقابله.
+    lines = [line for line in all_lines if not getattr(line.product, "is_service", False)]
+    if not all_lines:
         raise ValueError("فاتورة الشراء بلا بنود.")
+    if not lines:
+        raise ValueError("فاتورة الشراء بنود خدمات فقط — لا بضاعة تُحمَّل عليها تكلفة إضافية.")
     total = doc.total_amount
     if total <= 0:
         raise ValueError("إجمالي التكلفة الإضافية يجب أن يكون أكبر من صفر.")

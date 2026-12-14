@@ -1077,13 +1077,10 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         user = serializer.save()
         revoked = None
         if was_active and not user.is_active:
-            # إيقاف الحساب يُلغي اعتماداته القائمة نهائيًا (رمز، جلسات،
-            # روابط استعادة معلّقة). بلا هذا الحذف كان الرمز يعود صالحًا
-            # لحظة إعادة التفعيل. يُدوَّن في سطر التعديل نفسه لا في سطر
-            # ثانٍ، فيبقى حدث المستخدم الواحد صفًا واحدًا بقيمه وتغيّراته.
-            from .tokens import revoke_user_credentials
-
-            revoked = revoke_user_credentials(user)
+            # الإلغاء نفسه يحدث في core.signals عند الحفظ (فيغطي كل
+            # المسارات: الواجهة، لوحة الإدارة، أي حفظ مباشر)، والعدد
+            # المحفوظ على الكائن يُقرأ هنا لسطر التدقيق.
+            revoked = getattr(user, "_revoked_credentials_count", 0)
         details = {"changes": audit_changes(old, audit_snapshot(user, _USER_AUDIT_FIELDS))}
         if revoked is not None:
             details.update(

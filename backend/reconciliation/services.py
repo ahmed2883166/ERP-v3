@@ -100,6 +100,108 @@ def _sibling_entry_ids(company, treasury_account):
     return ids
 
 
+def is_foreign_account(treasury_account):
+    """حساب خزينة بعملة غير عملة الشركة (كشفه بعملة، ودفاتره الأساسية بعملة أخرى)."""
+    currency_id = getattr(treasury_account, "currency_id", None)
+    company_currency_id = getattr(treasury_account.company, "currency_id", None)
+    return currency_id is not None and company_currency_id is not None and currency_id != company_currency_id
+
+
+def _fx_docs(treasury_account, date_from=None, date_to=None):
+    """مستندات حركة العملة الأجنبية المرحّلة على الحساب (غير المعكوسة)."""
+    from treasury.models import TreasuryFxTransaction
+
+    qs = TreasuryFxTransaction.objects.filter(
+        treasury_account=treasury_account,
+        status=TreasuryFxTransaction.Status.POSTED,
+    ).select_related("treasury_transaction")
+    if date_from is not None:
+        qs = qs.filter(transaction_date__gte=date_from)
+    if date_to is not None:
+        qs = qs.filter(transaction_date__lte=date_to)
+    return qs.order_by("transaction_date", "pk")
+
+
+def _fx_signed(doc):
+    """موجب للقبض، سالب للصرف — بعملة الحساب الأجنبية."""
+    from treasury.models import TreasuryTransaction
+
+    amount = Decimal(doc.amount_fc or 0)
+    return amount if doc.kind == TreasuryTransaction.Kind.RECEIPT else -amount
+
+
+def fx_book_balance(treasury_account, date_to):
+    """الرصيد الدفتري بالعملة الأجنبية حتى تاريخ: افتتاحي + حركات fx المرحّلة."""
+    opening = Decimal(treasury_account.opening_balance or 0) if treasury_account.currency_id else ZERO
+    total = opening
+    for doc in _fx_docs(treasury_account, date_to=date_to):
+        total += _fx_signed(doc)
+    return total.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def fx_book_items(treasury_account, start, end):
+    """بنود دفترية بعملة الحساب الأجنبية: مستند حركة لكل قيدها."""
+    items = []
+    for doc in _fx_docs(treasury_account, date_from=start, date_to=end):
+        entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
+        if entry is None:
+            continue
+        amount = _fx_signed(doc).quantize(CENT, rounding=ROUND_HALF_UP)
+        if amount == 0:
+            continue
+        items.append(
+            {
+                "entry_id": entry.pk,
+                "number": entry.number,
+                "entry_date": str(doc.transaction_date),
+                "description": doc.description or entry.description or "",
+                "debit": amount if amount > 0 else ZERO,
+                "credit": -amount if amount < 0 else ZERO,
+                "amount": amount,
+                "carried": False,
+                "carried_from": None,
+                "currency_code": doc.currency.code,
+            }
+        )
+    return items
+
+
+def fx_unpriced_entries(treasury_account, start, end):
+    """قيود على حساب الدليل بعملة الشركة لا أصل أجنبي لها (قيود يدوية).
+
+    لا يمكن التعبير عنها بعملة الحساب، فتُعرض مانعًا صريحًا بدل أن
+    تُسقَط بصمت أو تُقارن بعملة مختلفة.
+    """
+    from treasury.models import TreasuryFxTransaction
+
+    entry_ids = set(
+        TreasuryFxTransaction.objects.filter(treasury_account=treasury_account)
+        .exclude(treasury_transaction__journal_entry__isnull=True)
+        .values_list("treasury_transaction__journal_entry_id", flat=True)
+    )
+    lines = (
+        effective_journal_lines(treasury_account.company)
+        .filter(
+            account=treasury_account.account,
+            entry__entry_date__gte=start,
+            entry__entry_date__lte=end,
+        )
+        .exclude(entry_id__in=entry_ids)
+        .values("entry__id", "entry__number", "entry__entry_date", "entry__description")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        .order_by("entry__entry_date")
+    )
+    return [
+        {
+            "entry_id": row["entry__id"],
+            "number": row["entry__number"],
+            "entry_date": str(row["entry__entry_date"]),
+            "amount": _signed_amount(row).quantize(CENT, rounding=ROUND_HALF_UP),
+        }
+        for row in lines
+    ]
+
+
 def book_balance(company, treasury_account, date_to):
     """الرصيد الدفتري لحساب البنك حتى تاريخ معيّن.
 
@@ -108,6 +210,9 @@ def book_balance(company, treasury_account, date_to):
     بلا قيد افتتاحي يُضاف افتتاحيه صراحةً (المسار القديم). وقيود
     الخزائن الشقيقة على حساب الدليل نفسه لا تدخل رصيد هذا الحساب.
     """
+    if is_foreign_account(treasury_account):
+        # كشف البنك بعملة الحساب: يُقارن برصيدها الأجنبي لا بالرصيد الأساسي.
+        return fx_book_balance(treasury_account, date_to)
     lines = effective_journal_lines(company).filter(
         account=treasury_account.account,
         entry__entry_date__lte=date_to,
@@ -197,6 +302,27 @@ def opening_outstanding(company, treasury_account, period_start):
 def book_items(company, treasury_account, start, end):
     """سطور القيود الدفترية على حساب البنك: قيود الفترة (مجمّعة
     بالقيد: مدين − دائن) + البنود المعلّقة الافتتاحية من مطابقة سابقة."""
+    if is_foreign_account(treasury_account):
+        items = fx_book_items(treasury_account, start, end)
+        seen_fx = {i["entry_id"] for i in items}
+        for carried in opening_outstanding(company, treasury_account, start):
+            if carried["entry_id"] in seen_fx:
+                continue
+            items.append(
+                {
+                    "entry_id": carried["entry_id"],
+                    "number": carried["number"],
+                    "entry_date": carried["entry_date"],
+                    "description": carried["description"],
+                    "debit": carried["amount"] if carried["amount"] > 0 else ZERO,
+                    "credit": -carried["amount"] if carried["amount"] < 0 else ZERO,
+                    "amount": carried["amount"],
+                    "carried": True,
+                    "carried_from": carried["from_period"],
+                }
+            )
+        items.sort(key=lambda i: (i["entry_date"], i["entry_id"]))
+        return items
     lines = effective_journal_lines(company).filter(
         account=treasury_account.account, entry__entry_date__gte=start, entry__entry_date__lte=end
     )
@@ -299,6 +425,25 @@ def compute_summary(recon):
         ZERO,
     ).quantize(CENT, rounding=ROUND_HALF_UP)
     blockers = draft_blockers(recon.company, account, start, end)
+    if is_foreign_account(account):
+        unpriced = fx_unpriced_entries(account, start, end)
+        if unpriced:
+            blockers.append(
+                {
+                    "kind": "foreign_manual_entries",
+                    "title": "قيود بعملة الشركة على حساب بعملة أجنبية",
+                    "path": "/reconciliation",
+                    "count": len(unpriced),
+                    "items": [
+                        {
+                            "label": row["number"],
+                            "date": row["entry_date"],
+                            "detail": f"مبلغ بعملة الشركة {row['amount']} — لا يُقابَل بكشف بعملة الحساب",
+                        }
+                        for row in unpriced[:10]
+                    ],
+                }
+            )
     # بند كشف غير مطابَق (كليًا أو جزئيًا) يمنع الإكمال حتى لو كان صافي
     # الفرق صفرًا (إيداع 1000 وسحب −1000 غير مطابقين يُلغيان بعضهما).
     if unmatched_lines:
@@ -319,6 +464,7 @@ def compute_summary(recon):
             }
         )
     return {
+        "currency_code": (account.currency.code if is_foreign_account(account) else None),
         "book_balance": book,
         "statement_balance": statement,
         "statement_lines_total": statement_lines_total,

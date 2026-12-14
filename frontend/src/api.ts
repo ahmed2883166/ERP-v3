@@ -656,6 +656,8 @@ export interface ReconciliationBlocker {
 }
 
 export interface ReconciliationSummary {
+  /** عملة الحساب إن كان أجنبيًا — كل أرقام المطابقة حينها بعملة الحساب. */
+  currency_code?: string | null;
   book_balance: string;
   statement_balance: string;
   statement_lines_total: string;

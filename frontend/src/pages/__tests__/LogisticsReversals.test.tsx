@@ -42,7 +42,7 @@ const claim = (over: Record<string, unknown> = {}) => ({
   id: 4,
   waybill: 11,
   waybill_number: "WB-0011",
-  shipper_name: "شركة النور",
+  shipper_name: "شركة تجريبية للعرض",
   owner: 2,
   owner_name: "صاحب العربية أحمد",
   kind: "SHORTAGE",

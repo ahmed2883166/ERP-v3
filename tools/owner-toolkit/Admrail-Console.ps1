@@ -370,8 +370,8 @@ function New-DemoDataMenu {
     Write-Line ""
     Write-Line "بيانات تجريبية للعرض" "White"
     Write-Line "تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، هترفض ولا تلمس شيء." "Yellow"
-    $name = Read-Host "اسم الشركة [شركة النور للتجارة والتوزيع]"
-    if (-not $name) { $name = "شركة النور للتجارة والتوزيع" }
+    $name = Read-Host "اسم الشركة [شركة تجريبية للعرض]"
+    if (-not $name) { $name = "شركة تجريبية للعرض" }
     # لا قيمة افتراضية مكتوبة: من ADMRAIL_OWNER_PASSWORD أو تُكتب الآن فقط.
     $password = $env:ADMRAIL_OWNER_PASSWORD
     if (-not $password) {

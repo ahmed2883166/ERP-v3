@@ -25,22 +25,22 @@ class SupplierDuplicateNameTests(TestCase):
         self.company = company
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        Supplier.objects.create(company=company, name="شركة النور")
+        Supplier.objects.create(company=company, name="شركة تجريبية للعرض")
 
     def test_duplicate_name_needs_confirmation(self):
-        resp = self.client.post("/api/partners/suppliers/", {"name": "شركة النور"}, format="json")
+        resp = self.client.post("/api/partners/suppliers/", {"name": "شركة تجريبية للعرض"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("name", resp.data)
-        self.assertEqual(Supplier.objects.filter(company=self.company, name="شركة النور").count(), 1)
+        self.assertEqual(Supplier.objects.filter(company=self.company, name="شركة تجريبية للعرض").count(), 1)
 
     def test_duplicate_name_accepted_with_confirmation(self):
         resp = self.client.post(
             "/api/partners/suppliers/",
-            {"name": "شركة النور", "confirm_duplicate_name": True},
+            {"name": "شركة تجريبية للعرض", "confirm_duplicate_name": True},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(Supplier.objects.filter(company=self.company, name="شركة النور").count(), 2)
+        self.assertEqual(Supplier.objects.filter(company=self.company, name="شركة تجريبية للعرض").count(), 2)
 
     def test_different_name_is_not_warned(self):
         resp = self.client.post("/api/partners/suppliers/", {"name": "شركة الفجر"}, format="json")

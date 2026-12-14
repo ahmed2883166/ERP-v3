@@ -770,7 +770,7 @@ function Set-ActiveDatabase {
 
 function Invoke-SeedDemoUi {
     Invoke-Ui {
-        $name = Show-InputDialog -Title "بيانات تجريبية" -Prompt "اسم الشركة:" -Default "شركة النور للتجارة والتوزيع" -Note "تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء."
+        $name = Show-InputDialog -Title "بيانات تجريبية" -Prompt "اسم الشركة:" -Default "شركة تجريبية للعرض" -Note "تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء."
         if ([string]::IsNullOrWhiteSpace($name)) { return }
         # كلمة سر العرض لا تُكتب في الملف أبدًا: تُقرأ من ADMRAIL_OWNER_PASSWORD
         # إن كانت مضبوطة، وإلا يكتبها المستخدم في النافذة الآن (حقل مخفي، بلا قيمة

@@ -39,7 +39,7 @@ def make_iban(country, bban):
 
 
 def main():
-    company = create_company_with_setup(name="شركة النور للتجارة والتوزيع", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name="شركة تجريبية للعرض", currency_code="EGP", country="EG")
     company.tax_number = "512-847-963"
     company.phone = "040-3331234"
     company.address = "شارع الجيش، طنطا، الغربية"

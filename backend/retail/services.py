@@ -639,6 +639,11 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     for customer_id, receipt_id in allocated_qs.values_list("receipt__customer_id", "receipt_id"):
         allocated[customer_id].add(receipt_id)
 
+    # تخصيصات كل إيصال لمقارنتها بنقده المتبقي بعد الاسترداد.
+    allocated_by_receipt = defaultdict(Decimal)
+    for customer_id, rows in allocation_rows.items():
+        for row in rows:
+            allocated_by_receipt[(customer_id, row["receipt_id"])] += row["total"] or Decimal("0")
     pool = defaultdict(Decimal)
     pool_qs = CustomerReceipt.objects.filter(company=company).select_related("treasury_transaction__journal_entry")
     if as_of_date is not None:
@@ -650,14 +655,16 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
             continue
         if not treasury_journal_is_effective(receipt.treasury_transaction):
             continue
-        amount = receipt.settled_base if receipt.settled_base is not None else receipt.amount
+        # مبلغ الإيصال كاملًا (settled_base يحمل الجزء المخصص وحده)، ناقص
+        # استرداداته، ناقص ما سدده من فواتير — والمتبقي يدخل المجمع (A13).
+        receipt_total = receipt.amount
+        if receipt.settled_base is not None and receipt.settled_base > receipt_total:
+            receipt_total = receipt.settled_base
         refund = refunds.get((receipt.customer_id, receipt.pk), Decimal("0"))
-        if refund > 0:
-            reduce = min(refund, amount)
-            pool[receipt.customer_id] += amount - reduce
-            refund_leftover[receipt.customer_id] += refund - reduce
-        else:
-            pool[receipt.customer_id] += amount
+        cash = max(Decimal("0"), receipt_total - refund)
+        settled = min(cash, allocated_by_receipt.get((receipt.customer_id, receipt.pk), Decimal("0")))
+        pool[receipt.customer_id] += cash - settled
+        refund_leftover[receipt.customer_id] += max(Decimal("0"), refund - receipt_total)
 
     return {
         "posted": posted,
@@ -933,14 +940,16 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
             continue
         if not treasury_journal_is_effective(receipt.treasury_transaction):
             continue
-        amount = receipt.settled_base if receipt.settled_base is not None else receipt.amount
+        # مبلغ الإيصال كاملًا (settled_base يحمل الجزء المخصص وحده)، ناقص
+        # استرداداته، ناقص ما سدده من فواتير — والمتبقي يدخل المجمع (A13).
+        receipt_total = receipt.amount
+        if receipt.settled_base is not None and receipt.settled_base > receipt_total:
+            receipt_total = receipt.settled_base
         refund = refunds.get((receipt.customer_id, receipt.pk), Decimal("0"))
-        if refund > 0:
-            reduce = min(refund, amount)
-            pool[receipt.customer_id] += amount - reduce
-            refund_leftover[receipt.customer_id] += refund - reduce
-        else:
-            pool[receipt.customer_id] += amount
+        cash = max(Decimal("0"), receipt_total - refund)
+        settled = min(cash, allocated_by_receipt.get((receipt.customer_id, receipt.pk), Decimal("0")))
+        pool[receipt.customer_id] += cash - settled
+        refund_leftover[receipt.customer_id] += max(Decimal("0"), refund - receipt_total)
 
     pool_returns = defaultdict(Decimal)
     unlinked_qs = (

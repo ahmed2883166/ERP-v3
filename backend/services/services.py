@@ -652,7 +652,10 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
                         "quantity": Decimal("1"),
                         "unit_price": hourly_charge,
                         "description": f"أجرة ساعات — {order.title}"[:255],
-                        "tax_rate": contract.tax_rate,
+                        # ضريبة الساعات بنسبة أمر الشغل نفسه لا نسبة
+                        # العقد: أمر بنسبة 7% داخل عقد 14% كان يُفوتر
+                        # بضريبة العقد (400 ساعة/ساعات × 7% فرق 28).
+                        "tax_rate": order.tax_rate,
                         "discount_amount": Decimal("0"),
                     }
                 )

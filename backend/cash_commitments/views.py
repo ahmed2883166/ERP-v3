@@ -9,9 +9,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
-from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.models import Currency
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -19,12 +17,14 @@ from core.permissions import (
     assert_treasury_in_branch,
     branch_from_request,
 )
-from treasury.models import TreasuryAccount
 
 from .models import CashCommitment, CashCommitmentPayment
 from .serializers import (
     CashCommitmentPaymentSerializer,
     CashCommitmentSerializer,
+    CashCommitmentCreateSerializer,
+    CashCommitmentPaySerializer,
+    CashCommitmentCancelSerializer,
 )
 from .services import (
     cancel_commitment,
@@ -90,25 +90,19 @@ class CashCommitmentViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.
         # واحد يضيف سطورًا في خطة نقد الشركة كلها، فيحتاج نطاق الشركة.
         self.assert_company_wide_write("إنشاء التزام نقدي يخص الشركة كلها")
         company = self.get_company()
-        currency = None
-        try:
-            currency = Currency.objects.get(pk=request.data.get("currency"))
-        except (Currency.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "العملة غير موجودة."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            payable_account = ChartOfAccount.objects.get(pk=request.data.get("payable_account"), company=company)
-        except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "الحساب المستحق غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = CashCommitmentCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         commitment = create_commitment(
             company=company,
-            type=request.data.get("type") or CashCommitment.Type.OTHER,
-            title=request.data.get("title") or "",
-            description=request.data.get("description") or "",
-            amount=request.data.get("amount"),
-            currency=currency,
-            exchange_rate=request.data.get("exchange_rate"),
-            due_date=request.data.get("due_date"),
-            payable_account=payable_account,
+            type=data["type"],
+            title=data["title"],
+            description=data.get("description") or "",
+            amount=data["amount"],
+            currency=data["currency"],
+            exchange_rate=data.get("exchange_rate"),
+            due_date=data["due_date"],
+            payable_account=data["payable_account"],
             created_by=request.user,
         )
         return Response(self.get_serializer(commitment).data, status=status.HTTP_201_CREATED)
@@ -117,8 +111,12 @@ class CashCommitmentViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         """إلغاء التزام لم يعد قائمًا — body: {reason}."""
+        serializer = CashCommitmentCancelSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         commitment = self.get_object()
-        commitment = cancel_commitment(commitment, reason=request.data.get("reason") or "", user=request.user)
+        commitment = cancel_commitment(
+            commitment, reason=serializer.validated_data.get("reason") or "", user=request.user
+        )
         return Response(self.get_serializer(commitment).data)
 
     @_service_error
@@ -129,19 +127,18 @@ class CashCommitmentViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.
         body: {amount (بعملة الالتزام), treasury_account,
                payment_date, exchange_rate (لعملة أجنبية)}
         """
+        serializer = CashCommitmentPaySerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         commitment = self.get_object()
-        company = self.get_company()
-        try:
-            treasury_account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
-        except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        treasury_account = data["treasury_account"]
         assert_treasury_in_branch(treasury_account, branch_from_request(request))
         payment = pay_commitment(
             commitment,
-            amount=request.data.get("amount"),
+            amount=data["amount"],
             treasury_account=treasury_account,
-            payment_date=request.data.get("payment_date"),
-            exchange_rate=request.data.get("exchange_rate"),
+            payment_date=data.get("payment_date"),
+            exchange_rate=data.get("exchange_rate"),
             created_by=request.user,
             branch=branch_from_request(request),
         )

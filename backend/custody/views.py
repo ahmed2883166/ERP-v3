@@ -9,14 +9,16 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
-from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
-from hr.models import Employee
-from treasury.models import TreasuryAccount
 
 from .models import Custody, CustodySettlement
-from .serializers import CustodySerializer, CustodySettlementSerializer
+from .serializers import (
+    CustodyCreateSerializer,
+    CustodySerializer,
+    CustodySettlementSerializer,
+    CustodySettleSerializer,
+)
 from .services import issue_custody, reverse_issue, reverse_settlement, settle_custody
 
 READ = ("custody", "view")
@@ -75,22 +77,18 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         """صرف عهدة جديدة من الخزينة (مدين 1160 / دائن الخزينة)."""
         company = self.get_company()
         branch = branch_from_request(request)
-        try:
-            employee = Employee.objects.get(pk=request.data.get("employee"), company=company)
-        except (Employee.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "الموظف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            treasury_account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
-        except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = CustodyCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        treasury_account = data["treasury_account"]
         assert_treasury_in_branch(treasury_account, branch)
         custody = issue_custody(
             company=company,
-            employee=employee,
-            amount=request.data.get("amount"),
-            purpose=request.data.get("purpose") or "",
+            employee=data["employee"],
+            amount=data["amount"],
+            purpose=data["purpose"],
             treasury_account=treasury_account,
-            issue_date=request.data.get("issue_date"),
+            issue_date=data["issue_date"],
             created_by=request.user,
             branch=branch,
         )
@@ -105,34 +103,26 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
                returned_amount, treasury_account, settlement_date}
         """
         custody = self.get_object()
-        company = self.get_company()
         branch = branch_from_request(request)
-        lines = []
-        for raw in request.data.get("lines") or []:
-            try:
-                account = ChartOfAccount.objects.get(pk=raw.get("expense_account"), company=company)
-            except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "حساب مصروف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-            lines.append(
-                {
-                    "expense_account": account,
-                    "amount": raw.get("amount"),
-                    "receipt_ref": raw.get("receipt_ref") or "",
-                }
-            )
-        treasury_account = None
-        if request.data.get("returned_amount"):
-            try:
-                treasury_account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
-            except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "حساب الخزينة للمرتجع غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = CustodySettleSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        treasury_account = data.get("treasury_account")
+        if treasury_account is not None:
             assert_treasury_in_branch(treasury_account, branch)
         settlement = settle_custody(
             custody,
-            lines=lines,
-            returned_amount=request.data.get("returned_amount") or "0",
+            lines=[
+                {
+                    "expense_account": line["expense_account"],
+                    "amount": line["amount"],
+                    "receipt_ref": line.get("receipt_ref") or "",
+                }
+                for line in data.get("lines") or []
+            ],
+            returned_amount=data.get("returned_amount") or "0",
             treasury_account=treasury_account,
-            settlement_date=request.data.get("settlement_date"),
+            settlement_date=data.get("settlement_date"),
             created_by=request.user,
             branch=branch,
         )

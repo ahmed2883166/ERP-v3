@@ -426,6 +426,27 @@ def linked_account(company: Company, field: str) -> ChartOfAccount:
     return account
 
 
+def _lock_period_rows(company, dates):
+    """قفل صفوف السنوات ثم الفترات المغطية للتواريخ (بترتيب pk).
+
+    الترتيب سنة ← فترات ← (قيد) هو ترتيب الأقفال الواحد في المشروع:
+    الترحيل والعكس والإقفال وإعادة الفتح كلها تلتزمه، فلا يدور قفلان
+    في اتجاهين متعاكسين فينشأ جمود. تعيد (السنوات، الفترات) المقفلة.
+    """
+    dates = [date.fromisoformat(value) if isinstance(value, str) else value for value in dates]
+    filters = Q()
+    for value in dates:
+        filters |= Q(start_date__lte=value, end_date__gte=value)
+    fiscal_year_ids = (
+        Period.objects.filter(fiscal_year__company=company).filter(filters).values_list("fiscal_year_id", flat=True)
+    )
+    fiscal_years = list(FiscalYear.objects.select_for_update().filter(pk__in=fiscal_year_ids).order_by("pk"))
+    periods = list(
+        Period.objects.select_for_update().filter(fiscal_year__company=company).filter(filters).order_by("pk")
+    )
+    return fiscal_years, periods
+
+
 def _check_period_open(company: Company, entry_date):
     """التأكد أن تاريخ القيد داخل فترة مفتوحة (إن وُجدت فترات أصلًا).
 
@@ -438,21 +459,7 @@ def _check_period_open(company: Company, entry_date):
     """
     if isinstance(entry_date, str):
         entry_date = date.fromisoformat(entry_date)
-    fiscal_year_ids = Period.objects.filter(
-        fiscal_year__company=company,
-        start_date__lte=entry_date,
-        end_date__gte=entry_date,
-    ).values_list("fiscal_year_id", flat=True)
-    fiscal_years = list(FiscalYear.objects.select_for_update().filter(pk__in=fiscal_year_ids).order_by("pk"))
-    periods = list(
-        Period.objects.select_for_update()
-        .filter(
-            fiscal_year__company=company,
-            start_date__lte=entry_date,
-            end_date__gte=entry_date,
-        )
-        .order_by("pk")
-    )
+    fiscal_years, periods = _lock_period_rows(company, [entry_date])
     if not periods:
         # لا توجد فترة تغطي التاريخ: إن كانت هناك فترات أصلًا فالتاريخ خارجها.
         if Period.objects.filter(fiscal_year__company=company).exists():
@@ -584,6 +591,16 @@ def _negative_treasury_warnings(company, entry_date, prepared):
                 }
             )
     return warnings
+
+
+def _lock_period_month(company, entry_date):
+    """قفل استشاري معاملةً على (الشركة، الشهر) — مفتاح واحد في كل المسار."""
+    from django.db import connection
+
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [company.pk, entry_date.year * 100 + entry_date.month])
 
 
 def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
@@ -721,6 +738,8 @@ def post_journal(
     check_filed_vat_period=True,
     check_cost_center=True,
     branch=None,
+    reversal_of=None,
+    allow_inactive=False,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
 
@@ -860,7 +879,10 @@ def post_journal(
         # للشركة A بحساب مملوك للشركة B كان يُحفظ بصمت ويخلط الدفاتر.
         if isinstance(account, ChartOfAccount) and account.company_id != company.pk:
             raise ValueError(f"الحساب {account.code} لا ينتمي إلى هذه الشركة.")
-        if isinstance(account, ChartOfAccount) and not account.is_active:
+        # allow_inactive للمسارات التي تعيد إنتاج قيد قديم: العكس
+        # وإقفال السنة. التعطيل يوقف الإسناد الجديد ولا يمسّ التاريخ،
+        # فحساب أُوقف بعد ترحيل قيوده كان يمنع عكسها ويحجب إقفال سنتها.
+        if isinstance(account, ChartOfAccount) and not account.is_active and not allow_inactive:
             raise ValueError(f"الحساب {account.code} معطّل — لا يُرحَّل عليه.")
         has_base = raw.get("debit") is not None or raw.get("credit") is not None
         has_fc = raw.get("debit_fc") is not None or raw.get("credit_fc") is not None
@@ -969,6 +991,11 @@ def post_journal(
 
     budget_warnings = []
     if check_budget_overrun:
+        # قفل استشاري على (الشركة، شهر القيد) قبل قراءة الفعلي: قيدان
+        # متزامنان تحت الموازنة ومجموعهما فوقها كانا يقرآن الفعلي نفسه
+        # فيمرّان معًا بلا تأكيد. القفل هو نفسه الذي تأخذه إعادة حساب
+        # أرصدة الشهر، فلا ترتيب أقفال جديد.
+        _lock_period_month(company, entry_date)
         budget_warnings = _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=fiscal_years)
         budget_confirmed = (
             budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
@@ -987,6 +1014,10 @@ def post_journal(
         description=description,
         source_type=source_type,
         source_id=str(source_id),
+        # العكس يُربط بأصله عند الإنشاء لا بعده: قيود فروق العملة غير
+        # المحققة عليها قيد تفرد جزئي يستثني العكس بـreversal_of، فصف
+        # يُدرج ثم يُربط بعد إدراجه كان يصطدم بالقيد وهو عكس مشروع.
+        reversal_of=reversal_of,
         created_by=created_by,
         currency=currency,
         exchange_rate=rate,
@@ -1181,8 +1212,17 @@ def reverse_journal(
     العكس قيد الإقفال داخل السنة نفسها فتعود أرصدة الإيرادات
     والمصروفات ظاهرة فيها.
     """
-    # قفل الصف وإعادة قراءته قبل الحكم على الحالة: عكسان متزامنان
-    # كانا يقرآن POSTED معًا فيُنشآن قيدي عكس لأصل واحد.
+    # ترتيب الأقفال موحّد مع الإقفال وإعادة فتح السنة (سنة ← فترات ←
+    # قيد): العكس كان يقفل القيد أولًا ثم يطلب قفل السنة في
+    # _check_period_open، فإعادة فتح سنة تقفل السنة وتطلب قيد الإقفال
+    # تتعارضان في اتجاهين متعاكسين فتنشأ حالة جمود. التواريخ تُقرأ
+    # بلا قفل لمعرفة الصفوف المطلوبة، ثم تُقفل السنة والفترات، ثم يُقفل
+    # القيد ويُقرأ من جديد قبل الحكم على حالته (عكسان متزامنان كانا
+    # يقرآن POSTED معًا فيُنشآن قيدي عكس لأصل واحد).
+    prefetch = JournalEntry.objects.filter(pk=entry.pk).values("company_id", "entry_date").first()
+    if prefetch is None:
+        raise ValueError("القيد غير موجود.")
+    _lock_period_rows(entry.company, [prefetch["entry_date"], timezone.localdate()])
     entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
@@ -1273,9 +1313,11 @@ def reverse_journal(
         confirm_negative_treasury=confirm_negative_treasury,
         branch=entry.branch,
         check_cost_center=False,
+        reversal_of=entry,
+        # العكس يعيد إنتاج القيد الأصلي: حساب أُوقف بعد ترحيله يبقى
+        # قابلًا للعكس (التعطيل يوقف الإسناد الجديد لا التاريخ).
+        allow_inactive=True,
     )
-    new_entry.reversal_of = entry
-    new_entry.save(update_fields=["reversal_of"])
     entry.status = JournalEntry.Status.REVERSED
     entry.save(update_fields=["status"])
     # عكس قيد حركة خزينة يردّ رصيد حساب الخزينة التشغيلي في نفس
@@ -1430,6 +1472,38 @@ def reverse_journal(
         else:
             locked.current_balance += txn.amount if applied else -txn.amount
         locked.save(update_fields=["current_balance"])
+    # قيد فروق العملة غير المحققة يحرّك رصيد الخزينة التشغيلي مع الدليل
+    # (انظر treasury.post_unrealized_fx)؛ فعكسه يردّ نفس الفروق بالمبلغ
+    # المحفوظ لكل خزينة، وعكس العكس يعيدها. بلا هذا يعود الدليل وحده
+    # فيبقى فرق دائم في شاشة مطابقة الخزينة.
+    if root.source_type == "fx_revaluation":
+        from treasury.models import TreasuryAccount, TreasuryFxRevaluationAdjustment
+
+        applied = depth % 2 == 0
+        for adjustment in TreasuryFxRevaluationAdjustment.objects.filter(entry=root).order_by("treasury_account_id"):
+            account = TreasuryAccount.objects.select_for_update(of=("self",)).get(pk=adjustment.treasury_account_id)
+            account.current_balance += -adjustment.amount if applied else adjustment.amount
+            account.save(update_fields=["current_balance"])
+    # القيد الافتتاحي للخزينة: post_treasury_opening يضبط الرصيد
+    # التشغيلي على قيمة الافتتاح، فعكسه يجب أن يردّه (وعكس العكس
+    # يعيده) وإلا عاد الدليل وبقي الرصيد.
+    elif root.source_type == "treasury_opening" and str(root.source_id).isdigit():
+        from treasury.models import TreasuryAccount
+
+        account = (
+            TreasuryAccount.objects.select_for_update(of=("self",))
+            .filter(pk=int(root.source_id), company_id=root.company_id)
+            .first()
+        )
+        if account is not None:
+            delta = sum(
+                (line.debit - line.credit for line in root.lines.all() if line.account_id == account.account_id),
+                Decimal("0"),
+            )
+            if delta != 0:
+                applied = depth % 2 == 0
+                account.current_balance += -delta if applied else delta
+                account.save(update_fields=["current_balance"])
     # المستندات المرتبطة (إيصال، دفعة، شيك، تسوية إقرار) تتحرك مع القيد
     # في المعاملة نفسها — عكس ناقص يترك الدفاتر متناقضة مع المستندات.
     _sync_documents_with_reversal(root, applied=depth % 2 == 0, reversal_entry=new_entry, user=created_by)

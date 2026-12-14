@@ -189,6 +189,19 @@ class JournalEntry(NumberedDocumentMixin, models.Model):
                 condition=models.Q(reversal_of__isnull=False),
                 name="uniq_reversal_per_journal_entry",
             ),
+            # قيد واحد لفروق العملة غير المحققة في كل تاريخ إقفال: حارس
+            # الخدمة قراءة فقط، ونداءان متزامنان كانا يمرّان معًا فيتضاعف
+            # الفرق في 4720/5720. قيد العكس مستثنى (reversal_of غير فارغ)
+            # فإعادة الترحيل بعد العكس تبقى ممكنة.
+            models.UniqueConstraint(
+                fields=["company", "source_type", "entry_date"],
+                condition=models.Q(
+                    source_type="fx_revaluation",
+                    status="POSTED",
+                    reversal_of__isnull=True,
+                ),
+                name="uniq_posted_fx_revaluation_per_date",
+            ),
         ]
 
     def __str__(self):

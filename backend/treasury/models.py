@@ -333,3 +333,43 @@ class TreasuryTransfer(models.Model):
 
     def __str__(self):
         return f"تحويل {self.amount} من {self.from_account.name} إلى {self.to_account.name}"
+
+
+class TreasuryFxRevaluationAdjustment(models.Model):
+    """أثر قيد فروق العملة غير المحققة على رصيد خزينة واحدة.
+
+    القيد يُرحَّل على حساب الدليل، ورصيد الخزينة التشغيلي
+    (`TreasuryAccount.current_balance`) هو ما تقارنه شاشة المطابقة
+    بالدليل؛ فبلا هذا الصف يتحرك الدليل وحده ويبقى فرق دائم في
+    المطابقة. يُسجَّل الفرق لكل خزينة على حدة لأن عدة خزائن قد
+    تتشارك حساب دليل واحدًا فلا يمكن استخراج نصيب كل واحدة من
+    سطور القيد بعد الترحيل. عكس القيد يردّ نفس الفروق.
+    """
+
+    entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.CASCADE,
+        verbose_name="قيد إعادة التقييم",
+        related_name="fx_revaluation_adjustments",
+    )
+    treasury_account = models.ForeignKey(
+        TreasuryAccount,
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="fx_revaluation_adjustments",
+    )
+    amount = models.DecimalField("الفرق المطبَّق على الرصيد", max_digits=15, decimal_places=2)
+
+    class Meta:
+        verbose_name = "أثر إعادة تقييم على خزينة"
+        verbose_name_plural = "آثار إعادة التقييم على الخزائن"
+        ordering = ["entry", "treasury_account"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["entry", "treasury_account"],
+                name="uniq_fx_revaluation_adjustment_entry_account",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.treasury_account.name}: {self.amount}"

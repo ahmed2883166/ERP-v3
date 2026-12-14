@@ -136,8 +136,15 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
     opening = Decimal(locked.opening_balance or 0)
     if opening == 0:
         return None
+    # القيد القائم وحده (POSTED وأصلي) يمنع ترحيل ثانٍ: قيد معكوس لا
+    # يغطي الرصيد، وكان الفحص بلا حالة يحجب إعادة الترحيل بعد العكس
+    # فيبقى الحساب بلا قيد افتتاحي في الدفاتر أبدًا.
     if JournalEntry.objects.filter(
-        company=locked.company, source_type="treasury_opening", source_id=str(locked.pk)
+        company=locked.company,
+        source_type="treasury_opening",
+        source_id=str(locked.pk),
+        status=JournalEntry.Status.POSTED,
+        reversal_of__isnull=True,
     ).exists():
         return None
     equity = get_account(locked.company, "3100")
@@ -707,12 +714,17 @@ def reverse_treasury_transfer(transfer, *, created_by=None, confirm_negative_tre
     return locked
 
 
+@transaction.atomic
 def reverse_treasury_transaction(txn, *, created_by=None, confirm_negative_treasury=None) -> TreasuryTransaction:
     """عكس حركة خزينة مرحّلة: قيد عكسي يعيد رصيد الحساب كما كان.
 
     الحركة اليدوية كانت بلا أي مسار عكس (التحويل فقط له عكس)، فخطأ في
     قبض/صرف لا يُصحَّح إلا بقيد يدوي خارج الخزينة. القيد العكسي يمرّ على
     reverse_journal فيعكس الرصيد ويحفظ الأثر. الحركة لا تُعكس مرتين.
+
+    القيد والرصيد والسجل في معاملة واحدة: reverse_journal تثبّت
+    معاملتها الفرعية، فبلا هذا الالتفاف كان فشلُ السجل بعدها (أو أي
+    خطوة تالية) يترك العكس مطبَّقًا بلا أثر تدقيقي.
     """
     locked = TreasuryTransaction.objects.select_for_update(of=("self",)).select_related("journal_entry").get(pk=txn.pk)
     if locked.journal_entry_id is None:
@@ -1130,11 +1142,14 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
     # الحساب يقارن القيمة الدفترية الأصلية بسعر الإقفال ولا يرى القيد
     # السابق، فيتضاعف الفرق في 4720/5720. قيد واحد لكل تاريخ إقفال؛
     # التعديل يكون بعكس القيد ثم ترحيله من جديد.
+    # قيد العكس يحمل المصدر نفسه، فلا يُحسب قيدًا قائمًا: وإلا تعذّر
+    # إعادة الترحيل بعد العكس وهو المسار الوحيد لتعديل الفرق.
     already = JournalEntry.objects.filter(
         company=company,
         source_type="fx_revaluation",
         entry_date=as_of,
         status=JournalEntry.Status.POSTED,
+        reversal_of__isnull=True,
     ).first()
     if already is not None:
         raise ValueError(
@@ -1166,6 +1181,20 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
         created_by=user,
         branch=branch,
     )
+    # الرصيد التشغيلي يتحرك مع الدليل: القيد وحده على حساب الخزينة في
+    # الدليل كان يترك current_balance على حاله فتظهر شاشة المطابقة
+    # فرقًا دائمًا لا يُغلق. الأثر يُحفظ لكل خزينة على حدة (عدة
+    # خزائن قد تتشارك حساب دليل واحدًا) ليردّه عكس القيد بالمبلغ نفسه.
+    from .models import TreasuryFxRevaluationAdjustment
+
+    for row in summary["rows"]:
+        difference = Decimal(row["difference"])
+        if difference == 0:
+            continue
+        locked_account = TreasuryAccount.objects.select_for_update(of=("self",)).get(pk=row["treasury_account_id"])
+        locked_account.current_balance += difference
+        locked_account.save(update_fields=["current_balance"])
+        TreasuryFxRevaluationAdjustment.objects.create(entry=entry, treasury_account=locked_account, amount=difference)
     summary["journal_entry_id"] = entry.pk
     log_action(
         user=user,

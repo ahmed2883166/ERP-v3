@@ -268,7 +268,8 @@ class ChequeFixTests(TestCase):
         }
         res = self.client.post(BASE, payload, format="json")
         self.assertEqual(res.status_code, 400, res.content)
-        self.assertIn("غير صالح", str(res.data["detail"]))
+        # التحقق صار في مسلسل الإدخال: رسالة الحقل بدل رسالة خدمة عامة.
+        self.assertIn("غير صالح", str(res.data))
         payload["amount"] = "1000.005"
         res = self.client.post(BASE, payload, format="json")
         self.assertEqual(res.status_code, 400, res.content)

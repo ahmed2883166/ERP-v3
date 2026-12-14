@@ -12,7 +12,6 @@ from decimal import Decimal
 from core.models import Branch
 from logistics.models import OwnerAgreement, Trip, TripExpense, Waybill
 from logistics.tests import LogisticsBase
-from partners.models import Supplier
 from accounting.services import get_account
 from treasury.models import TreasuryAccount
 

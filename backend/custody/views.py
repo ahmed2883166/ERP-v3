@@ -15,11 +15,25 @@ from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treas
 from .models import Custody, CustodySettlement
 from .serializers import (
     CustodyCreateSerializer,
+    CustodyReversalDateSerializer,
     CustodySerializer,
     CustodySettlementSerializer,
     CustodySettleSerializer,
 )
 from .services import issue_custody, reverse_issue, reverse_settlement, settle_custody
+
+
+def _validated(serializer_class, request, context=None):
+    """حمولة الطلب عبر مسلسل: تحقق نوعي ورفض الحقول المجهولة."""
+    serializer = serializer_class(data=request.data, context=context or {})
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+def _confirmed(value):
+    """تأكيد صريح: True أو None — النص "false" ليس تأكيدًا."""
+    return True if value else None
+
 
 READ = ("custody", "view")
 
@@ -138,7 +152,7 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         custody = reverse_issue(
             custody.pk,
             actor=request.user,
-            reversal_date=request.data.get("reversal_date"),
+            reversal_date=_validated(CustodyReversalDateSerializer, request).get("reversal_date"),
             branch=branch_from_request(request),
         )
         return Response(self.get_serializer(custody).data)

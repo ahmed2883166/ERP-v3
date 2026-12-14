@@ -18,7 +18,11 @@ from core.confirmations import negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction, TreasuryTransfer
 from .serializers import (
+    ConfirmNegativeTreasurySerializer,
+    TreasuryAccountOpeningDateSerializer,
     TreasuryAccountSerializer,
+    TreasuryFxPreviewSerializer,
+    UnrealizedAsOfSerializer,
     TreasuryFxTransactionSerializer,
     TreasuryTransactionSerializer,
     TreasuryTransferSerializer,
@@ -52,6 +56,18 @@ class _NoBranch:
     """نطاق فارغ: مستخدم محدود بلا فرع لا يرى أي فرع."""
 
     pk = -1
+
+
+def _validated(serializer_class, request, context=None):
+    """حمولة الطلب عبر مسلسل: تحقق نوعي ورفض الحقول المجهولة."""
+    serializer = serializer_class(data=request.data, context=context or {})
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+def _confirmed(value):
+    """تأكيد صريح: True أو None — النص "false" ليس تأكيدًا."""
+    return True if value else None
 
 
 class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -216,9 +232,10 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 # (assert_period_not_filed) يسبق تحويل التاريخ داخل
                 # post_journal، فتاريخ غير صالح كان يرمي ValidationError
                 # من استعلام ORM لا تُلتقط كـValueError فتخرج 500 لا 400.
-                opening_date = self.request.data.get("opening_date") or None
-                if opening_date is not None:
-                    opening_date = _require_date(opening_date, "تاريخ الرصيد الافتتاحي")
+                raw_opening_date = _validated(TreasuryAccountOpeningDateSerializer, self.request).get("opening_date")
+                opening_date = (
+                    _require_date(raw_opening_date, "تاريخ الرصيد الافتتاحي") if raw_opening_date is not None else None
+                )
                 post_treasury_opening(
                     account,
                     user=self.request.user,
@@ -512,25 +529,16 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        data = request.data
+        data = _validated(TreasuryFxPreviewSerializer, request, context={"request": request})
         try:
-            account = self._account(company, data.get("treasury_account"))
-            if account is None:
-                raise ValueError("حساب الخزينة مطلوب.")
-            from core.models import Currency
-
-            try:
-                currency = Currency.objects.get(pk=data.get("currency"))
-            except (Currency.DoesNotExist, ValueError, TypeError):
-                raise ValueError("العملة غير موجودة.")
             result = preview_treasury_fx(
                 company=company,
-                treasury_account=account,
+                treasury_account=data["treasury_account"],
                 kind=data.get("kind") or TreasuryTransaction.Kind.RECEIPT,
-                currency=currency,
-                amount_fc=data.get("amount_fc"),
-                exchange_rate=data.get("exchange_rate"),
-                transaction_date=data.get("transaction_date"),
+                currency=data["currency"],
+                amount_fc=data["amount_fc"],
+                exchange_rate=data["exchange_rate"],
+                transaction_date=data["transaction_date"],
             )
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -543,7 +551,9 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
             doc = post_treasury_fx(
                 doc,
                 created_by=request.user,
-                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+                confirm_negative_treasury=_confirmed(
+                    _validated(ConfirmNegativeTreasurySerializer, request).get("confirm_negative_treasury")
+                ),
             )
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -556,7 +566,9 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
             doc = reverse_treasury_fx(
                 doc,
                 created_by=request.user,
-                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+                confirm_negative_treasury=_confirmed(
+                    _validated(ConfirmNegativeTreasurySerializer, request).get("confirm_negative_treasury")
+                ),
             )
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -579,7 +591,8 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        as_of = request.data.get("as_of") or request.data.get("date")
+        payload = _validated(UnrealizedAsOfSerializer, request)
+        as_of = payload.get("as_of") or payload.get("date")
         try:
             result = post_unrealized_fx(company, as_of, user=request.user, branch=self.get_active_branch())
         except (ValueError, TypeError) as exc:

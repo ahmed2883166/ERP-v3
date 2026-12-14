@@ -49,6 +49,8 @@ from .serializers import (
     SupplierAdvanceSerializer,
     SupplierPaymentSerializer,
     SupplierQuoteSerializer,
+    RFQAwardSerializer,
+    SupplierPaymentPostSerializer,
     SupplierRFQSerializer,
 )
 from .services import (
@@ -68,6 +70,18 @@ from .services import (
     rfq_comparison,
     supplier_outstanding,
 )
+
+
+def _validated(serializer_class, request, context=None):
+    """حمولة الطلب عبر مسلسل: تحقق نوعي ورفض الحقول المجهولة."""
+    serializer = serializer_class(data=request.data, context=context or {})
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+def _confirmed(value):
+    """تأكيد صريح: True أو None — النص "false" ليس تأكيدًا."""
+    return True if value else None
 
 
 class PurchaseOrderViewSet(
@@ -334,7 +348,9 @@ class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
             post_supplier_payment(
                 self.get_object(),
                 user=request.user,
-                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+                confirm_negative_treasury=_confirmed(
+                    _validated(SupplierPaymentPostSerializer, request).get("confirm_negative_treasury")
+                ),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -450,9 +466,7 @@ class SupplierRFQViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMix
     @action(detail=True, methods=["post"])
     def award(self, request, pk=None):
         rfq = self.get_object()
-        quote_id = request.data.get("quote")
-        if not quote_id:
-            return Response({"detail": "حدّد العرض الفائز."}, status=status.HTTP_400_BAD_REQUEST)
+        quote_id = _validated(RFQAwardSerializer, request)["quote"]
         try:
             order = award_rfq(rfq, quote_id=quote_id, user=request.user)
         except ValueError as exc:

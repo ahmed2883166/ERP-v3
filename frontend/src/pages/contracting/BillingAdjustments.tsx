@@ -10,8 +10,15 @@ import {
   type ContractingAdjustmentItem,
 } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
+import { usePermissions } from "../../permissions";
 
 function AdjustmentItemsCard({ companyId, customers }: { companyId: number | null; customers: { id: number; name: string }[] }) {
+  // الشاشة كانت بلا أي فحص صلاحية: من يفتحها يرى النموذج وأزرار الحذف
+  // ويجرّبها فيرد الخادم 403 — الفحص هنا يخفي ما لا يملكه المستخدم.
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("contracting:create");
+  const canEdit = hasPerm("contracting:edit");
+  const canDelete = hasPerm("contracting:delete");
   const [items, setItems] = useState<ContractingAdjustmentItem[]>([]);
   const [accounts, setAccounts] = useState<{ id: number; code?: string; name_ar?: string; name?: string }[]>([]);
   const [customerFilter, setCustomerFilter] = useState("");
@@ -63,14 +70,16 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
               <td>{item.account_name}</td><td>{item.tax_rate}</td>
               <td>{item.apply_by_default ? "نعم" : "لا"}</td><td>{item.is_active ? "نعم" : "لا"}</td>
               <td style={{ whiteSpace: "nowrap" }}>
-                <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>{" "}
-                <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>{" "}
-                <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}»؟`)) void run(() => apiDelete(`/contracting/invoice-adjustment-items/${item.id}/`)); }}>حذف</button>
+                {canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>}{" "}
+                {canEdit && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>}{" "}
+                {canDelete && <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}»؟`)) void run(() => apiDelete(`/contracting/invoice-adjustment-items/${item.id}/`)); }}>حذف</button>}
               </td>
             </tr>
           ))}
         </tbody></table></div>
       )}
+      {(canCreate || canEdit) ? (
+        <>
       <h3 className="card-subtitle">{editingId ? "تعديل بند" : "بند جديد"}</h3>
       <form className="form-grid" onSubmit={submit}>
         <label className="field"><span>العميل *</span>
@@ -106,6 +115,10 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
         <button className="btn btn-primary" type="submit">{editingId ? "حفظ التعديل" : "إضافة البند"}</button>
         {editingId && <button type="button" className="btn btn-outline-secondary" onClick={() => setEditingId(null)}>إلغاء</button>}
       </form>
+        </>
+      ) : (
+        <p className="muted">عرض فقط — إضافة البنود وتعديلها يحتاج صلاحية contracting:create / contracting:edit.</p>
+      )}
     </Card>
   );
 }

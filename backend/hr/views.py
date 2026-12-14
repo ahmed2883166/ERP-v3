@@ -1396,9 +1396,34 @@ class LeavePolicyView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         policy = leave_policy_for(company)
+        before = {
+            "annual_days": policy.annual_days,
+            "sick_days": policy.sick_days,
+            "emergency_days": policy.emergency_days,
+        }
         serializer = LeavePolicySerializer(policy, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        # سياسة الإجازات أساس رصيد كل الموظفين، وتعديلها كان يمر بلا سجل
+        # تدقيق (الشاشة APIView لا يمر عليها HrAuditMixin).
+        from audit.services import log_action
+
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="leave_policy",
+            object_id=policy.pk,
+            label="سياسة الإجازات",
+            details={
+                "before": {key: str(value) for key, value in before.items()},
+                "after": {
+                    "annual_days": str(policy.annual_days),
+                    "sick_days": str(policy.sick_days),
+                    "emergency_days": str(policy.emergency_days),
+                },
+            },
+        )
         return Response(serializer.data)
 
 

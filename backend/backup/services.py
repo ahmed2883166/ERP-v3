@@ -750,7 +750,7 @@ def plain_backup(path):
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return
-    if not getattr(settings, "BACKUP_ALLOW_UNENCRYPTED_RESTORE", True):
+    if not getattr(settings, "BACKUP_ALLOW_UNENCRYPTED_RESTORE", False):
         try:
             with open(p, "rb") as f:
                 looks_like_dump = f.read(len(BACKUP_MAGIC)) == BACKUP_MAGIC

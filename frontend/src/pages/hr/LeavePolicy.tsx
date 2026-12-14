@@ -4,6 +4,7 @@ import { apiGet, apiPut, companyIdOf, type LeavePolicy } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { usePermissions } from "../../permissions";
 
 // سياسة الإجازات شاشة مستقلة: عرض للسياسة الحالية، وشاشة تعديل لوحدها،
 // وبعد الحفظ رجوع للقائمة مع رسالة نجاح — نفس نمط باقي الشاشات.
@@ -11,6 +12,10 @@ import { Button } from "../../components/Button";
 type Flash = { flash?: string };
 
 export function LeavePolicyPage() {
+  // الشاشة كانت بلا فحص صلاحية: رابط التعديل وشاشة الحفظ تظهران لمن يملك
+  // العرض فقط، والحفظ يرد 403 — الفحص هنا يمنع فتح نموذج لا يملك حفظه.
+  const { hasPerm } = usePermissions();
+  const canEditPolicy = hasPerm("hr:edit");
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const navigate = useNavigate();
@@ -84,6 +89,11 @@ export function LeavePolicyPage() {
 
       {loading ? (
         <Loading />
+      ) : isEdit && !canEditPolicy ? (
+        <Card title="بيانات السياسة">
+          <p className="muted">تعديل سياسة الإجازات يحتاج صلاحية hr:edit في دور عام على مستوى الشركة.</p>
+          <Link className="btn btn-outline-secondary" to="/hr/leave-policy">رجوع للسياسة</Link>
+        </Card>
       ) : isEdit ? (
         <Card title="بيانات السياسة">
           <form className="form-grid" onSubmit={save}>
@@ -109,9 +119,11 @@ export function LeavePolicyPage() {
         </Card>
       ) : (
         <Card title="السياسة الحالية">
-          <div style={{ marginBottom: "0.75rem" }}>
-            <Link className="btn btn-primary" to="/hr/leave-policy/edit">تعديل السياسة</Link>
-          </div>
+          {canEditPolicy && (
+            <div style={{ marginBottom: "0.75rem" }}>
+              <Link className="btn btn-primary" to="/hr/leave-policy/edit">تعديل السياسة</Link>
+            </div>
+          )}
           {flash && <div className="alert alert-success">{flash}</div>}
           <div className="table-wrap">
             <table className="table">

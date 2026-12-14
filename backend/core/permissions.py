@@ -118,7 +118,10 @@ def branch_from_request(request, explicit_only=False):
     own = getattr(user, "branch", None)
     if own is None and not can_view_all_branches(user, company_from_request(request)):
         raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
-    return None if explicit_only else own
+    # explicit_only لم يعد يوسّع النطاق: بلا اختيار صريح النطاق فرع المستخدم
+    # نفسه (مثل report_branch_from_request). كان يُرجع None أي «كل الفروع»
+    # لمستخدم محدود بفرع — خطر كامن في أي تقرير يمرر explicit_only.
+    return own
 
 
 def report_branch_from_request(request):

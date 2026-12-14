@@ -112,12 +112,19 @@ def forgot_password(request):
     if _rate_limited(f"forgot-password:{identifier.lower()}|{_client_ip(request)}", limit=5):
         return Response({"detail": GENERIC_FORGOT})
     if identifier:
-        user = (
+        # أكثر من حساب نشط يطابق المعرّف (بريد مكرر من بيانات قديمة سبقت
+        # قيد التفرّد): أخذ «أول» مستخدم يرسل الرابط لحساب عشوائي قد لا
+        # يملكه الطالب. المعرّف الملتبس يُرفض ويُسجَّل للمدير.
+        matches = list(
             User.objects.filter(Q(username__iexact=identifier) | Q(email__iexact=identifier), is_active=True)
             .select_related("company")
-            .first()
+            .order_by("id")[:2]
         )
+        user = matches[0] if matches else None
+        ambiguous = len(matches) > 1
         refusal = _reset_refusal_reason(user) if user is not None else "unknown"
+        if ambiguous and user is not None:
+            refusal = "ambiguous_identifier"
         smtp_unconfigured = (
             settings.EMAIL_BACKEND.endswith("smtp.EmailBackend")
             and not settings.EMAIL_HOST_USER

@@ -260,7 +260,9 @@ def grant_missing_admin_permissions(company=None) -> int:
     """
     from .models import Permission, Role, RolePermission, RolePermissionRemoval
 
-    roles = Role.objects.filter(code="admin")
+    # الأدوار الافتراضية وحدها: دور مخصص بكود admin (أُنشئ قبل حظر الكود
+    # المحجوز) لا يُمنح كل صلاحيات النظام بلا قرار من المالك.
+    roles = Role.objects.filter(code="admin", is_default=True)
     if company is not None:
         roles = roles.filter(company=company)
     permission_ids = list(Permission.objects.values_list("id", flat=True))

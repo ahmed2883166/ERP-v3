@@ -577,10 +577,23 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         )
         if errors:
             raise serializers.ValidationError({"password": errors})
+        # الحارس يعمل دائمًا: كان مشروطًا بوجود حقل الفرع في الطلب، فحذف
+        # الحقل يُنشئ مستخدمًا بلا فرع (إسناد عام يفتح كل الفروع) بلا أي
+        # فحص من مدير فرع — تجاوز كامل لمبدّل الفروع.
+        actor = getattr(self.context.get("request"), "user", None)
+        assert_user_branch_within_actor(actor, self._company(), attrs.get("branch"))
+        # البريد فريد على مستوى النظام لا الشركة: الدخول واستعادة كلمة
+        # المرور بالبريد على مستوى النظام، فتكراره يجعل الاستعادة تصل
+        # لحساب عشوائي من بين الحسابات المتشابهة.
+        email = (attrs.get("email") or "").strip()
+        if email:
+            from .email_change import email_in_use
+
+            if email_in_use(email):
+                raise serializers.ValidationError(
+                    {"email": "هذا البريد مستخدم في حساب آخر — البريد فريد على مستوى النظام كله."}
+                )
         role_code = attrs.get("role")
-        if "branch" in attrs:
-            actor = getattr(self.context.get("request"), "user", None)
-            assert_user_branch_within_actor(actor, self._company(), attrs.get("branch"))
         if not role_code:
             return attrs
         from rest_framework.exceptions import PermissionDenied

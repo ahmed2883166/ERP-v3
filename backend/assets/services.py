@@ -2901,8 +2901,12 @@ def record_revaluation(
     if new_book_value < 0:
         raise ValueError("القيمة الدفترية الجديدة لا يمكن أن تكون سالبة.")
     event_date = _as_date(event_date, "تاريخ إعادة التقييم")
-    if component is not None and component.asset_id != asset.pk:
-        raise ValueError("المكوّن لا يتبع هذا الأصل.")
+    if component is not None:
+        component = AssetComponent.objects.select_for_update().get(pk=component.pk)
+        if component.asset_id != asset.pk:
+            raise ValueError("المكوّن لا يتبع هذا الأصل.")
+        if component.status != AssetComponent.Status.ACTIVE:
+            raise ValueError("المكوّن غير نشط (مستبعد أو مستبدَل) — لا إعادة تقييم على وحدة خارج السجل.")
     _check_adjustment_date(asset, component, event_date, "إعادة التقييم")
     _check_no_later_value_events(asset, component, event_date, "إعادة التقييم")
     cost, salvage, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
@@ -2938,6 +2942,11 @@ def record_revaluation(
             lines.append({"account": asset.depreciation_expense_account, "debit": from_expense, "credit": ZERO})
         lines.append({"account": asset.asset_account, "debit": ZERO, "credit": decrease})
     new_cost = Decimal(str(cost)) + delta
+    # الحد على القيمة الدفترية الجديدة نفسها لا على التكلفة: الفحص على
+    # التكلفة كان يمرّ ما دام المجمع موجبًا، فتهبط القيمة الدفترية تحت
+    # التخريدية (20000 مقابل تخريدية 30000) ولا يُهلك الباقي أبدًا.
+    if new_book_value < Decimal(str(salvage)):
+        raise ValueError("القيمة الدفترية الجديدة تقل عن القيمة التخريدية للوحدة.")
     if new_cost < Decimal(str(salvage)):
         raise ValueError("القيمة الجديدة تقل عن القيمة التخريدية للوحدة.")
     entry = post_journal(
@@ -2979,17 +2988,29 @@ def record_revaluation(
 
 
 def _revaluation_surplus(asset: Asset, component, as_of=None) -> Decimal:
-    """رصيد احتياطي إعادة التقييم للوحدة = صافي زياداتها ناقص نقصانها
-    (لا يقل عن صفر — الاحتياطي لا يسلب). as_of يقصره على ما حتى
-    تاريخ الحدث عند إعادة تقييم مؤرخة في الماضي."""
+    """رصيد احتياطي إعادة التقييم للوحدة = صافي ما قُيّد فعلًا على حساب
+    الاحتياطي (3210) في قيود إعادة تقييمها: دائن − مدين (لا يقل عن صفر).
+    as_of يقصره على ما حتى تاريخ الحدث عند إعادة تقييم مؤرخة في الماضي.
+
+    كان يُجمع `amount` (كامل فرق إعادة التقييم) فيُحتسب الجزء الذي رُدّ إلى
+    قائمة الدخل احتياطيًا، فيُستهلك الاحتياطي مرتين ويصير الحساب مدينًا
+    بلا رصيد يقابله في الأستاذ.
+    """
+    from accounting.models import JournalLine
+
     rows = AssetAdjustment.objects.filter(asset=asset, component=component, kind=AssetAdjustment.Kind.REVALUATION)
     if as_of is not None:
         rows = rows.filter(event_date__lte=as_of)
-    total = ZERO
-    for row in rows:
-        # الزيادة تُسجَّل بمبلغ موجب والفرق موجب؛ النقص يُحسب من الفرق.
-        total += _q(row.amount) if _is_revaluation_up(row) else -_q(row.amount)
-    return max(total, ZERO)
+    entry_ids = [row.journal_entry_id for row in rows if row.journal_entry_id]
+    if not entry_ids:
+        return ZERO
+    totals = JournalLine.objects.filter(
+        entry_id__in=entry_ids,
+        account__code=ACCT_REVALUATION_SURPLUS,
+        entry__status__in=("POSTED", "REVERSED"),
+    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    balance = (totals["credit"] or ZERO) - (totals["debit"] or ZERO)
+    return max(_q(balance), ZERO)
 
 
 def _is_revaluation_up(adjustment: AssetAdjustment) -> bool:
@@ -3894,25 +3915,33 @@ def create_insurance_claim(
     if claimed <= 0:
         raise ValueError("المبلغ المطالب به يجب أن يكون أكبر من صفر.")
     # مطالبتان لنفس الحادث تعني تعويضًا يُثبت ويُقبض مرتين لنفس التلف.
+    # التكرار يُفحص بتاريخ الحادث وحده: كان مقيّدًا بالنوع أيضًا، فيكفي
+    # تغيير النوع (تلف ← سرقة) لتمرير مطالبة ثانية عن الحادث نفسه فيُثبت
+    # التعويض ويُقبض مرتين لنفس التلف.
     duplicate = (
-        AssetInsuranceClaim.objects.filter(asset=asset, incident_date=incident_date, incident_type=incident_type)
+        AssetInsuranceClaim.objects.filter(asset=asset, incident_date=incident_date)
         .exclude(status=AssetInsuranceClaim.Status.REJECTED)
         .first()
     )
     if duplicate is not None:
         raise ValueError(
-            f"توجد مطالبة تأمين قائمة لنفس الحادث (#{duplicate.pk}) بنفس التاريخ والنوع — "
-            "عدّلها أو ارفضها بدل إنشاء مطالبة ثانية."
+            f"توجد مطالبة تأمين قائمة لنفس الحادث (#{duplicate.pk}) بتاريخ {incident_date} — "
+            "عدّلها أو ارفضها بدل إنشاء مطالبة ثانية لنفس الحادث."
         )
     damage = _q(damage_loss_amount or ZERO)
     if damage < 0:
         raise ValueError("خسارة التلف لا يمكن أن تكون سالبة.")
+    # القيمة الدفترية في تاريخ الحادث لا اليوم: المطالبة عن تلف وقع حينها،
+    # وقيمة اليوم (بعد إهلاك لاحق) تُخفض أساس المطالبة ظلمًا أو ترفعها.
+    _cost_at_incident, _salvage_at_incident, _acc_at_incident, nbv_at_incident = _historical_unit_value(
+        asset, None, incident_date
+    )
     claim = AssetInsuranceClaim.objects.create(
         asset=asset,
         incident_date=incident_date,
         incident_type=incident_type,
         description=description or "",
-        net_book_value_at_incident=_q(asset.net_book_value),
+        net_book_value_at_incident=_q(nbv_at_incident),
         damage_loss_amount=damage,
         claimed_amount=claimed,
         created_by=user,
@@ -4235,12 +4264,25 @@ def reverse_insurance_approval(claim, user=None, branch=None) -> AssetInsuranceC
     لأن الحالة لم تعد معتمدة."""
     claim = AssetInsuranceClaim.objects.select_for_update().select_related("asset", "asset__company").get(pk=claim.pk)
     _assert_branch_scope(claim.asset.branch, branch, "مطالبة التأمين")
-    if claim.status != AssetInsuranceClaim.Status.APPROVED or claim.entitlement_journal_id is None:
-        raise ValueError("لا يُعكس إلا اعتماد قائم لم يُحصَّل منه شيء.")
+    settled = claim.status in (
+        AssetInsuranceClaim.Status.SETTLED_FULL,
+        AssetInsuranceClaim.Status.SETTLED_PARTIAL,
+    )
+    # التسوية قيد استحقاق كالاعتماد: كانت لا تُعكس أبدًا (الشرط يقبل
+    # APPROVED وحده) فيبقى الإيراد والذمة في الأستاذ بعد إلغاء التسوية.
+    if claim.status != AssetInsuranceClaim.Status.APPROVED and not settled:
+        raise ValueError("لا يُعكس إلا اعتماد أو تسوية قائمة لم يُحصَّل منها شيء.")
+    if claim.entitlement_journal_id is None:
+        raise ValueError("لا قيد استحقاق على هذه المطالبة.")
     if claim.collections.filter(reversal_journal__isnull=True).exists():
         raise ValueError("يوجد تحصيل قائم — اعكس التحصيلات أولًا ثم اعكس الاعتماد.")
     reverse_journal(claim.entitlement_journal, created_by=user)
     claim.refresh_from_db()
+    if settled:
+        # مزامنة عكس الاستحقاق تعيد الحالة إلى «مقدمة»؛ التسوية الملغاة
+        # تعود إلى «منازع فيها» لا إلى مقدمة.
+        claim.status = AssetInsuranceClaim.Status.DISPUTED
+        claim.save(update_fields=["status", "updated_at"])
     log_action(
         user=user,
         company=claim.asset.company,

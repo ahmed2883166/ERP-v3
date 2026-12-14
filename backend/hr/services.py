@@ -2045,16 +2045,24 @@ def _open_insurance_debt(company, employee):
     # المديونية تُربط بالموظف لا باسمه: تشابه الأسماء يخلط الاسترداد،
     # وإعادة التسمية تجعل المديونية يتيمة. السطور الجديدة تحمل علامة
     # [EMP-<id>] في بيانها، والقديمة (بلا علامة) تُطابق بالاسم فقط.
+    from .models import Employee
+
+    # مطابقة الاسم للسطور القديمة (بلا علامة) تصلح لموظف وحيد بهذا الاسم؛
+    # فإن شاركه فيه غيره صارت سطوره تُحتسب لكلٍّ منهم (مديونية مضاعفة)،
+    # فلا تُطابَق بالاسم حينها — يُربط الجديد بعلامة [EMP-<id>] دائمًا.
+    same_name = (
+        Employee.objects.filter(company=company, full_name_ar=employee.full_name_ar).exclude(pk=employee.pk).exists()
+    )
+    employee_q = Q(description__contains=f"[EMP-{employee.pk}]")
+    if not same_name:
+        employee_q |= Q(description__contains=employee.full_name_ar) & ~Q(description__contains="[EMP-")
     rows = (
         JournalLine.objects.filter(
             entry__company=company,
             entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
             account__code="1156",
         )
-        .filter(
-            Q(description__contains=f"[EMP-{employee.pk}]")
-            | (Q(description__contains=employee.full_name_ar) & ~Q(description__contains="[EMP-"))
-        )
+        .filter(employee_q)
         .aggregate(debit=Sum("debit"), credit=Sum("credit"))
     )
     return money((rows["debit"] or Decimal("0")) - (rows["credit"] or Decimal("0")))

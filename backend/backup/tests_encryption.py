@@ -220,10 +220,20 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
                 services.write_encrypted_backup(self.enc)
         self.assertEqual(list(self.dir.iterdir()), [])
 
-    def test_legacy_unencrypted_dump_still_restores_by_default(self):
+    def test_legacy_unencrypted_dump_refused_by_default(self):
+        # السياسة الافتراضية صارت الرفض (قرار 2026-12-14): لا استعادة لملف
+        # بلا تشفير إلا بعلم صريح يضبطه مالك السيرفر.
         legacy = self.dir / "legacy.dump"
         services.run_pg_dump(legacy)
         self.assertTrue(legacy.read_bytes().startswith(b"PGDMP"))
+        with self.assertRaises(BackupError) as cm:
+            services.restore_to_database(legacy, SCRATCH_DB)
+        self.assertIn("غير مشفرة", str(cm.exception))
+
+    @override_settings(BACKUP_ALLOW_UNENCRYPTED_RESTORE=True)
+    def test_legacy_unencrypted_dump_restores_with_the_explicit_flag(self):
+        legacy = self.dir / "legacy.dump"
+        services.run_pg_dump(legacy)
         self._assert_restores(legacy)
 
     def test_legacy_unencrypted_dump_refused_when_policy_off(self):

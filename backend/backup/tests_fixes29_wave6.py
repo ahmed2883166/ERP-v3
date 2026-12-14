@@ -39,7 +39,10 @@ class BackupStatusExposureTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertNotIn("database", resp.data)
         self.assertNotIn("host", resp.data)
-        self.assertIn("size_bytes", resp.data)
+        # حجم القاعدة وأدوات pg_dump بيانات بنية داخلية مثل الاسم والمضيف:
+        # تُعرض لمن يدير النسخ على مستوى الشركة وحده (دفعة 6).
+        self.assertNotIn("size_bytes", resp.data)
+        self.assertNotIn("pg_tools", resp.data)
 
     def test_manager_sees_database_and_host(self):
         self.client.force_authenticate(user=self.admin)
@@ -47,3 +50,5 @@ class BackupStatusExposureTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("database", resp.data)
         self.assertIn("host", resp.data)
+        self.assertIn("size_bytes", resp.data)
+        self.assertIn("pg_tools", resp.data)

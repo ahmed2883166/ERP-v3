@@ -13,12 +13,14 @@ create_opening_stock، approve/post_sales_invoice) فلا قيود يدوية و
 
 from __future__ import annotations
 
+import os
 from datetime import date, timedelta
 from decimal import Decimal
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
+from django.utils.crypto import get_random_string
 
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import get_account, seed_default_chart
@@ -128,6 +130,25 @@ EMPLOYEES = [
 ]
 
 
+PASSWORD_ENV_VAR = "SEED_DEMO_OWNER_PASSWORD"
+RANDOM_PASSWORD_CHARS = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#%^*-_"
+
+
+def resolve_demo_password(given):
+    """كلمة سر العرض: --password، وإلا متغير البيئة، وإلا باسورد مؤقت عشوائي.
+
+    الباسورد مش مكتوب في الكود عن قصد: المستودع عام، وأي باسورد ثابت هنا
+    يصبح باسورد معروف للجميع. القيمة الراجعة معاها علامة هل هي مولَّدة،
+    لأن المولَّد لازم يُطبع مرة واحدة للمستخدم ولا يُحفظ في أي مكان.
+    """
+    if given:
+        return given, False
+    from_env = os.environ.get(PASSWORD_ENV_VAR, "").strip()
+    if from_env:
+        return from_env, False
+    return get_random_string(20, allowed_chars=RANDOM_PASSWORD_CHARS), True
+
+
 class Command(BaseCommand):
     help = (
         "يزرع شركة عرض ببيانات عربية واقعية: دليل حسابات، عملاء وموردين، أصناف "
@@ -136,12 +157,29 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--name", default="شركة النور للتجارة والتوزيع", help="اسم شركة العرض")
-        parser.add_argument("--password", default="Nour@2026", help="كلمة سر مستخدمي العرض")
+        parser.add_argument(
+            "--password",
+            default=None,
+            help=(
+                "كلمة سر مستخدمي العرض. لو مش متمررة: تُقرأ من " + PASSWORD_ENV_VAR + "، "
+                "ولو المتغير فاضي يُولَّد باسورد عرض مؤقت ويُطبع مرة واحدة."
+            ),
+        )
         parser.add_argument(
             "--force",
             action="store_true",
             help="تجاوز الحراسة — للمطوّر على قاعدة اختبار فقط، ويفسد أي بيانات حقيقية.",
         )
+
+    def _report_generated_password(self, generated, password):
+        """يطبع الباسورد المولَّد مرة واحدة بتحذير إنه مؤقت — الباسورد الممرَّر لا يُطبع."""
+        if not generated:
+            return
+        self.stdout.write(
+            self.style.WARNING("تحذير: مفيش --password ولا متغير " + PASSWORD_ENV_VAR + " — وُلّد باسورد عرض مؤقت:")
+        )
+        self.stdout.write(self.style.WARNING("  " + password))
+        self.stdout.write("  باسورد مؤقت للعرض فقط: غيّره من شاشة المستخدمين ومتحفظوش في أي مستند أو مستودع.")
 
     # ------------------------------------------------------------------ أدوات
     def _say(self, text):
@@ -169,7 +207,8 @@ class Command(BaseCommand):
         if reason and options["force"]:
             self.stdout.write(self.style.WARNING("تحذير: تجاوزت الحراسة بـ--force على قاعدة فيها بيانات."))
 
-        password = options["password"]
+        password, generated_password = resolve_demo_password(options["password"])
+        self._report_generated_password(generated_password, password)
         name = options["name"]
         today = timezone.localdate()
         self._skipped = []
@@ -961,7 +1000,11 @@ class Command(BaseCommand):
         self.stdout.write(self.style.WARNING("بيانات الدخول:"))
         self.stdout.write("  مدير النظام: owner")
         self.stdout.write("  مبيعات: sales")
-        self.stdout.write("  كلمة السر للاثنين: (التي مررتها بـ--password، والافتراضي Nour@2026)")
+        self.stdout.write(
+            "  كلمة السر للاثنين: التي مررتها بـ--password أو من "
+            + PASSWORD_ENV_VAR
+            + " (أو الباسورد المؤقت المطبوع في أول التشغيل)"
+        )
         self.stdout.write("  غيّرها بعد العرض من شاشة المستخدمين.")
         self.stdout.write("")
         self.stdout.write("هذه بيانات عرض فقط. لا تستخدم هذه القاعدة لبيانات حقيقية.")

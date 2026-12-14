@@ -13,6 +13,7 @@ from permissions.services import user_has_permission_in_request
 from .models import Customer, PaymentTerm, Supplier
 from .serializers import (
     CustomerSerializer,
+    OpeningBalanceAdjustSerializer,
     PaymentTermSerializer,
     SupplierSerializer,
 )
@@ -48,6 +49,18 @@ def _opening_balance_change_error(request, partner):
             status=status.HTTP_400_BAD_REQUEST,
         )
     return None
+
+
+def _validated(serializer_class, request, context=None):
+    """حمولة الطلب عبر مسلسل: تحقق نوعي ورفض الحقول المجهولة."""
+    serializer = serializer_class(data=request.data, context=context or {})
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+def _confirmed(value):
+    """تأكيد صريح: True أو None — النص "false" ليس تأكيدًا."""
+    return True if value else None
 
 
 class PaymentTermViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -128,10 +141,11 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
         try:
+            payload = _validated(OpeningBalanceAdjustSerializer, request)
             updated = adjust_customer_opening_balance(
                 customer=customer,
-                new_opening_balance=request.data.get("new_opening_balance"),
-                reason=request.data.get("reason") or "",
+                new_opening_balance=payload["new_opening_balance"],
+                reason=payload.get("reason") or "",
                 actor=request.user,
             )
         except ValueError as exc:
@@ -194,10 +208,11 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
         try:
+            payload = _validated(OpeningBalanceAdjustSerializer, request)
             updated = adjust_supplier_opening_balance(
                 supplier=supplier,
-                new_opening_balance=request.data.get("new_opening_balance"),
-                reason=request.data.get("reason") or "",
+                new_opening_balance=payload["new_opening_balance"],
+                reason=payload.get("reason") or "",
                 actor=request.user,
             )
         except ValueError as exc:

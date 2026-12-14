@@ -5,7 +5,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounting.models import ChartOfAccount
-from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
 from hr.models import Employee
 from treasury.models import TreasuryAccount
 
@@ -152,3 +152,9 @@ class CustodySettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
         if not attrs.get("lines") and not returned:
             raise serializers.ValidationError({"lines": "أضف سطر مصروف واحدًا على الأقل أو مرتجعًا نقديًا."})
         return attrs
+
+
+class CustodyReversalDateSerializer(serializers.Serializer):
+    """تاريخ عكس اختياري (وإلا تاريخ اليوم) — يقبل "" كما ترسله الشاشة."""
+
+    reversal_date = BlankableDateField()

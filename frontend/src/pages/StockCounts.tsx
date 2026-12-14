@@ -17,6 +17,8 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 interface CountDraft {
   product: string;
@@ -219,20 +221,17 @@ export default function StockCountsPage() {
                     </select>
                   ) : null;
                 })()}
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setItems((p) => [...p, { product: "", batch: "" }])}
+                <Button variant="primary" size="sm" type="button" onClick={() => setItems((p) => [...p, { product: "", batch: "" }])}
                 >
                   +
-                </button>
+                </Button>
               </div>
             ))}
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الجلسة (مسودة)"}
-              </button>
+              </Button>
                 <Link className="btn btn-outline-secondary" to="/retail/stock-counts">رجوع للقائمة</Link>
             </div>
           </form>
@@ -271,7 +270,7 @@ export default function StockCountsPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد جلسات جرد بعد.</p>
+          <EmptyState title="لا توجد جلسات جرد بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -295,41 +294,31 @@ export default function StockCountsPage() {
                       <td>{statusAr(s.status)}</td>
                       <td>{(s.lines ?? []).length}</td>
                       <td>
-                        <button
-                          className="btn btn-sm"
-                          onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
+                        <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
                         >
                           {expandedId === s.id ? "إخفاء" : "التفاصيل"}
-                        </button>{" "}
+                        </Button>{" "}
                         {s.status === "DRAFT" && canPost && (
-                          <button
-                            className="btn btn-sm btn-primary"
-                            disabled={actions.busy(s.id, "start")}
-                            onClick={() => actions.act(s.id, "start")}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(s.id, "start")} onClick={() => actions.act(s.id, "start")}
                           >
                             بدء العدّ
-                          </button>
+                          </Button>
                         )}{" "}
                         {s.status === "REVIEW" && canApprove && (
-                          <button
-                            className="btn btn-sm btn-primary"
-                            onClick={() => {
+                          <Button variant="primary" size="sm" type="button" onClick={() => {
                               setApproveFor(s);
                               setApproveReason("");
                               setActionError(null);
                             }}
                           >
                             اعتماد وترحيل الفروق
-                          </button>
+                          </Button>
                         )}{" "}
                         {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={actions.busy(s.id, "cancel")}
-                            onClick={() => actions.act(s.id, "cancel")}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(s.id, "cancel")} onClick={() => actions.act(s.id, "cancel")}
                           >
                             إلغاء
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -382,9 +371,9 @@ export default function StockCountsPage() {
                           </table>
                           {s.status === "COUNTING" && (
                             <div className="form-actions">
-                              <button className="btn btn-primary" onClick={() => submitCounts(s)}>
+                              <Button variant="primary" type="button" onClick={() => submitCounts(s)}>
                                 حفظ العدّ ونقل للمراجعة
-                              </button>
+                              </Button>
                             </div>
                           )}
                           {s.status === "APPROVED" && s.adjustment && (
@@ -442,17 +431,13 @@ export default function StockCountsPage() {
               </label>
               <ErrorBox message={actionError} />
               <div className="erp-modal-actions">
-                <button className="btn btn-primary" type="submit" disabled={approving}>
+                <Button variant="primary" type="submit" disabled={approving}>
                   {approving ? "جارٍ الاعتماد…" : "اعتماد وترحيل"}
-                </button>
-                <button
-                  className="btn"
-                  type="button"
-                  disabled={approving}
-                  onClick={() => setApproveFor(null)}
+                </Button>
+                <Button variant="primary" type="button" disabled={approving} onClick={() => setApproveFor(null)}
                 >
                   إلغاء
-                </button>
+                </Button>
               </div>
             </form>
           </div>

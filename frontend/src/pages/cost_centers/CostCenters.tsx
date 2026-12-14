@@ -12,6 +12,8 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function CostCentersPage() {
   const { user } = useAuth();
@@ -131,9 +133,9 @@ export default function CostCentersPage() {
             </div>
             {formError && <ErrorBox message={formError} />}
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إضافة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/cost-centers">رجوع للقائمة</Link>
             </div>
           </form>
@@ -157,9 +159,7 @@ export default function CostCentersPage() {
         ) : centers.error ? (
           <ErrorBox message={centers.error} />
         ) : (centers.data ?? []).length === 0 ? (
-          <p className="muted">
-            لا توجد مراكز تكلفة بعد — أضف مراكز شركتك من الأعلى.
-          </p>
+          <EmptyState title="لا توجد مراكز تكلفة بعد — أضف مراكز شركتك من الأعلى." />
         ) : (
           <>
             {rowError && <ErrorBox message={rowError} />}
@@ -191,14 +191,10 @@ export default function CostCentersPage() {
                           </button>
                         )}{" "}
                         {canDelete && (
-                          <button
-                            className="btn btn-danger"
-                            type="button"
-                            disabled={busyId === c.id}
-                            onClick={() => remove(c)}
+                          <Button variant="danger" type="button" disabled={busyId === c.id} onClick={() => remove(c)}
                           >
                             حذف
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>

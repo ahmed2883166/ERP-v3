@@ -7,6 +7,8 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 // تقييم مخزون بصافي القيمة البيعية (NRV): الترحيل يخفّض طبقات
 // التكلفة/المتوسط إلى NRV ويرحّل قيدًا مدين 5200 / دائن 1200،
@@ -167,9 +169,9 @@ export function InventoryNrvPanel() {
             </p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ التقييم"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/retail/nrv-assessments">رجوع للقائمة</Link>
             </div>
           </form>
@@ -188,7 +190,7 @@ export function InventoryNrvPanel() {
         ) : assessments.error ? (
           <ErrorBox message={assessments.error} />
         ) : (assessments.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد تقييمات NRV بعد.</p>
+          <EmptyState title="لا توجد تقييمات NRV بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -217,22 +219,16 @@ export function InventoryNrvPanel() {
                     {(canPost || canReverse) && (
                       <td className="row-actions">
                         {canPost && a.status === "DRAFT" && (
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            disabled={actions.busy(a.id)}
-                            onClick={() => void actions.act(a.id, "post", a.number)}
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}
                           >
                             ترحيل
-                          </button>
+                          </Button>
                         )}
                         {canReverse && a.status === "POSTED" && (
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            disabled={actions.busy(a.id)}
-                            onClick={() => void actions.act(a.id, "reverse", a.number)}
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "reverse", a.number)}
                           >
                             عكس
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}

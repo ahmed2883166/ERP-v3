@@ -21,6 +21,8 @@ import {
   type AssetMovement,
 } from "./api";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function TransfersPage() {
   const { user } = useAuth();
@@ -287,9 +289,9 @@ export default function TransfersPage() {
                 <p className="muted">دي حالة الأصل الحالية — النقل يتطبق عليها عند الإكمال.</p>
               </div>
             )}
-            <button type="submit" className="btn btn-primary" disabled={saving} style={{ marginTop: 12 }}>
+            <Button variant="primary" type="submit" disabled={saving} style={{ marginTop: 12 }}>
               {saving ? "جارٍ الحفظ…" : "إنشاء النقل (مفتوح)"}
-            </button>
+            </Button>
             <Link className="btn btn-outline-secondary" to="/assets/movements">رجوع للسجل</Link>
           </form>
         </Card>
@@ -311,7 +313,7 @@ export default function TransfersPage() {
           </select>
         </label>
         {(list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد نقلات بعد — اضغط «+ نقل جديد» لتسجيل أول نقل أصل.</p>
+          <EmptyState title="لا توجد نقلات بعد — اضغط «+ نقل جديد» لتسجيل أول نقل أصل." />
         ) : (
         <div className="table-wrap">
         <table className="table">
@@ -342,10 +344,10 @@ export default function TransfersPage() {
                 <td>
                   {m.status === "OPEN" && canPost && (
                     <>
-                      <button onClick={() => doAction(m, "complete")}>
+                      <button type="button" onClick={() => doAction(m, "complete")}>
                         إكمال النقل
                       </button>{" "}
-                      <button
+                      <button type="button"
                         onClick={() => {
                           if (
                             !window.confirm(

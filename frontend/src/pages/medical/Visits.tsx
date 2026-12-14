@@ -25,6 +25,8 @@ import {
   VISIT_STATUS_AR,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface VisitForm {
   branch: string;
@@ -275,9 +277,9 @@ export default function VisitsPage() {
               <input value={form.notes} onChange={(e) => setF("notes", e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الزيارة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/medical/visits">رجوع للقائمة</Link>
             </div>
           </form>
@@ -325,7 +327,7 @@ export default function VisitsPage() {
         ) : visits.error ? (
           <ErrorBox message={visits.error} />
         ) : (visits.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد زيارات بعد.</p>
+          <EmptyState title="لا توجد زيارات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -350,9 +352,9 @@ export default function VisitsPage() {
                     <td>{v.diagnosis || "—"}</td>
                     <td><StatusPill status={v.status} labels={VISIT_STATUS_AR} /></td>
                     <td>
-                      <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => setSelected(v)}>
+                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(v)}>
                         التفاصيل
-                      </button>{" "}
+                      </Button>{" "}
                       {v.has_invoice && (
                         <Link className="btn btn-sm btn-outline-secondary" to="/medical/invoices">
                           الفاتورة
@@ -478,10 +480,7 @@ function VisitDetail({
       </p>
       {visit.status === "OPEN" && canEdit && (
         <div className="form-actions" style={{ marginBottom: "0.75rem" }}>
-          <button
-            type="button"
-            className="btn btn-outline-danger"
-            onClick={() => {
+          <Button variant="outline-danger" type="button" onClick={() => {
               if (!window.confirm("إلغاء الزيارة؟ لا يمكن متابعة إجراءاتها بعد الإلغاء.")) return;
               void wrap(async () => {
                 await medicalApi.visits.cancel(visit.id);
@@ -490,7 +489,7 @@ function VisitDetail({
             }}
           >
             إلغاء الزيارة
-          </button>
+          </Button>
         </div>
       )}
 
@@ -544,16 +543,16 @@ function VisitDetail({
             <input value={rxDuration} onChange={(e) => setRxDuration(e.target.value)} placeholder="5 أيام" />
           </label>
           <div className="form-actions">
-            <button type="button" className="btn btn-outline-primary" onClick={() => void addRxLine()} disabled={busy}>
+            <Button variant="outline-primary" type="button" onClick={() => void addRxLine()} disabled={busy}>
               إضافة سطر للروشتة
-            </button>
+            </Button>
             {rx && rx.status === "DRAFT" && (
-              <button type="button" className="btn btn-primary" onClick={() => {
+              <Button variant="primary" type="button" onClick={() => {
                 if (!window.confirm("صرف الوصفة من المخزون؟ سيُخصم الدواء من رصيد المخزن ويُسجَّل صرفه على الزيارة.")) return;
                 void wrap(() => medicalApi.prescriptions.dispense(rx.id));
               }} disabled={busy}>
                 صرف الروشتة من المخزون
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -577,20 +576,20 @@ function VisitDetail({
                   <td>
                     {l.status === "ORDERED" && (
                       <>
-                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => {
+                        <Button variant="outline-primary" size="sm" type="button" onClick={() => {
                           const r = window.prompt("نص النتيجة:", "");
                           if (r != null && r.trim()) {
                             void wrap(() => medicalApi.labOrders.recordResult(l.id, { result_text: r.trim() }));
                           }
                         }}>
                           تسجيل النتيجة
-                        </button>{" "}
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => {
+                        </Button>{" "}
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => {
                           if (!window.confirm("إلغاء طلب الفحص؟ لن يُسجَّل له نتيجة بعد الإلغاء.")) return;
                           void wrap(() => medicalApi.labOrders.cancel(l.id));
                         }} disabled={busy}>
                           إلغاء
-                        </button>
+                        </Button>
                       </>
                     )}
                   </td>
@@ -618,9 +617,9 @@ function VisitDetail({
             <input type="number" step="0.01" min="0" value={labPrice} onChange={(e) => setLabPrice(e.target.value)} />
           </label>
           <div className="form-actions">
-            <button type="button" className="btn btn-outline-primary" onClick={() => void addLab()} disabled={busy}>
+            <Button variant="outline-primary" type="button" onClick={() => void addLab()} disabled={busy}>
               إضافة طلب فحص
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -633,7 +632,7 @@ function VisitDetail({
           </label>
           <AdjustmentSelection items={adjustmentSelection.items} selected={adjustmentSelection.selected} setSelected={adjustmentSelection.setSelected} />
           <div className="form-actions">
-            <button type="button" className="btn btn-primary" onClick={() => {
+            <Button variant="primary" type="button" onClick={() => {
               const total = Number(examFee) || 0;
               if (
                 !window.confirm(
@@ -662,7 +661,7 @@ function VisitDetail({
               });
             }} disabled={busy}>
               إنشاء الفاتورة وترحيلها
-            </button>
+            </Button>
           </div>
         </div>
       )}

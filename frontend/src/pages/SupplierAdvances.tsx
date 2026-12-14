@@ -7,6 +7,8 @@ import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTo
 import { today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 const STATUS_BADGE: Record<SupplierAdvance["status"], { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
@@ -146,9 +148,9 @@ export default function SupplierAdvancesPage() {
             <p className="muted small">تُسجَّل مدينًا على دفعات مقدمة للموردين (1190)، ولا تخفض ذمم المورّد حتى تأتي الفاتورة.</p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الدفعة المقدمة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/purchasing/supplier-advances">رجوع للقائمة</Link>
             </div>
           </form>
@@ -166,7 +168,7 @@ export default function SupplierAdvancesPage() {
         ) : advances.error ? (
           <ErrorBox message={advances.error} />
         ) : (advances.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد دفعات مقدمة بعد.</p>
+          <EmptyState title="لا توجد دفعات مقدمة بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -191,10 +193,9 @@ export default function SupplierAdvancesPage() {
                       <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
                       <td>
                         {canPost && adv.status !== "REVERSED" && Number(adv.consumed_amount) === 0 && (
-                          <button type="button" className="btn btn-sm" disabled={busyId === adv.id}
-                            onClick={() => reverseAdvance(adv)}>
+                          <Button variant="primary" size="sm" type="button" disabled={busyId === adv.id} onClick={() => reverseAdvance(adv)}>
                             عكس الدفعة
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>

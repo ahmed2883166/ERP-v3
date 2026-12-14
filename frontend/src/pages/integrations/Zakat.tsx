@@ -8,6 +8,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
+import { TableEmpty } from "../../components/TableEmpty";
 
 interface ZakatReturn {
   id: number;
@@ -109,9 +111,9 @@ export function ZakatPage() {
               ))}
             </div>
             <button className="btn btn-primary mt-3" type="submit">إنشاء الإقرار</button>
-            <button className="btn btn-outline-secondary mt-3 ms-2" type="button" disabled={!values.period_end} onClick={fromBooks}>
+            <Button variant="outline-secondary" className="mt-3 ms-2" type="button" disabled={!values.period_end} onClick={fromBooks}>
               ملء المكوّنات من الدفاتر
-            </button>
+            </Button>
           </form>
         </Card>
       )}
@@ -129,7 +131,7 @@ export function ZakatPage() {
             <tbody>
               {(returns.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={6} className="muted">لا توجد بيانات بعد.</td>
+                  <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
                 </tr>
               )}
               {(returns.data ?? []).map((r) => (
@@ -140,7 +142,7 @@ export function ZakatPage() {
                   {canManage && (
                     <td className="row-actions">
                       {r.status === "draft" && (
-                        <button className="btn btn-sm btn-outline-primary" onClick={() => void act(() => apiPostNoBody(`/integrations/zakat-returns/${r.id}/approve/`))}>اعتماد</button>
+                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => void act(() => apiPostNoBody(`/integrations/zakat-returns/${r.id}/approve/`))}>اعتماد</button>
                       )}
                       {r.status === "approved" && (
                         <>
@@ -148,14 +150,13 @@ export function ZakatPage() {
                             <option value="">اختر الخزينة</option>
                             {(accounts.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                           </select>
-                          <button className="btn btn-sm btn-outline-success ms-1" disabled={!treasury}
-                            onClick={() => {
+                          <Button variant="primary" size="sm" className="btn-outline-success ms-1" type="button" disabled={!treasury} onClick={() => {
                               const account = (accounts.data ?? []).find((a) => String(a.id) === treasury);
                               if (!window.confirm(
                                 `سداد الزكاة عن الفترة ${fmtDateDMY(r.period_start)} ← ${fmtDateDMY(r.period_end)} بمبلغ ${fmtMoney(r.amount)} من ${account?.name ?? "الخزينة"}؟ سيُرحَّل قيد صرف من الخزينة، ولا يُردّ إلا بقيد عكسي.`,
                               )) return;
                               void act(() => apiPost(`/integrations/zakat-returns/${r.id}/pay/`, { treasury_account: Number(treasury) }));
-                            }}>سداد</button>
+                            }}>سداد</Button>
                         </>
                       )}
                     </td>

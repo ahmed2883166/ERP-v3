@@ -24,6 +24,8 @@ import {
   type WarehouseTransfer,
 } from "./api";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function WarehouseTransfersPage() {
   const { user } = useAuth();
@@ -288,29 +290,23 @@ export default function WarehouseTransfersPage() {
                     onChange={(e) => setLine(idx, { quantity: readInput(e.target.value) })}
                   />
                 </label>
-                <button
-                  className="btn btn-sm btn-danger"
-                  type="button"
-                  onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                <Button variant="danger" size="sm" type="button" onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
                   disabled={lines.length === 1}
                 >
                   حذف السطر
-                </button>
+                </Button>
               </div>
             ))}
-            <button
-              className="btn"
-              type="button"
-              onClick={() => setLines((prev) => [...prev, { product: "", quantity: 1 }])}
+            <Button variant="primary" type="button" onClick={() => setLines((prev) => [...prev, { product: "", quantity: 1 }])}
             >
               + إضافة سطر
-            </button>
+            </Button>
             {notice && <div className="success-box">{notice}</div>}
             {formError && <ErrorBox message={formError} />}
             <div>
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الترحيل…" : "إنشاء وترحيل التحويل"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/warehouses/transfers">رجوع للقائمة</Link>
             </div>
           </form>
@@ -334,7 +330,7 @@ export default function WarehouseTransfersPage() {
         ) : transfers.error ? (
           <ErrorBox message={transfers.error} />
         ) : (transfers.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد تحويلات مخازن بعد.</p>
+          <EmptyState title="لا توجد تحويلات مخازن بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -371,10 +367,7 @@ export default function WarehouseTransfersPage() {
                       <td>
                         {canEdit && t.status === "DRAFT" && (
                           <>
-                            <button
-                              className="btn btn-sm btn-primary"
-                              type="button"
-                              onClick={async () => {
+                            <Button variant="primary" size="sm" type="button" onClick={async () => {
                                 setFormError(null);
                                 setNotice(null);
                                 try {
@@ -391,17 +384,14 @@ export default function WarehouseTransfersPage() {
                               }}
                             >
                               ترحيل
-                            </button>{" "}
-                            <button
-                              className="btn btn-sm btn-danger"
-                              type="button"
-                              onClick={async () => {
+                            </Button>{" "}
+                            <Button variant="danger" size="sm" type="button" onClick={async () => {
                                 await warehousesApi.cancelTransfer(t.id);
                                 await reload();
                               }}
                             >
                               إلغاء
-                            </button>
+                            </Button>
                           </>
                         )}
                       </td>

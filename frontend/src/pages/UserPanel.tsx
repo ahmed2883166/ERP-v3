@@ -19,6 +19,8 @@ import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import MfaEnrollment from "../components/MfaEnrollment";
 
 import { fmtDateTimeDMY } from "../dates";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 /** الترجمة العربية لأفعال الصلاحيات كما تأتي من الخادم "module:action". */
 const ACTION_LABELS: Record<string, string> = {
@@ -322,14 +324,10 @@ export default function UserPanelPage() {
                 />
               </label>
               <div className="form-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={passwordBusy || !currentPassword || !newPassword}
-                  onClick={() => void changePassword()}
+                <Button variant="primary" type="button" disabled={passwordBusy || !currentPassword || !newPassword} onClick={() => void changePassword()}
                 >
                   تغيير كلمة المرور
-                </button>
+                </Button>
               </div>
             </div>
             {passwordMsg && <div className="success-box">{passwordMsg}</div>}
@@ -370,14 +368,10 @@ export default function UserPanelPage() {
                 />
               </label>
               <div className="form-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={emailBusy || !newEmail.trim() || !emailPassword}
-                  onClick={() => void changeEmail()}
+                <Button variant="primary" type="button" disabled={emailBusy || !newEmail.trim() || !emailPassword} onClick={() => void changeEmail()}
                 >
                   إرسال رابط التأكيد
-                </button>
+                </Button>
               </div>
             </div>
             {emailMsg && <div className="success-box">{emailMsg}</div>}
@@ -416,22 +410,14 @@ export default function UserPanelPage() {
                     />
                   </label>
                   <div className="form-actions">
-                    <button
-                      type="button"
-                      className="btn btn-outline-primary"
-                      disabled={mfaBusy || !mfaPassword || mfaCode.trim().length < 6}
-                      onClick={() => void mfaAction("/auth/mfa/recovery-codes/")}
+                    <Button variant="outline-primary" type="button" disabled={mfaBusy || !mfaPassword || mfaCode.trim().length < 6} onClick={() => void mfaAction("/auth/mfa/recovery-codes/")}
                     >
                       رموز استرجاع جديدة
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-outline-danger"
-                      disabled={mfaBusy || !mfaPassword || mfaCode.trim().length < 6}
-                      onClick={() => void mfaAction("/auth/mfa/disable/")}
+                    </Button>
+                    <Button variant="outline-danger" type="button" disabled={mfaBusy || !mfaPassword || mfaCode.trim().length < 6} onClick={() => void mfaAction("/auth/mfa/disable/")}
                     >
                       تعطيل المصادقة الثنائية
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 {mfa.required && (
@@ -474,7 +460,7 @@ export default function UserPanelPage() {
 
           <Card title="اختصارات سريعة حسب دوري">
             {groups.length === 0 ? (
-              <p className="muted">لا توجد شاشات متاحة لدورك بعد.</p>
+              <EmptyState title="لا توجد شاشات متاحة لدورك بعد." />
             ) : (
               groups.map((g) => (
                 <div key={g.key} className="quick-group">
@@ -497,7 +483,7 @@ export default function UserPanelPage() {
 
           <Card title="صلاحياتي">
             {permGroups.length === 0 ? (
-              <p className="muted">لا توجد صلاحيات مسجلة.</p>
+              <EmptyState title="لا توجد صلاحيات مسجلة." />
             ) : (
               <div className="table-wrap">
                 <table className="table">

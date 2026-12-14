@@ -17,6 +17,8 @@ import {
   useMedicalLookups,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function InvoicesPage() {
   const { hasPerm } = usePermissions();
@@ -123,7 +125,7 @@ export default function InvoicesPage() {
           )}
           <div className="form-actions">
             {canPost && selected.status === "DRAFT" && (
-              <button type="button" className="btn btn-primary" onClick={() => {
+              <Button variant="primary" type="button" onClick={() => {
                 if (
                   !window.confirm(
                     `ترحيل فاتورة الطبيب ${docNumber(selected)}` +
@@ -135,10 +137,10 @@ export default function InvoicesPage() {
                 void wrap(() => medicalApi.invoices.post(selected.id));
               }} disabled={busy}>
                 ترحيل الفاتورة
-              </button>
+              </Button>
             )}
             {canReverse && selected.status === "POSTED" && (
-              <button type="button" className="btn btn-outline-danger" onClick={() => {
+              <Button variant="outline-danger" type="button" onClick={() => {
                 if (
                   !window.confirm(
                     `عكس فاتورة الطبيب ${docNumber(selected)}؟ سيُرحَّل قيد عكسي، والأدوية المصروفة تبقى هالكة ولا تعود للمخزون.`,
@@ -148,10 +150,10 @@ export default function InvoicesPage() {
                 void wrap(() => medicalApi.invoices.reverse(selected.id));
               }} disabled={busy}>
                 عكس الفاتورة
-              </button>
+              </Button>
             )}
             {canPost && selected.status === "POSTED" && Number(selected.insurance_share) > 0 && (
-              <button type="button" className="btn btn-outline-primary" onClick={() => {
+              <Button variant="outline-primary" type="button" onClick={() => {
                 if (
                   !window.confirm(
                     `تقديم مطالبة تأمين على فاتورة ${docNumber(selected)}` +
@@ -162,15 +164,15 @@ export default function InvoicesPage() {
                 void wrap(() => medicalApi.invoices.submitClaim(selected.id));
               }} disabled={busy}>
                 تقديم مطالبة تأمين
-              </button>
+              </Button>
             )}
             {canDelete && selected.status === "DRAFT" && (
-              <button type="button" className="btn btn-outline-danger" onClick={() => {
+              <Button variant="outline-danger" type="button" onClick={() => {
                 if (!window.confirm(`حذف مسودة الفاتورة ${docNumber(selected)}؟ لا يمكن التراجع.`)) return;
                 void wrap(() => medicalApi.invoices.remove(selected.id));
               }} disabled={busy}>
                 حذف المسودة
-              </button>
+              </Button>
             )}
           </div>
 
@@ -201,9 +203,9 @@ export default function InvoicesPage() {
                 <DateInput value={collectDate} onChange={(v) => setCollectDate(v)} />
               </label>
               <div className="form-actions">
-                <button className="btn btn-primary" type="submit" disabled={busy}>
+                <Button variant="primary" type="submit" disabled={busy}>
                   {busy ? "جارٍ التحصيل…" : "تحصيل"}
-                </button>
+                </Button>
               </div>
             </form>
           )}
@@ -218,7 +220,7 @@ export default function InvoicesPage() {
         ) : invoices.error ? (
           <ErrorBox message={invoices.error} />
         ) : (invoices.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد فواتير بعد — تُنشأ من صفحة الزيارات.</p>
+          <EmptyState title="لا توجد فواتير بعد — تُنشأ من صفحة الزيارات." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -247,9 +249,9 @@ export default function InvoicesPage() {
                     <td>{fmtMoney(inv.insurance_share)}</td>
                     <td><StatusPill status={inv.status} labels={INVOICE_STATUS_AR} /></td>
                     <td>
-                      <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setSelected(inv); setCollectAccount(""); }}>
+                      <Button variant="outline-primary" size="sm" type="button" onClick={() => { setSelected(inv); setCollectAccount(""); }}>
                         التفاصيل
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}

@@ -9,6 +9,7 @@ import { statusAr, today, useDocAction } from "../commercial";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
 
 // إذن استلام بضاعة (GRN) مرتبط بأمر شراء: الترحيل يستلم البضاعة في
 // المخزون مقابل حساب 2020 «بضاعة مستلمة لم تُفوتر» — بلا ذمم مورّد
@@ -313,9 +314,9 @@ export default function GoodsReceiptsPage() {
             </p>
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ إذن الاستلام"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/purchasing/goods-receipts">رجوع للقائمة</Link>
             </div>
           </form>
@@ -379,22 +380,16 @@ export default function GoodsReceiptsPage() {
                     {(canPost || canReverse) && (
                       <td className="row-actions">
                         {canPost && r.status === "DRAFT" && (
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            disabled={actions.busy(r.id)}
-                            onClick={() => void actions.act(r.id, "post", r.number)}
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}
                           >
                             ترحيل الاستلام
-                          </button>
+                          </Button>
                         )}
                         {canReverse && r.status === "POSTED" && (
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            disabled={actions.busy(r.id)}
-                            onClick={() => void actions.act(r.id, "reverse", r.number)}
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}
                           >
                             عكس
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}

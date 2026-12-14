@@ -58,7 +58,7 @@ export default function AnnualLedgerPage() {
           <label className="field"><span>السنة</span>
             <input type="number" value={year} onChange={(e) => setYear(e.target.value)} /></label>
           <div className="form-actions">
-            <button className="btn" disabled={!data} onClick={() => window.print()}>طباعة الكشف</button>
+            <button type="button" className="btn" disabled={!data} onClick={() => window.print()}>طباعة الكشف</button>
           </div>
         </div>
       </Card>

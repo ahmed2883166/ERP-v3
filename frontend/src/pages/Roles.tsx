@@ -11,6 +11,8 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 function asList<T>(data: T[] | { results?: T[] } | null): T[] {
   if (!data) return [];
@@ -160,9 +162,9 @@ export default function RolesPage() {
               )}
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ الدور"}
-              </button>
+              </Button>
             </div>
           </form>
           <ErrorBox message={formError} />
@@ -180,7 +182,7 @@ export default function RolesPage() {
         ) : roles.error ? (
           <ErrorBox message={roles.error} />
         ) : (roles.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد أدوار بعد.</p>
+          <EmptyState title="لا توجد أدوار بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -211,13 +213,10 @@ export default function RolesPage() {
                     {canDelete && (
                       <td>
                         {!r.is_default && (
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            disabled={busyId === r.id}
-                            onClick={() => void remove(r)}
+                          <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void remove(r)}
                           >
                             حذف
-                          </button>
+                          </Button>
                         )}
                       </td>
                     )}

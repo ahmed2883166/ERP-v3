@@ -11,6 +11,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 // ملاحظة: حالات الحضور في النظام هي حضور / غياب / إجازة / إجازة بدون راتب /
 // عطلة — ولا توجد حالة «متأخر» مستقلة؛ التأخير يُسجَّل في «دقائق التأخير».
@@ -184,17 +186,14 @@ export default function AttendancePage() {
               <input value={notes} onChange={(e) => setNotes(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "حفظ الحضور"}
-              </button>
+              </Button>
               {editingId !== null && (
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary"
-                  onClick={() => setEditingId(null)}
+                <Button variant="outline-secondary" type="button" onClick={() => setEditingId(null)}
                 >
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
               <Link className="btn btn-outline-secondary" to="/hr/attendance">رجوع للقائمة</Link>
             </div>
@@ -244,7 +243,7 @@ export default function AttendancePage() {
         ) : records.error ? (
           <ErrorBox message={records.error} />
         ) : (records.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد سجلات حضور مطابقة.</p>
+          <EmptyState title="لا توجد سجلات حضور مطابقة." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -272,10 +271,7 @@ export default function AttendancePage() {
                     <td>{r.friday_worked ? "نعم" : "لا"}</td>
                     <td>
                       {canEdit && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-secondary"
-                          onClick={() => {
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
                             setEditingId(r.id);
                             setEmployee(String(r.employee));
                             setWorkDate(r.work_date);
@@ -289,12 +285,12 @@ export default function AttendancePage() {
                           }}
                         >
                           تعديل
-                        </button>
+                        </Button>
                       )}{" "}
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(r)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

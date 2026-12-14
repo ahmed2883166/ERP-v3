@@ -17,6 +17,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
+import { Button } from "../../components/Button";
 interface LedgerLine {
   date: string;
   entry_number: string;
@@ -177,16 +178,13 @@ export function GeneralLedgerPage() {
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => {
+            <Button variant="primary" type="button" onClick={() => {
                 setPage(1);
                 setApplied({ from: dateFrom, to: dateTo, account: accountCode });
               }}
             >
               عرض
-            </button>
+            </Button>
             {/* رجوع لميزان المراجعة بنفس الفترة المختارة هنا */}
             <Link
               className="btn btn-outline-secondary"
@@ -273,25 +271,17 @@ export function GeneralLedgerPage() {
             )}
             {pg && pg.total_pages > 1 && (
               <div className="pager ledger-pager">
-                <button
-                  className="btn btn-outline-secondary btn-sm"
-                  type="button"
-                  disabled={!pg.has_prev || rep.loading}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                <Button variant="outline-secondary" size="sm" type="button" disabled={!pg.has_prev || rep.loading} onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
                   السابق
-                </button>
+                </Button>
                 <span className="muted">
                   صفحة {pg.page} من {pg.total_pages} — {pg.total_rows} سطر
                 </span>
-                <button
-                  className="btn btn-outline-secondary btn-sm"
-                  type="button"
-                  disabled={!pg.has_next || rep.loading}
-                  onClick={() => setPage((p) => p + 1)}
+                <Button variant="outline-secondary" size="sm" type="button" disabled={!pg.has_next || rep.loading} onClick={() => setPage((p) => p + 1)}
                 >
                   التالي
-                </button>
+                </Button>
               </div>
             )}
           </>

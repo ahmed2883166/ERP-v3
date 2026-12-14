@@ -15,6 +15,8 @@ import {
 } from "./shared";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface ProjectForm {
   name: string;
@@ -188,14 +190,14 @@ export default function ProjectsPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ المشروع"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/projects">رجوع للقائمة</Link>
               {editing && (
-                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                <Button variant="outline-secondary" type="button" onClick={startCreate}>
                   إلغاء التعديل
-                </button>
+                </Button>
               )}
             </div>
           </form>
@@ -214,7 +216,7 @@ export default function ProjectsPage() {
         ) : projects.error ? (
           <ErrorBox message={projects.error} />
         ) : (projects.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مشاريع بعد.</p>
+          <EmptyState title="لا توجد مشاريع بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -245,14 +247,14 @@ export default function ProjectsPage() {
                         تقرير التكلفة
                       </Link>{" "}
                       {canEdit && (
-                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(p)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
                           تعديل
-                        </button>
+                        </Button>
                       )}{" "}
                       {canDelete && (
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(p)}>
+                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
                           حذف
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

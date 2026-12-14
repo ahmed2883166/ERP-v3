@@ -24,6 +24,8 @@ import { PrintPreview } from "../../components/PrintPreview";
 import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
 
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface VatReturn {
   id: number;
@@ -260,17 +262,12 @@ export function VatReturnPage() {
             <DateInput value={to} onChange={setTo} />
           </label>
           <div className="form-actions">
-            <button className="btn" type="button" onClick={loadPreview} disabled={busy}>
+            <Button variant="primary" type="button" onClick={loadPreview} disabled={busy}>
               معاينة
-            </button>
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={createReturn}
-              disabled={!canManage || busy}
-            >
+            </Button>
+            <Button variant="primary" type="button" onClick={createReturn} disabled={!canManage || busy}>
               إنشاء إقرار مسودة
-            </button>
+            </Button>
           </div>
         </div>
         {previewError && <ErrorBox message={previewError} />}
@@ -314,7 +311,7 @@ export function VatReturnPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : !list.data || list.data.length === 0 ? (
-          <p className="muted">لا توجد إقرارات بعد.</p>
+          <EmptyState title="لا توجد إقرارات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -355,13 +352,10 @@ export function VatReturnPage() {
       {selected && (
         <Card title={`إقرار ${selected.period_key} — ${selected.status === "SUBMITTED" ? "مقدَّم" : "مسودة"}`}>
           <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
-            <button
-              type="button"
-              className="btn btn-outline-secondary no-print"
-              onClick={() => setShowPrint(true)}
+            <Button variant="outline-secondary" className="no-print" type="button" onClick={() => setShowPrint(true)}
             >
               طباعة الإقرار
-            </button>
+            </Button>
           </div>
           <div className="table-wrap">
             <table className="table">
@@ -406,17 +400,12 @@ export function VatReturnPage() {
                   />
                 </label>
                 <div className="form-actions">
-                  <button className="btn" type="submit" disabled={!canManage || busy}>
+                  <Button variant="primary" type="submit" disabled={!canManage || busy}>
                     حفظ التسوية
-                  </button>
-                  <button
-                    className="btn btn-primary"
-                    type="button"
-                    onClick={submitReturn}
-                    disabled={!canManage || busy}
-                  >
+                  </Button>
+                  <Button variant="primary" type="button" onClick={submitReturn} disabled={!canManage || busy}>
                     تقديم الإقرار
-                  </button>
+                  </Button>
                 </div>
               </div>
             </form>
@@ -447,22 +436,13 @@ export function VatReturnPage() {
                 />
               </label>
               <div className="form-actions">
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  onClick={settleReturn}
-                  disabled={
-                    !canManage || !treasuryId || !settlementDate || busy ||
-                    selected.settlement_entry !== null ||
-                    Number(selected.net_payable) === 0
-                  }
-                >
+                <Button variant="primary" type="button" onClick={settleReturn} disabled={ !canManage || !treasuryId || !settlementDate || busy || selected.settlement_entry !== null || Number(selected.net_payable) === 0 }>
                   {selected.settlement_entry !== null
                     ? "تمت التسوية"
                     : Number(selected.net_payable) === 0
                       ? "الصافي صفر — لا تسوية مطلوبة"
                       : "تسوية الإقرار"}
-                </button>
+                </Button>
               </div>
             </div>
           )}

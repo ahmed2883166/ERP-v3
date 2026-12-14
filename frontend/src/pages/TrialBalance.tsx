@@ -9,6 +9,8 @@ import { PrintPreview } from "../components/PrintPreview";
 import { ReportToolbar } from "../components/ReportToolbar";
 import { fmtDateArLong, fmtPeriodArLong } from "../datesAr";
 import { todayISO } from "../dates";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 /** تاريخ محلي بصيغة YYYY-MM-DD (بلا إزاحة منطقة زمنية من toISOString). */
 function isoDate(d: Date): string {
@@ -155,13 +157,9 @@ export default function TrialBalancePage() {
             <DateInput value={dateTo} onChange={(v) => setDateTo(v)} />
           </label>
           <div className="form-actions">
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={loading}
-            >
+            <Button variant="primary" type="submit" disabled={loading}>
               {loading ? "جارٍ التحميل…" : "عرض الميزان"}
-            </button>
+            </Button>
           </div>
         </form>
         <ErrorBox message={error} />
@@ -250,7 +248,7 @@ export default function TrialBalancePage() {
             </table>
           </div>
           {data.rows.length === 0 && (
-            <p className="muted">لا توجد أرصدة في هذه الفترة.</p>
+            <EmptyState title="لا توجد أرصدة في هذه الفترة." />
           )}
         </Card>
       ) : (

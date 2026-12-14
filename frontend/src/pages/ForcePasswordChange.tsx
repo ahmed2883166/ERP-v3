@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { apiPost, type AuthResponse } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, PageHeader } from "../components/ui";
+import { Button } from "../components/Button";
 
 /** شاشة إلزامية: كلمة المرور مؤقتة (وضعها المدير) ولا يُفتح النظام قبل تغييرها. */
 export default function ForcePasswordChange() {
@@ -74,9 +75,9 @@ export default function ForcePasswordChange() {
             />
           </label>
           <ErrorBox message={error} />
-          <button className="btn btn-primary w-100" type="submit" disabled={busy}>
+          <Button variant="primary" className="w-100" type="submit" disabled={busy}>
             {busy ? "جارٍ الحفظ…" : "تغيير كلمة المرور"}
-          </button>
+          </Button>
           <p className="muted center">
             <a
               href="/login"

@@ -4,6 +4,7 @@ import { apiGet, apiPatch, companyIdOf, type Account } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Button } from "../../components/Button";
 
 export type AccountSettings = {
   id: number;
@@ -136,14 +137,10 @@ export default function AccountMappingPage() {
               </small>
             </div>
             <div className="col-12">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!canEditSettings}
-                onClick={() => void saveLinks()}
+              <Button variant="primary" type="button" disabled={!canEditSettings} onClick={() => void saveLinks()}
               >
                 حفظ الربط
-              </button>
+              </Button>
               {saved ? <span className="ms-2">{saved}</span> : null}
               {saveError ? <span className="ms-2 text-danger">{saveError}</span> : null}
             </div>

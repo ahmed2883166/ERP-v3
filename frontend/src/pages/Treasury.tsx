@@ -19,6 +19,9 @@ import { fmtDateDMY, fmtDateTimeDMY, todayISO } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { TreasuryReconciliation } from "../components/TreasuryReconciliation";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
+import { TableEmpty } from "../components/TableEmpty";
 
 type FxDoc = {
   id: number;
@@ -539,7 +542,7 @@ export default function TreasuryPage() {
         ) : accounts.error ? (
           <ErrorBox message={accounts.error} />
         ) : (accounts.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد حسابات بعد.</p>
+          <EmptyState title="لا توجد حسابات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -651,13 +654,9 @@ export default function TreasuryPage() {
               </select>
             </label>
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={savingAcc}
-              >
+              <Button variant="primary" type="submit" disabled={savingAcc}>
                 {savingAcc ? "جارٍ الحفظ…" : "إضافة حساب"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/treasury">رجوع للقائمة</Link>
             </div>
           </form>
@@ -736,13 +735,9 @@ export default function TreasuryPage() {
             </div>
             <ErrorBox message={txError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={savingTx}
-              >
+              <Button variant="primary" type="submit" disabled={savingTx}>
                 {savingTx ? "جارٍ الحفظ…" : "تسجيل الحركة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/treasury/movements">رجوع للقائمة</Link>
             </div>
           </form>
@@ -811,13 +806,9 @@ export default function TreasuryPage() {
             </div>
             <ErrorBox message={trError} />
             <div className="form-actions">
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={savingTr}
-              >
+              <Button variant="primary" type="submit" disabled={savingTr}>
                 {savingTr ? "جارٍ التحويل…" : "تنفيذ التحويل"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/treasury/transfers">رجوع للقائمة</Link>
             </div>
           </form>
@@ -832,7 +823,7 @@ export default function TreasuryPage() {
           </div>
           <ErrorBox message={trError} />
           {(transfers.data ?? []).length === 0 ? (
-            <p className="muted">لا توجد تحويلات بعد.</p>
+            <EmptyState title="لا توجد تحويلات بعد." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -856,13 +847,10 @@ export default function TreasuryPage() {
                       <td>{t.status_display ?? t.status}</td>
                       <td>
                         {canReverse && t.status === "POSTED" && (
-                          <button
-                            className="btn btn-danger"
-                            type="button"
-                            onClick={() => reverseTransfer(t.id)}
+                          <Button variant="danger" type="button" onClick={() => reverseTransfer(t.id)}
                           >
                             عكس
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -908,7 +896,7 @@ export default function TreasuryPage() {
         ) : transactions.error ? (
           <ErrorBox message={transactions.error} />
         ) : (transactions.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد حركات بعد.</p>
+          <EmptyState title="لا توجد حركات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -990,7 +978,7 @@ export default function TreasuryPage() {
             ) : fxDocs.error ? (
               <ErrorBox message={fxDocs.error} />
             ) : (fxDocs.data ?? []).length === 0 ? (
-              <p className="muted">لا توجد حركات بعملات أجنبية بعد.</p>
+              <EmptyState title="لا توجد حركات بعملات أجنبية بعد." />
             ) : (
               <div className="table-wrap">
                 <table className="table">
@@ -1018,14 +1006,14 @@ export default function TreasuryPage() {
                         <td>{d.status_display}</td>
                         <td className="nowrap">
                           {canPostTx && d.status === "DRAFT" && (
-                            <button className="btn btn-primary" type="button" onClick={() => postFxDoc(d.id)}>
+                            <Button variant="primary" type="button" onClick={() => postFxDoc(d.id)}>
                               ترحيل
-                            </button>
+                            </Button>
                           )}
                           {canReverse && d.status === "POSTED" && (
-                            <button className="btn btn-danger" type="button" onClick={() => reverseFxDoc(d.id)}>
+                            <Button variant="danger" type="button" onClick={() => reverseFxDoc(d.id)}>
                               عكس
-                            </button>
+                            </Button>
                           )}
                           {d.status !== "DRAFT" && d.status !== "POSTED" && "—"}
                         </td>
@@ -1047,13 +1035,13 @@ export default function TreasuryPage() {
                 <span>تاريخ التقييم</span>
                 <DateInput value={unrealizedDate} onChange={setUnrealizedDate} />
               </label>
-              <button className="btn btn-outline-secondary" type="button" onClick={loadUnrealized}>
+              <Button variant="outline-secondary" type="button" onClick={loadUnrealized}>
                 احتساب الفروق
-              </button>
+              </Button>
               {canPostTx && unrealized && Number(unrealized.total_difference) !== 0 && (
-                <button className="btn btn-primary" type="button" onClick={postUnrealizedFx} disabled={postingUnrealized}>
+                <Button variant="primary" type="button" onClick={postUnrealizedFx} disabled={postingUnrealized}>
                   {postingUnrealized ? "جارٍ الترحيل…" : "ترحيل الفرق"}
-                </button>
+                </Button>
               )}
             </div>
             <ErrorBox message={unrealizedError} />
@@ -1075,7 +1063,7 @@ export default function TreasuryPage() {
                     <tbody>
                       {unrealized.rows.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="muted">لا أرصدة بعملات أجنبية حتى هذا التاريخ.</td>
+                          <TableEmpty colSpan={7} text="لا أرصدة بعملات أجنبية حتى هذا التاريخ." />
                         </tr>
                       ) : (
                         unrealized.rows.map((r) => (
@@ -1167,12 +1155,12 @@ export default function TreasuryPage() {
               </label>
             </div>
             <div className="form-actions">
-              <button className="btn btn-outline-secondary" type="button" onClick={previewFx} disabled={previewingFx}>
+              <Button variant="outline-secondary" type="button" onClick={previewFx} disabled={previewingFx}>
                 {previewingFx ? "جارٍ الحساب…" : "معاينة المبلغ الأساسي"}
-              </button>
-              <button className="btn btn-primary" type="submit" disabled={savingFx}>
+              </Button>
+              <Button variant="primary" type="submit" disabled={savingFx}>
                 {savingFx ? "جارٍ الحفظ…" : "حفظ كمسودة"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/treasury/fx">رجوع للقائمة</Link>
             </div>
             {fxPreview && (

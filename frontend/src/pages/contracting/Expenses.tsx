@@ -15,6 +15,8 @@ import {
   useContractingLookups,
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 export default function ExpensesPage() {
   const { hasPerm } = usePermissions();
@@ -159,9 +161,9 @@ export default function ExpensesPage() {
               <input value={notes} onChange={(e) => setNotes(e.target.value)} />
             </label>
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "تسجيل المصروف"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/contracting/expenses">رجوع للقائمة</Link>
             </div>
           </form>
@@ -192,7 +194,7 @@ export default function ExpensesPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد مصروفات بعد.</p>
+          <EmptyState title="لا توجد مصروفات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -218,14 +220,10 @@ export default function ExpensesPage() {
                     <td><StatusPill status={ex.status} labels={POSTED_STATUS_AR} /></td>
                     <td>
                       {canReverse && ex.status === "POSTED" && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={busyId === ex.id}
-                          onClick={() => void reverse(ex)}
+                        <Button variant="outline-danger" size="sm" type="button" disabled={busyId === ex.id} onClick={() => void reverse(ex)}
                         >
                           {busyId === ex.id ? "جارٍ العكس…" : "عكس"}
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

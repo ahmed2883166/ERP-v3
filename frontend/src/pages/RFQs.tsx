@@ -26,6 +26,8 @@ import {
   useLookups,
 } from "./commercial";
 import { DateInput } from "../components/DateInput";
+import { Button } from "../components/Button";
+import { EmptyState } from "../components/EmptyState";
 
 interface RfqLineDraft {
   product: string;
@@ -273,30 +275,21 @@ export default function RFQsPage() {
                   value={inputValue(l.quantity)}
                   onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
                 />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setLines((p) => [...p, { product: "", quantity: 1 }])}
+                <Button variant="primary" size="sm" type="button" onClick={() => setLines((p) => [...p, { product: "", quantity: 1 }])}
                 >
                   +
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label="حذف السطر"
-                  title="حذف السطر"
-                  disabled={setLines.length === 1}
-                  onClick={() => setLines((p) => p.filter((_, idx) => idx !== i))}
+                </Button>
+                <Button variant="primary" size="sm" type="button" aria-label="حذف السطر" title="حذف السطر" disabled={setLines.length === 1} onClick={() => setLines((p) => p.filter((_, idx) => idx !== i))}
                 >
                   ×
-                </button>
+                </Button>
               </div>
             ))}
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <button className="btn btn-primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الطلب (مسودة)"}
-              </button>
+              </Button>
               <Link className="btn btn-outline-secondary" to="/purchasing/rfqs">رجوع للقائمة</Link>
             </div>
           </form>
@@ -335,7 +328,7 @@ export default function RFQsPage() {
         ) : list.error ? (
           <ErrorBox message={list.error} />
         ) : (list.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد طلبات عروض بعد.</p>
+          <EmptyState title="لا توجد طلبات عروض بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -363,26 +356,20 @@ export default function RFQsPage() {
                       <td>{r.quotes_count ?? (quotesByRfq[r.id] ?? []).length}</td>
                       <td>{statusAr(r.status)}</td>
                       <td>
-                        <button className="btn btn-sm" onClick={() => openRfq(r)}>
+                        <Button variant="primary" size="sm" type="button" onClick={() => openRfq(r)}>
                           {expandedId === r.id ? "إخفاء" : "العروض والمقارنة"}
-                        </button>{" "}
+                        </Button>{" "}
                         {r.status === "DRAFT" && (
-                          <button
-                            className="btn btn-sm btn-primary"
-                            disabled={actions.busy(r.id, "send")}
-                            onClick={() => actions.act(r.id, "send")}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "send")} onClick={() => actions.act(r.id, "send")}
                           >
                             إرسال للموردين
-                          </button>
+                          </Button>
                         )}{" "}
                         {(r.status === "DRAFT" || r.status === "SENT" || r.status === "QUOTED") && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={actions.busy(r.id, "cancel")}
-                            onClick={() => actions.act(r.id, "cancel")}
+                          <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
                           >
                             إلغاء
-                          </button>
+                          </Button>
                         )}
                       </td>
                     </tr>
@@ -391,7 +378,7 @@ export default function RFQsPage() {
                         <td colSpan={7}>
                           <h4>العروض الواردة</h4>
                           {(quotesByRfq[r.id] ?? []).length === 0 ? (
-                            <p className="muted">لا توجد عروض بعد — سجّل عرض كل مورد أدناه.</p>
+                            <EmptyState title="لا توجد عروض بعد — سجّل عرض كل مورد أدناه." />
                           ) : (
                             <table className="table">
                               <thead>
@@ -465,16 +452,14 @@ export default function RFQsPage() {
                                 </div>
                               ))}
                               <div className="form-actions">
-                                <button className="btn btn-primary" onClick={() => submitQuote(r)}>
+                                <Button variant="primary" type="button" onClick={() => submitQuote(r)}>
                                   حفظ العرض
-                                </button>{" "}
-                                <button
-                                  className="btn"
-                                  onClick={() => loadComparison(r.id)}
+                                </Button>{" "}
+                                <Button variant="primary" type="button" onClick={() => loadComparison(r.id)}
                                   disabled={comparisonLoading}
                                 >
                                   {comparisonLoading ? "…" : "عرض المقارنة"}
-                                </button>
+                                </Button>
                               </div>
                             </div>
                           )}
@@ -489,12 +474,10 @@ export default function RFQsPage() {
                                   {canApprove && r.status !== "AWARDED" && (
                                     <>
                                       {" "}
-                                      <button
-                                        className="btn btn-sm btn-primary"
-                                        onClick={() => award(r, comparison.best_overall!.quote_id)}
+                                      <Button variant="primary" size="sm" type="button" onClick={() => award(r, comparison.best_overall!.quote_id)}
                                       >
                                         ترسية وإنشاء أمر شراء
-                                      </button>
+                                      </Button>
                                     </>
                                   )}
                                 </p>
@@ -516,12 +499,10 @@ export default function RFQsPage() {
                                       <td>{t.delivery_days} يوم</td>
                                       <td>
                                         {canApprove && r.status !== "AWARDED" && (
-                                          <button
-                                            className="btn btn-sm"
-                                            onClick={() => award(r, t.quote_id)}
+                                          <Button variant="primary" size="sm" type="button" onClick={() => award(r, t.quote_id)}
                                           >
                                             ترسية على هذا العرض
-                                          </button>
+                                          </Button>
                                         )}
                                       </td>
                                     </tr>

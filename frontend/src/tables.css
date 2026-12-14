@@ -443,3 +443,10 @@ table.table,
 .table.table-dense .btn-sm {
   padding: 0.2rem 0.5rem;
 }
+
+/* ---------- صف «مفيش بيانات» داخل جدول ---------- */
+.table tbody td.table-empty-row {
+  text-align: center;
+  color: var(--muted);
+  height: var(--row-h);
+}

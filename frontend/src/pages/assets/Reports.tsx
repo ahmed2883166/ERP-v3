@@ -12,6 +12,8 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 /** شهر من الخادم بصيغة YYYY-MM يُعرض MM/YYYY — نفس صيغة التواريخ في البرنامج. */
 const fmtMonthMY = (value: string) => {
@@ -161,12 +163,10 @@ export default function ReportsPage() {
                       <td>{fmtMoney(r.net_book_value)}</td>
                       <td>{r.status === "ACTIVE" ? "نشط" : "مستبعد"}</td>
                       <td>
-                        <button
-                          className="btn btn-sm btn-outline-primary"
-                          onClick={() => setSelectedId(r.id)}
+                        <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(r.id)}
                         >
                           جدول الإهلاك
-                        </button>
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -234,7 +234,7 @@ export default function ReportsPage() {
         ) : disposals.error ? (
           <ErrorBox message={disposals.error} />
         ) : (disposals.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد استبعادات بعد.</p>
+          <EmptyState title="لا توجد استبعادات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -268,14 +268,10 @@ export default function ReportsPage() {
                       {d.reversal_journal || d.reversed_at ? (
                         "—"
                       ) : (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={reversingId !== null}
-                          onClick={() => void reverseDisposal(d)}
+                        <Button variant="outline-danger" size="sm" type="button" disabled={reversingId !== null} onClick={() => void reverseDisposal(d)}
                         >
                           {reversingId === d.id ? "جارٍ العكس…" : "عكس الاستبعاد"}
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -297,7 +293,7 @@ export default function ReportsPage() {
         ) : replacements.error ? (
           <ErrorBox message={replacements.error} />
         ) : (replacements.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد استبدالات بعد.</p>
+          <EmptyState title="لا توجد استبدالات بعد." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -332,15 +328,12 @@ export default function ReportsPage() {
                     <td>{r.status === "REVERSED" ? "معكوس" : "مرحّل"}</td>
                     <td>
                       {canReverseReplacement && r.status !== "REVERSED" && (
-                        <button
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={reversingId === r.id}
-                          onClick={() => void reverseReplacement(r)}
+                        <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === r.id} onClick={() => void reverseReplacement(r)}
                         >
                           {reversingId === r.id
                             ? "جارٍ العكس…"
                             : "عكس الاستبدال"}
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

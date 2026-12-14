@@ -188,3 +188,62 @@ class BatchLineAdjustmentTests(TestCase):
         self.batch_b.refresh_from_db()
         self.assertEqual(self.batch_a.quantity, Decimal("8"))
         self.assertEqual(self.batch_b.quantity, Decimal("5"))
+
+
+class InvoiceLineTaxAndDiscountGuardTests(TestCase):
+    """ضريبة البند وخصمه: لا تعديل ضريبة بلا اعتماد، ولا خصم أكبر من البند."""
+
+    def setUp(self):
+        from core.models import User
+        from partners.services import create_customer_with_opening
+        from permissions.services import assign_role, seed_default_roles
+        from rest_framework.test import APIClient
+
+        from retail.models import Stock
+
+        self.company, self.branch, self.admin = make_company()
+        roles = seed_default_roles(self.company)
+        self.sales_user = User.objects.create_user(
+            username="sales-dec14", password="x", role=User.Role.SALES, company=self.company, branch=self.branch
+        )
+        assign_role(self.sales_user, roles["sales"], self.company, self.branch)
+        self.client = APIClient()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف",
+            sku="TX-1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("114"),
+            tax_rate=Decimal("15"),
+        )
+        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
+        self.today = str(datetime.date.today())
+
+    def _post(self, line, user=None):
+        self.client.force_authenticate(user=user or self.sales_user)
+        return self.client.post(
+            "/api/retail/invoices/",
+            {
+                "branch": self.branch.pk,
+                "customer": self.customer.pk,
+                "payment_method": "CREDIT",
+                "invoice_date": self.today,
+                "lines": [line],
+            },
+            format="json",
+        )
+
+    def test_line_tax_rate_change_needs_approve_permission(self):
+        resp = self._post({"product": self.product.pk, "quantity": "1", "price": "114", "tax_rate": "0"})
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("retail:approve", str(resp.content, "utf-8"))
+
+    def test_line_tax_rate_unchanged_passes_without_approve(self):
+        resp = self._post({"product": self.product.pk, "quantity": "1", "price": "114", "tax_rate": "15"})
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_line_discount_above_value_refused_when_price_resolved_from_catalog(self):
+        """بلا سعر صريح: الخصم 104 على بند قيمته 114 كان يمر ويخرج الفاتورة 10."""
+        resp = self._post({"product": self.product.pk, "quantity": "1", "discount_amount": "104"})
+        self.assertEqual(resp.status_code, 400, resp.content)

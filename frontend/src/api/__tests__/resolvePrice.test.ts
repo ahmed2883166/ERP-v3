@@ -41,6 +41,20 @@ describe("resolvePrice", () => {
     expect(url).toContain("partner_kind=supplier");
   });
 
+  it("يرسل الكمية ليُحلّ سعر شريحة الكمية لا الشريحة الأولى", async () => {
+    const fetchMock = mockFetch({ price: "70.00" });
+    await expect(resolvePrice("SALE", 5, 2, undefined, 10)).resolves.toBe(70);
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).toContain("quantity=10");
+  });
+
+  it("لا يرسل كمية فارغة", async () => {
+    const fetchMock = mockFetch({ price: "90.00" });
+    await resolvePrice("SALE", 5, 2, undefined, "");
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).not.toContain("quantity=");
+  });
+
   it("يعيد null عند غياب السعر", async () => {
     mockFetch({});
     await expect(resolvePrice("SALE", 5, 2)).resolves.toBeNull();

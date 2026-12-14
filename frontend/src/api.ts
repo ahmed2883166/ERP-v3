@@ -3465,11 +3465,17 @@ export async function resolvePrice(
   productId: string | number,
   priceListId?: string | number,
   partner?: { id: string | number; kind: "customer" | "supplier" },
+  quantity?: string | number,
 ): Promise<number | null> {
   const params = new URLSearchParams({
     kind,
     product: String(productId),
   });
+  // شريحة الكمية جزء من السعر: بلا إرسال الكمية كان الخادم يحلّ سعر
+  // الشريحة الأولى فتُرحَّل 10 وحدات بسعر 90 (900) بدل شريحة 70 (700).
+  if (quantity !== undefined && quantity !== null && String(quantity) !== "") {
+    params.set("quantity", String(quantity));
+  }
   if (priceListId !== undefined && priceListId !== null && String(priceListId) !== "") {
     params.set("price_list", String(priceListId));
   }

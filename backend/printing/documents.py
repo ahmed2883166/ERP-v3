@@ -17,6 +17,7 @@ rows/totals/amount_in_words/qr_svg)، فتقرأ الواجهة شكلًا وا�
 """
 
 import base64
+import logging
 import mimetypes
 from decimal import Decimal
 
@@ -24,6 +25,8 @@ from core.numbering import display_number
 
 from .qr import qr_svg_data_uri
 from .tafqeet import amount_in_words
+
+logger = logging.getLogger(__name__)
 
 MONEY = Decimal("0.01")
 
@@ -150,14 +153,22 @@ def _document_branch(obj, branch_path: str):
 
 
 def _qr_for_sales_invoice(invoice) -> str:
-    """رمز QR للفاتورة الإلكترونية — من نفس باني الحمولة المستخدم في الإرسال."""
+    """رمز QR للفاتورة الإلكترونية — من نفس باني الحمولة المستخدم في الإرسال.
+
+    فشل البناء لا يُبتلع: فاتورة إلكترونية بلا رمز مستند ناقص، فتُرفض
+    الطباعة الرسمية برسالة واضحة بدل ورقة صامتة بلا رمز.
+    """
     from integrations.services import build_qr_payload
 
     try:
         payload = build_qr_payload(invoice)
-    except Exception:  # noqa: BLE001 — ورقة بلا رمز أفضل من فاتورة لا تُطبع
-        return ""
-    return qr_svg_data_uri(payload)
+        return qr_svg_data_uri(payload)
+    except Exception as exc:  # noqa: BLE001 — أي فشل هنا يعني رمزًا ناقصًا
+        logger.exception("تعذّر بناء رمز QR للفاتورة %s", getattr(invoice, "number", ""))
+        raise ValueError(
+            "تعذّر توليد رمز QR للفاتورة الإلكترونية — لا تُطبع نسخة رسمية بلا رمز. "
+            f"راجع بيانات الشركة والفاتورة ثم أعد المحاولة ({type(exc).__name__})."
+        ) from exc
 
 
 def _base(company, doc_type: str, title: str, branch, currency, template: str) -> dict:

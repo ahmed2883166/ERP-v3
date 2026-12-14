@@ -7,7 +7,7 @@ DRF لا يحوّل `django.core.exceptions.ValidationError` إلى رد 400 —
 """
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db.models.deletion import ProtectedError
+from django.db.models.deletion import ProtectedError, RestrictedError
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
@@ -25,6 +25,23 @@ def _protected_message(exc):
         sample = "، ".join(names[:3])
         return f"لا يمكن الحذف — هذا السجل مرتبط بمستندات أخرى: {sample}."
     return "لا يمكن الحذف — هذا السجل مرتبط بمستندات أخرى تمنعه."
+
+
+def _restricted_message(exc):
+    """رسالة عربية لمستند مرتبط بسجلات تمنع حذفه (RESTRICT)."""
+    related = getattr(exc, "restricted_objects", None) or []
+    names = []
+    for obj in related:
+        try:
+            label = str(obj)
+        except Exception:  # noqa: BLE001 — سجل بلا تمثيل نصي لا يُسقط الرد
+            label = ""
+        if label and label not in names:
+            names.append(label)
+    if names:
+        sample = "، ".join(names[:3])
+        return f"لا يمكن الحذف — هذا السجل مرتبط بسجلات أخرى تمنعه: {sample}."
+    return "لا يمكن الحذف — هذا السجل مرتبط بسجلات أخرى تمنعه."
 
 
 def erp_exception_handler(exc, context):
@@ -45,6 +62,11 @@ def erp_exception_handler(exc, context):
             },
             status=409,
         )
+    if isinstance(exc, RestrictedError):
+        # حذف سجل محمي بـRESTRICT (مثل فرع عليه إسنادات أدوار): 400
+        # برسالة مفهومة، لا 500 — وRestrictedError صنف فرعي من
+        # IntegrityError فلا يمسكه معالج DRF.
+        return Response({"detail": _restricted_message(exc)}, status=400)
     if isinstance(exc, ProtectedError):
         # حذف سجل محمي بـPROTECT: طلب غير صالح (400) برسالة مفهومة،
         # لا خطأ خادم 500.

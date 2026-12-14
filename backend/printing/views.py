@@ -100,7 +100,12 @@ class PrintDocumentView(APIView):
         document_branch = spec.branch_of(document)
         if branch is not None and document_branch is not None and document_branch.pk != branch.pk:
             raise Http404("المستند غير موجود.")
-        payload = document_payload(doc_type, document, company, template_for(company, doc_type))
+        try:
+            payload = document_payload(doc_type, document, company, template_for(company, doc_type))
+        except ValueError as exc:
+            # ورقة مستند لا تُبنى (مثل فاتورة إلكترونية بلا رمز QR) ليست
+            # خطأ خادم: 400 برسالة مفهومة.
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(payload)
 
 

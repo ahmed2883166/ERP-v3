@@ -46,6 +46,22 @@ class IntegrationSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers
         ]
         read_only_fields = ["company", "updated_at"]
 
+    def validate_api_base_url(self, value):
+        """العنوان اليدوي يُفحص قبل الحفظ: https فقط ومضيف عام.
+
+        الأسرار تُرسل إلى هذا العنوان، فرابط http أو مضيف داخلي يُرفض
+        برسالة واضحة بدل أن يُحفظ ثم يفشل الإرسال (أو يسرّب السر).
+        """
+        value = (value or "").strip()
+        if not value:
+            return value
+        from .clients import validate_base_url
+
+        try:
+            return validate_base_url(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from None
+
     def get_has_client_secret(self, obj):
         return bool(obj.client_secret)
 

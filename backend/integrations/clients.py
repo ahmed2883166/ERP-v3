@@ -11,7 +11,10 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
+import logging
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -19,7 +22,11 @@ from dataclasses import dataclass, field
 
 from . import crypto
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_TIMEOUT = 20
+# سقف حجم رد الجهة: رد ضخم أو بلا نهاية لا يُستهلك في الذاكرة كلها.
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 ZATCA_SANDBOX_URL = "https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal"
 ZATCA_PRODUCTION_URL = "https://gw-fatoora.zatca.gov.sa/e-invoicing/core"
@@ -28,12 +35,28 @@ ETA_PRODUCTION_URL = "https://api.invoicing.eta.gov.eg"
 
 
 class TransportError(Exception):
-    """فشل نداء شبكة — ``retryable`` يقول هل يُعاد تلقائيًا أم لا."""
+    """فشل نداء شبكة — ``retryable`` يقول هل يُعاد تلقائيًا أم لا.
 
-    def __init__(self, message: str, *, retryable: bool = True, status_code: int | None = None):
+    ``outcome_uncertain``: الطلب ربما وصل الجهة ونُفِّذ ولم يصل ردها
+    الموثوق (مهلة/5xx/رد مشوّه). إعادة الإرسال التلقائية حينها قد تكرر
+    المستند، فلا تُجدول إلا بتدخل يدوي. ``detail`` تفصيل داخلي للّوج
+    فقط، لا يدخل رسالة تظهر للمستخدم.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = True,
+        status_code: int | None = None,
+        outcome_uncertain: bool = False,
+        detail: str = "",
+    ):
         super().__init__(message)
         self.retryable = retryable
         self.status_code = status_code
+        self.outcome_uncertain = outcome_uncertain
+        self.detail = detail
 
 
 class SubmissionRejected(Exception):
@@ -76,7 +99,7 @@ class UrllibTransport(Transport):
         request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                raw = response.read().decode("utf-8", errors="replace")
+                raw = _read_limited(response)
                 return HttpResponse(
                     status_code=response.status,
                     body=_maybe_json(raw),
@@ -84,19 +107,54 @@ class UrllibTransport(Transport):
                     headers=dict(response.headers.items()),
                 )
         except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
+            raw = ""
+            try:
+                raw = _read_limited(exc)
+            except TransportError:
+                raw = ""
             # 4xx خطأ في الطلب نفسه (بيانات/توقيع/اعتماد) — لا يُعاد.
             retryable = exc.code >= 500 or exc.code in (408, 429)
+            # 5xx أو مهلة الخادم: قد يكون المستند نُفِّذ قبل الخطأ.
+            uncertain = exc.code >= 500 or exc.code == 408
+            # جسم الخطأ الخام قد يحمل تفاصيل داخلية/أسرار: سجل داخلي فقط،
+            # ورسالة المستخدم تكتفي بالرمز.
+            logger.warning("رد خطأ من خدمة الربط %s: %s", exc.code, raw[:2000])
             raise TransportError(
-                f"رد غير متوقع من الجهة ({exc.code}): {raw[:300]}", retryable=retryable, status_code=exc.code
+                f"رد غير متوقع من الجهة (رمز {exc.code}).",
+                retryable=retryable,
+                status_code=exc.code,
+                outcome_uncertain=uncertain,
+                detail=raw[:2000],
             ) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise TransportError(f"تعذّر الوصول إلى خدمة الربط: {exc}", retryable=True) from exc
+            reason = getattr(exc, "reason", exc)
+            # انقطاع بعد الإرسال (مهلة/قطع اتصال) = نتيجة غير مؤكدة؛
+            # فشل الاتصال قبل الإرسال (DNS/رفض اتصال) = لم يصل شيء.
+            uncertain = isinstance(reason, (TimeoutError, socket.timeout, ConnectionResetError, BrokenPipeError))
+            logger.warning("تعذّر الوصول إلى خدمة الربط: %s", exc)
+            raise TransportError(
+                "تعذّر الوصول إلى خدمة الربط — تحقق من الشبكة ثم أعد المحاولة.",
+                retryable=True,
+                outcome_uncertain=uncertain,
+                detail=str(exc),
+            ) from exc
 
 
 def default_transport() -> Transport:
     """النقل المستخدم افتراضيًا — الاختبارات تستبدله بنقل وهمي بلا شبكة."""
     return UrllibTransport()
+
+
+def _read_limited(stream) -> str:
+    """قراءة جسم الرد بحد أقصى — لا استهلاك بلا نهاية لرد ضخم."""
+    data = stream.read(MAX_RESPONSE_BYTES + 1)
+    if len(data) > MAX_RESPONSE_BYTES:
+        raise TransportError(
+            "رد الجهة أكبر من الحد المسموح — لم يُقرأ.",
+            retryable=False,
+            outcome_uncertain=True,
+        )
+    return data.decode("utf-8", errors="replace")
 
 
 def _maybe_json(raw: str) -> dict:
@@ -107,11 +165,42 @@ def _maybe_json(raw: str) -> dict:
     return parsed if isinstance(parsed, dict) else {"data": parsed}
 
 
+def validate_base_url(url: str) -> str:
+    """عنوان خدمة الربط المُدخل يدويًا: https فقط، ومضيف عام لا داخلي.
+
+    الأسرار (client_secret، الشهادة، التوكن) تُرسل إلى هذا العنوان، فلا
+    يُقبل اتصال غير مشفّر ولا عنوان يشير إلى شبكة داخلية.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("عنوان خدمة الربط يجب أن يبدأ بـ https — لا تُرسل الأسرار على اتصال غير مشفّر.")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("عنوان خدمة الربط بلا مضيف صالح.")
+    if parsed.username or parsed.password:
+        raise ValueError("عنوان خدمة الربط لا يحمل اسم مستخدم أو كلمة مرور.")
+    if host == "localhost" or host.endswith(".localhost"):
+        raise ValueError("عنوان خدمة الربط يشير إلى الجهاز المحلي — غير مسموح.")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and (
+        address.is_private or address.is_loopback or address.is_link_local or address.is_reserved
+    ):
+        raise ValueError("عنوان خدمة الربط يشير إلى شبكة داخلية — غير مسموح.")
+    return url.rstrip("/")
+
+
 def _base_url(settings_obj, sandbox: str, production: str) -> str:
     """عنوان الخدمة: المُدخل يدويًا أولًا، وإلا عنوان البيئة الرسمي."""
     configured = (getattr(settings_obj, "api_base_url", "") or "").strip()
     if configured:
-        return configured.rstrip("/")
+        try:
+            return validate_base_url(configured)
+        except ValueError as exc:
+            # عنوان غير صالح إعداد لا يُصلحه تكرار المحاولة.
+            raise TransportError(str(exc), retryable=False) from exc
     from .models import IntegrationSettings
 
     if settings_obj.environment == IntegrationSettings.Environment.PRODUCTION:
@@ -145,7 +234,8 @@ class EtaClient:
                 "client_secret": self.settings.client_secret,
             },
         )
-        token = (response.body or {}).get("access_token")
+        body = response.body if isinstance(response.body, dict) else {}
+        token = body.get("access_token")
         if not token:
             raise TransportError("لم تُرجع ETA توكن وصول — راجع معرّف العميل والسر.", retryable=False)
         return token
@@ -161,21 +251,30 @@ class EtaClient:
             payload,
             headers={"Authorization": f"Bearer {token}"},
         )
-        body = response.body or {}
-        accepted = body.get("acceptedDocuments") or []
-        rejected = body.get("rejectedDocuments") or []
+        body = response.body if isinstance(response.body, dict) else {}
+        accepted = _as_list(body.get("acceptedDocuments"))
+        rejected = _as_list(body.get("rejectedDocuments"))
         if accepted:
             first = accepted[0]
+            if not isinstance(first, dict):
+                raise TransportError(
+                    "رد ETA بشكل غير متوقع — لا يمكن تحديد النتيجة.",
+                    retryable=True,
+                    outcome_uncertain=True,
+                )
             return {
                 "status": "accepted",
-                "reference": first.get("uuid") or first.get("longId") or "",
-                "submission_id": body.get("submissionId", ""),
+                "reference": str(first.get("uuid") or first.get("longId") or ""),
+                "submission_id": str(body.get("submissionId") or ""),
                 "raw": body,
             }
         if rejected:
-            reason = (rejected[0].get("error") or {}).get("message") or "رفضت ETA المستند."
-            raise SubmissionRejected(str(reason))
-        raise TransportError("رد ETA بلا مستندات مقبولة أو مرفوضة — لا يمكن تحديد النتيجة.", retryable=True)
+            raise SubmissionRejected(_rejection_message(rejected[0], "رفضت ETA المستند."))
+        raise TransportError(
+            "رد ETA بلا مستندات مقبولة أو مرفوضة — لا يمكن تحديد النتيجة.",
+            retryable=True,
+            outcome_uncertain=True,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +318,7 @@ class ZatcaClient:
             json.dumps({"csr": _csr_body(csr_pem)}).encode("utf-8"),
             headers=headers,
         )
-        body = response.body or {}
+        body = response.body if isinstance(response.body, dict) else {}
         token = body.get("binarySecurityToken")
         secret = body.get("secret")
         if not token or not secret:
@@ -255,20 +354,48 @@ class ZatcaClient:
             "invoice": base64.b64encode(signed_xml.encode("utf-8")).decode("ascii"),
         }
         response = self.transport.post_json(f"{self.base_url}{path}", payload, headers=headers)
-        body = response.body or {}
+        body = response.body if isinstance(response.body, dict) else {}
+        results = body.get("validationResults")
+        if not isinstance(results, dict):
+            results = {}
         status = str(body.get("clearanceStatus") or body.get("reportingStatus") or "").upper()
         if status in ("CLEARED", "REPORTED"):
             return {
                 "status": "accepted",
-                "reference": body.get("requestID") or invoice_uuid,
-                "warnings": body.get("validationResults", {}).get("warningMessages", []),
+                "reference": str(body.get("requestID") or invoice_uuid),
+                "warnings": _as_list(results.get("warningMessages")),
                 "raw": body,
             }
-        errors = body.get("validationResults", {}).get("errorMessages") or []
+        errors = _as_list(results.get("errorMessages"))
         if errors or status in ("NOT_CLEARED", "NOT_REPORTED"):
-            message = "; ".join(str(item.get("message", item)) for item in errors) or "رفضت ZATCA المستند."
+            message = "; ".join(_rejection_message(item, "") for item in errors) or "رفضت ZATCA المستند."
             raise SubmissionRejected(message)
-        raise TransportError("رد ZATCA بلا حالة إخلاء/إبلاغ معروفة.", retryable=True)
+        raise TransportError(
+            "رد ZATCA بلا حالة إخلاء/إبلاغ معروفة.",
+            retryable=True,
+            outcome_uncertain=True,
+        )
+
+
+def _as_list(value) -> list:
+    """قائمة من رد الجهة — أي شكل آخر يعني قائمة فارغة، لا AttributeError."""
+    return value if isinstance(value, list) else []
+
+
+def _rejection_message(item, fallback: str) -> str:
+    """رسالة رفض من عنصر قد يكون كائنًا أو نصًا أو شيئًا آخر."""
+    if isinstance(item, dict):
+        error = item.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
+        if isinstance(error, str) and error.strip():
+            return error.strip()
+        if item.get("message"):
+            return str(item["message"])
+        return fallback
+    if isinstance(item, str) and item.strip():
+        return item.strip()
+    return fallback
 
 
 def _csr_body(csr_pem: str) -> str:

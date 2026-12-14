@@ -6,7 +6,7 @@ import {
   type BoqItem,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { useContractingLookups } from "./shared";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -199,7 +199,7 @@ export default function BoqPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/boq/new">+ بند مقايسة جديد</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/boq/new">+ بند مقايسة جديد</CreateLink>
         </div>
         {!projectId ? (
           <p className="muted">اختر مشروعًا أولًا لعرض بنود مقايسته.</p>

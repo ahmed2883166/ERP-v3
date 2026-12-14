@@ -6,7 +6,7 @@ import {
   type MedicalAppointment,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { fmtDateTimeDMY } from "../../dates";
 import {
@@ -220,7 +220,7 @@ export default function AppointmentsPage() {
         <>
       <Card title="قائمة المواعيد">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/medical/appointments/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/medical/appointments/new">+ جديد</CreateLink>
         </div>
         <ListFilters
           search={search}

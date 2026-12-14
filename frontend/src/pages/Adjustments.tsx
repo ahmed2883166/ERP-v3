@@ -9,7 +9,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 import {
   statusAr,
@@ -174,7 +174,7 @@ export default function AdjustmentsPage() {
                   <input
                     type="number"
                     min="0"
-                    step="1"
+                    step="0.001"
                     placeholder="الكمية المعدودة"
                     value={l.counted_quantity}
                     onChange={(e) => setLine(i, { counted_quantity: e.target.value })}
@@ -217,7 +217,7 @@ export default function AdjustmentsPage() {
         <>
       <Card title="قائمة التسويات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/retail/adjustments/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/retail/adjustments/new">+ جديد</CreateLink>
         </div>
         <ErrorBox message={actions.error} />
         {adjustments.loading ? (

@@ -10,7 +10,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import {
   draftLineError,
   emptyPricedLine,
@@ -217,9 +217,9 @@ export default function QuotationsPage() {
           <ErrorBox message={actions.error} />
           {canCreate && (
             <div style={{ marginBottom: "0.75rem" }}>
-              <Link className="btn btn-primary" to="/retail/quotations/new">
+              <CreateLink className="btn btn-primary" to="/retail/quotations/new">
                 + عرض سعر جديد
-              </Link>
+              </CreateLink>
             </div>
           )}
           {notice && <div className="success-box">{notice}</div>}

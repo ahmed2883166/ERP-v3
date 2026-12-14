@@ -11,7 +11,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { fmtDateDMY, todayISO } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -136,6 +136,8 @@ export default function RulesPage() {
       employerRate: cfgNum(cfg, "insurance_expat", "employer_rate"),
     });
     setFormError(null);
+    // النموذج في مسار /new: بلا هذا الانتقال لم يكن الزر يفتح شيئًا.
+    navigate("/hr/rules/new");
   };
 
   const startCreate = () => {
@@ -321,7 +323,7 @@ export default function RulesPage() {
         <>
       <Card title="مجموعات القواعد">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/hr/rules/new">+ مجموعة قواعد جديدة</Link>
+          <CreateLink className="btn btn-primary" to="/hr/rules/new" onClick={startCreate}>+ مجموعة قواعد جديدة</CreateLink>
         </div>
         {ruleSets.loading ? (
           <Loading />

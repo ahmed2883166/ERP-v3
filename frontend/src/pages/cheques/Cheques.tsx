@@ -20,11 +20,11 @@ import {
   ErrorBox,
   Loading,
   PageHeader,
-  useLoad,
-} from "../../components/ui";
+  useLoad, CreateLink, LoadError } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
+import { AttachmentsCard } from "../../components/Attachments";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -59,6 +59,8 @@ export default function ChequesPage() {
   const isNew = Boolean(useMatch("/cheques/new"));
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
+  // شيك مفتوح لقائمة مرفقاته (cheques.cheque كان مسموحًا في الخادم بلا شاشة).
+  const [attachFor, setAttachFor] = useState<Cheque | null>(null);
   const [kind, setKind] = useState<"RECEIVED" | "ISSUED">("RECEIVED");
   const [number, setNumber] = useState("");
   const [bankName, setBankName] = useState("");
@@ -238,6 +240,13 @@ export default function ChequesPage() {
   };
 
   if (cheques.loading || due.loading) return <Loading />;
+  // فشل التحميل كان يُعرض كـ«لا توجد شيكات مطابقة للفلاتر» — فيظن المستخدم
+  // أن لا شيكات له أصلًا. الخطأ الآن برسالة موحّدة وزر إعادة محاولة.
+  const loadError = cheques.error ?? due.error;
+  const retryLoad = () => {
+    cheques.retry();
+    due.retry();
+  };
   const dueToday = due.data?.due_today ?? [];
   const overdue = due.data?.overdue ?? [];
   const dueSoon = due.data?.due_soon ?? [];
@@ -465,7 +474,7 @@ export default function ChequesPage() {
 
       <Card title="سجل الشيكات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/cheques/new">+ تسجيل شيك</Link>
+          <CreateLink className="btn btn-primary" to="/cheques/new">+ تسجيل شيك</CreateLink>
         </div>
         <ListFilters
           search={search}
@@ -514,7 +523,9 @@ export default function ChequesPage() {
             </select>
           </label>
         </div>
-        {(cheques.data ?? []).length === 0 ? (
+        {loadError ? (
+          <LoadError error={loadError} onRetry={retryLoad} />
+        ) : (cheques.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد شيكات مطابقة للفلاتر." />
         ) : (
           <div className="table-wrap">
@@ -563,6 +574,13 @@ export default function ChequesPage() {
                     </td>
                     <td className="row-actions">
                       <PrintDocumentButton docType="cheque" id={c.id} />{" "}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
+                      >
+                        {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+                      </button>{" "}
                       {(c.status === "PENDING" || c.status === "DUE") && (
                         <>
                           <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
@@ -649,6 +667,13 @@ export default function ChequesPage() {
           </div>
         )}
       </Card>
+      {attachFor && (
+        <AttachmentsCard
+          model="cheques.cheque"
+          objectId={attachFor.id}
+          title={`مرفقات الشيك ${attachFor.cheque_number}`}
+        />
+      )}
         </>
       )}
     </div>

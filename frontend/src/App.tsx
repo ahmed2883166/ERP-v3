@@ -20,6 +20,7 @@ import {
 } from "./api";
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
+import { humanizeError } from "./errors";
 import {
   filterNavGroups,
   groupMenus,
@@ -266,6 +267,7 @@ function Shell({ children }: { children: ReactNode }) {
   const [companyName, setCompanyName] = useState<string>("");
   const [branches, setBranches] = useState<Branch[]>([]);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [branchError, setBranchError] = useState<string | null>(null);
   const [navSearch, setNavSearch] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
@@ -387,21 +389,39 @@ function Shell({ children }: { children: ReactNode }) {
   // «كل الفروع» بصلاحية core:branch_all لا بدور نصي: مدير بلا الصلاحية
   // كان يرى كل الفروع، ومحاسب يملكها لم يكن يراها.
   const canSeeAllBranches = hasPerm("core:branch_all");
+  // القائمة كانت تعرض كل فروع الشركة لصاحب الفرع، واختيار فرع آخر يرفضه
+  // الخادم — فنعرض ما يقبله الخادم فعلًا: فرعه، أو الكل لمن يملك branch:all.
+  const visibleBranches = useMemo(
+    () =>
+      canSeeAllBranches
+        ? branches
+        : branches.filter((b) => !user?.branch || String(b.id) === String(user.branch)),
+    [branches, canSeeAllBranches, user?.branch],
+  );
   const [activeBranch, setActiveBranchState] = useState<string>(() => {
     const saved = getActiveBranch();
     if (saved) return saved;
     return user?.branch ? String(user.branch) : "all";
   });
   const onBranchChange = (value: string) => {
+    const previous = activeBranch;
     setActiveBranchState(value);
-    // "all" تُخزَّن أيضًا — الترويسة X-Branch: all تعني كل الفروع.
-    setActiveBranch(value);
-    // حفظ الفرع الافتراضي للمستخدم + إعادة تحميل حتى تُصفّى كل القوائم به.
+    setBranchError(null);
+    // الفرع يُحفظ محليًا بعد موافقة الخادم فقط. كان يُخزَّن أولًا ويُبتلع
+    // الرفض، فيبقى فرع ممنوع مرسَلًا في X-Branch فترفض كل الطلبات بـ403
+    // بلا سبب ظاهر (جلسة «مكسورة»).
     apiPost("/core/users/set-branch/", {
       branch: value === "all" ? null : Number(value),
     })
-      .catch(() => undefined)
-      .finally(() => window.location.reload());
+      .then(() => {
+        // "all" تُخزَّن أيضًا — الترويسة X-Branch: all تعني كل الفروع.
+        setActiveBranch(value);
+        window.location.reload();
+      })
+      .catch((err: unknown) => {
+        setActiveBranchState(previous);
+        setBranchError(err instanceof Error ? err.message : "تعذّر تغيير الفرع");
+      });
   };
 
   return (
@@ -555,7 +575,7 @@ function Shell({ children }: { children: ReactNode }) {
               aria-label="جارٍ تحميل اسم الشركة"
             />
           )}
-          {branches.length > 0 && (
+          {visibleBranches.length > 0 && (
             <label className="branch-switcher">
               <span className="muted small branch-label">الفرع:</span>
               <select
@@ -564,7 +584,7 @@ function Shell({ children }: { children: ReactNode }) {
                 aria-label="الفرع النشط"
               >
                 {canSeeAllBranches && <option value="all">كل الفروع</option>}
-                {branches.map((b) => (
+                {visibleBranches.map((b) => (
                   <option key={b.id} value={String(b.id)}>
                     {b.name}
                     {b.is_main ? " (رئيسي)" : ""}
@@ -572,6 +592,11 @@ function Shell({ children }: { children: ReactNode }) {
                 ))}
               </select>
             </label>
+          )}
+          {branchError && (
+            <span className="error-box small" role="alert">
+              {humanizeError(branchError)}
+            </span>
           )}
           <div className="user-menu">
             <button
@@ -759,6 +784,7 @@ export default function App() {
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />
                   <Route path="/cost-centers/new" element={<CostCentersPage />} />
+                  <Route path="/cost-centers/:id/edit" element={<CostCentersPage />} />
                   <Route path="/accounting/accounts" element={<ChartOfAccountsPage />} />
                   <Route path="/accounting/account-mapping" element={<AccountMappingPage />} />
                   <Route path="/accounting/journals" element={<JournalsPage />} />
@@ -934,6 +960,7 @@ export default function App() {
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                   <Route path="/permissions/roles" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
                   <Route path="/permissions/roles/new" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
+                  <Route path="/permissions/roles/:id/edit" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
                   <Route path="/core/companies" element={<RequirePerm perm="core:view"><CompaniesPage /></RequirePerm>} />
                   <Route path="/users" element={<RequirePerm perm="core:manage"><UsersPage /></RequirePerm>} />
                   <Route path="/email-log" element={<RequirePerm perm="core:manage"><EmailLogPage /></RequirePerm>} />

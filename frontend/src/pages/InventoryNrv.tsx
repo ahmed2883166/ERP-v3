@@ -3,7 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
@@ -182,7 +182,7 @@ export function InventoryNrvPanel() {
         <>
       <Card title="تقييمات NRV">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/retail/nrv-assessments/new">+ تقييم جديد</Link>
+          <CreateLink className="btn btn-primary" to="/retail/nrv-assessments/new">+ تقييم جديد</CreateLink>
         </div>
         <ErrorBox message={actions.error} />
         {assessments.loading ? (

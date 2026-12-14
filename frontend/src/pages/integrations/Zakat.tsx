@@ -5,7 +5,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
@@ -121,7 +121,7 @@ export function ZakatPage() {
         <>
       <Card title="الإقرارات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/integrations/zakat/new">+ إقرار زكاة</Link>
+          <CreateLink className="btn btn-primary" to="/integrations/zakat/new">+ إقرار زكاة</CreateLink>
         </div>
         {(returns.data ?? []).length === 0 ? (
           <p className="muted">لا إقرارات زكاة بعد.</p>

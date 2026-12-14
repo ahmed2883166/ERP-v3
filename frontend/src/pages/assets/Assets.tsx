@@ -13,7 +13,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   IMPAIRMENT_REVERSAL_STATUS_LABELS,
@@ -24,6 +24,7 @@ import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { AttachmentsCard } from "../../components/Attachments";
 
 function today(): string {
   return todayISO();
@@ -388,7 +389,7 @@ export default function RegisterPage() {
         <>
       <Card title="الأصول">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/assets/register/new">+ أصل جديد</Link>
+          <CreateLink className="btn btn-primary" to="/assets/register/new">+ أصل جديد</CreateLink>
         </div>
         <ListFilters
           search={search}
@@ -492,6 +493,9 @@ export default function RegisterPage() {
         </Card>
       )}
 
+      {selected && (
+        <AttachmentsCard model="assets.asset" objectId={selected.id} title="مرفقات الأصل (فاتورة الشراء، مستندات)" />
+      )}
       {selected && (
         <Card title={`بطاقة الأصل ${selected.code} — ${selected.name_ar}`}>
           <ErrorBox message={actionError} />

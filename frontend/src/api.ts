@@ -111,7 +111,7 @@ async function handle<T>(res: Response): Promise<T> {
     else if (d && typeof d === "object") {
       const parts: string[] = [];
       for (const [k, v] of Object.entries(d)) {
-        const text = Array.isArray(v) ? v.join(", ") : String(v);
+        const text = Array.isArray(v) ? v.map(flattenErrorValue).join(", ") : flattenErrorValue(v);
         // أخطاء النموذج العامة (non_field_errors) تُعرض كنص مباشر —
         // اسم الحقل لا يعني شيئًا للمستخدم.
         parts.push(k === "non_field_errors" ? text : `${k}: ${text}`);
@@ -121,6 +121,25 @@ async function handle<T>(res: Response): Promise<T> {
     throw new Error(msg);
   }
   return data as T;
+}
+
+/** قيمة خطأ متداخلة (مصفوفة داخل كائن) كنص — كانت تظهر [object Object]. */
+function flattenErrorValue(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(flattenErrorValue).join(", ");
+  if (typeof value === "object") {
+    const nested = Object.values(value as Record<string, unknown>)
+      .map(flattenErrorValue)
+      .filter(Boolean);
+    if (nested.length) return nested.join(", ");
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
 }
 
 interface Paginated<T> {
@@ -311,6 +330,34 @@ export async function apiOpenHtml(path: string): Promise<void> {
 }
 
 /** تنزيل ملف — يحفظه المتصفح بالاسم المعطى. */
+/** تنزيل رابط مطلق يرجعه الخادم (مثل receipt_download_url) بترويسات الجلسة.
+ *  الرابط المطلق لا يصلح مع apiDownload لأنها تسبقه بـ base(). */
+export async function apiDownloadFrom(url: string, filename: string): Promise<void> {
+  const res = await fetch(url, {
+    headers: authHeaders(),
+    credentials: "include",
+  });
+  if (!res.ok) {
+    let msg = `خطأ ${res.status}`;
+    try {
+      const d = (await res.json()) as { detail?: string };
+      if (d && typeof d.detail === "string") msg = d.detail;
+    } catch {
+      /* تجاهل — الرسالة الافتراضية كافية */
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
 export async function apiDownload(path: string, filename: string): Promise<void> {
   const res = await fetch(`${base()}${path}`, {
     headers: authHeaders(),
@@ -3349,7 +3396,7 @@ export const costCentersApi = {
   create: (body: unknown) =>
     apiPost<CostCenter>("/cost_centers/cost-centers/", body),
   update: (id: number, body: unknown) =>
-    apiPut<CostCenter>(`/cost_centers/cost-centers/${id}/`, body),
+    apiPatch<CostCenter>(`/cost_centers/cost-centers/${id}/`, body),
   remove: (id: number) =>
     apiDelete(`/cost_centers/cost-centers/${id}/`),
 };

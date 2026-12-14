@@ -6,7 +6,7 @@ import {
   type ContractingContract,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import {
   CONTRACT_STATUS_AR,
   StatusPill,
@@ -216,7 +216,7 @@ export default function ContractsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/contracts/new">+ عقد جديد</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/contracts/new">+ عقد جديد</CreateLink>
         </div>
         <form
           className="form-grid"

@@ -11,7 +11,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { today, useDocAction, useLookups } from "../commercial";
 import {
@@ -265,7 +265,7 @@ export default function LandedCostsPage() {
         <>
       <Card title="مستندات التكاليف الإضافية">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/procurement/landed-costs/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/procurement/landed-costs/new">+ جديد</CreateLink>
         </div>
         <ListFilters
           search={search}

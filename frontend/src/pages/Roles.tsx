@@ -1,8 +1,9 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
+  apiPatch,
   apiPost,
   companyIdOf,
   type PermissionItem,
@@ -10,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
@@ -25,10 +26,14 @@ export default function RolesPage() {
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const canCreate = hasPerm("permissions:create");
-  // شاشتان: قائمة الأدوار ومسار إضافة دور.
+  // ثلاث شاشات: القائمة، إضافة دور، وتعديل دور قائم.
   const isNew = Boolean(useMatch("/permissions/roles/new"));
+  const editMatch = useMatch("/permissions/roles/:id/edit");
+  const editingId = editMatch ? Number(editMatch.params.id) : null;
+  const showForm = isNew || editingId !== null;
   const navigate = useNavigate();
   const canDelete = hasPerm("permissions:delete");
+  const canEdit = hasPerm("permissions:edit");
 
   const [nameAr, setNameAr] = useState("");
   const [code, setCode] = useState("");
@@ -68,12 +73,36 @@ export default function RolesPage() {
     roles.setData(asList(fresh));
   };
 
+  // تعبئة النموذج مرة واحدة عند فتح شاشة التعديل: التحديث التالي للقائمة
+  // (بعد الحفظ أو إعادة التحميل) لا يمسح ما كتبه المستخدم.
+  const prefilledFor = useRef<number | null>(null);
+  const editingRole = (roles.data ?? []).find((r) => r.id === editingId) ?? null;
+  useEffect(() => {
+    if (editingId === null || !editingRole || prefilledFor.current === editingId) return;
+    prefilledFor.current = editingId;
+    setNameAr(editingRole.name_ar);
+    setCode(editingRole.code);
+    setSelected(editingRole.permissions ?? []);
+  }, [editingId, editingRole]);
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
     setFormError(null);
     setSaving(true);
     try {
+      if (editingId !== null) {
+        // الدور الافتراضي: الكود معرّف نظامي لا يُرسل أصلًا (الخادم يرفض تغييره).
+        const body: Record<string, unknown> = {
+          name_ar: nameAr,
+          permission_codes: selected,
+        };
+        if (!editingRole?.is_default) body.code = code.trim();
+        await apiPatch<Role>(`/permissions/roles/${editingId}/`, body);
+        await reload();
+        navigate("/permissions/roles");
+        return;
+      }
       await apiPost<Role>("/permissions/roles/", {
         company: companyId,
         name_ar: nameAr,
@@ -109,17 +138,23 @@ export default function RolesPage() {
   return (
     <div>
       <PageHeader
-        title={isNew ? "إضافة دور" : "الأدوار والصلاحيات"}
-        subtitle={isNew ? "اسم الدور وصلاحياته — الحفظ يرجع للقائمة" : "أدوار الشركة المخصصة والصلاحيات الممنوحة لكل دور"}
+        title={editingId !== null ? "تعديل دور" : isNew ? "إضافة دور" : "الأدوار والصلاحيات"}
+        subtitle={
+          editingId !== null
+            ? "عدّل الاسم أو الصلاحيات — الحفظ يرجع للقائمة"
+            : isNew
+              ? "اسم الدور وصلاحياته — الحفظ يرجع للقائمة"
+              : "أدوار الشركة المخصصة والصلاحيات الممنوحة لكل دور"
+        }
       />
-      {isNew && (
+      {showForm && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/permissions/roles">← رجوع للقائمة</Link>
         </div>
       )}
       <ErrorBox message={formError} />
 
-      {isNew && canCreate && (
+      {showForm && (editingId !== null ? canEdit : canCreate) && (
         <Card title="بيانات الدور">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
@@ -134,7 +169,11 @@ export default function RolesPage() {
                 required
                 placeholder="مثال: storekeeper"
                 dir="ltr"
+                disabled={Boolean(editingRole?.is_default)}
               />
+              {editingRole?.is_default && (
+                <small className="muted">كود الدور الافتراضي معرّف نظامي لا يُعدَّل — عدّل الاسم أو الصلاحيات.</small>
+              )}
             </label>
             <label className="field">
               <span>الصلاحيات (اختر أكثر من واحدة)</span>
@@ -163,7 +202,7 @@ export default function RolesPage() {
             </label>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الحفظ…" : "حفظ الدور"}
+                {saving ? "جارٍ الحفظ…" : editingId !== null ? "حفظ التعديل" : "حفظ الدور"}
               </Button>
             </div>
           </form>
@@ -171,11 +210,11 @@ export default function RolesPage() {
         </Card>
       )}
 
-      {!isNew && (
+      {!showForm && (
         <>
       <Card title="الأدوار">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/permissions/roles/new">+ دور جديد</Link>
+          <CreateLink className="btn btn-primary" to="/permissions/roles/new">+ دور جديد</CreateLink>
         </div>
         {roles.loading ? (
           <Loading />
@@ -192,7 +231,7 @@ export default function RolesPage() {
                   <th>الكود</th>
                   <th>النوع</th>
                   <th>الصلاحيات</th>
-                  {canDelete && <th>إجراءات</th>}
+                  {(canEdit || canDelete) && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -210,9 +249,14 @@ export default function RolesPage() {
                         ))}
                       </span>
                     </td>
-                    {canDelete && (
-                      <td>
-                        {!r.is_default && (
+                    {(canEdit || canDelete) && (
+                      <td className="row-actions">
+                        {canEdit && (
+                          <Link className="btn btn-sm btn-outline-primary" to={`/permissions/roles/${r.id}/edit`}>
+                            تعديل
+                          </Link>
+                        )}{" "}
+                        {canDelete && !r.is_default && (
                           <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void remove(r)}
                           >
                             حذف

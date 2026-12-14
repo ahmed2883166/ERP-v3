@@ -4,7 +4,7 @@ import { inputValue, readInput } from "../commercial";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type PurchaseOrder } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { statusAr, today, useDocAction } from "../commercial";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { fmtDateDMY } from "../../dates";
@@ -327,7 +327,7 @@ export default function GoodsReceiptsPage() {
         <>
       <Card title="قائمة أذونات الاستلام">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/purchasing/goods-receipts/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/purchasing/goods-receipts/new">+ جديد</CreateLink>
         </div>
         <input
           type="search"

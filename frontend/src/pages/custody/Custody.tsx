@@ -13,7 +13,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -197,6 +197,9 @@ export default function CustodyPage() {
   const settleTarget = custodies.data?.find((c) => c.id === settleId);
 
   if (custodies.loading || employees.loading) return <Loading />;
+  // «لا توجد عهد بعد» كانت تظهر أيضًا عند فشل التحميل — سبب مضلّل.
+  if (custodies.error)
+    return <LoadError error={custodies.error} onRetry={custodies.retry} />;
   return (
     <div>
       <PageHeader
@@ -268,7 +271,7 @@ export default function CustodyPage() {
         <>
       <Card title="العهد">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/custody/new">+ صرف عهدة</Link>
+          <CreateLink className="btn btn-primary" to="/custody/new">+ صرف عهدة</CreateLink>
         </div>
         <ListFilters
           search={search}
@@ -337,7 +340,7 @@ export default function CustodyPage() {
           </tbody>
         </table>
         </div>
-        {(custodies.data ?? []).length === 0 && <EmptyState title="لا توجد عهد بعد." />}
+        {!custodies.error && (custodies.data ?? []).length === 0 && <EmptyState title="لا توجد عهد بعد." />}
       </Card>
 
       {settleTarget && (

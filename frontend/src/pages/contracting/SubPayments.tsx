@@ -6,7 +6,7 @@ import {
   type SubcontractorPayment,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import {
   POSTED_STATUS_AR,
@@ -187,7 +187,7 @@ export default function SubPaymentsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/sub-payments/new">+ دفعة جديدة</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/sub-payments/new">+ دفعة جديدة</CreateLink>
         </div>
         <ErrorBox message={actionError} />
         {list.loading ? (

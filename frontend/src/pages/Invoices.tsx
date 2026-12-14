@@ -28,8 +28,7 @@ import {
   Loading,
   PageHeader,
   PaymentStatusBadge,
-  useLoad,
-} from "../components/ui";
+  useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
 import { ReportExport } from "../components/ReportExport";
@@ -347,8 +346,9 @@ export default function InvoicesPage() {
         }
         continue;
       }
-      if (!Number.isFinite(l.quantity) || l.quantity < 1) {
-        setFormError(`السطر ${i + 1}: الكمية يجب أن تكون 1 أو أكثر.`);
+      // الكميات الكسرية مقبولة (الخادم Decimal بثلاث خانات): 0.5 كجم تُباع.
+      if (!Number.isFinite(l.quantity) || l.quantity <= 0) {
+        setFormError(`السطر ${i + 1}: الكمية يجب أن تكون أكبر من صفر.`);
         return;
       }
       if (!Number.isFinite(l.price) || l.price < 0) {
@@ -736,8 +736,8 @@ export default function InvoicesPage() {
                   </select>
                   <input
                     type="number"
-                    min="1"
-                    step="1"
+                    min="0.0001"
+                    step="0.001"
                     placeholder="الكمية"
                     value={l.quantity}
                     onChange={(e) => {
@@ -898,9 +898,9 @@ export default function InvoicesPage() {
             <ErrorBox message={rowError} />
             {canCreate && (
               <div style={{ marginBottom: "0.75rem" }}>
-                <Link className="btn btn-primary" to="/retail/invoices/new">
+                <CreateLink className="btn btn-primary" to="/retail/invoices/new">
                   + فاتورة جديدة
-                </Link>
+                </CreateLink>
               </div>
             )}
             <ListFilters

@@ -6,7 +6,7 @@ import {
   type ContractingProject,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import {
   PROJECT_STATUS_AR,
   StatusPill,
@@ -209,7 +209,7 @@ export default function ProjectsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/projects/new">+ مشروع جديد</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/projects/new">+ مشروع جديد</CreateLink>
         </div>
         {projects.loading ? (
           <Loading />

@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { useLookups } from "./commercial";
 import { DateInput } from "../components/DateInput";
@@ -245,7 +245,7 @@ export default function PriceListsPage() {
         <>
       <Card title="القوائم">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/price-lists/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/price-lists/new">+ جديد</CreateLink>
         </div>
         <ListFilters
           search={search}

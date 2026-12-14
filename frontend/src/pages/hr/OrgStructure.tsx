@@ -8,7 +8,7 @@ import {
   type JobPosition,
 } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, CreateLink } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
 
@@ -142,7 +142,7 @@ export function DepartmentsPage() {
       ) : (
         <Card title="قائمة الإدارات">
           <div style={{ marginBottom: "0.75rem" }}>
-            <Link className="btn btn-primary" to="/hr/departments/new">+ إدارة جديدة</Link>
+            <CreateLink className="btn btn-primary" to="/hr/departments/new">+ إدارة جديدة</CreateLink>
           </div>
           <FlashBox text={flash} />
           {loading ? (
@@ -317,7 +317,7 @@ export function JobGradesPage() {
       ) : (
         <Card title="قائمة الدرجات">
           <div style={{ marginBottom: "0.75rem" }}>
-            <Link className="btn btn-primary" to="/hr/job-grades/new">+ درجة جديدة</Link>
+            <CreateLink className="btn btn-primary" to="/hr/job-grades/new">+ درجة جديدة</CreateLink>
           </div>
           <FlashBox text={flash} />
           {loading ? (
@@ -520,7 +520,7 @@ export function JobPositionsPage() {
       ) : (
         <Card title="قائمة المسميات">
           <div style={{ marginBottom: "0.75rem" }}>
-            <Link className="btn btn-primary" to="/hr/job-positions/new">+ مسمى جديد</Link>
+            <CreateLink className="btn btn-primary" to="/hr/job-positions/new">+ مسمى جديد</CreateLink>
           </div>
           <FlashBox text={flash} />
           {loading ? (

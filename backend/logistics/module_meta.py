@@ -10,6 +10,7 @@ MODULE_META = {
     "description_ar": "وساطة نقل: بوالص شركات مشحون لها، أسعار خطوط، فوترة مجمعة، تسويات أصحاب عربيات وتأمين محتجَز، ومصروفات الرحلات وربحيتها وتكلفة الكيلومتر.",
     "menus": [
         {"key": "waybills", "label_ar": "البوالص", "path": "/logistics/waybills", "icon": "package"},
+        {"key": "shipments", "label_ar": "الشحنات", "path": "/logistics/shipments", "icon": "package"},
         {"key": "route_prices", "label_ar": "أسعار خطوط السير", "path": "/logistics/route-prices", "icon": "route"},
         {
             "key": "owner_settlements",

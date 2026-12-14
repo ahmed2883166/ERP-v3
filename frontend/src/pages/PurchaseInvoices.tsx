@@ -18,8 +18,7 @@ import {
   Loading,
   PageHeader,
   PaymentStatusBadge,
-  useLoad,
-} from "../components/ui";
+  useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { AttachmentsCard } from "../components/Attachments";
 import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
@@ -486,9 +485,9 @@ export default function PurchaseInvoicesPage() {
           <ErrorBox message={actions.error} />
           {canCreate && (
             <div style={{ marginBottom: "0.75rem" }}>
-              <Link className="btn btn-primary" to="/purchasing/invoices/new">
+              <CreateLink className="btn btn-primary" to="/purchasing/invoices/new">
                 + فاتورة شراء جديدة
-              </Link>
+              </CreateLink>
             </div>
           )}
           <ListFilters

@@ -127,6 +127,9 @@ export default function PosPage() {
   // الإجماليات من السيرفر (FE-04): نفس معادلة الترحيل، لا نسخة محلية منها.
   const [preview, setPreview] = useState<PosPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  // «قديمة»: تغيّرت السلة ولم يصل رد الخادم بعد. البيع بها كان يرسل دفعات
+  // بمبلغ المعاينة القديم مع بنود جديدة.
+  const [previewStale, setPreviewStale] = useState(false);
   const canOverridePrice = hasPerm("retail:approve");
 
   useEffect(() => {
@@ -136,6 +139,7 @@ export default function PosPage() {
       return;
     }
     let cancelled = false;
+    setPreviewStale(true);
     const timer = window.setTimeout(() => {
       apiPost<PosPreview>("/retail/pos-preview/", {
         company: companyId,
@@ -148,6 +152,7 @@ export default function PosPage() {
           if (cancelled) return;
           setPreview(data);
           setPreviewError(null);
+          setPreviewStale(false);
         })
         .catch((err: unknown) => {
           if (cancelled) return;
@@ -367,7 +372,7 @@ export default function PosPage() {
     if (!companyId) return;
     if (!openSession) return setError("افتح جلسة نقطة بيع أولًا.");
     if (cart.length === 0) return setError("أضف منتجًا واحدًا على الأقل.");
-    if (!preview) return setError("انتظر حساب الإجماليات من الخادم قبل إتمام البيع.");
+    if (!preview || previewStale) return setError("انتظر تحديث الإجماليات من الخادم قبل إتمام البيع.");
     if (total <= 0) return setError("الإجمالي يجب أن يكون أكبر من صفر.");
 
     const sessionTreasury = openSession.treasury_account;
@@ -678,8 +683,8 @@ export default function PosPage() {
                                   <input
                                     className="qty-input"
                                     type="number"
-                                    min="1"
-                                    step="1"
+                                    min="0.001"
+                                    step="0.001"
                                     value={l.quantity}
                                     onChange={(e) => changeQuantity(l, normalizeQuantity(Number(e.target.value)))}
                                   />{" "}
@@ -806,8 +811,13 @@ export default function PosPage() {
               <ErrorBox message={previewError} />
               {!openSession && <ErrorBox message="لا توجد جلسة مفتوحة — افتح جلسة من البطاقة أعلاه قبل البيع." />}
               <ErrorBox message={error} />
-              <Button variant="primary" className="w-100" type="submit" disabled={busy || cart.length === 0 || !openSession || !canSell}>
-                {busy ? "جارٍ إتمام البيع…" : "إتمام البيع"}
+              <Button
+                variant="primary"
+                className="w-100"
+                type="submit"
+                disabled={busy || cart.length === 0 || !openSession || !canSell || !preview || previewStale}
+              >
+                {busy ? "جارٍ إتمام البيع…" : previewStale || !preview ? "جارٍ تحديث الإجماليات…" : "إتمام البيع"}
               </Button>
             </form>
           </Card>

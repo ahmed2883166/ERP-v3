@@ -12,7 +12,7 @@ import {
   type RetentionRelease,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import {
   BILLING_STATUS_AR,
@@ -460,7 +460,7 @@ export default function BillingsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/billings/new">+ مستخلص جديد</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/billings/new">+ مستخلص جديد</CreateLink>
         </div>
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
           <label className="field">

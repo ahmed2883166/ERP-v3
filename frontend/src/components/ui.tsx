@@ -1,5 +1,8 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Link, type LinkProps } from "react-router-dom";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../api";
+import { humanizeError } from "../errors";
+import { createPermFor } from "../createPerm";
 import { usePermissions } from "../permissions";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 
@@ -41,7 +44,50 @@ export function Card({ title, children }: { title?: string; children: ReactNode 
  */
 export function ErrorBox({ message }: { message: string | null }) {
   if (!message) return null;
-  return <div className="error-box">{message}</div>;
+  return <div className="error-box">{humanizeError(message)}</div>;
+}
+
+/**
+ * بوابة زر «+ جديد»: الرابط لا يُعرض لمن لا يملك صلاحية إنشاء الموديول.
+ *
+ * كانت 73 من 82 وصلة «+ جديد» تُعرض للجميع، فيصل من لا يملك الإنشاء إلى
+ * صفحة بلا نموذج (أو نموذج يُرفض عند الحفظ). الصلاحية تُشتق من المسار
+ * (createPerm.ts) فيبقى الإصلاح مركزيًا: أي شاشة جديدة ترث البوابة وحدها.
+ * أثناء تحميل الصلاحيات لا يُعرض الرابط بدل أن يومض ثم يختفي.
+ */
+export function CreateLink({ to, ...rest }: LinkProps) {
+  const { hasPerm, loading } = usePermissions();
+  const perm = createPermFor(String(to));
+  if (loading) return null;
+  if (perm && !hasPerm(perm)) return null;
+  return <Link to={to} {...rest} />;
+}
+
+/**
+ * خطأ تحميل قائمة — يُعرض بدل «لا توجد بيانات بعد».
+ *
+ * عشر قوائم كانت تبتلع خطأ التحميل وتعرض رسالة الفراغ، فيقرأ المستخدم
+ * «لا توجد شيكات» وهو لا يرى شيكاته أصلًا. الخطأ هنا برسالة موحّدة عربية
+ * (humanizeError) وزر إعادة محاولة يعيد نفس الطلب.
+ */
+export function LoadError({
+  error,
+  onRetry,
+}: {
+  error: string | null | undefined;
+  onRetry?: () => void;
+}) {
+  if (!error) return null;
+  return (
+    <div className="error-box" role="alert">
+      <div>{humanizeError(error)}</div>
+      {onRetry && (
+        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onRetry}>
+          إعادة المحاولة
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** عمود في DataTable: العنوان + كيف يُرسم، وهل الخلية رقمية (مبلغ) أو نصية. */
@@ -251,6 +297,9 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // إعادة المحاولة بنفس الطلب: زر «إعادة المحاولة» في LoadError.
+  const [nonce, setNonce] = useState(0);
+  const retry = useCallback(() => setNonce((n) => n + 1), []);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     let alive = true;
@@ -272,8 +321,8 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
-  return { data, loading, error, setData };
+  }, [...deps, nonce]);
+  return { data, loading, error, setData, retry };
 }
 
 // ---------- Generic list + create form (used by stub modules) ----------

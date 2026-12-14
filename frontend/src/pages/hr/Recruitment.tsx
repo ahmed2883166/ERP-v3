@@ -3,7 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -138,7 +138,7 @@ export default function RecruitmentPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/hr/recruitment/new">+ طلب توظيف جديد</Link>
+          <CreateLink className="btn btn-primary" to="/hr/recruitment/new">+ طلب توظيف جديد</CreateLink>
         </div>
         {requests.loading ? <Loading /> : requests.error ? <ErrorBox message={requests.error} /> : (requests.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد طلبات توظيف بعد." />

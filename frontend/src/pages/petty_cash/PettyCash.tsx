@@ -11,7 +11,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { pettyCashApi, type PettyCashFund } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
@@ -360,7 +360,7 @@ export default function PettyCashPage() {
         <>
       <Card title="الصناديق">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/petty_cash/new">+ صندوق نثريات</Link>
+          <CreateLink className="btn btn-primary" to="/petty_cash/new">+ صندوق نثريات</CreateLink>
         </div>
         <ListFilters
           search={search}

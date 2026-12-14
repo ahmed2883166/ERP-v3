@@ -10,7 +10,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -251,7 +251,7 @@ export default function PurchaseReturnsPage() {
         <>
           <Card title="قائمة المرتجعات">
             <div style={{ marginBottom: "0.75rem" }}>
-              <Link className="btn btn-primary" to="/purchasing/returns/new">+ مرتجع جديد</Link>
+              <CreateLink className="btn btn-primary" to="/purchasing/returns/new">+ مرتجع جديد</CreateLink>
             </div>
             <ErrorBox message={actions.error} />
             <ListFilters

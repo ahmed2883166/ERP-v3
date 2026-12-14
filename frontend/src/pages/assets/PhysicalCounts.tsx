@@ -6,7 +6,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { assetsApi, companyIdOf, type Asset } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { today, useLookups } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import {
@@ -299,7 +299,7 @@ export default function PhysicalCountsPage() {
       <AssetCountCard companyId={companyId ?? 0} canPost={canPost} />
       <Card title="جلسات الجرد">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/assets/physical-counts/new">+ جرد جديد</Link>
+          <CreateLink className="btn btn-primary" to="/assets/physical-counts/new">+ جرد جديد</CreateLink>
         </div>
         <label>
           الحالة

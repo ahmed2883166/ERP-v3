@@ -9,7 +9,7 @@ import {
 import { useAuth } from "../auth";
 import { docNumber } from "../labels";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import {
   draftLineError,
   QtyLinesEditor,
@@ -294,7 +294,7 @@ export default function TransfersPage() {
         <>
       <Card title="قائمة التحويلات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/retail/transfers/new">+ تحويل جديد</Link>
+          <CreateLink className="btn btn-primary" to="/retail/transfers/new">+ تحويل جديد</CreateLink>
         </div>
         <ErrorBox message={actions.error} />
         {transfers.loading ? (

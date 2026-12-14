@@ -25,8 +25,7 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
-  type DataTableColumn,
-} from "../../components/ui";
+  type DataTableColumn, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { ReportToolbar } from "../../components/ReportToolbar";
@@ -350,6 +349,8 @@ export function ServiceContractsPage() {
   const startEdit = (contract: ServiceContract) => {
     setEditing(contract);
     setSelected(contract);
+    // شاشة التعديل هي نفس شاشة الإنشاء: بلا تنقّل كان الزر لا يفتح شيئًا.
+    navigate("/services/contracts/new");
     setForm({
       customer: contract.customer ? String(contract.customer) : "",
       branch: contract.branch ? String(contract.branch) : "",
@@ -614,7 +615,7 @@ export function ServiceContractsPage() {
 
       <Card title="عقود الخدمات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/services/contracts/new">+ عقد جديد</Link>
+          <CreateLink className="btn btn-primary" to="/services/contracts/new" onClick={resetForm}>+ عقد جديد</CreateLink>
         </div>
         <ListFilters
           search={search}
@@ -870,6 +871,8 @@ export function ServiceOrdersPage() {
   const startEdit = (order: ServiceOrder) => {
     setEditing(order);
     selectOrder(order);
+    // شاشة التعديل هي نفس شاشة الإنشاء: بلا تنقّل كان الزر لا يفتح شيئًا.
+    navigate("/services/orders/new");
     setForm({
       contract: order.contract ? String(order.contract) : "",
       customer: order.customer ? String(order.customer) : "",
@@ -1166,7 +1169,7 @@ export function ServiceOrdersPage() {
         <>
       <Card title="أوامر الشغل">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/services/orders/new">+ أمر شغل جديد</Link>
+          <CreateLink className="btn btn-primary" to="/services/orders/new" onClick={resetForm}>+ أمر شغل جديد</CreateLink>
         </div>
         <ListFilters
           search={search}

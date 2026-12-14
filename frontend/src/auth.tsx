@@ -108,6 +108,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem(SESSION_HINT);
+    // الفرع النشط كان يبقى بعد الخروج فيرثه المستخدم التالي على نفس المتصفح
+    // (ولو كان «كل الفروع» بلا صلاحية core:branch_all يبقى مرسَلًا في X-Branch).
+    localStorage.removeItem("erp_branch");
     setUser(null);
     setAuthed(false);
   }, []);

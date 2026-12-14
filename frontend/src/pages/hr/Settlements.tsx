@@ -11,7 +11,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -171,7 +171,7 @@ export default function SettlementsPage() {
         <>
       <Card title="التسويات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/hr/settlements/new">+ تسوية جديدة</Link>
+          <CreateLink className="btn btn-primary" to="/hr/settlements/new">+ تسوية جديدة</CreateLink>
         </div>
         {settlements.loading ? (
           <Loading />

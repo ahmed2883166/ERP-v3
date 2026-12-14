@@ -19,8 +19,7 @@ import {
   ErrorBox,
   Loading,
   PageHeader,
-  useLoad,
-} from "../../components/ui";
+  useLoad, CreateLink, LoadError } from "../../components/ui";
 import { StatementImportPanel } from "./StatementImportPanel";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -274,6 +273,17 @@ export default function ReconciliationPage() {
   };
 
   if (accounts.loading || recons.loading) return <Loading />;
+  // فشل تحميل المطابقات كان يُعرض «لا توجد مطابقات بعد» فيبدو الدفتر غير مطابَق.
+  if (recons.error || accounts.error)
+    return (
+      <LoadError
+        error={recons.error ?? accounts.error}
+        onRetry={() => {
+          recons.retry();
+          accounts.retry();
+        }}
+      />
+    );
   const unmatchedBook = (summary?.book_items ?? []).filter((i) => !i.matched);
   const unmatchedLines = summary?.unmatched_statement_lines ?? [];
 
@@ -349,9 +359,11 @@ export default function ReconciliationPage() {
         <>
       <Card title="المطابقات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/reconciliation/new">+ مطابقة</Link>
+          <CreateLink className="btn btn-primary" to="/reconciliation/new">+ مطابقة</CreateLink>
         </div>
-        {(recons.data ?? []).length === 0 ? (
+        {recons.error ? (
+          <LoadError error={recons.error} onRetry={recons.retry} />
+        ) : (recons.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مطابقات بعد." />
         ) : (
           <div className="table-wrap">

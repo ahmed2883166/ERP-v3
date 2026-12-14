@@ -3,7 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney, type SupplierAdvance } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
 import { today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
@@ -160,7 +160,7 @@ export default function SupplierAdvancesPage() {
         <>
       <Card title="قائمة الدفعات المقدمة">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/purchasing/supplier-advances/new">+ دفعة مقدمة جديدة</Link>
+          <CreateLink className="btn btn-primary" to="/purchasing/supplier-advances/new">+ دفعة مقدمة جديدة</CreateLink>
         </div>
         <ErrorBox message={actionError} />
         {advances.loading ? (

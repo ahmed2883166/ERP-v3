@@ -14,7 +14,7 @@ import {
 import { readInput } from "./commercial";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { linesSummary, statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -287,7 +287,7 @@ export default function DeliveryNotesPage() {
         <>
       <Card title="أذونات التسليم">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/retail/delivery-notes/new">+ إذن تسليم جديد</Link>
+          <CreateLink className="btn btn-primary" to="/retail/delivery-notes/new">+ إذن تسليم جديد</CreateLink>
         </div>
         <ListFilters
           search={search}

@@ -3,7 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { useLookups } from "../commercial";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -175,7 +175,7 @@ export default function BranchPurchasePoliciesPage() {
         <>
       <Card title="سياسات الفروع">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/purchasing/branch-policies/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/purchasing/branch-policies/new">+ جديد</CreateLink>
         </div>
         {policies.loading ? (
           <Loading />

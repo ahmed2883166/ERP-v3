@@ -16,8 +16,7 @@ import {
   ErrorBox,
   Loading,
   PageHeader,
-  useLoad,
-} from "../components/ui";
+  useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -179,9 +178,9 @@ export default function SalesReturnsPage() {
           فالوصول إليه كان بكتابة الرابط فقط. */}
       {!isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/retail/returns/new">
+          <CreateLink className="btn btn-primary" to="/retail/returns/new">
             + مرتجع جديد
-          </Link>
+          </CreateLink>
         </div>
       )}
       {isNew && canCreate && (

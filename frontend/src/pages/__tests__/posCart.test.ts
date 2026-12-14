@@ -41,10 +41,13 @@ describe("POS cart payload", () => {
     ]);
   });
 
-  it("clamps a bad quantity to a whole number of at least one", () => {
-    expect(normalizeQuantity(0)).toBe(1);
-    expect(normalizeQuantity(-3)).toBe(1);
-    expect(normalizeQuantity(2.7)).toBe(2);
+  // الكمية الكسرية مقبولة (الخادم Decimal بثلاث خانات): 0.5 كجم تُباع.
+  // كان الاختبار يثبّت الاقتطاع لعدد صحيح — وهو نفسه العيب (بند 62).
+  it("keeps a fractional quantity and clamps a bad one to the smallest positive", () => {
+    expect(normalizeQuantity(0)).toBe(0.001);
+    expect(normalizeQuantity(-3)).toBe(0.001);
+    expect(normalizeQuantity(2.7)).toBe(2.7);
+    expect(normalizeQuantity(0.5)).toBe(0.5);
     expect(normalizeQuantity(Number.NaN)).toBe(1);
   });
 

@@ -1715,6 +1715,25 @@ def _returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
     return total
 
 
+def _returns_net_of_wht(returns_qs):
+    """مجموع المرتجعات المرحّلة وخصم المنبع المرتجع منها، لكل فاتورة.
+
+    قيد المرتجع يخصم من 2000 صافي المرتجع بعد خصم المنبع (المرتجع يعكس
+    نصيب الخصم أيضًا). فطرح إجمالي المرتجع من المستحق الفرعي كان يترك
+    فرقًا بقدر خصم المنبع المرتجع: الدفتر 565 والمستحق 560.
+    """
+    totals = {}
+    wht = {}
+    for row in returns_qs.values("purchase_invoice_id", "subtotal", "total", "purchase_invoice__wht_rate"):
+        invoice_id = row["purchase_invoice_id"]
+        totals[invoice_id] = totals.get(invoice_id, Decimal("0")) + (row["total"] or Decimal("0"))
+        rate = row["purchase_invoice__wht_rate"] or Decimal("0")
+        if rate > 0:
+            share = ((row["subtotal"] or Decimal("0")) * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+            wht[invoice_id] = wht.get(invoice_id, Decimal("0")) + share
+    return totals, wht
+
+
 def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
@@ -1747,10 +1766,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     ).filter(effective_linked_journal_q("journal_entry"))
     if as_of_date is not None:
         returns_qs = returns_qs.filter(return_date__lte=as_of_date)
-    returns = {
-        row["purchase_invoice_id"]: row["total"] or Decimal("0")
-        for row in returns_qs.values("purchase_invoice_id").annotate(total=Sum("total"))
-    }
+    returns, returns_wht = _returns_net_of_wht(returns_qs)
     stored_qs = PaymentAllocation.objects.filter(
         payment__status=SupplierPayment.Status.POSTED,
         invoice__supplier_id=supplier.pk,
@@ -1816,9 +1832,12 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     advance_initial = advance
     result = {}
     for inv in posted:
-        owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(
-            CENT, rounding=ROUND_HALF_UP
-        )
+        owed_orig = (
+            inv.total
+            - (inv.wht_amount or Decimal("0"))
+            - returns.get(inv.pk, Decimal("0"))
+            + returns_wht.get(inv.pk, Decimal("0"))
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
         settled = stored.get(inv.pk, Decimal("0"))
         if owed_orig > settled and advance > 0:
             take = min(owed_orig - settled, advance)
@@ -1909,7 +1928,19 @@ def supplier_outstanding(company, supplier) -> Decimal:
     landed_remaining = carrying.pop("_landed_remaining", [])
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
     remaining += sum((row["remaining"] for row in landed_remaining), Decimal("0"))
-    return (supplier.opening_balance - opening_consumed + remaining - unlinked_returns).quantize(
+    # استرداد نقدي من مورّد مرحّل: قيده دائن 2000 (قبض مقابل الموردين)،
+    # فهو يعكس الرصيد المدين الذي فتحه المرتجع. بلا إضافته هنا يبقى
+    # المستحق الفرعي على رصيد المرتجع المدين بينما الدفتر صفّره.
+    from procurement.models import SupplierRefund
+
+    refunds = SupplierRefund.objects.filter(
+        company=company,
+        supplier=supplier,
+        status=SupplierRefund.Status.POSTED,
+    ).filter(effective_linked_journal_q("treasury_transaction__journal_entry")).aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    return (supplier.opening_balance - opening_consumed + remaining - unlinked_returns + refunds).quantize(
         CENT, rounding=ROUND_HALF_UP
     )
 
@@ -1973,10 +2004,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
             returns_qs = returns_qs.filter(return_date__lte=as_of_date)
         if branch is not None:
             returns_qs = returns_qs.filter(branch=branch)
-        returns = {
-            row["purchase_invoice_id"]: row["total"] or Decimal("0")
-            for row in returns_qs.values("purchase_invoice_id").annotate(total=Sum("total"))
-        }
+        returns, returns_wht = _returns_net_of_wht(returns_qs)
         # مجمع مدفوعات المورّد (بلا ربط بفاتورة) — يُخصَّص FIFO.
         # المدفوعات تستهلك أولًا الرصيد الافتتاحي (أقدم دين)، مثل جانب
         # العملاء تمامًا — بعد إصلاح supplier_outstanding ليشمله.
@@ -2056,9 +2084,12 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
             pool += -opening
         allocated = {}
         for inv in posted:
-            owed = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(
-                CENT, rounding=ROUND_HALF_UP
-            )
+            owed = (
+                inv.total
+                - (inv.wht_amount or Decimal("0"))
+                - returns.get(inv.pk, Decimal("0"))
+                + returns_wht.get(inv.pk, Decimal("0"))
+            ).quantize(CENT, rounding=ROUND_HALF_UP)
             paid_stored = stored.get(inv.pk, Decimal("0"))
             take = Decimal("0")
             if owed > paid_stored and pool > 0:
@@ -2089,9 +2120,12 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
                 remaining_carrying -= take_r
                 pool_returns -= take_r
                 owed_carrying -= take_r
-            owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(
-                CENT, rounding=ROUND_HALF_UP
-            )
+            owed_orig = (
+                inv.total
+                - (inv.wht_amount or Decimal("0"))
+                - returns.get(inv.pk, Decimal("0"))
+                + returns_wht.get(inv.pk, Decimal("0"))
+            ).quantize(CENT, rounding=ROUND_HALF_UP)
             excess = max(explicit.get(inv.pk, Decimal("0")) - owed_orig, Decimal("0")).quantize(
                 CENT, rounding=ROUND_HALF_UP
             )

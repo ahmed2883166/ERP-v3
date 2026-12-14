@@ -906,8 +906,7 @@ def settle_vat_return(
         )
     if net < 0 and -available < -net:
         raise ValueError(
-            f"الرصيد المتاح للاسترداد في 2100 ({-available}) لا يغطي مبلغ الاسترداد ({-net}) — "
-            "لا يُسترد أكثر مما استُحق."
+            f"الرصيد المتاح للاسترداد في 2100 ({-available}) لا يغطي مبلغ الاسترداد ({-net}) — لا يُسترد أكثر مما استُحق."
         )
     from treasury.models import TreasuryTransaction
     from treasury.services import post_treasury_transaction

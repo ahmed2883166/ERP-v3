@@ -903,7 +903,15 @@ def post_supplier_refund(ref, user=None):
     released_remaining = (released - supplier_refunded_total(ref.purchase_return)).quantize(
         CENT, rounding=ROUND_HALF_UP
     )
-    remaining = released_remaining
+    # سقف ثانٍ: رصيد المورّد المدين القائم فعلًا في 2000 (A3). مرتجع
+    # على فاتورة لم تُسدد يترك الذمة دائنة (ما زلنا مدينين له)، فقبض
+    # نقد منه يعيد فتح ذمة لم يسددها: 2000 دائن من جديد والنقد خرج.
+    # لا استرداد إلا بما يزيد على الدائنية — أي بحدود ما دفعناه فعلًا.
+    from purchasing.services import supplier_outstanding
+
+    outstanding = supplier_outstanding(ref.company, ref.supplier)
+    debit_room = (-outstanding).quantize(CENT, rounding=ROUND_HALF_UP) if outstanding < 0 else Decimal("0")
+    remaining = min(released_remaining, debit_room)
     if amount > remaining:
         raise ValueError(
             f"المبلغ ({amount}) يتجاوز المتبقي من المرتجع {ref.purchase_return.number} ({remaining}) — "

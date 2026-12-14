@@ -382,7 +382,9 @@ table.table,
    عمود الإجراءات ثابت لهذا السبب. بقية الأعمدة تبقى ظاهرة كلها وتُمرَّر
    تحتهما. */
 .table.sticky-actions th:last-child,
-.table.sticky-actions td:last-child {
+.table.sticky-actions td:last-child,
+.table.sticky-actions-solo th:last-child,
+.table.sticky-actions-solo td:last-child {
   position: sticky;
   inset-inline-end: 0;
   width: 16rem;
@@ -409,13 +411,23 @@ table.table,
   border-inline-start: 1px solid var(--border);
 }
 .table.sticky-actions thead th:last-child,
-.table.sticky-actions thead th:nth-last-child(2) {
+.table.sticky-actions thead th:nth-last-child(2),
+.table.sticky-actions-solo thead th:last-child {
   z-index: 3;
   background: var(--surface-muted);
 }
 .table.sticky-actions tbody tr:hover td:last-child,
-.table.sticky-actions tbody tr:hover td:nth-last-child(2) {
+.table.sticky-actions tbody tr:hover td:nth-last-child(2),
+.table.sticky-actions-solo tbody tr:hover td:last-child {
   background: var(--surface-hover);
+}
+
+/* عمود إجراءات مثبت **وحده** بلا جار: للشاشات التي الجار فيها عمود أقل
+   أهمية من عمود الحالة (العملاء والموردون: «الخصم» بين الحالة والإجراءات)،
+   فممنوع تثبيت عمود أقل أهمية، وممنوع تبديل ترتيب الأعمدة. */
+.table.sticky-actions td:last-child > .row-actions,
+.table.sticky-actions-solo td:last-child > .row-actions {
+  flex-wrap: wrap;
 }
 
 /* ---------- جدول مضغوط: أعمدة نصية أضيق ---------- */

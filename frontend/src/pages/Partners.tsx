@@ -324,7 +324,10 @@ function PartnerSection({
         <p className="muted">لا توجد بيانات بعد.</p>
       ) : (
         <div className="table-wrap">
-          <table className="table">
+          {/* عمود الإجراءات مثبت وحده (sticky-actions-solo): الجار هنا «الخصم»
+              لا «حالة الحد»، وتثبيت عمود أقل أهمية ممنوع، وترتيب الأعمدة لا
+              يتغير. الصنف يُضاف فقط حين يوجد عمود إجراءات. */}
+          <table className={`table${canEdit || canDelete ? " sticky-actions-solo table-dense" : ""}`}>
             <thead>
               <tr>
                 <th>الاسم</th>

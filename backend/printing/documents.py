@@ -397,6 +397,57 @@ def build_customer_receipt(receipt, company, template: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def build_purchase_invoice(invoice, company, template: str) -> dict:
+    """فاتورة شراء — نفس شكل ورقة فاتورة البيع (ترويسة الفرع والإجماليات
+    والمبلغ بالحروف) لأنها المستند الذي يصل للمورّد. لا رمز QR هنا: رمز
+    الفاتورة الإلكترونية (ETA) للمبيعات فقط."""
+    currency, words_total = _invoice_currency(invoice, company)
+    doc = _base(
+        company,
+        "purchase_invoice",
+        f"فاتورة شراء رقم {display_number(invoice)}",
+        invoice.branch,
+        currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(invoice.invoice_date)},
+        {"label": "تاريخ الاستحقاق", "value": _date(invoice.due_date)},
+        {"label": "المورّد", "value": _text(invoice.supplier.name)},
+        {"label": "الرقم الضريبي للمورّد", "value": _text(invoice.supplier.tax_number)},
+        {"label": "الحالة", "value": _text(invoice.get_status_display())},
+    ]
+    if invoice.journal_entry_id:
+        doc["meta"].append({"label": "رقم القيد", "value": _text(getattr(invoice.journal_entry, "number", ""))})
+    if invoice.currency_id and invoice.currency_id != company.currency_id:
+        doc["meta"].append({"label": "سعر الصرف", "value": f"{invoice.exchange_rate}"})
+    doc["columns"] = ["المنتج", "الكمية", "تكلفة الوحدة", "الضريبة %", "الإجمالي"]
+    doc["rows"] = [
+        _row(
+            _text(line.product.name if line.product_id else ""),
+            fmt_qty(line.quantity),
+            fmt_money(line.unit_cost),
+            line.tax_rate,
+            fmt_money(line.line_total),
+        )
+        for line in invoice.lines.all()
+    ]
+    totals = [
+        ("الإجمالي الفرعي", invoice.subtotal, False),
+        ("الضريبة", invoice.tax_total, False),
+    ]
+    if invoice.wht_amount:
+        totals.append(("خصم ضريبة الخصم والإضافة", invoice.wht_amount, False))
+    totals.append(("الإجمالي", invoice.total, True))
+    if invoice.currency_id and invoice.currency_id != company.currency_id:
+        totals.append(("الإجمالي بالأساسي", invoice.total * invoice.exchange_rate, True))
+    doc["totals"] = _totals(totals)
+    doc["amount_in_words"] = amount_in_words(words_total, currency)
+    if (invoice.notes or "").strip():
+        doc["meta"].append({"label": "ملاحظات", "value": invoice.notes.strip()})
+    return doc
+
+
 def build_purchase_order(order, company, template: str) -> dict:
     doc = _base(
         company,
@@ -694,6 +745,12 @@ DOCUMENTS = {
         "retail.SalesInvoice",
         ("retail", "view"),
         build_sales_invoice,
+    ),
+    "purchase_invoice": DocumentSpec(
+        "فاتورة شراء",
+        "purchasing.PurchaseInvoice",
+        ("purchasing", "view"),
+        build_purchase_invoice,
     ),
     "sales_quotation": DocumentSpec(
         "عرض سعر",

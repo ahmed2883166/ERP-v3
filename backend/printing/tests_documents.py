@@ -97,6 +97,8 @@ class PrintDocumentTests(TestCase):
         from purchasing.models import (
             GoodsReceiptLine,
             GoodsReceiptNote,
+            PurchaseInvoice,
+            PurchaseInvoiceLine,
             PurchaseOrder,
             PurchaseOrderLine,
             PurchaseReturn,
@@ -257,6 +259,29 @@ class PrintDocumentTests(TestCase):
             line_total=Decimal("400"),
         )
 
+        # فاتورة شراء: المستند الذي يصل للمورّد — تُطبع من الخادم مثل فاتورة البيع.
+        cls.purchase_invoice = PurchaseInvoice.objects.create(
+            company=company,
+            branch=branch,
+            supplier=cls.supplier,
+            number="PUR-1",
+            invoice_date=TODAY,
+            due_date=TODAY,
+            status="DRAFT",
+            subtotal=Decimal("400"),
+            tax_total=Decimal("56"),
+            total=Decimal("456"),
+            notes="توريد ديسمبر",
+        )
+        PurchaseInvoiceLine.objects.create(
+            invoice=cls.purchase_invoice,
+            product=cls.product,
+            quantity=Decimal("4"),
+            unit_cost=Decimal("100"),
+            tax_rate=Decimal("14"),
+            line_total=Decimal("400"),
+        )
+
         cls.goods_receipt = GoodsReceiptNote.objects.create(
             company=company,
             branch=branch,
@@ -374,6 +399,7 @@ class PrintDocumentTests(TestCase):
             "sales_order": cls.sales_order,
             "sales_return": cls.sales_return,
             "customer_receipt": cls.receipt,
+            "purchase_invoice": cls.purchase_invoice,
             "purchase_order": cls.purchase_order,
             "goods_receipt": cls.goods_receipt,
             "purchase_return": cls.purchase_return,
@@ -388,6 +414,7 @@ class PrintDocumentTests(TestCase):
             "sales_order": Decimal("285"),
             "sales_return": Decimal("228"),
             "customer_receipt": Decimal("1083"),
+            "purchase_invoice": Decimal("456"),
             "purchase_order": Decimal("456"),
             "goods_receipt": Decimal("400"),
             "purchase_return": Decimal("114"),
@@ -437,6 +464,24 @@ class PrintDocumentTests(TestCase):
     def test_amount_in_words_matches_the_printed_total(self):
         resp = self._get("sales_quotation")
         self.assertEqual(resp.data["amount_in_words"], amount_in_words(Decimal("570"), "EGP"))
+
+    def test_purchase_invoice_sheet_has_supplier_totals_and_words(self):
+        """فاتورة الشراء تطبع من الخادم: المورّد، الإجمالي، والمبلغ بالحروف."""
+        resp = self._get("purchase_invoice")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        data = resp.data
+        self.assertEqual(data["doc_type"], "purchase_invoice")
+        self.assertIn("فاتورة شراء", data["title"])
+        labels = [row["label"] for row in data["meta"]]
+        self.assertIn("المورّد", labels)
+        self.assertIn("الرقم الضريبي للمورّد", labels)
+        # بند واحد بكمية ٤ × ١٠٠، وإجمالي ٤٥٦ مع الضريبة.
+        self.assertEqual(len(data["rows"]), 1)
+        totals = {row["label"]: row["value"] for row in data["totals"]}
+        self.assertEqual(totals["الإجمالي"], "456.00")
+        self.assertEqual(data["amount_in_words"], amount_in_words(Decimal("456"), "EGP"))
+        # رمز الفاتورة الإلكترونية للمبيعات فقط.
+        self.assertEqual(data["qr_svg"], "")
 
     def test_sales_invoice_carries_einvoice_qr(self):
         resp = self._get("sales_invoice")

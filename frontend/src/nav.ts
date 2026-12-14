@@ -479,6 +479,25 @@ export function navSearchMatches(label: string, query: string): boolean {
 
 /** إخفاء عناصر القائمة التي لا يملك المستخدم صلاحية عرضها
  *  (نفس القاعدة التي كانت في App.tsx قبل التجميع). */
+/** موديول الشاشة من مسارها: أطول مسار في القوائم يطابق بداية المسار.
+
+القوائم تأتي من /api/modules/my-menus/ وتحمل module لكل شاشة، فهي المصدر
+الواحد لخريطة «مسار ← موديول» — تُستخدم لحارس المسارات المركزي في App.tsx
+بدل تكرار الشرط في كل مسار. مسار غير موجود في القوائم يُرجع null.
+*/
+export function moduleForPath(path: string, menus: MenuItem[]): string | null {
+  const clean = path.replace(/\/+$/, "") || "/";
+  let best: { len: number; module: string } | null = null;
+  for (const item of menus) {
+    if (!item.module) continue;
+    const menuPath = item.path.replace(/\/+$/, "") || "/";
+    if (clean === menuPath || clean.startsWith(`${menuPath}/`)) {
+      if (!best || menuPath.length > best.len) best = { len: menuPath.length, module: item.module };
+    }
+  }
+  return best ? best.module : null;
+}
+
 export function isMenuVisible(
   m: MenuItem,
   hasPerm: (code: string) => boolean,

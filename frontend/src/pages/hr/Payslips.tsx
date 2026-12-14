@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import {
   apiDownload,
   apiGet,
-  apiUrl,
+  apiBlobUrl,
   companyIdOf,
   fmtMoney,
   type BankTransferPreview,
@@ -78,7 +78,36 @@ export default function PayslipsPage() {
 
   const selected = (cycles.data ?? []).find((c) => c.id === cycleId) ?? null;
   const bankReady = selected ? BANK_READY.has(selected.status) : false;
-  const printUrl = cycleId ? apiUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/`) : "";
+  // صفحة الطباعة/المعاينة تُجلب بترويسة المصادقة ثم تُعرض من blob: فتحها
+  // كرابط أو داخل iframe لا يحمل Authorization فيرد الخادم 401.
+  const [printUrl, setPrintUrl] = useState("");
+  useEffect(() => {
+    if (!cycleId) {
+      setPrintUrl("");
+      return;
+    }
+    let alive = true;
+    apiBlobUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/`)
+      .then((url) => {
+        if (alive) setPrintUrl(url);
+      })
+      .catch((err) => {
+        if (alive) setError(err instanceof Error ? err.message : "تعذّر تحميل صفحة الطباعة");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [cycleId]);
+
+  const openPayslip = async (employeeId: number) => {
+    setError(null);
+    try {
+      const url = await apiBlobUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/?employee=${employeeId}`);
+      window.open(url, "_blank", "noopener");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر عرض القسيمة");
+    }
+  };
   const currency = payslips.data?.company.currency ?? bank.data?.currency ?? "";
 
   const downloadBankFile = async (file: "xlsx" | "csv") => {
@@ -128,11 +157,7 @@ export default function PayslipsPage() {
       header: "القسيمة",
       render: (p) => (
         <Button variant="outline-secondary" size="sm" type="button" title="عرض قسيمة الموظف" onClick={() =>
-            window.open(
-              apiUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/?employee=${p.employee.id}`),
-              "_blank",
-              "noopener",
-            )
+            void openPayslip(p.employee.id)
           }
         >
           عرض
@@ -219,7 +244,7 @@ export default function PayslipsPage() {
                 <Button variant="primary" type="button" onClick={() => setPreviewOpen(true)}>
                   معاينة القسائم
                 </Button>
-                <Button variant="outline-secondary" type="button" onClick={() => window.open(printUrl, "_blank", "noopener")}
+                <Button variant="outline-secondary" type="button" onClick={() => { if (printUrl) window.open(printUrl, "_blank", "noopener"); }}
                   title="من نافذة الطباعة اختر «حفظ كملف PDF»"
                 >
                   طباعة / حفظ PDF

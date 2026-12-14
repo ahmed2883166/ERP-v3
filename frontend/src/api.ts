@@ -280,6 +280,36 @@ export function apiUrl(path: string): string {
   return `${base()}${path}`;
 }
 
+/** يفتح صفحة HTML من الخادم (طباعة/معاينة) في تبويب جديد بترويسات المصادقة.
+
+فتحها كرابط مباشر (a href / window.open) لا يحمل ترويسة Authorization
+فيرد الخادم 401، ولو كانت الجلسة قائمة في التبويب الحالي.
+*/
+export async function apiBlobUrl(path: string): Promise<string> {
+  const res = await fetch(`${base()}${path}`, {
+    headers: authHeaders(),
+    credentials: "include",
+  });
+  if (!res.ok) {
+    let msg = `خطأ ${res.status}`;
+    try {
+      const d = (await res.json()) as { detail?: string };
+      if (d && typeof d.detail === "string") msg = d.detail;
+    } catch {
+      /* تجاهل — الرسالة الافتراضية كافية */
+    }
+    throw new Error(msg);
+  }
+  const html = await res.text();
+  return URL.createObjectURL(new Blob([html], { type: "text/html; charset=utf-8" }));
+}
+
+/** يفتح صفحة HTML بترويسات المصادقة في تبويب جديد (طباعة/معاينة). */
+export async function apiOpenHtml(path: string): Promise<void> {
+  const url = await apiBlobUrl(path);
+  window.open(url, "_blank", "noopener");
+}
+
 /** تنزيل ملف — يحفظه المتصفح بالاسم المعطى. */
 export async function apiDownload(path: string, filename: string): Promise<void> {
   const res = await fetch(`${base()}${path}`, {

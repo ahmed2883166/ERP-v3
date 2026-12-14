@@ -1060,9 +1060,14 @@ class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, views
         مستوى الشركة يظهر لمستخدم فرع ويستطيع إتمامه، فتُغلق فروق فروع
         أخرى بلا علمه. الإتمام يمر بـget_object فيُرفض معه 404.
         """
+        from core.permissions import can_view_all_branches, company_from_request
+
+        if can_view_all_branches(getattr(self.request, "user", None), company_from_request(self.request)):
+            # صاحب كل الفروع (مدير الشركة) يرى الجرد العام وجرد كل فرع.
+            return qs
         branch = self.get_active_branch()
         if branch is None:
-            return super().apply_branch_filter(qs)
+            return qs.none()
         return qs.filter(branch=branch)
 
     @_service_error

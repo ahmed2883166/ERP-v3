@@ -25,6 +25,7 @@ import {
   groupMenus,
   isMenuVisible,
   KNOWN_ROUTES,
+  moduleForPath,
   navSearchMatches,
 } from "./nav";
 import DashboardPage from "./pages/Dashboard";
@@ -225,6 +226,30 @@ function RequireAnyPerm({ perms, children }: { perms: string[]; children: ReactN
   const { hasPerm, loading } = usePermissions();
   if (loading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
   if (!perms.some((perm) => hasPerm(perm))) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
+/** حارس مسارات مركزي: أي شاشة تُفتح بلا صلاحية عرض موديولها تُحجب.
+
+كان الفحص على 7 مسارات فقط من 252، فمن يعرف الرابط يفتح أي شاشة (وتظهر
+أخطاء 403 متفرقة بدل منع الوصول). الخريطة من القوائم نفسها (moduleForPath)،
+والمسار غير المعروف يبقى كما هو (404 من الراوتر).
+*/
+function RoutePermissionGate({ menus, children }: { menus: MenuItem[]; children: ReactNode }) {
+  const { hasPerm, loading } = usePermissions();
+  const location = useLocation();
+  const module = useMemo(() => moduleForPath(location.pathname, menus), [location.pathname, menus]);
+  if (!module) return <>{children}</>;
+  if (loading) return <>{children}</>;
+  if (!hasPerm(`${module}:view`)) {
+    return (
+      <div className="page">
+        <div className="alert alert-warning">
+          لا تملك صلاحية عرض هذه الشاشة ({module}:view) — اطلبها من مدير الصلاحيات.
+        </div>
+      </div>
+    );
+  }
   return <>{children}</>;
 }
 
@@ -621,7 +646,9 @@ function Shell({ children }: { children: ReactNode }) {
             )}
           </div>
         </header>
-        <main className="content">{children}</main>
+        <main className="content">
+          <RoutePermissionGate menus={menus}>{children}</RoutePermissionGate>
+        </main>
       </div>
     </div>
   );

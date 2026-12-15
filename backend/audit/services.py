@@ -52,6 +52,7 @@ RESOURCE_LABELS = {
     "stock_transfer": "تحويل مخزون",
     "warehouse_transfer": "تحويل مخازن",
     "stock_adjustment": "تسوية مخزون",
+    "stock_cost_variance": "فرق تكلفة صرف مخزون",
     "stock_count_session": "جلسة جرد",
     "financial_approval_request": "طلب اعتماد مالي",
     "discount_approval_policy": "سياسة اعتماد الخصومات",

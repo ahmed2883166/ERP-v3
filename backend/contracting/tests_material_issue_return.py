@@ -14,7 +14,7 @@ from modules.services import activate_activity, activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from partners.services import create_customer_with_opening
 from retail.costing import receive_stock
-from retail.models import Product, Stock
+from retail.models import Product, Stock, StockCostLayer
 from warehouses.models import Warehouse
 
 from .models import Contract, MaterialIssue, MaterialIssueReturn, Project
@@ -254,6 +254,103 @@ class MaterialIssueReturnTests(TestCase):
         document.refresh_from_db()
         self.assertEqual(issue.returned_quantity, Decimal("0"))
         self.assertEqual(document.status, MaterialIssueReturn.Status.REVERSED)
+
+    def test_reversing_a_return_consumes_the_document_layers_not_fifo(self):
+        """عكس المرتجع يخصم الطبقات التي أعادها المستند، لا أرخص طبقة في المخزن.
+
+        مسبار المراجعة: صرفية 10 (6×100 + 4×120)، المخزن المستلم فيه رصيد قديم
+        5×10. مرتجع 3 قيمته 324 — العكس لازم ينقص المخزون بـ324 لا بـ30.
+        """
+        from retail.costing import receive_stock as _receive
+
+        # رصيد قديم رخيص في المخزن المستلم قبل الإرجاع.
+        _receive(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("10"),
+            source_type="test",
+            source_id="old-cheap",
+            warehouse=self.warehouse,
+        )
+        issue = self._posted_issue()
+        document = self._return(issue, "3")
+        self.assertEqual(document.total_cost, Decimal("324.00"))
+
+        def _quantity():
+            return Stock.objects.get(
+                company=self.company, branch=self.branch, product=self.product, warehouse=self.warehouse
+            ).quantity
+
+        def _layers_value():
+            return sum(
+                (
+                    layer.quantity * layer.unit_cost
+                    for layer in StockCostLayer.objects.filter(product=self.product, warehouse=self.warehouse)
+                ),
+                Decimal("0"),
+            )
+
+        before, value_before = _quantity(), _layers_value()
+        reverse_material_issue_return(document.pk, company=self.company, actor=self.user)
+        self.assertEqual(before - _quantity(), Decimal("3.000"))
+        # المخزون نقص بقيمة القيد نفسه (324) لا بقيمة الطبقة الرخيصة (30).
+        self.assertEqual(value_before - _layers_value(), Decimal("324.00"))
+        # والطبقة الرخيصة القديمة لم تُمس: العكس خصم طبقات المستند لا FIFO.
+        cheap = StockCostLayer.objects.get(product=self.product, source_id="old-cheap")
+        self.assertEqual(cheap.quantity, Decimal("5.000"))
+
+    def test_reversing_a_return_to_another_warehouse_consumes_each_chunk_from_its_own_warehouse(self):
+        """مرتجع لمخزن مختلف عن مخزن الصرف: العكس يخصم كل شريحة من مخزنها المحفوظ.
+
+        مسبار #136: المرتجع بيرجّع المخزون لمخزن مستلم مختلف، والشرائح محفوظة
+        بمخزنها الصح في layer_breakdown. العكس لازم يخصم من مخزن كل شريحة لا
+        من مخزن المستند، والطبقة القديمة في المخزن المستلم ما تتلمسش.
+        """
+        self.warehouse.is_default = True
+        self.warehouse.save(update_fields=["is_default"])
+        other = Warehouse.objects.create(company=self.company, branch=self.branch, code="W9", name="مخزن مستلم تاني")
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("10"),
+            source_type="test",
+            source_id="w9-old",
+            warehouse=other,
+        )
+        issue = self._posted_issue()
+        document = self._return(issue, "3", warehouse=other)
+        old_layer = StockCostLayer.objects.get(product=self.product, warehouse=other, source_id="w9-old")
+        self.assertEqual(old_layer.quantity, Decimal("5.000"))
+        before = Stock.objects.get(company=self.company, branch=self.branch, product=self.product, warehouse=other)
+        reverse_material_issue_return(document.pk, company=self.company, actor=self.user)
+        after = Stock.objects.get(company=self.company, branch=self.branch, product=self.product, warehouse=other)
+        self.assertEqual(before.quantity - after.quantity, Decimal("3.000"))
+        old_layer.refresh_from_db()
+        self.assertEqual(old_layer.quantity, Decimal("5.000"))
+        self.assertFalse(StockCostLayer.objects.filter(product=self.product, quantity__lt=0).exists())
+
+    def test_repeated_returns_do_not_overdraw_a_layer(self):
+        """التوزيع على المتبقي: 3 شرائح 1.000 وثلاث مرتجعات لا تتجاوز أي شريحة."""
+        issue = self._posted_issue("3")
+        documents = [self._return(issue, "1") for _ in range(3)]
+        per_layer = {}
+        for document in documents:
+            for chunk in document.layer_breakdown:
+                key = chunk.get("layer_id")
+                per_layer[key] = per_layer.get(key, Decimal("0")) + Decimal(chunk["quantity"])
+        issue.refresh_from_db()
+        self.assertEqual(issue.remaining_quantity, Decimal("0"))
+        for chunk in issue.layer_breakdown:
+            key = chunk.get("layer_id")
+            self.assertLessEqual(
+                per_layer.get(key, Decimal("0")),
+                Decimal(chunk["quantity"]),
+                f"الشريحة {key} أُرجع منها أكثر من كميتها",
+            )
 
 
 class MaterialIssueReturnApiTests(TestCase):

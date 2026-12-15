@@ -26,8 +26,8 @@ from tax.services import assert_period_not_filed
 from retail.tracking import consume_tracked_stock
 from retail.costing import (
     assert_stock_not_restored,
-    consume_stock,
     consume_stock_detail,
+    consume_stock_layers,
     restore_stock,
     restore_stock_layers,
 )
@@ -1603,9 +1603,34 @@ def material_return_breakdown(issue, quantity):
                 "warehouse_id": None,
             }
         ]
-    total = Decimal(issue.quantity)
+    # المتبقي من كل شريحة: تفصيل الصرفية ناقص ما أرجعته المرتجعات المرحّلة
+    # قبل هذا المستند. بلا ذلك يُحسب نصيب الشريحة من التفصيل الكامل كل مرة،
+    # فتتجاوز المرتجعات المتكررة كمية الشريحة.
+    returned_by_layer = {}
+    previous = ()
+    if getattr(issue, "pk", None) is not None:
+        previous = MaterialIssueReturn.objects.filter(
+            material_issue=issue, status=MaterialIssueReturn.Status.POSTED
+        ).values_list("layer_breakdown", flat=True)
+    for breakdown in previous:
+        for chunk in breakdown or []:
+            layer_id = chunk.get("layer_id")
+            returned_by_layer[layer_id] = returned_by_layer.get(layer_id, Decimal("0")) + Decimal(
+                str(chunk["quantity"])
+            )
+    for chunk in chunks:
+        layer_id = chunk.get("layer_id")
+        remaining = Decimal(str(chunk["quantity"])) - returned_by_layer.get(layer_id, Decimal("0"))
+        chunk["quantity"] = str(max(remaining, Decimal("0")))
+    chunks = [chunk for chunk in chunks if Decimal(str(chunk["quantity"])) > 0]
+
+    if not chunks:
+        raise ValueError("لا يوجد متبقٍ من شرائح هذه الصرفية للإرجاع.")
+    # المقام هو المتبقي الكلي في الشرائح لا كمية الصرفية الأصلية: بعد إرجاعات
+    # سابقة صار المتاح أقل، والنسبة تُحسب على المتاح.
+    total = sum((Decimal(str(chunk["quantity"])) for chunk in chunks), Decimal("0"))
     if total <= 0:
-        raise ValueError("صرفية بكمية صفر لا يمكن الإرجاع منها.")
+        raise ValueError("لا يوجد متبقٍ من شرائح هذه الصرفية للإرجاع.")
     exact = []
     bases = []
     for index, chunk in enumerate(chunks):
@@ -1736,7 +1761,9 @@ def post_material_issue_return(return_id, *, company, actor=None, branch_scope=N
     )
     breakdown = material_return_breakdown(issue, document.quantity)
     total_cost = material_return_cost(breakdown)
-    restore_stock_layers(
+    # الشرائح كما استُعيدت فعلًا (لا كما حُسبت): العكس يخصم هذه الطبقات
+    # نفسها بـconsume_stock_layers، فلا يسحب FIFO طبقة أخرى أرخص.
+    restored = restore_stock_layers(
         company=company,
         branch=issue.branch,
         product=issue.product,
@@ -1749,6 +1776,8 @@ def post_material_issue_return(return_id, *, company, actor=None, branch_scope=N
         # والصرفية لا تحمل مخزنًا.
         warehouse=document.warehouse,
     )
+    if restored:
+        breakdown = restored
     accounts = _accounts(company)
     entry = post_journal(
         company=company,
@@ -1796,19 +1825,38 @@ def reverse_material_issue_return(return_id, *, company, actor=None, branch_scop
         raise ValueError("المرتجع بلا قيد مرحّل.")
     issue = MaterialIssue.objects.select_for_update().get(pk=document.material_issue_id)
     _require_branch_scope(issue.branch, branch_scope, "مرتجع صرفية المواد")
-    # إخراج الكمية المُعادة من المخزن المستلم نفسه: الكمية تعود لحال ما قبل
-    # المرتجع، والقيد يُعكس بقيمته الأصلية.
-    consume_stock(
-        company=company,
-        branch=issue.branch,
-        product=issue.product,
-        quantity=document.quantity,
-        kind="PROJECT_ISSUE",
-        source_type="material_issue_return_reverse",
-        source_id=document.pk,
-        created_by=actor,
-        warehouse=document.warehouse,
-    )
+    # إخراج ما أُعيد بعينه: نفس شرائح المستند لا FIFO عام قد يسحب طبقة
+    # أرخص موجودة في المخزن المستلم، فيختلف نقص المخزون عن عكس القيد.
+    # وكل شريحة تخرج من مخزنها المحفوظ في layer_breakdown — المرتجع قد
+    # يكون أُعيد إلى مخزن غير مخزن الصرف، ومخزن المستند ليس بالضرورة
+    # مخزن الشريحة.
+    from warehouses.models import Warehouse
+
+    chunks = document.layer_breakdown or [
+        {
+            "layer_id": None,
+            "quantity": str(document.quantity),
+            "unit_cost": "0",
+            "warehouse_id": document.warehouse_id,
+        }
+    ]
+    for chunk in chunks:
+        warehouse_id = chunk.get("warehouse_id")
+        if "warehouse_id" not in chunk:
+            warehouse_id = document.warehouse_id
+        consume_stock_layers(
+            company=company,
+            branch=issue.branch,
+            product=issue.product,
+            breakdown=[chunk],
+            kind="PROJECT_ISSUE",
+            source_type="material_issue_return_reverse",
+            source_id=document.pk,
+            created_by=actor,
+            warehouse=(
+                Warehouse.objects.filter(pk=warehouse_id, company=company).first() if warehouse_id is not None else None
+            ),
+        )
     reverse_journal(document.journal_entry, created_by=actor)
     document.status = MaterialIssueReturn.Status.REVERSED
     document.save(update_fields=("status",))

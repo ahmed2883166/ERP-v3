@@ -138,3 +138,87 @@ class StockLedgerTests(TestCase):
         row = next(r for r in ledger["rows"] if r["kind"] == "NRV_WRITE_DOWN")
         self.assertEqual(row["quantity"], "0.000")
         self.assertEqual(row["value"], "-100.00")
+
+
+class StockLedgerAverageCostTests(TestCase):
+    """صنف AVG/STD: المطابقة والتقييم من رصيد المخزون لا من الطبقات.
+
+    مسبار المراجعة: صنف AVG رصيده 10 كان يطلع فرق مطابقة (10 مقابل 0)
+    وتقييمه فاضي، لأن الدفتر كان يقرأ طبقات التكلفة وحدها.
+    """
+
+    def setUp(self):
+        from warehouses.models import Warehouse
+
+        self.company, self.branch, self.user = make_company()
+        self.warehouse = Warehouse.objects.create(company=self.company, branch=self.branch, code="W1", name="مخزن")
+
+    def _avg_product(self):
+        from retail.models import Stock
+
+        product = Product.objects.create(company=self.company, name="صنف متوسط", sku="AVG-1", cost_method="AVG")
+        Stock.objects.create(
+            company=self.company,
+            branch=self.branch,
+            warehouse=self.warehouse,
+            product=product,
+            quantity=Decimal("10"),
+            average_cost=Decimal("12.5000"),
+            average_cost_initialized=True,
+        )
+        StockMovement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            warehouse=self.warehouse,
+            product=product,
+            kind=StockMovement.Kind.PURCHASE_RECEIPT,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("12.5000"),
+            source_type="goods_receipt",
+            source_id="GRN-AVG",
+        )
+        return product
+
+    def test_average_cost_product_reconciles_and_is_valuated(self):
+        product = self._avg_product()
+        today = timezone.localdate()
+        payload = stock_ledger(self.company, date_from=today, date_to=today, product=product)
+        self.assertTrue(payload["reconciliation"]["ok"], payload["reconciliation"]["mismatches"])
+        valuation = payload["valuation"]
+        self.assertEqual(len(valuation), 1)
+        self.assertEqual(Decimal(valuation[0]["quantity"]), Decimal("10.000"))
+        self.assertEqual(Decimal(valuation[0]["cost_value"]), Decimal("125.00"))
+
+    def test_standard_cost_product_is_valuated_at_standard(self):
+        from retail.models import Stock
+
+        product = Product.objects.create(
+            company=self.company,
+            name="صنف معياري",
+            sku="STD-1",
+            cost_method="STD",
+            standard_cost=Decimal("7.0000"),
+        )
+        Stock.objects.create(
+            company=self.company,
+            branch=self.branch,
+            warehouse=self.warehouse,
+            product=product,
+            quantity=Decimal("4"),
+            average_cost=Decimal("0"),
+        )
+        StockMovement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            warehouse=self.warehouse,
+            product=product,
+            kind=StockMovement.Kind.PURCHASE_RECEIPT,
+            quantity=Decimal("4"),
+            unit_cost=Decimal("7.0000"),
+            source_type="goods_receipt",
+            source_id="GRN-STD",
+        )
+        today = timezone.localdate()
+        payload = stock_ledger(self.company, date_from=today, date_to=today, product=product)
+        self.assertTrue(payload["reconciliation"]["ok"], payload["reconciliation"]["mismatches"])
+        self.assertEqual(Decimal(payload["valuation"][0]["cost_value"]), Decimal("28.00"))

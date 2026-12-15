@@ -13,7 +13,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.db.models import Sum
 
-from retail.costing import transfer_stock
+from retail.costing import resolve_cost_method, transfer_stock
 
 from audit.services import log_action, log_model_change
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
@@ -406,12 +406,16 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
 
     total_all = Decimal("0")
     reversal_source = None
+    reversal_line_costs = {}
     if transfer.reverses_id:
         # تحويل عكسي: الكمية تعود من طبقات التحويل الأصلي نفسها
         # (source_type/source_id) لا من أقدم طبقة في مخزن الوجهة —
         # فرق التكلفة بين 700 (طبقة قديمة في الوجهة) و400 (المنقول)
         # لا يُحمَّل على غير مستنده.
         reversal_source = ("warehouse_transfer", transfer.reverses.number)
+        # تكلفة كل بند كما حُفظت في مستند التحويل الأصلي — أساس عكس
+        # أصناف المتوسط/المعياري بدل متوسط الوجهة الحالي.
+        reversal_line_costs = {row.product_id: row.unit_cost for row in transfer.reverses.lines.all()}
     for line in lines:
         # تشغيلة البند: طبقات التحويل تُستهلك من طبقات التشغيلة نفسها
         # (تكلفتها لا أقدم طبقة في المخزن) وتُوسم طبقات الوجهة بها.
@@ -444,6 +448,12 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             to_batch=dest_batch,
             from_source_type=(reversal_source[0] if reversal_source else None),
             from_source_id=(reversal_source[1] if reversal_source else None),
+            strict_layers=reversal_source is not None,
+            unit_cost_override=(
+                reversal_line_costs.get(line.product_id)
+                if reversal_source is not None and resolve_cost_method(transfer.company, line.product) != "FIFO"
+                else None
+            ),
         )
         if cross_branch:
             tracking = line.product.tracking_mode
@@ -615,6 +625,36 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
     lines = list(locked.lines.select_related("product").all())
     if not lines:
         raise ValueError("التحويل بلا بنود.")
+    # طبقات التحويل الأصلي في مخزن الوجهة يجب أن تغطي كل بند بالكامل:
+    # صرف جزء من الكمية المنقولة يجعل العكس بلا تكلفة معروفة، والسقوط
+    # على سعر الشراء القديم يفسد تقييم الوجهة والتسوية بين الفرعين.
+    from retail.costing import resolve_cost_method
+    from retail.models import StockCostLayer
+
+    for line in lines:
+        if resolve_cost_method(locked.company, line.product) != "FIFO":
+            continue
+        available = sum(
+            (
+                layer.quantity
+                for layer in StockCostLayer.objects.filter(
+                    company=locked.company,
+                    branch=locked.to_warehouse.branch,
+                    warehouse=locked.to_warehouse,
+                    product=line.product,
+                    source_type="warehouse_transfer",
+                    source_id=locked.number,
+                    quantity__gt=0,
+                )
+            ),
+            Decimal("0"),
+        )
+        if available < line.quantity:
+            raise ValueError(
+                f"طبقات التحويل الأصلي من {line.product.name} غير كافية للعكس "
+                f"(المتاح {available}، المطلوب {line.quantity}) — صُرف جزء من الكمية في مخزن الوجهة؛ "
+                "اعكس الحركات اللاحقة أولًا أو أنشئ تحويلًا عكسيًا يدويًا بالكمية المتاحة."
+            )
     from django.utils import timezone
 
     from .models import WarehouseTransferLine

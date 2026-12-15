@@ -14,10 +14,12 @@
   تغيير المبلغ أو السبب أو حذف الطلب بالكامل.
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+import zlib
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 
 from audit.services import audit_values, log_action, log_model_change
 
@@ -341,6 +343,32 @@ def discount_approval_exists(
     return False
 
 
+def _approval_lock_key(company_id: int, doc_type: str, document_id: int) -> int:
+    """مفتاح القفل الاستشاري لمستند واحد: الشركة في البتات العليا وبصمة
+    (نوع المستند، رقمه) في السفلى — عدد صحيح 64-بت يقبله pg_advisory_xact_lock.
+
+    crc32 قد يتجاوز حد int4، فالصيغة ذات المعاملين كانت ترفع «integer out
+    of range»؛ المفتاح الواحد bigint يتجنب ذلك.
+    """
+    digest = zlib.crc32(f"{doc_type}:{document_id}".encode("utf-8")) & 0xFFFFFFFF
+    return (int(company_id) << 32) | digest
+
+
+def lock_document_approvals(company, doc_type: str, document_id: int) -> None:
+    """قفل استشاري على (الشركة، نوع المستند، رقمه) داخل المعاملة الحالية.
+
+    بوابة التنفيذ تقرأ طلبات الاعتماد وإنشاء الطلب يقرأ المستند: بلا قفل
+    مشترك يمرّ الاثنان معًا — مستند يُرحَّل بينما طلب اعتماد عليه يُنشأ في
+    اللحظة نفسها — فتُخالف قاعدة «طلب مفتوح يحظر التنفيذ». القفل يُحرَّر
+    بنهاية المعاملة (pg_advisory_xact_lock)، والمفتاح واحد في المسارين.
+    """
+    if connection.vendor != "postgresql":
+        return
+    key = _approval_lock_key(company.pk, doc_type, document_id)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
+
+
 def enforce_approval_gate(company, doc_type: str, document_id: int, amount, label: str = "") -> None:
     """بوابة التنفيذ العامة: إن وُجد طلب اعتماد مالي على المستند فلا
     يُنفَّذ (ترحيل/اعتماد/صرف/اقتناء) قبل اعتماده.
@@ -353,6 +381,9 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
       أقل من مبلغ المستند (زاد بعد الاعتماد) أو طلب مرفوض بلا
       اعتماد يغطي يحظر.
     """
+    # القفل قبل القراءة: إنشاء طلب اعتماد متزامن على المستند نفسه ينتظر
+    # حتى تنتهي هذه المعاملة (أو العكس)، فلا يمرّ ترحيل وطلب مفتوح معًا.
+    lock_document_approvals(company, doc_type, document_id)
     requests = list(
         FinancialApprovalRequest.objects.filter(company=company, doc_type=doc_type, document_id=document_id)
     )
@@ -421,6 +452,31 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
 
 
 # ------------------------------------------------------- دورة طلب الاعتماد
+MAX_REQUESTED_AMOUNT_DIGITS = 15
+
+
+def parse_requested_amount(raw, *, total=None) -> Decimal:
+    """المبلغ المطلوب من الطلب: Decimal صالح ومقرَّب للقرش.
+
+    ``Decimal("1e999999")`` منتهٍ (is_finite) لكن ``quantize`` عليه يرفع
+    InvalidOperation — أي 500 بدل 400. الحد الأعلى العملي يرفضه قبل التقريب.
+    """
+    try:
+        requested = Decimal(str(raw))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("المبلغ المطلوب غير صحيح.") from None
+    if not requested.is_finite() or requested < 0:
+        raise ValueError("المبلغ المطلوب لا يمكن أن يكون سالبًا.")
+    if requested.adjusted() > MAX_REQUESTED_AMOUNT_DIGITS:
+        raise ValueError("المبلغ المطلوب غير صحيح.")
+    if total is not None and _to_cents(requested) > _to_cents(total):
+        raise ValueError(
+            f"المبلغ المطلوب {_to_cents(requested)} يتجاوز قيمة المستند الفعلية {_to_cents(total)} — "
+            "لا يمكن طلب اعتماد بمبلغ أكبر من قيمة المستند وقت الطلب."
+        )
+    return _to_cents(requested)
+
+
 def _require_approver(user, company):
     """التحقق أن المستخدم يملك approvals:approve (المدير/المحاسب)."""
     if user is None or not getattr(user, "pk", None):
@@ -428,7 +484,8 @@ def _require_approver(user, company):
     from permissions.services import user_has_permission
 
     if not user_has_permission(user, company, "approvals", "approve"):
-        raise ValueError("اعتماد الطلبات المالية متاح للمدير والمحاسب فقط.")
+        # رفض صلاحية لا خطأ إدخال: 403 لا 400.
+        raise PermissionDenied("اعتماد الطلبات المالية متاح للمدير والمحاسب فقط.")
 
 
 @transaction.atomic
@@ -449,17 +506,10 @@ def create_approval_request(
         if doc_branch is not None and doc_branch.pk != branch.pk:
             raise ValueError("المستند تابع لفرع آخر خارج نطاقك — لا يمكن طلب اعتماد عليه.")
     if requested_amount is not None:
-        try:
-            requested = Decimal(str(requested_amount))
-        except Exception:
-            raise ValueError("المبلغ المطلوب غير صحيح.") from None
-        if not requested.is_finite() or requested < 0:
-            raise ValueError("المبلغ المطلوب لا يمكن أن يكون سالبًا.")
-        if _to_cents(requested) > _to_cents(total):
-            raise ValueError(
-                f"المبلغ المطلوب {_to_cents(requested)} يتجاوز قيمة المستند الفعلية {_to_cents(total)} — "
-                "لا يمكن طلب اعتماد بمبلغ أكبر من قيمة المستند وقت الطلب."
-            )
+        parse_requested_amount(requested_amount, total=total)
+    # القفل قبل فحص الطلب المفتوح: طلبان متزامنان على المستند نفسه لا
+    # يمرّان معًا فيُنشأ طلبان مفتوحان.
+    lock_document_approvals(company, doc_type, document_id)
     if FinancialApprovalRequest.objects.filter(
         company=company,
         doc_type=doc_type,
@@ -520,6 +570,9 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
     وبياناته الأساسية ولقطة المستند وقت الطلب، بينما object_id يظل
     معرّف الطلب المحذوف كما هو (عدد صحيح بلا FK).
     """
+    # الحالة تُقرأ من الصف المقفل لا من نسخة قديمة في الذاكرة: مسودة
+    # اعتُمدت للتوّ (أو أُرسلت) لا يجوز حذفها بقراءة قديمة.
+    req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.DRAFT:
         raise ValueError("لا يمكن حذف طلب ليس في حالة مسودة.")
     log_model_change(
@@ -546,6 +599,10 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
 @transaction.atomic
 def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     """إرسال طلب مسودة للاعتماد."""
+    original = req
+    # إعادة القراءة بقفل: اعتماد/رفض متزامن يسبق الإرسال لا يُرجَع
+    # APPROVED إلى PENDING بنسخة قديمة.
+    req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.DRAFT:
         raise ValueError("لا يمكن إرسال طلب ليس في حالة مسودة للاعتماد.")
     req.status = FinancialApprovalRequest.Status.PENDING
@@ -559,6 +616,7 @@ def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
         label=req.document_number,
         details={"doc_type": req.doc_type},
     )
+    _sync_request(original, req)
     return req
 
 

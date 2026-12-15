@@ -424,14 +424,25 @@ def process_submission(submission):
         submission.record.save(update_fields=["status", "last_error", "updated_at"])
         return submission
     except TransportError as exc:
-        # فشل شبكة/خدمة: يُعاد تلقائيًا إن كان قابلًا، وإلا يبقى فاشلًا بلا موعد.
+        # فشل شبكة/خدمة. نتيجة غير مؤكدة (مهلة/5xx/رد مشوّه بعد الإرسال)
+        # لا تُعاد تلقائيًا: الجهة قد تكون سجّلت الفاتورة، فالإعادة تكررها.
+        # تبقى فاشلة بلا موعد إعادة حتى يراجع المستخدم بوابة الجهة.
+        uncertain = getattr(exc, "outcome_uncertain", False)
         submission.status = EInvoiceSubmission.Status.FAILED
-        submission.error = str(exc)
+        if uncertain:
+            submission.error = (
+                "النتيجة غير مؤكدة: أُرسل الطلب ولم يصل رد موثوق من الجهة. "
+                "راجع بوابة الجهة قبل إعادة الإرسال — الإعادة قد تكرر الفاتورة."
+            )
+        else:
+            submission.error = str(exc)
         submission.next_retry_at = (
-            timezone.now() + timedelta(minutes=min(60, 5 * submission.attempts)) if exc.retryable else None
+            timezone.now() + timedelta(minutes=min(60, 5 * submission.attempts))
+            if exc.retryable and not uncertain
+            else None
         )
         submission.save(update_fields=["status", "error", "next_retry_at", "updated_at"])
-        submission.record.last_error = str(exc)
+        submission.record.last_error = submission.error
         submission.record.save(update_fields=["last_error", "updated_at"])
         return submission
     except IntegrationUnavailable as exc:

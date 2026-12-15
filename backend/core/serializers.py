@@ -1,3 +1,4 @@
+from django.db import IntegrityError, transaction
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
@@ -631,7 +632,14 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         # لا من هذا الحقل (وإلا سقط المستخدم على احتياطي لا يمثّل دوره).
         if user.role not in User.Role.values:
             user.role = User.Role.VIEWER
-        user.save()
+        try:
+            # نقطة حفظ داخلية: سباق اسم مستخدم مكرر (طلبان متزامنان
+            # يمرّان فحص التفرّد معًا) يرفع IntegrityError — يُترجم 400
+            # برسالة مفهومة بدل 500، والمعاملة الخارجية تبقى سليمة.
+            with transaction.atomic():
+                user.save()
+        except IntegrityError:
+            raise serializers.ValidationError({"username": "اسم المستخدم مستخدم بالفعل — اختر اسمًا آخر."}) from None
         role = getattr(self, "_role_to_assign", None)
         if role is not None:
             # الإسناد هو ما يمنح الصلاحيات فعلًا؛ بدونه كان الدور المخصص

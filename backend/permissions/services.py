@@ -692,11 +692,15 @@ def assert_keeps_assign_permission(actor, company, role, new_codes):
         return
     if code not in role_permission_codes(role) or code in set(new_codes or []):
         return
+    # الدور البديل لا يكفي أن يملك الصلاحية: لا بد أن يكون مسندًا لمستخدم
+    # نشط فعليًا. دور غير مسند لا يفتح باب الإسناد لأحد، فاحتسابه يسمح
+    # بإزالة الصلاحية من آخر دور مستخدم فعلًا ويقفل الباب بلا رجعة.
     still_granted = (
         RolePermission.objects.filter(
             permission__module__code=ROLE_ASSIGN_PERMISSION[0],
             permission__action=ROLE_ASSIGN_PERMISSION[1],
             role__company=company,
+            role__user_roles__user__is_active=True,
         )
         .exclude(role=role)
         .exists()

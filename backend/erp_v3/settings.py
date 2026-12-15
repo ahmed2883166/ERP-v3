@@ -84,15 +84,15 @@ TESTING = _TESTING
 DEBUG = os.environ.get("DEBUG", "false").lower() in ("1", "true", "yes")
 
 # مفتاح تشفير الحقول الحساسة عند التخزين (الرقم القومي / الحساب البنكي
-# للموظفين — Fernet). يُضبط من البيئة في الإنتاج؛ وإن لم يُضبط يُشتق
-# من SECRET_KEY كبديل للتطوير فقط (انظر core/fields.py).
-FIELD_ENCRYPTION_KEY = os.environ.get("FIELD_ENCRYPTION_KEY", "")
+# للموظفين — Fernet). يُضبط من البيئة في الإنتاج. وإن لم يُضبط يُقرأ من
+# ملف مفتاح محفوظ مع النسخ الاحتياطية، ويُولَّد مرة واحدة فقط إن لم يوجد
+# أي منهما (انظر core/encryption_key.py). التوليد الجديد فوق قاعدة قائمة
+# يجعل الحقول المشفرة غير قابلة للفك، فالحفظ والتسليم مع النسخة ضرورة.
+_FIELD_KEY_ENV = os.environ.get("FIELD_ENCRYPTION_KEY", "")
+FIELD_ENCRYPTION_KEY = _FIELD_KEY_ENV
+FIELD_ENCRYPTION_KEY_FILE = os.environ.get("FIELD_ENCRYPTION_KEY_FILE", "").strip()
 
-# غياب المفتاح في الإنتاج يوقف التشغيل برسالة واضحة (بديل SECRET_KEY للتطوير
-# فقط) — انظر core/startup.py.
 from core.startup import assert_field_encryption_key  # noqa: E402
-
-assert_field_encryption_key(FIELD_ENCRYPTION_KEY, debug=DEBUG, testing=_TESTING)
 
 # المفتاح السري: لا قيمة افتراضية في الإنتاج أبدًا. في التطوير
 # (DEBUG=true) أو أثناء الاختبارات يُستخدم مفتاح تطوير معروف؛ أما
@@ -295,6 +295,19 @@ FRONTEND_DIST = os.environ.get("FRONTEND_DIST", "").strip()
 # والافتراضي backend/backups/. في Docker يُفضَّل ربطه بمجلد دائم
 # (انظر docker-compose.yml: مجلد backups).
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "") or (BASE_DIR / "backups")
+
+# مفتاح تشفير الحقول: بيئة ← ملف محفوظ مع النسخ ← توليد مرة واحدة.
+# في الاختبارات يبقى السلوك القديم (بيئة أو اشتقاق من SECRET_KEY) حتى لا
+# تُكتب ملفات مفتاح على القرص أثناء تشغيل المجموعة.
+if _TESTING:
+    FIELD_ENCRYPTION_KEY = _FIELD_KEY_ENV
+    FIELD_ENCRYPTION_KEY_SOURCE = "testing" if _FIELD_KEY_ENV else "derived"
+else:
+    from core.encryption_key import resolve_field_encryption_key  # noqa: E402
+
+    FIELD_ENCRYPTION_KEY, FIELD_ENCRYPTION_KEY_SOURCE = resolve_field_encryption_key(_FIELD_KEY_ENV)
+
+assert_field_encryption_key(FIELD_ENCRYPTION_KEY, debug=DEBUG, testing=_TESTING)
 
 # تشفير النسخ الاحتياطية (backup/crypto.py): مفتاح مستقل عن مفتاح قاعدة
 # البيانات وعن SECRET_KEY. لا بديل مشتق: غيابه يمنع أخذ أي نسخة (لا نسخة

@@ -30,7 +30,9 @@ from petty_cash.models import PettyCashFund
 
 
 def make_company(username="admin"):
-    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+    # اسم الشركة فريد (قيد وحدة على الاسم): مساعد الاختبار يُنادى أكثر من
+    # مرة في الاختبار نفسه لشركتين، فيحمل الاسم معرّف المستخدم.
+    company = create_company_with_setup(name=f"شركة الاختبار {username}", currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

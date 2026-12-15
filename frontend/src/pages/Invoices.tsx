@@ -454,6 +454,55 @@ export default function InvoicesPage() {
     }
   };
 
+  // إرجاع فاتورة معتمدة إلى مسودة: يلزمه سبب مكتوب (يسجَّل في سجل التدقيق)
+  // ويُلغى الاعتماد. متاح للمعتمِد فقط، وللفواتير المعتمدة غير المرحّلة.
+  const returnToDraft = async (inv: Invoice) => {
+    const reason = window.prompt(
+      `سبب إرجاع الفاتورة ${inv.number ?? inv.id} إلى مسودة؟ ` +
+        "سيُلغى اعتمادها وتعود قابلة للتعديل.",
+    );
+    if (reason === null) return;
+    if (!reason.trim()) {
+      setRowError("اكتب سبب الإرجاع أولًا.");
+      return;
+    }
+    setBusyId(inv.id);
+    setRowError(null);
+    try {
+      await apiPost(`/retail/invoices/${inv.id}/return-to-draft/`, {
+        reason: reason.trim(),
+      });
+      await refresh();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر إرجاع الفاتورة");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  // عكس مرتبط: يعكس مرتجعات الفاتورة المرحّلة أولًا ثم الفاتورة نفسها،
+  // فلا تبقى قيود المرتجعات معلّقة على فاتورة معكوسة.
+  const reverseWithReturns = async (inv: Invoice) => {
+    const ok = window.confirm(
+      `عكس الفاتورة ${inv.number ?? inv.id} مع كل مرتجعاتها المرحّلة ` +
+        `(مرتجع بمبلغ ${fmtMoney(inv.returned_amount ?? 0)})؟ ` +
+        "سيُعكس كل مرتجع مرحّل ثم تُعكس الفاتورة، ويُعاد المخزون والقيود، ولا يمكن التراجع.",
+    );
+    if (!ok) return;
+    setBusyId(inv.id);
+    setRowError(null);
+    try {
+      await apiPostNoBody(`/retail/invoices/${inv.id}/reverse-with-returns/`);
+      await refresh();
+    } catch (err) {
+      setRowError(
+        err instanceof Error ? err.message : "تعذّر عكس الفاتورة مع مرتجعاتها",
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const act = async (
     inv: Invoice,
     action: "post" | "reverse" | "submit" | "approve",
@@ -1025,12 +1074,28 @@ export default function InvoicesPage() {
                                   ترحيل
                                 </Button>
                               )}
+                              {inv.status === "APPROVED" && canApprove && (
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void returnToDraft(inv)}
+                                  title="إلغاء الاعتماد وإعادة الفاتورة مسودة للتعديل — يلزم سبب مكتوب"
+                                >
+                                  إرجاع لمسودة
+                                </Button>
+                              )}
                               {inv.status === "POSTED" && canReverse && (
                                 <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void reverseWithReason(inv)}
                                 >
                                   عكس
                                 </Button>
                               )}
+                              {inv.status === "POSTED" &&
+                                canReverse &&
+                                Number(inv.returned_amount ?? 0) > 0 && (
+                                  <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void reverseWithReturns(inv)}
+                                    title="يعكس المرتجعات المرحّلة أولًا ثم الفاتورة — لا يعمل مع مرتجع مسودة"
+                                  >
+                                    عكس مع المرتجعات
+                                  </Button>
+                                )}
                               {inv.status === "DRAFT" && canDelete && (
                                 <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
                                 >

@@ -97,3 +97,26 @@ class ContractFrozenAfterBillingTests(ServicesBase):
         draft = self.make_contract(title="عقد جديد", price="1000")
         resp = self.client.patch(f"/api/services/contracts/{draft['id']}/", {"price": "2500"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
+
+
+class ContractPriceFirstCycleTests(ServicesBase):
+    def test_active_contract_price_is_editable_until_first_cycle(self):
+        from services.models import ServiceContract
+
+        contract = self.make_contract(
+            title="اشتراك قابل لتعديل السعر قبل الفوترة",
+            billing_mode="MONTHLY",
+            price="1000",
+            start_date=str(self.today.replace(day=1)),
+            billing_day=1,
+        )
+        self.activate_contract(contract["id"])
+        url = f"/api/services/contracts/{contract['id']}/"
+        changed = self.client.patch(url, {"price": "2500"}, format="json")
+        self.assertEqual(changed.status_code, 200, changed.content)
+        cycle = self.client.post(f"{url}generate-cycle/", {"period": str(self.today)}, format="json")
+        self.assertEqual(cycle.status_code, 201, cycle.content)
+        rejected = self.client.patch(url, {"price": "3000"}, format="json")
+        self.assertEqual(rejected.status_code, 400, rejected.content)
+        self.assertIn("لا يمكن تعديل قيم العقد المالية", rejected.data["non_field_errors"][0])
+        self.assertEqual(ServiceContract.objects.get(pk=contract["id"]).price, Decimal("2500.00"))

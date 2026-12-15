@@ -3027,16 +3027,25 @@ def _impairment_refundable(asset: Asset, component, as_of=None) -> Decimal:
     """رصيد الانخفاضات المحمّلة على قائمة الدخل ولم تُردّ بعد للوحدة.
 
     = مجموع تعديلات الاضمحلال حتى تاريخ الحدث − ما رُدّ منها في
-    زيادات إعادة تقييم سابقة (to_expense). لا يقل عن صفر.
+    زيادات إعادة تقييم سابقة (to_expense) − عكسات الاضمحلال المرحّلة.
+    إغفال عكس الاضمحلال كان يترك الرصيد القابل للرد كاملًا بعد أن رُدّ
+    جزء منه بمستند عكس، فتُردّ الزيادة اللاحقة خسارةً أُعيدت فعلًا.
+    لا يقل عن صفر.
     """
     impairments = AssetAdjustment.objects.filter(asset=asset, component=component, kind=AssetAdjustment.Kind.IMPAIRMENT)
     refunds = AssetAdjustment.objects.filter(asset=asset, component=component, kind=AssetAdjustment.Kind.REVALUATION)
     if as_of is not None:
         impairments = impairments.filter(event_date__lte=as_of)
         refunds = refunds.filter(event_date__lte=as_of)
+    reversals = AssetImpairmentReversal.objects.filter(
+        asset=asset, component=component, status=AssetImpairmentReversal.Status.POSTED
+    )
+    if as_of is not None:
+        reversals = reversals.filter(event_date__lte=as_of)
     charged = sum((_q(row.amount) for row in impairments), ZERO)
     refunded = sum((_q(row.to_expense) for row in refunds), ZERO)
-    return max(charged - refunded, ZERO)
+    reversed_amount = sum((_q(row.reversal_amount) for row in reversals), ZERO)
+    return max(charged - refunded - reversed_amount, ZERO)
 
 
 # ------------------------------------------------------- عكس الاضمحلال

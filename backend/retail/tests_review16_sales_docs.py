@@ -88,10 +88,15 @@ class SalesDocumentGuardsTests(TestCase):
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(Decimal(response.data["lines"][0]["unit_price"]), Decimal("0.00"))
 
-    def test_draft_order_conversion_still_allowed(self):
-        # سلوك قائم ومقصود (retail.tests_branch_isolation): تحويل المسودة
-        # إلى فاتورة مسودة مسموح — لا ترحيل فيه. القفل فقط أُضيف.
+    def test_draft_order_conversion_refused_until_confirmed(self):
+        # القرار الحالي (دفعة 4 ثم دفعة 5): أمر المسودة يُؤكَّد أولًا، فلا
+        # تُثبَّت فوترة بيع لم يوافق عليه أحد. بعد التأكيد يمرّ التحويل.
         order_id = self._order().data["id"]
+        response = self.client.post(f"/api/retail/orders/{order_id}/convert_to_invoice/", {}, format="json")
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("أمر بيع مسودة", response.content.decode())
+        confirm = self.client.post(f"/api/retail/orders/{order_id}/confirm/", {}, format="json")
+        self.assertEqual(confirm.status_code, 200, confirm.content)
         response = self.client.post(f"/api/retail/orders/{order_id}/convert_to_invoice/", {}, format="json")
         self.assertEqual(response.status_code, 201, response.content)
 

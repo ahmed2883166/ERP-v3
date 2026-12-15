@@ -512,6 +512,10 @@ class SalesChainBranchTests(BranchIsolationBase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         order_id = resp.data["id"]
+        # أمر المسودة لا يُفوتر قبل التأكيد (قرار دفعة 4/5) — التأكيد جزء من
+        # المسار الطبيعي، والتأكيد هنا لا يغيّر ما يخصّه الاختبار: فرع الفاتورة.
+        resp = self.client.post(f"{BASE}orders/{order_id}/confirm/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
         resp = self.client.post(f"{BASE}orders/{order_id}/convert_to_invoice/", {}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["branch"], self.branch.pk)

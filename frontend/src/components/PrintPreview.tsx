@@ -41,6 +41,7 @@ export type PrintDocType =
   | "ar_aging"
   | "ap_aging"
   | "cash_flow"
+  | "cash_flow_indirect"
   | "sales_tax"
   | "payroll_tax"
   | "social_insurance"
@@ -69,6 +70,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   trial_balance: "ميزان المراجعة",
   vat_return: "إقرار ضريبة القيمة المضافة",
   cash_flow: "قائمة التدفقات النقدية",
+  cash_flow_indirect: "التدفقات النقدية — غير المباشرة",
   sales_tax: "تقرير ضريبة المبيعات والمشتريات",
   payroll_tax: "تقرير ضريبة كسب العمل",
   social_insurance: "تقرير التأمينات الاجتماعية",

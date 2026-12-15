@@ -73,6 +73,7 @@ const MedicalReceivablesAgingPage = lazy(() =>
 );
 const BalanceSheetComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.BalanceSheetComparisonPage })));
 const CashFlowPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowPage })));
+const CashFlowIndirectPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowIndirectPage })));
 const EquityStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.EquityStatementPage })));
 const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.GeneralLedgerPage })));
 const IncomeStatementComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.IncomeStatementComparisonPage })));
@@ -780,6 +781,7 @@ export default function App() {
                   <Route path="/reports/balance-sheet-comparison" element={<BalanceSheetComparisonPage />} />
                   <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
                   <Route path="/reports/cash-flow" element={<CashFlowPage />} />
+                  <Route path="/reports/cash-flow-indirect" element={<CashFlowIndirectPage />} />
                   <Route path="/reports/equity-statement" element={<EquityStatementPage />} />
                   <Route path="/reports/ratios" element={<RatiosPage />} />
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />

@@ -28,7 +28,7 @@ from hr.services import seed_company_hr_defaults
 
 
 def make_company(username="admin"):
-    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=f"شركة الاختبار {username}", currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

@@ -29,7 +29,7 @@ JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
 
 def make_company(country="EG", currency="EGP", username="admin"):
     company = create_company_with_setup(
-        name="شركة الاختبار",
+        name=f"شركة الاختبار {username}",
         currency_code=currency,
         country=country,
     )

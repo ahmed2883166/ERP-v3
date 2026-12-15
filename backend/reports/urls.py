@@ -6,6 +6,7 @@ from .views import (
     MedicalReceivablesAgingView,
     ArAgingView,
     BalanceSheetView,
+    CashFlowIndirectView,
     CashFlowView,
     DashboardSummaryView,
     EquityStatementView,
@@ -50,6 +51,11 @@ urlpatterns = [
     # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية (من النواة).
     path("trial-balance/", TrialBalanceComparisonView.as_view(), name="trial-balance-comparison"),
     path("cash-flow/", CashFlowView.as_view(), name="cash-flow"),
+    path(
+        "cash-flow-indirect/",
+        CashFlowIndirectView.as_view(),
+        name="cash-flow-indirect",
+    ),
     path("fx-reclass-review/", FxReclassReviewView.as_view(), name="fx-reclass-review"),
     path("stock-ledger/", StockLedgerView.as_view(), name="stock-ledger"),
     path("subcontractor-payables/", SubcontractorPayablesView.as_view(), name="subcontractor-payables"),

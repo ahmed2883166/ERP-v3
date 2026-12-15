@@ -259,6 +259,20 @@ class CashFlowView(_ReportView):
         return self._respond(request, "cash-flow", payload)
 
 
+class CashFlowIndirectView(_ReportView):
+    """قائمة التدفقات النقدية بالطريقة غير المباشرة — ومطابقتها مع المباشرة."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.cash_flow_indirect(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "cash-flow-indirect", payload)
+
+
 class RatiosView(_ReportView):
     """النسب المالية — الحالية + سنة المقارنة (افتراضيًا السنة السابقة)."""
 

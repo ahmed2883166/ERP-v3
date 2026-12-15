@@ -4685,3 +4685,156 @@ def top_suppliers(company, date_from, date_to, limit=10, branch=None) -> dict:
         "rows": data["rows"][:limit],
         "grand_total": data["grand_total"],
     }
+
+
+# ---------------------------------------------------------------------------
+# التدفقات النقدية — الطريقة غير المباشرة
+# ---------------------------------------------------------------------------
+#
+# تبدأ بصافي ربح الفترة، ثم:
+#   1) تسويات غير نقدية تُضاف/تُخصم من الربح (إهلاك، فروق عملة، تخفيض NRV،
+#      أرباح/خسائر استبعاد أصول).
+#   2) التغير في رأس المال العامل (زيادة أصل تشغيلي تستهلك نقدًا، زيادة التزام
+#      تُوفّر نقدًا).
+#   3) الاستثمارية والتمويلية: من القائمة المباشرة نفسها (تدفقات نقدية فعلية
+#      لا تُستنتج من الربح).
+# ثم يُقارن المجموع بصافي التغير في النقد من القائمة المباشرة على نفس الفترة،
+# وأي فرق يظهر في سطر «فروق غير مصنفة» بقيمته كما هي — لا يُقرَّب إلى صفر
+# ولا يُوزَّع على البنود.
+#
+# ملاحظتان محاسبيتان مقصودتان:
+# - تخفيض NRV يُضاف كتسوية غير نقدية، ويُستبعد أثره من تغير المخزون (وإلا
+#   عُدّ مرتين: مرة كخسارة غير نقدية ومرة كنقص مخزون يبدو تحصيلًا).
+# - أثر فروق العملة على النقدية يأتي عبر تسوية فروق العملة في الربح، فلا
+#   يُضاف سطر fx_effect المباشر مرة ثانية في الطريقة غير المباشرة.
+
+# مجموعات التسويات غير النقدية: (المفتاح، الاسم، أكواد مصروفات، أكواد إيرادات)
+_CFI_NON_CASH_GROUPS = (
+    ("depreciation", "إهلاك الأصول الثابتة", ("6400",), ()),
+    ("fx_differences", "فروق إعادة تقييم العملة", ("5710", "5720"), ("4710", "4720")),
+    ("nrv_write_down", "تخفيض المخزون إلى صافي القيمة البيعية", ("5200",), ()),
+    ("asset_disposal", "أرباح/خسائر بيع واستبعاد الأصول", ("6401",), ("4210",)),
+)
+
+# التغير في رأس المال العامل: (المفتاح، الاسم، أكواد أصول، أكواد خصوم)
+_CFI_WORKING_CAPITAL_GROUPS = (
+    ("receivables", "العملاء وأوراق القبض", ("1100", "1120", "1140", "1230"), ()),
+    ("inventory", "المخزون", ("1200", "1210", "1220"), ()),
+    ("prepaid", "مصروفات مقدمة وأصول تشغيلية", ("1150", "1160", "1170", "1180", "1190", "1300", "1310", "1990"), ()),
+    ("payables", "الموردون", (), ("2000", "2020")),
+    ("accruals", "مصروفات وضرائب مستحقة", (), ("2100", "2110", "2120", "2130", "2200", "2210", "2300", "2320")),
+    ("advances", "إيرادات مقدمة من العملاء", (), ("2140",)),
+)
+
+
+def _cfi_rows(company, date_to, branch=None):
+    """أرصدة الحسابات حتى تاريخ — خريطة كود ← سطر ميزان المراجعة."""
+    from accounting.services import trial_balance as _trial_balance
+
+    rows = _trial_balance(company, date_to=date_to, branch=branch)["rows"]
+    return {row["code"]: row for row in rows}
+
+
+def _cfi_signed(row):
+    """رصيد الحساب في اتجاهه الطبيعي: مدين للأصول/المصروفات، دائن لغيرها."""
+    if row is None:
+        return ZERO
+    debit = Decimal(str(row["debit"] or "0"))
+    credit = Decimal(str(row["credit"] or "0"))
+    if row["kind"] in ("liability", "equity", "revenue"):
+        return credit - debit
+    return debit - credit
+
+
+def _cfi_sum(index, codes):
+    total = ZERO
+    for code in codes:
+        total += _cfi_signed(index.get(code))
+    return total
+
+
+def cash_flow_indirect(company, date_from, date_to, branch=None):
+    """قائمة التدفقات النقدية بالطريقة غير المباشرة لنفس الفترة.
+
+    النتيجة تحمل الطريقتين معًا: صافي الطريقة غير المباشرة، وصافي القائمة
+    المباشرة (`direct_net_cash_flow`)، والفرق بينهما في `difference` ويظهر
+    أيضًا كسطر `unclassified` داخل القائمة حتى يتساوى المجموعان ولا يضيع فرق.
+    """
+    direct = cash_flow(company, date_from, date_to, branch=branch)
+    statement = income_statement(company, date_from, date_to, branch=branch)
+    net_income = Decimal(str(statement["net_income"]))
+
+    opening_index = _cfi_rows(company, date_from - datetime.timedelta(days=1), branch=branch)
+    closing_index = _cfi_rows(company, date_to, branch=branch)
+
+    adjustments = []
+    adjustments_total = ZERO
+    for key, label, expense_codes, revenue_codes in _CFI_NON_CASH_GROUPS:
+        expense_part = _cfi_sum(closing_index, expense_codes) - _cfi_sum(opening_index, expense_codes)
+        revenue_part = _cfi_sum(closing_index, revenue_codes) - _cfi_sum(opening_index, revenue_codes)
+        # مصروف غير نقدي يُضاف للربح، وإيراد غير نقدي يُخصم منه.
+        amount = (expense_part - revenue_part).quantize(CENT, rounding=ROUND_HALF_UP)
+        adjustments.append({"key": key, "label": label, "amount": _money(amount)})
+        adjustments_total += amount
+
+    nrv_amount = Decimal(next(a["amount"] for a in adjustments if a["key"] == "nrv_write_down"))
+
+    working_capital = []
+    working_capital_total = ZERO
+    for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+        asset_change = _cfi_sum(closing_index, asset_codes) - _cfi_sum(opening_index, asset_codes)
+        liability_change = _cfi_sum(closing_index, liability_codes) - _cfi_sum(opening_index, liability_codes)
+        if key == "inventory":
+            # تخفيض NRV أنقص المخزون بلا نقد: يُستبعد من التغير النقدي.
+            asset_change += nrv_amount
+        amount = (liability_change - asset_change).quantize(CENT, rounding=ROUND_HALF_UP)
+        working_capital.append(
+            {
+                "key": key,
+                "label": label,
+                "change": _money(liability_change - asset_change),
+                "amount": _money(amount),
+            }
+        )
+        working_capital_total += amount
+
+    operating_net = (net_income + adjustments_total + working_capital_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    investing_net = Decimal(str(direct["investing"]["net"]))
+    financing_net = Decimal(str(direct["financing"]["net"]))
+    transfers_net = Decimal(str(direct["transfers"]["net"]))
+    direct_net = Decimal(str(direct["net_cash_flow"]))
+
+    subtotal = operating_net + investing_net + financing_net + transfers_net
+    unclassified = (direct_net - subtotal).quantize(CENT, rounding=ROUND_HALF_UP)
+    total_net = (subtotal + unclassified).quantize(CENT, rounding=ROUND_HALF_UP)
+    return {
+        "company": company.id,
+        "branch_id": branch.pk if branch else None,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "method": "غير المباشرة — من صافي الربح وتسوياته وتغير رأس المال العامل",
+        "net_income": _money(net_income),
+        "adjustments": adjustments,
+        "adjustments_total": _money(adjustments_total),
+        "working_capital": working_capital,
+        "working_capital_total": _money(working_capital_total),
+        "operating": {"net": _money(operating_net)},
+        "investing": {
+            "inflows": direct["investing"]["inflows"],
+            "outflows": direct["investing"]["outflows"],
+            "net": _money(investing_net),
+        },
+        "financing": {
+            "inflows": direct["financing"]["inflows"],
+            "outflows": direct["financing"]["outflows"],
+            "net": _money(financing_net),
+        },
+        "transfers": {"net": _money(transfers_net)},
+        "unclassified": _money(unclassified),
+        "difference": _money(unclassified),
+        "reconciles": unclassified == ZERO,
+        "net_cash_flow": _money(total_net),
+        "direct_net_cash_flow": _money(direct_net),
+        "opening_cash": direct["opening_cash"],
+        "closing_cash": direct["closing_cash"],
+    }

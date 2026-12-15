@@ -4170,9 +4170,7 @@ def post_stock_transfer(
         line.shipped_quantity = line.quantity
         line.received_quantity = line.quantity
         line.save(update_fields=["unit_cost", "shipped_quantity", "received_quantity"])
-    _post_transfer_journal(
-        transfer, total_all, transfer.transfer_date, created_by, rounding_difference=rounding_total
-    )
+    _post_transfer_journal(transfer, total_all, transfer.transfer_date, created_by, rounding_difference=rounding_total)
     transfer.status = StockTransfer.Status.POSTED
     transfer.save(update_fields=["number", "status"])
     # مسار الخطوة الواحدة كان يمرّ بلا أثر (الشحن والاستلام فقط كان
@@ -4553,9 +4551,7 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
             raise ValueError(
                 f"سيريالات الرصيد الافتتاحي غير موجودة ({', '.join(missing[:5])}) — لا يمكن عكس الرصيد الافتتاحي."
             )
-        blocked = [
-            serial.serial_number for serial in serials if serial.status != ProductSerial.Status.AVAILABLE
-        ]
+        blocked = [serial.serial_number for serial in serials if serial.status != ProductSerial.Status.AVAILABLE]
         if blocked:
             raise ValueError(
                 f"سيريالات الرصيد الافتتاحي لم تعد متاحة ({', '.join(blocked[:5])}) — "

@@ -1053,7 +1053,9 @@ def transfer_stock(
         batch=batch,
         layer_source=((from_source_type, from_source_id) if from_source_type else None),
     )
-    exact_total = sum((Decimal(str(chunk["quantity"])) * Decimal(str(chunk["unit_cost"])) for chunk in chunks), Decimal("0"))
+    exact_total = sum(
+        (Decimal(str(chunk["quantity"])) * Decimal(str(chunk["unit_cost"])) for chunk in chunks), Decimal("0")
+    )
     method = resolve_cost_method(company, product)
     dest_stock = _get_stock(company, to_branch, product, warehouse=resolved_to)
     # طبقة وجهة لكل شريحة دائمًا وبفرع/مخزن الوجهة — أيًا كانت
@@ -1652,9 +1654,9 @@ def _distribute_amount_over_layers(layers, amount):
     residual = (amount - added).quantize(CENT, rounding=ROUND_HALF_UP)
     if residual != 0:
         target = max(distribution, key=lambda entry: (entry["quantity"], entry["layer"].pk))
-        adjusted_unit = (
-            (target["quantity"] * target["unit_cost"] + residual) / target["quantity"]
-        ).quantize(COST4, rounding=ROUND_HALF_UP)
+        adjusted_unit = ((target["quantity"] * target["unit_cost"] + residual) / target["quantity"]).quantize(
+            COST4, rounding=ROUND_HALF_UP
+        )
         if adjusted_unit < 0:
             adjusted_unit = Decimal("0")
         target["unit_cost"] = adjusted_unit

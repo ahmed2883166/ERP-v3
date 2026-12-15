@@ -5,15 +5,21 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('retail', '0038_customeradvance_lock_auto_allocation'),
+        ("retail", "0038_customeradvance_lock_auto_allocation"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='stockcostlayer',
-            name='batch',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='cost_layers', to='retail.productbatch', verbose_name='التشغيلة'),
+            model_name="stockcostlayer",
+            name="batch",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="cost_layers",
+                to="retail.productbatch",
+                verbose_name="التشغيلة",
+            ),
         ),
     ]

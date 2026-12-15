@@ -178,9 +178,7 @@ class BatchStockCountTests(TestCase):
             Stock.objects.get(branch=self.branch, warehouse=self.wh_b, product=self.product).quantity, Decimal("8")
         )
         # المخزن الافتراضي لم يُمسّ (ولا صف له أصلًا).
-        self.assertFalse(
-            Stock.objects.filter(branch=self.branch, warehouse=self.wh_a, product=self.product).exists()
-        )
+        self.assertFalse(Stock.objects.filter(branch=self.branch, warehouse=self.wh_a, product=self.product).exists())
         batch.refresh_from_db()
         self.assertEqual(batch.quantity, Decimal("8"))
         self.assertEqual(_layer_quantity(self.company, self.branch, self.product, batch=batch), Decimal("8"))

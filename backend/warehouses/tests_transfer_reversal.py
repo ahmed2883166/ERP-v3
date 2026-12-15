@@ -65,9 +65,7 @@ class WarehouseTransferReversalTests(TestCase):
             to_warehouse=self.wh_b,
             transfer_date=self.today,
         )
-        WarehouseTransferLine.objects.create(
-            transfer=transfer, product=self.product, quantity=Decimal(str(qty))
-        )
+        WarehouseTransferLine.objects.create(transfer=transfer, product=self.product, quantity=Decimal(str(qty)))
         return post_warehouse_transfer(transfer, created_by=self.user)
 
     def test_reversal_consumes_original_transfer_layers_not_destination_fifo(self):
@@ -98,7 +96,9 @@ class WarehouseTransferReversalTests(TestCase):
         self.assertEqual(
             StockCostLayer.objects.filter(
                 branch=self.branch, warehouse=self.wh_b, product=self.product, unit_cost=Decimal("50.0000")
-            ).first().quantity,
+            )
+            .first()
+            .quantity,
             Decimal("0"),
         )
 
@@ -123,9 +123,7 @@ class WarehouseTransferReversalTests(TestCase):
         transfer = post_warehouse_transfer(transfer, created_by=self.user)
         reversal = reverse_warehouse_transfer(transfer, created_by=self.user, reason="خطأ في التحويل")
         self.assertEqual(reversal.branch_id, branch2.pk)
-        self.assertEqual(
-            Stock.objects.get(branch=branch2, warehouse=wh_c, product=self.product).quantity, Decimal("0")
-        )
+        self.assertEqual(Stock.objects.get(branch=branch2, warehouse=wh_c, product=self.product).quantity, Decimal("0"))
         self.assertEqual(
             Stock.objects.get(branch=self.branch, warehouse=self.wh_a, product=self.product).quantity, Decimal("4")
         )

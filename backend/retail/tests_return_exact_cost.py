@@ -93,9 +93,7 @@ class ReturnExactCostTests(TestCase):
         sales_return = self._return(1000)
         line = sales_return.lines.get()
         self.assertEqual(line.cogs_amount, expected)
-        self.assertEqual(
-            sum((row.cogs_amount for row in sales_return.lines.all()), Decimal("0")), expected
-        )
+        self.assertEqual(sum((row.cogs_amount for row in sales_return.lines.all()), Decimal("0")), expected)
 
     def test_partial_return_uses_proportional_exact_cost(self):
         """رد 500 وحدة: نصيبها من التكلفة الأصلية بالضبط (تنصيفها)."""

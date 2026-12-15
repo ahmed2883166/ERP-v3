@@ -5,15 +5,21 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('warehouses', '0005_wh_transfer_number_at_posting'),
+        ("warehouses", "0005_wh_transfer_number_at_posting"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='warehousetransfer',
-            name='reverses',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='reversals', to='warehouses.warehousetransfer', verbose_name='يعكس التحويل'),
+            model_name="warehousetransfer",
+            name="reverses",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="reversals",
+                to="warehouses.warehousetransfer",
+                verbose_name="يعكس التحويل",
+            ),
         ),
     ]

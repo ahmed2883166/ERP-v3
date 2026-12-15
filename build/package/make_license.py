@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import json
 import os
 import stat
@@ -72,13 +73,49 @@ def _public_pem(public_key) -> str:
     )
 
 
-def _load_private(path: Path):
+def _resolve_private_source(value: str) -> tuple[Path | None, bytes | None]:
+    """مصدر المفتاح الخاص: مسار ملف، أو محتواه (PEM أو base64 سطر واحد).
+
+    الأداة تُشغَّل على جهاز المالك، والمفتاح الخاص لا يُحفظ في المستودع ولا
+    في أي ملف داخل الحزمة. فيُقبل من متغير بيئة: محتوى PEM مباشرة
+    (`ADMRAIL_LICENSE_PRIVATE_KEY`) أو مسار آمن (`ADMRAIL_LICENSE_KEY_FILE`)،
+    ومن `--private-key` كمسار كما كان. القيمة قد تكون PEM متعدد الأسطر أو
+    نفس PEM بترميز base64 على سطر واحد (كما يُحفظ في الخزنة).
+    """
+    if not value:
+        value = (os.environ.get("ADMRAIL_LICENSE_KEY_FILE") or "").strip()
+    if value:
+        candidate = Path(value).expanduser()
+        try:
+            if candidate.is_file():
+                return candidate, None
+        except OSError:
+            pass
+    inline = (value or os.environ.get("ADMRAIL_LICENSE_PRIVATE_KEY") or "").strip()
+    if not inline:
+        raise SystemExit(
+            "المفتاح الخاص مطلوب: --private-key <path>، أو ADMRAIL_LICENSE_KEY_FILE=<path>، "
+            "أو ADMRAIL_LICENSE_PRIVATE_KEY=<PEM أو base64 لسطر واحد>."
+        )
+    if "BEGIN" in inline:
+        return None, inline.encode("utf-8")
     try:
-        key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        decoded = base64.b64decode(inline, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise SystemExit("قيمة المفتاح الخاص ليست مسارًا ولا PEM ولا base64 صالحًا.") from exc
+    if b"BEGIN" not in decoded:
+        raise SystemExit("المفتاح الخاص بعد فك base64 ليس PEM صالحًا.")
+    return None, decoded
+
+
+def _load_private(path: Path | None = None, data: bytes | None = None):
+    try:
+        raw = data if data is not None else path.read_bytes()
+        key = serialization.load_pem_private_key(raw, password=None)
     except OSError as exc:
         raise SystemExit(f"لا يمكن قراءة المفتاح الخاص: {path} ({exc})") from exc
     except (ValueError, TypeError) as exc:
-        raise SystemExit(f"الملف ليس مفتاحًا خاصًا PEM صالحًا: {path} ({exc})") from exc
+        raise SystemExit(f"ليس مفتاحًا خاصًا PEM صالحًا: {path or 'قيمة البيئة'} ({exc})") from exc
     if not isinstance(key, ec.EllipticCurvePrivateKey):
         raise SystemExit("المفتاح الخاص ليس ECDSA — استخدم init-keys لتوليد مفتاح صالح.")
     return key
@@ -117,7 +154,8 @@ def cmd_init_keys(opts) -> int:
 
 
 def cmd_issue(opts) -> int:
-    private = _load_private(Path(opts.private_key).expanduser())
+    private_path, private_data = _resolve_private_source(opts.private_key or "")
+    private = _load_private(private_path, private_data)
     customer = (opts.customer or "").strip()
     if not customer:
         raise SystemExit("اسم العميل مطلوب: --customer")
@@ -205,7 +243,12 @@ def main(argv=None) -> int:
     p_init.set_defaults(func=cmd_init_keys)
 
     p_issue = sub.add_parser("issue", help="إصدار ملف ترخيص موقّع لعميل")
-    p_issue.add_argument("--private-key", required=True)
+    p_issue.add_argument(
+        "--private-key",
+        default="",
+        help="مسار المفتاح الخاص، أو اتركه فارغًا لقراءته من ADMRAIL_LICENSE_KEY_FILE أو "
+        "ADMRAIL_LICENSE_PRIVATE_KEY (PEM أو base64 لسطر واحد).",
+    )
     p_issue.add_argument("--customer", required=True)
     p_issue.add_argument("--expires", default="", help="YYYY-MM-DD أو فارغ لترخيص بلا انتهاء")
     p_issue.add_argument("--machine", default="", help="معرّف الجهاز (اختياري) لربط الترخيص بجهاز واحد")

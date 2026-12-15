@@ -208,6 +208,22 @@ class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.M
     """
 
     settings_action = "تعديل إقرار القيمة المضافة"
+    # تعديل المسودة وحذفها لهما تدقيقهما هنا (قبل ← بعد في التعديل،
+    # ولقطة كاملة في الحذف). الإنشاء والتقديم والتسوية يسجّلها tax.services
+    # نفسها، فلا تُكرَّر هنا.
+    audit_resource_type = "vat_return"
+    audit_fields = (
+        "period_key",
+        "period_start",
+        "period_end",
+        "status",
+        "opening_balance",
+        "output_tax",
+        "input_tax",
+        "adjustment",
+        "adjustment_reason",
+        "net_payable",
+    )
     queryset = VatReturn.objects.select_related("settlement_entry", "filed_record").all()
 
     def initial(self, request, *args, **kwargs):
@@ -284,15 +300,19 @@ class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.M
                     {"detail": "سبب التسوية إلزامي عند وجود مبلغ تسوية."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            serializer.save()
             from .services import vat_net_payable
 
+            before = audit_values(locked, self.audit_fields)
+            serializer.save()
             # نفس معادلة المعاينة وإعادة الحساب، ومنها الرصيد الافتتاحي:
             # حسابها هنا بلا الافتتاحي كان يحفظ صافيًا أقل من الصحيح.
             locked.net_payable = vat_net_payable(
                 locked.output_tax, locked.input_tax, locked.opening_balance, locked.adjustment
             )
             locked.save(update_fields=["net_payable"])
+            # سطر تدقيق بالقيم القديمة والجديدة: تعديل مسودة بلا أثر كان
+            # يترك فرقًا أو سببًا مغيَّرًا بلا سجل يفسّره عند التقديم.
+            self._audit_settings_change("update", locked, before=before)
             return Response(self.get_serializer(locked).data)
 
     def perform_destroy(self, instance):
@@ -308,6 +328,8 @@ class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.M
             locked = VatReturn.objects.select_for_update().get(pk=instance.pk)
             if locked.status != VatReturn.Status.DRAFT:
                 raise ValidationError({"detail": "لا يمكن حذف إقرار مقدَّم — الحذف للمسودة وحدها."})
+            # اللقطة قبل الحذف: الصف يختفي فلا يُقرأ بعده.
+            self._audit_settings_change("delete", locked)
             locked.delete()
 
     @action(detail=False, methods=["get"])

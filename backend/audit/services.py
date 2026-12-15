@@ -66,6 +66,7 @@ RESOURCE_LABELS = {
     "company_activity": "نشاط شركة",
     "fiscal_year": "سنة مالية",
     "tax_code": "كود ضريبي",
+    "vat_return": "إقرار القيمة المضافة",
     "withholding_tax_rate": "نسبة خصم منبع",
     "exchange_rate": "سعر صرف",
     "accounting_settings": "ربط الحسابات المحاسبية",

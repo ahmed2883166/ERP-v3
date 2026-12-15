@@ -152,6 +152,11 @@ def generate_backup_key() -> str:
     return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
 
 
+def generate_field_key() -> str:
+    """مفتاح Fernet (32 بايت base64) لتشفير الحقول الحساسة — مستقل عن مفتاح النسخ."""
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
+
+
 def git_commit() -> str:
     try:
         return subprocess.run(
@@ -171,12 +176,22 @@ def write_env(out: Path, *, database_url: str, port: int, force: bool) -> bool:
         log(".env موجود — أُبقي كما هو (استخدم --force لتوليد أسرار جديدة)")
         return False
     template = (TEMPLATES / "env.template").read_text(encoding="utf-8")
-    content = (
-        template.replace("__SECRET_KEY__", generate_secret_key())
-        .replace("__BACKUP_ENCRYPTION_KEY__", generate_backup_key())
-        .replace("__DATABASE_URL__", database_url)
-        .replace("__PORT__", str(port))
-    )
+    field_key = generate_field_key()
+    backup_key = generate_backup_key()
+    while backup_key == field_key:
+        backup_key = generate_backup_key()
+    values = {
+        "__SECRET_KEY__": generate_secret_key(),
+        "__FIELD_ENCRYPTION_KEY__": field_key,
+        "__BACKUP_ENCRYPTION_KEY__": backup_key,
+        "__DATABASE_URL__": database_url,
+        "__PORT__": str(port),
+    }
+    pattern = r"__[A-Z][A-Z0-9_]*?__"
+    placeholders = set(re.findall(pattern, template))
+    if unknown := placeholders - values.keys():
+        raise SystemExit("قالب .env فيه علامات لم تُستبدل: " + ", ".join(sorted(unknown)))
+    content = re.sub(pattern, lambda match: values[match[0]], template)
     env_path.write_text(content, encoding="utf-8")
     log(".env كُتب بأسرار مولّدة")
     return True

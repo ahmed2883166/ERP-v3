@@ -240,8 +240,11 @@ class CostCenterUsageGuardTests(TestCase):
         reversal = reverse_journal(entry, created_by=self.user)
         line = JournalLine.objects.get(entry=reversal, account__code="6000")
         self.assertEqual(line.cost_center, self.center)
-        # وقيد العكس ألغى أثر الأصل في المركز نفسه.
-        self.assertEqual(Decimal(self._analytical()["grand_total"]), Decimal("0.00"))
+        # الأصل يبقى في يومه، وقيد العكس يقع في يوم العكس على المركز نفسه.
+        self.assertEqual(Decimal(self._analytical()["grand_total"]), Decimal("100.00"))
+        today = datetime.date.today()
+        reversal_day = analytical_expenses(self.company, today, today)
+        self.assertEqual(Decimal(reversal_day["grand_total"]), Decimal("-100.00"))
 
     def test_cost_center_refused_on_non_expense_account(self):
         # حساب أصل: مركز التكلفة لا يُسند إليه.

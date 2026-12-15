@@ -110,7 +110,9 @@ class StatementRevaluationReversalTests(TestCase):
         self.assertEqual(self._closing(day1), Decimal("4200.00"))
         reverse_invoice_revaluation(row.pk, user=self.user)
         self.assertEqual(gl(self.company, "1100"), Decimal("4000"))
-        # الصف وعكسه يظهران معًا بتاريخ الصف (قيد العكس يؤرَّخ بتاريخ
-        # الأصل لإعادة التقييم) فالمحصلة صفر ويطابق الكشف الأستاذ.
-        self.assertEqual(self._closing(day1), Decimal("4000.00"))
-        self.assertEqual(self._closing(day1), gl(self.company, "1100"))
+        # الصف يبقى في يومه والعكس يقع في يوم العكس، فإغلاق يوم الصف
+        # يُظهر أثر إعادة التقييم، وإغلاق اليوم يعيده لأصله ويطابق الأستاذ.
+        self.assertEqual(self._closing(day1), Decimal("4200.00"))
+        today = datetime.date.today()
+        self.assertEqual(self._closing(today), Decimal("4000.00"))
+        self.assertEqual(self._closing(today), gl(self.company, "1100"))

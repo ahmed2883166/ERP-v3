@@ -97,6 +97,13 @@ def _resolve_warehouse(company, branch, warehouse=None, *, allow_inactive=False)
     return warehouse
 
 
+def _assert_serial_whole(product, quantity, label="الكمية"):
+    """حارس الكمية الكسرية للأصناف المتتبعة بالسيريال — كل مسارات المخزون."""
+    from .tracking import assert_whole_serial_quantity
+
+    assert_whole_serial_quantity(product, quantity, label=label)
+
+
 def _layer_filter(*, company, branch, product, warehouse, batch=_ANY_BATCH):
     """مرشّح طبقات التكلفة لنطاق مخزن: مخزن محدد أو NULL (قديم).
 
@@ -410,6 +417,7 @@ def receive_stock(
         raise ValueError("كمية الاستلام يجب أن تكون أكبر من صفر.")
     if unit_cost < 0:
         raise ValueError("تكلفة الاستلام لا يمكن أن تكون سالبة.")
+    _assert_serial_whole(product, quantity)
 
     resolved = _resolve_warehouse(company, branch, warehouse, allow_inactive=allow_inactive_warehouse)
     if location is not None and location.warehouse_id != (resolved.pk if resolved else None):
@@ -521,6 +529,7 @@ def _consume_detail(
     quantity = Decimal(str(quantity))
     if quantity <= 0:
         raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
+    _assert_serial_whole(product, quantity)
 
     resolved = _resolve_warehouse(company, branch, warehouse, allow_inactive=allow_inactive_warehouse)
     if location is not None and location.warehouse_id != (resolved.pk if resolved else None):
@@ -741,6 +750,7 @@ def consume_stock_at_cost(
         raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
     if unit_cost < 0:
         raise ValueError("تكلفة الصرف لا يمكن أن تكون سالبة.")
+    _assert_serial_whole(product, quantity)
     resolved = _resolve_warehouse(company, branch, warehouse, allow_inactive=allow_inactive_warehouse)
     if location is not None and location.warehouse_id != (resolved.pk if resolved else None):
         raise ValueError("موقع التخزين لا ينتمي إلى مخزن الصرف.")
@@ -860,6 +870,7 @@ def restore_stock_layers(
     source_type="",
     source_id="",
     created_by=None,
+    warehouse=None,
 ):
     """إعادة شرائح مستهلَكة بعينها (عكس صرف): طبقة FIFO المستهلَكة
     تُزاد كميتها كما كانت فيبقى ترتيبها وتكلفتها، لا طبقة جديدة
@@ -871,12 +882,43 @@ def restore_stock_layers(
     حارس التكرار ليس هنا: يُستدعى `assert_stock_not_restored` مرة واحدة
     قبل حلقة أسطر المستند، لأن الدالة تُنادى لكل سطر — والحارس بمفتاح
     المصدر وحده كان يرفع على السطر الثاني بعد أن رجّع الأول مخزونه.
+
+    `warehouse`: المخزن المستلم عند إرجاع كمية إلى مخزن غير مخزن الصرف
+    الأصلي (مرتجع صرفية مواد مشروع مثلًا). عند تمريره تُستلم كل شريحة
+    كطبقة في ذلك المخزن بتكلفتها المحفوظة، لا تُضاف لطبقة أصلية في
+    مخزن آخر — فطبقة بمخزنين تكسر رصيد كل مخزن وترتيب FIFO.
     """
     for chunk in breakdown:
         quantity = Decimal(str(chunk["quantity"]))
         unit_cost = Decimal(str(chunk["unit_cost"]))
+        _assert_serial_whole(product, quantity)
         layer_id = chunk.get("layer_id")
         warehouse_arg, warehouse_stored = _breakdown_warehouse_arg(chunk)
+        if warehouse is not None:
+            # مخزن مستلم محدد: الاستلام فيه دائمًا، لا في مخزن الشريحة.
+            original_batch_id = None
+            if chunk.get("batch_id") is not None:
+                original_batch_id = chunk["batch_id"]
+            elif chunk.get("layer_id"):
+                original_batch_id = (
+                    StockCostLayer.objects.filter(pk=chunk["layer_id"]).values_list("batch_id", flat=True).first()
+                )
+            from .models import ProductBatch
+
+            receive_stock(
+                company=company,
+                branch=branch,
+                product=product,
+                quantity=quantity,
+                unit_cost=unit_cost,
+                kind=kind,
+                source_type=source_type,
+                source_id=source_id,
+                created_by=created_by,
+                warehouse=warehouse,
+                batch=(ProductBatch.objects.filter(pk=original_batch_id).first() if original_batch_id else None),
+            )
+            continue
         if layer_id is None:
             receive_stock(
                 company=company,
@@ -990,6 +1032,7 @@ def transfer_stock(
     لا يتغير، والطبقات تنتقل من مخزن لآخر.
     يعيد إجمالي التكلفة المنقولة.
     """
+    _assert_serial_whole(product, quantity, label="كمية التحويل")
     resolved_from = _resolve_warehouse(company, from_branch, from_warehouse)
     resolved_to = _resolve_warehouse(company, to_branch, to_warehouse)
     if from_branch.pk == to_branch.pk:
@@ -1137,6 +1180,7 @@ def remove_receipt_layers(
     unit_cost = Decimal(str(unit_cost))
     if quantity <= 0:
         raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+    _assert_serial_whole(product, quantity)
     resolved = _resolve_warehouse(company, branch, warehouse)
     stock = _get_stock(company, branch, product, warehouse=resolved)
     if stock.quantity < quantity:
@@ -1232,6 +1276,7 @@ def restore_receipt_layers(
     unit_cost = Decimal(str(unit_cost))
     if quantity <= 0:
         raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+    _assert_serial_whole(product, quantity)
     method = resolve_cost_method(company, product)
     if method != "FIFO":
         restore_stock(
@@ -1887,6 +1932,7 @@ def consume_stock_layers(
     for chunk in breakdown or []:
         quantity = Decimal(str(chunk["quantity"]))
         unit_cost = Decimal(str(chunk["unit_cost"]))
+        _assert_serial_whole(product, quantity)
         layer_id = chunk.get("layer_id")
         warehouse_arg, warehouse_stored = _breakdown_warehouse_arg(chunk)
         layer = None

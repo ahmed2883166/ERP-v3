@@ -42,6 +42,30 @@ def _clean_serials(raw):
     return out
 
 
+def assert_whole_serial_quantity(product, quantity, *, label="الكمية"):
+    """الأصناف المتتبعة بالسيريال تُحرَّك بعدد صحيح من الوحدات.
+
+    كمية كسرية (1.500) كانت تمرّ لأن الكود يقارن `int(quantity)` بعدد
+    السيريالات، فيخرج 1.5 وحدة من المخزون وسجل السيريالات فيه واحد.
+    يُرفض هنا قبل أي حركة، في كل مسارات الصرف والتحويل والجرد والمرتجع
+    (محرك التكلفة ينادي هذا الفحص في كل دالة تُحرّك كمية).
+    """
+    if getattr(product, "tracking_mode", None) != Product.TrackingMode.SERIAL:
+        return
+    quantity = Decimal(str(quantity))
+    if quantity != quantity.to_integral_value():
+        raise ValueError(
+            f"{label} {quantity} من {product.name} غير صحيحة — المنتج متتبع بالسيريال "
+            "وتُحرَّك كميته بعدد صحيح من الوحدات فقط."
+        )
+
+
+def serial_units(product, quantity, *, label="الكمية"):
+    """عدد وحدات صحيح بعد التحقق من أن الكمية عدد صحيح (لأصناف السيريال)."""
+    assert_whole_serial_quantity(product, quantity, label=label)
+    return int(Decimal(str(quantity)))
+
+
 def get_or_create_batch(*, company, branch, product, batch_number, expiry_date=None):
     """تشغيلة برقمها — القاعدة: رقم التشغيلة + تاريخ الصلاحية هوية واحدة.
 

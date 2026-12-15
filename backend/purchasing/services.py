@@ -18,6 +18,8 @@ from audit.services import log_action, log_model_change
 from core.numbering import assign_number, assert_not_before_last_numbered, display_number
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
+from retail.tracking import serial_units
+
 from retail.costing import (
     _resolve_warehouse,
     adjust_stock_value,
@@ -742,7 +744,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             )
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
-            if len(serials) != int(line.quantity):
+            if len(serials) != serial_units(line.product, line.quantity):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
                     f"({len(serials)}) لا يساوي الكمية المستلمة ({line.quantity})."
@@ -1533,7 +1535,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             consume_batch(line.batch, line.quantity, product=line.product, branch=pr.branch, company=pr.company)
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
-            if len(serials) != int(line.quantity):
+            if len(serials) != serial_units(line.product, line.quantity):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
                     f"({len(serials)}) لا يساوي الكمية المرتجعة ({line.quantity})."
@@ -3037,7 +3039,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             )
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
-            if len(serials) != int(line.received_quantity):
+            if len(serials) != serial_units(line.product, line.received_quantity):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
                     f"({len(serials)}) لا يساوي الكمية المستلمة ({line.received_quantity})."

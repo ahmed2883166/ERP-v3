@@ -27,6 +27,8 @@ from core.numbering import assign_number, assert_not_before_last_numbered, displ
 from core.services import assert_not_self_approval, next_number
 from core.validation import MAX_LINE_TAX_RATE
 
+from .tracking import serial_units
+
 from .costing import (
     _NO_WAREHOUSE,
     allocate_breakdown,
@@ -1748,7 +1750,7 @@ def post_sales_invoice(
                 serial_rows = validate_serials_for_sale(
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
-                if len(serial_rows) != int(qty_to_consume):
+                if len(serial_rows) != serial_units(line.product, qty_to_consume):
                     raise ValueError(
                         f"عدد السيريالات للمنتج {line.product.name} "
                         f"({len(serial_rows)}) لا يساوي الكمية ({qty_to_consume})."
@@ -2389,7 +2391,7 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
                         f"التشغيلة المختارة للمنتج {product.name} غير صحيحة أو ليست في فرع البيع."
                     ) from None
         elif product.tracking_mode == Product.TrackingMode.SERIAL:
-            if len(serial_numbers) != int(quantity):
+            if len(serial_numbers) != serial_units(product, quantity):
                 raise ValueError(f"عدد سيريالات {product.name} ({len(serial_numbers)}) لا يساوي الكمية ({quantity}).")
         discount_amount = _decimal(item.get("discount_amount") or "0", "خصم البند")
         if unit_price < 0 or tax_rate < 0 or discount_amount < 0:
@@ -5163,7 +5165,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
                 product=line.product,
                 serial_numbers=list(line.serial_numbers or []),
             )
-            if len(serial_rows) != int(line.quantity):
+            if len(serial_rows) != serial_units(line.product, line.quantity):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} ({len(serial_rows)}) لا يساوي الكمية ({line.quantity})."
                 )
@@ -5774,7 +5776,7 @@ def _validate_transfer_serials(line) -> list:
     serials = [str(s).strip() for s in (line.serial_numbers or []) if str(s).strip()]
     if len(set(serials)) != len(serials):
         raise ValueError(f"أرقام سيريال مكررة للمنتج {line.product.name} — كل وحدة بسيريال مختلف.")
-    if len(serials) != int(line.quantity) or Decimal(len(serials)) != line.quantity:
+    if len(serials) != serial_units(line.product, line.quantity) or Decimal(len(serials)) != line.quantity:
         raise ValueError(
             f"عدد السيريالات للمنتج {line.product.name} ({len(serials)}) لا يساوي الكمية ({line.quantity})."
         )
@@ -6070,8 +6072,8 @@ def receive_stock_transfer(
             if len(set(chosen)) != len(chosen):
                 raise ValueError(f"أرقام سيريال مكررة في استلام {line.product.name} — كل وحدة بسيريال مختلف.")
             if not chosen:
-                chosen = [s for s in shipped_serials if s not in already][: int(qty)]
-            if len(chosen) != int(qty) or Decimal(len(chosen)) != qty:
+                chosen = [s for s in shipped_serials if s not in already][: serial_units(line.product, qty)]
+            if len(chosen) != serial_units(line.product, qty) or Decimal(len(chosen)) != qty:
                 raise ValueError(
                     f"عدد السيريالات المستلمة للمنتج {line.product.name} ({len(chosen)}) "
                     f"لا يساوي الكمية المستلمة ({qty})."

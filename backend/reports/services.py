@@ -4049,12 +4049,20 @@ def purchase_by_supplier(company, date_from, date_to, branch=None) -> dict:
 
 
 def purchase_by_product(company, date_from, date_to, branch=None) -> dict:
-    """المشتريات حسب المنتج/التصنيف (بنود فواتير مرحّلة).
+    """المشتريات حسب المنتج/التصنيف (بنود فواتير مرحّلة مطروحًا منها المرتجعات).
 
     branch: نطاق فرع واحد على بنود الفواتير والمرتجعات.
+
+    المرتجع يدخل التقرير بتاريخ المرتجع لا بتاريخ فاتورته الأصلية: بناء
+    الصفوف من الفواتير وحدها كان يُسقط مرتجعًا في فترة لاحقة لفاتورته
+    (شراء 100 في نوفمبر، مرتجع 20 في ديسمبر → تقرير ديسمبر لا يظهر فيه
+    الصنف أصلًا)، فيختفي أثر المرتجع من كل تقرير لاحق. الآن منتجات
+    الفواتير ومنتجات المرتجعات تُجمع في صف واحد لكل منتج بكمية ومالية
+    سالبتين للمرتجع وحده.
     """
     from purchasing.models import PurchaseInvoiceLine, PurchaseReturnLine
 
+    fields = ("product__id", "product__name", "product__sku", "product__category__name")
     lines = (
         PurchaseInvoiceLine.objects.filter(
             invoice__company=company,
@@ -4062,9 +4070,8 @@ def purchase_by_product(company, date_from, date_to, branch=None) -> dict:
             invoice__invoice_date__gte=date_from,
             invoice__invoice_date__lte=date_to,
         )
-        .values("product__id", "product__name", "product__sku", "product__category__name")
+        .values(*fields)
         .annotate(quantity=Sum("quantity"), total=Sum("line_total"))
-        .order_by("-total")
     )
     if branch is not None:
         lines = lines.filter(invoice__branch=branch)
@@ -4075,36 +4082,53 @@ def purchase_by_product(company, date_from, date_to, branch=None) -> dict:
             purchase_return__return_date__gte=date_from,
             purchase_return__return_date__lte=date_to,
         )
-        .values("product__id")
+        .values(*fields)
         .annotate(quantity=Sum("quantity"), total=Sum("line_total"))
     )
     if branch is not None:
         ret_lines = ret_lines.filter(purchase_return__branch=branch)
-    ret_by_product = {r["product__id"]: r for r in ret_lines}
-    rows = []
+
+    by_product = {}
     for row in lines:
-        ret = ret_by_product.get(row["product__id"])
-        qty = Decimal(row["quantity"] or "0")
-        total = Decimal(row["total"] or "0")
-        if ret:
-            qty -= Decimal(ret["quantity"] or "0")
-            total -= Decimal(ret["total"] or "0")
-        rows.append(
+        by_product[row["product__id"]] = {
+            "product_id": row["product__id"],
+            "product_name": row["product__name"],
+            "sku": row["product__sku"],
+            "category": row["product__category__name"],
+            "quantity": Decimal(row["quantity"] or "0"),
+            "total": Decimal(row["total"] or "0"),
+        }
+    for row in ret_lines:
+        entry = by_product.setdefault(
+            row["product__id"],
             {
                 "product_id": row["product__id"],
                 "product_name": row["product__name"],
                 "sku": row["product__sku"],
                 "category": row["product__category__name"],
-                "quantity": str(qty),
-                "total": _money(total),
-            }
+                "quantity": Decimal("0"),
+                "total": Decimal("0"),
+            },
         )
+        entry["quantity"] -= Decimal(row["quantity"] or "0")
+        entry["total"] -= Decimal(row["total"] or "0")
+    rows = [
+        {
+            "product_id": entry["product_id"],
+            "product_name": entry["product_name"],
+            "sku": entry["sku"],
+            "category": entry["category"],
+            "quantity": str(entry["quantity"]),
+            "total": _money(entry["total"]),
+        }
+        for entry in sorted(by_product.values(), key=lambda e: -e["total"])
+    ]
     return {
         "company": company.id,
         "date_from": str(date_from),
         "date_to": str(date_to),
         "rows": rows,
-        "grand_total": _money(sum((Decimal(r["total"]) for r in rows), Decimal("0"))),
+        "grand_total": _money(sum((entry["total"] for entry in by_product.values()), Decimal("0"))),
     }
 
 

@@ -3,7 +3,9 @@
 import os
 import subprocess
 import sys
+import tempfile
 import threading
+from pathlib import Path
 from unittest import mock
 
 from django.core.cache import cache
@@ -64,6 +66,12 @@ class CorsSettingsTests(TestCase):
             # إعدادات الإنتاج، فيمرّره كما يمرّره .env الحقيقي.
             "FIELD_ENCRYPTION_KEY": "cors-settings-test-key-not-a-real-fernet-key",
         }
+        # ملف مفتاح معزول بنفس مفتاح البيئة: بدون عزل يُقرأ ملف المفتاح
+        # الحقيقي للمشروع، واختلافه عن مفتاح الاختبار يوقف التشغيل في الإنتاج
+        # (وهذا هو السلوك الصحيح الذي نختبره في مكان آخر).
+        key_file = Path(tempfile.mkdtemp(prefix="cors-key-")) / "field_encryption.key"
+        key_file.write_text(base["FIELD_ENCRYPTION_KEY"] + "\n", encoding="utf-8")
+        base["FIELD_ENCRYPTION_KEY_FILE"] = str(key_file)
         base.pop("CORS_ALLOWED_ORIGINS", None)
         base.update(env)
         return subprocess.run(
@@ -191,3 +199,47 @@ class ForgotPasswordIpAndMailTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(send.called)
         self.assertTrue(any("فشل إرسال بريد" in line for line in logs.output))
+
+
+class FieldEncryptionKeyTests(TestCase):
+    """مفتاح الحقول: التطابق يعمل، والاختلاف في الإنتاج يوقف التشغيل."""
+
+    KEY = "ZmllbGQtZW5jcnlwdGlvbi10ZXN0LWtleS0wMDAwMDAwMDAwMDAwMDA="
+    OTHER = "b3RoZXItZmllbGQtZW5jcnlwdGlvbi10ZXN0LWtleS0wMDAwMDAwMDAwMDAwMA=="
+
+    def _key_file(self, content):
+        directory = Path(tempfile.mkdtemp(prefix="field-key-"))
+        path = directory / "field_encryption.key"
+        path.write_text(content + "\n", encoding="utf-8")
+        return path
+
+    def test_matching_env_and_file_keys_work(self):
+        from core.encryption_key import resolve_field_encryption_key
+
+        path = self._key_file(self.KEY)
+        key, origin = resolve_field_encryption_key(self.KEY, path=path)
+        self.assertEqual(key, self.KEY)
+        self.assertEqual(origin, "env")
+        self.assertEqual(path.read_text(encoding="utf-8").strip(), self.KEY)
+
+    def test_mismatched_keys_stop_production(self):
+        from django.core.exceptions import ImproperlyConfigured
+
+        from core.encryption_key import resolve_field_encryption_key
+
+        path = self._key_file(self.OTHER)
+        with override_settings(DEBUG=False):
+            with self.assertRaises(ImproperlyConfigured) as caught:
+                resolve_field_encryption_key(self.KEY, path=path)
+        message = str(caught.exception)
+        self.assertIn("FIELD_ENCRYPTION_KEY", message)
+        self.assertIn(str(path), message)
+        self.assertEqual(path.read_text(encoding="utf-8").strip(), self.OTHER)
+
+    def test_mismatch_in_development_uses_env_key(self):
+        from core.encryption_key import resolve_field_encryption_key
+
+        path = self._key_file(self.OTHER)
+        with override_settings(DEBUG=True):
+            key, origin = resolve_field_encryption_key(self.KEY, path=path)
+        self.assertEqual((key, origin), (self.KEY, "env"))

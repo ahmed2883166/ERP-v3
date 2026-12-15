@@ -2257,9 +2257,14 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             }
         )
 
-    total_revenue = money(sum((Decimal(row["revenue"]) for row in by_trip), ZERO))
-    total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_trip), ZERO))
-    total_distance = sum((Decimal(row["distance_km"]) for row in by_trip), ZERO)
+    # الإجماليات = مجموع صفوف العربيات بالضبط: صف العربية يحمل مصروفات
+    # الفترة كلها (حتى مصروف رحلة خارج الفترة)، فحسابها من جدول الرحلات
+    # كان يُسقط ذلك المصروف فتظهر الإجماليات أقل من مجموع العربيات
+    # (فرق 1,000 في مراجعة 14/12). جدول الرحلات يبقى يعرض كل مصروفات
+    # رحلته كما هو موثّق أعلاه.
+    total_revenue = money(sum((Decimal(row["revenue"]) for row in by_vehicle), ZERO))
+    total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_vehicle), ZERO))
+    total_distance = sum((Decimal(row["distance_km"]) for row in by_vehicle), ZERO)
     total_profit = money(total_revenue - total_expenses)
     return {
         "date_from": str(date_from) if date_from else "",

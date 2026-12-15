@@ -15,6 +15,7 @@
     تصنيف (مدين 1100 / دائن 1120) — لا شطب صامت أبدًا.
 """
 
+import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import connection, transaction
@@ -1114,6 +1115,21 @@ def collect_visit_payment(
         raise ValueError("فرع حساب الخزينة لا يطابق فرع الفاتورة — اختر خزينة من نفس الفرع.")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # تاريخ التحصيل: لا مستقبلًا (نقد لم يُقبض بعد يُسجَّل في الخزينة
+    # والدفتر قبل حدوثه) ولا قبل تاريخ الفاتورة (تحصيل يسبق الاستحقاق).
+    if isinstance(payment_date, datetime.datetime):
+        payment_date = payment_date.date()
+    elif isinstance(payment_date, str):
+        payment_date = datetime.date.fromisoformat(payment_date)
+    if payment_date is None:
+        raise ValueError("تاريخ التحصيل مطلوب.")
+    today = timezone.localdate()
+    if payment_date > today:
+        raise ValueError(f"تاريخ التحصيل ({payment_date}) في المستقبل — لا يُسجَّل قبض لم يحدث بعد.")
+    if invoice.invoice_date and payment_date < invoice.invoice_date:
+        raise ValueError(
+            f"تاريخ التحصيل ({payment_date}) قبل تاريخ الفاتورة ({invoice.invoice_date}) — لا يُقبض مبلغ قبل استحقاقه."
+        )
     if kind == VisitPayment.Kind.PATIENT:
         outstanding = patient_outstanding(invoice)
         counterpart = get_or_create_account(company, "1100")
@@ -1151,6 +1167,9 @@ def collect_visit_payment(
         description=f"تحصيل فاتورة زيارة {invoice.number} ({'مريض' if kind == VisitPayment.Kind.PATIENT else 'تأمين'})",
         counterpart_account=counterpart,
         created_by=user,
+        # فرع المستند: خزينة عامة بلا فرع كانت تُرحّل قيد التحصيل بلا
+        # فرع، فيغيب التحصيل عن ميزان فرع الفاتورة ويظهر في الشركة وحدها.
+        branch=branch,
     )
     return VisitPayment.objects.create(
         company=company,
@@ -1199,6 +1218,9 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
         description=f"عكس تحصيل زيارة {payment.invoice.number}",
         counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,
+        # نفس قاعدة التحصيل: قيد العكس يتبع فرع التحصيل لا فرع الخزينة
+        # (الخزينة العامة بلا فرع كانت تُخرج قيد العكس بلا فرع).
+        branch=payment.branch,
     )
     payment.reversal_transaction = counter
     payment.status = VisitPayment.Status.REVERSED

@@ -656,6 +656,9 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             Waybill.Status.SETTLED,
             Waybill.Status.CANCELLED,
         ):
+            # البوليصة بعد التسليم مستند مغلق: التاريخ والحمولة والقطع
+            # جزء من الواقعة المسلَّمة (والفاتورة والمستخلص بُنيَا عليها)،
+            # فتعديلها لاحقًا يغيّر مستندًا مُثبتًا بلا أثر عكسي.
             protected = {
                 "branch",
                 "shipper",
@@ -667,9 +670,11 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
                 "destination",
                 "pickup_date",
                 "delivery_date",
+                "cargo_description",
                 "pieces",
                 "weight",
                 "volume",
+                "route_price",
                 "client_price",
                 "owner_price",
                 "pricing_mode",

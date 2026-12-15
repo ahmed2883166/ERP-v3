@@ -664,8 +664,12 @@ class PaymentTests(MedicalBase):
     def test_reverse_payment_uses_reversal_date_and_keeps_original(self):
         from medical.models import VisitPayment
 
+        # فاتورة 1 مايو وتحصيل 15 مايو: تاريخ أصلي ماضٍ يسبق اليوم
+        # (قاعدة بند 39: لا تحصيل قبل تاريخ فاتورته).
+        year = timezone.localdate().year
+        self.today = str(datetime.date(year, 5, 1))
         _, posted, _ = self._full_visit()
-        original_date = datetime.date(timezone.localdate().year, 5, 15)
+        original_date = datetime.date(year, 5, 15)
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
             {

@@ -303,8 +303,10 @@ class BOQItemSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, s
         # كمية البند وسعره أساس كميات المستخلصات المنفَّذة وأسعار سطورها،
         # وأساس سطور عقود مقاولي الباطن. تغييرهما بعد ترحيل مستخلص (أو
         # بعد سريان عقد باطن) يغيّر أرقامًا رُحّلت.
+        # الكمية ليست هنا: رفعها لا يبطل أرقامًا رُحّلت، وتخفيضها تحت
+        # المنفَّذ يمنعه BOQItemViewSet.perform_update (دفعة 7) برسالة أدق.
         item = self.instance
-        if item is not None and {"quantity", "unit_price", "project"}.intersection(attrs):
+        if item is not None and {"unit_price", "project"}.intersection(attrs):
             from .models import BillingLine, SubcontractorContractLine
 
             posted_billing_line = (
@@ -317,7 +319,7 @@ class BOQItemSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, s
             )
             if posted_billing_line or live_sub_line:
                 raise serializers.ValidationError(
-                    "بند المقايسة مستخدم في مستخلص مرحّل أو عقد مقاول باطن ساري — لا يمكن تعديل كميته أو سعره أو مشروعه."
+                    "بند المقايسة مستخدم في مستخلص مرحّل أو عقد مقاول باطن ساري — لا يمكن تعديل سعره أو مشروعه."
                 )
         return attrs
 

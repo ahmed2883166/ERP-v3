@@ -451,8 +451,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             strict_layers=reversal_source is not None,
             unit_cost_override=(
                 reversal_line_costs.get(line.product_id)
-                if reversal_source is not None
-                and resolve_cost_method(transfer.company, line.product) != "FIFO"
+                if reversal_source is not None and resolve_cost_method(transfer.company, line.product) != "FIFO"
                 else None
             ),
         )

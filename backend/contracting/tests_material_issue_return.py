@@ -255,7 +255,6 @@ class MaterialIssueReturnTests(TestCase):
         self.assertEqual(issue.returned_quantity, Decimal("0"))
         self.assertEqual(document.status, MaterialIssueReturn.Status.REVERSED)
 
-
     def test_reversing_a_return_consumes_the_document_layers_not_fifo(self):
         """عكس المرتجع يخصم الطبقات التي أعادها المستند، لا أرخص طبقة في المخزن.
 
@@ -278,6 +277,7 @@ class MaterialIssueReturnTests(TestCase):
         issue = self._posted_issue()
         document = self._return(issue, "3")
         self.assertEqual(document.total_cost, Decimal("324.00"))
+
         def _quantity():
             return Stock.objects.get(
                 company=self.company, branch=self.branch, product=self.product, warehouse=self.warehouse

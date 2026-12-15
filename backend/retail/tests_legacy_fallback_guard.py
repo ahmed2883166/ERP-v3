@@ -79,9 +79,9 @@ class LegacyFallbackGuardTests(TestCase):
 
     def _layer_qty(self):
         return sum(
-            StockCostLayer.objects.filter(branch=self.branch, warehouse=self.warehouse, product=self.product).values_list(
-                "quantity", flat=True
-            ),
+            StockCostLayer.objects.filter(
+                branch=self.branch, warehouse=self.warehouse, product=self.product
+            ).values_list("quantity", flat=True),
             Decimal("0"),
         )
 
@@ -89,7 +89,11 @@ class LegacyFallbackGuardTests(TestCase):
     def test_issue_allowed_when_no_layers_at_all(self):
         self._stock()
         total = consume_stock(
-            company=self.company, branch=self.branch, product=self.product, quantity=Decimal("3"), warehouse=self.warehouse
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("3"),
+            warehouse=self.warehouse,
         )
         self.assertEqual(total, Decimal("150.00"))
 
@@ -97,7 +101,11 @@ class LegacyFallbackGuardTests(TestCase):
         """٦٠ طبقة + ٢٠ من الرصيد القديم لطلب ٨٠ — مسموح."""
         self._mixed()
         total = consume_stock(
-            company=self.company, branch=self.branch, product=self.product, quantity=Decimal("80"), warehouse=self.warehouse
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("80"),
+            warehouse=self.warehouse,
         )
         # ٦٠ × ١٠٠ + ٢٠ × ٥٠ = ٧٠٠٠
         self.assertEqual(total, Decimal("7000.00"))
@@ -189,7 +197,9 @@ class LegacyFallbackGuardTests(TestCase):
             warehouse=self.warehouse,
         )
         self.assertFalse(JournalEntry.objects.filter(source_type="stock_cost_variance").exists())
-        self.assertFalse(AuditLog.objects.filter(action=AuditLog.Action.WARN, resource_type="stock_cost_variance").exists())
+        self.assertFalse(
+            AuditLog.objects.filter(action=AuditLog.Action.WARN, resource_type="stock_cost_variance").exists()
+        )
 
     def test_cost_issue_rejected_when_request_exceeds_layers_and_legacy(self):
         self._stock("60")

@@ -141,7 +141,17 @@ def _guard_legacy_fallback(*, product, stock_quantity, layered_quantity, uncover
 
 
 def _post_cost_variance_journal(
-    *, company, branch, product, amount, quantity, unit_cost, source_type="", source_id="", created_by=None, entry_date=None
+    *,
+    company,
+    branch,
+    product,
+    amount,
+    quantity,
+    unit_cost,
+    source_type="",
+    source_id="",
+    created_by=None,
+    entry_date=None,
 ):
     """ترحيل فرق تكلفة الصرف على 5100 فروق تكلفة في فرع المستند.
 
@@ -179,8 +189,7 @@ def _post_cost_variance_journal(
         company=company,
         entry_date=entry_date or timezone.localdate(),
         description=(
-            f"فرق تكلفة صرف {product.name}: {quantity} × {unit_cost} مقابل قيمة مخزون فعلية أقل "
-            f"بمقدار {magnitude}"
+            f"فرق تكلفة صرف {product.name}: {quantity} × {unit_cost} مقابل قيمة مخزون فعلية أقل بمقدار {magnitude}"
         ),
         source_type="stock_cost_variance",
         source_id=f"{source_type}:{source_id}:{product.pk}"[:64],
@@ -718,9 +727,9 @@ def _consume_detail(
         if remaining > 0:
             # مخزون قديم بلا طبقات (أُدخل يدويًا قبل نظام الطبقات):
             # يُصرَف بسعر الشراء في حدود الرصيد القديم فقط.
-            layered_before = _layered_quantity(
-                company=company, branch=branch, product=product, warehouse=resolved
-            ) + (quantity - remaining)
+            layered_before = _layered_quantity(company=company, branch=branch, product=product, warehouse=resolved) + (
+                quantity - remaining
+            )
             _guard_legacy_fallback(
                 product=product,
                 stock_quantity=stock.quantity,
@@ -946,9 +955,9 @@ def consume_stock_at_cost(
         if remaining > 0:
             # مخزون قديم بلا طبقات: قيمته الدفترية بسعر الشراء في حدود
             # الرصيد القديم فقط.
-            layered_before = _layered_quantity(
-                company=company, branch=branch, product=product, warehouse=resolved
-            ) + (quantity - remaining)
+            layered_before = _layered_quantity(company=company, branch=branch, product=product, warehouse=resolved) + (
+                quantity - remaining
+            )
             _guard_legacy_fallback(
                 product=product,
                 stock_quantity=stock.quantity,

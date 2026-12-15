@@ -65,6 +65,7 @@ const SalesByProductPage = lazy(() => import("./pages/Reports").then((m) => ({ d
 const StockReportPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.StockReportPage })));
 const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
 const FxReclassReviewPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.FxReclassReviewPage })));
+const StockLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.StockLedgerPage })));
 const SubcontractorPayablesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SubcontractorPayablesPage })));
 const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
 const MedicalReceivablesAgingPage = lazy(() =>
@@ -788,6 +789,7 @@ export default function App() {
                   <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/reports/fx-reclass-review" element={<FxReclassReviewPage />} />
+                  <Route path="/reports/stock-ledger" element={<StockLedgerPage />} />
                   <Route path="/reports/subcontractor-payables" element={<SubcontractorPayablesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />
                   <Route path="/cost-centers/new" element={<CostCentersPage />} />

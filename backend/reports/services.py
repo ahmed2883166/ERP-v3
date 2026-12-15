@@ -3738,6 +3738,26 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             events.append(
                 (doc.document_date, 1, "تكاليف إضافية", doc.number, Decimal("0"), doc.total_amount, doc.total_amount)
             )
+        # استرداد نقدي من مورّد مرحّل: قيده دائن 2000 (قبض مقابل الموردين)،
+        # فهو يزيد المستحق كما في supplier_outstanding. إغفاله كان يجعل
+        # رصيد الكشف أعلى من المستحق ومن رصيد 2000 بمقدار الاسترداد.
+        from procurement.models import SupplierRefund
+
+        refunds = (
+            SupplierRefund.objects.filter(
+                company=company,
+                supplier=partner,
+                status=SupplierRefund.Status.POSTED,
+                **({"branch": branch} if branch is not None else {}),
+            )
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .order_by("refund_date", "id")
+        )
+        opening += sum((row.amount for row in refunds.filter(refund_date__lt=date_from)), Decimal("0"))
+        for row in refunds.filter(refund_date__gte=date_from, refund_date__lte=date_to):
+            events.append(
+                (row.refund_date, 1, "استرداد نقدي من المورّد", row.number, Decimal("0"), row.amount, row.amount)
+            )
         for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
             amount = inv.total - (inv.wht_amount or Decimal("0"))
             events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number, Decimal("0"), amount, amount))

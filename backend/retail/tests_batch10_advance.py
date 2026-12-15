@@ -102,9 +102,7 @@ class AdvanceRecognitionInvoiceTests(TestCase):
 
     def test_unlinked_requires_higher_permission(self):
         with self.assertRaises(ValueError) as ctx:
-            recognize_customer_advance(
-                self.advance, amount=Decimal("100"), created_by=self.user, allow_unlinked=False
-            )
+            recognize_customer_advance(self.advance, amount=Decimal("100"), created_by=self.user, allow_unlinked=False)
         self.assertIn("فاتورة", str(ctx.exception))
         # المسار القديم شغال لما الصلاحية تسمح.
         recognition = recognize_customer_advance(

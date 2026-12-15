@@ -103,7 +103,9 @@ class DuplicateReturnLinesTests(TestCase):
             return_date=self.today,
         )
         for _ in range(2):
-            ret.lines.create(product=self.product, quantity=Decimal("2"), unit_price=Decimal("400"), tax_rate=Decimal("0"))
+            ret.lines.create(
+                product=self.product, quantity=Decimal("2"), unit_price=Decimal("400"), tax_rate=Decimal("0")
+            )
         with self.assertRaises(ValueError) as ctx:
             post_sales_return(ret, created_by=self.user)
         self.assertIn("تتجاوز الكمية المباعة", str(ctx.exception))

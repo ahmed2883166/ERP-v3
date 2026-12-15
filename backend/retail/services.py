@@ -513,15 +513,6 @@ def _customer_invoice_carrying_remaining(
             stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + (amount * factor).quantize(
                 CENT, rounding=ROUND_HALF_UP
             )
-    allocated_qs = ReceiptAllocation.objects.filter(
-        receipt__company=company,
-        receipt__customer_id=customer.pk,
-    )
-    if as_of_date is not None:
-        allocated_qs = allocated_qs.filter(receipt__receipt_date__lte=as_of_date)
-    if branch is not None:
-        allocated_qs = allocated_qs.filter(receipt__branch=branch)
-    allocated_ids = set(allocated_qs.values_list("receipt_id", flat=True))
     pool_qs = CustomerReceipt.objects.filter(company=company, customer=customer).select_related(
         "treasury_transaction__journal_entry"
     )
@@ -791,11 +782,7 @@ def customer_outstanding(company, customer) -> Decimal:
     refund_leftover = carrying.pop("_refund_leftover", Decimal("0"))
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
     return (
-        (customer.opening_balance or Decimal("0"))
-        - opening_consumed
-        + remaining
-        - unlinked_returns
-        + refund_leftover
+        (customer.opening_balance or Decimal("0")) - opening_consumed + remaining - unlinked_returns + refund_leftover
     ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
@@ -926,6 +913,12 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
         allocated_qs = allocated_qs.filter(receipt__branch=branch)
     for customer_id, receipt_id in allocated_qs.values_list("receipt__customer_id", "receipt_id"):
         allocated[customer_id].add(receipt_id)
+
+    # تخصيصات كل إيصال لمقارنتها بنقده المتبقي بعد الاسترداد (A13).
+    allocated_by_receipt = defaultdict(Decimal)
+    for customer_id, rows in allocation_rows.items():
+        for row in rows:
+            allocated_by_receipt[(customer_id, row["receipt_id"])] += row["total"] or Decimal("0")
 
     pool = defaultdict(Decimal)
     pool_qs = CustomerReceipt.objects.filter(company=company, customer_id__in=customer_ids).select_related(
@@ -2847,9 +2840,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 raise ValueError(f"المنتج {line.product.name} ليس في الفاتورة الأصلية — لا يمكن ردّه عليها.")
             # سطران لنفس المنتج يُجمعان: مرتجعان بـ2 على مباع 2 كانا
             # يمرّان كلٌّ على حدة فيُرد 4 من 2 (A8).
-            requested_by_product[line.product_id] = requested_by_product.get(
-                line.product_id, Decimal("0")
-            ) + Decimal(str(line.quantity))
+            requested_by_product[line.product_id] = requested_by_product.get(line.product_id, Decimal("0")) + Decimal(
+                str(line.quantity)
+            )
             if requested_by_product[line.product_id] > sold:
                 raise ValueError(
                     f"كمية المرتجع من {line.product.name} ({requested_by_product[line.product_id]}) "
@@ -5970,13 +5963,10 @@ def recognize_customer_advance(
         if sales_invoice.customer_id != advance.customer_id:
             raise ValueError("فاتورة الاعتراف لعميل آخر غير عميل الدفعة المقدمة.")
         if amount > Decimal(str(sales_invoice.total)):
-            raise ValueError(
-                f"مبلغ الاعتراف ({amount}) أكبر من إجمالي الفاتورة المستند إليها ({sales_invoice.total})."
-            )
+            raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من إجمالي الفاتورة المستند إليها ({sales_invoice.total}).")
     elif not allow_unlinked:
         raise ValueError(
-            "الاعتراف بإيراد دفعة مقدمة يحتاج فاتورة مستندًا إليها — "
-            "الاعتراف بلا فاتورة صلاحية أعلى (allow_unlinked)."
+            "الاعتراف بإيراد دفعة مقدمة يحتاج فاتورة مستندًا إليها — الاعتراف بلا فاتورة صلاحية أعلى (allow_unlinked)."
         )
     revenue_account = get_or_create_account(advance.company, revenue_account_code)
     if revenue_account.kind != revenue_account.Kind.REVENUE:

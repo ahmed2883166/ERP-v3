@@ -47,9 +47,7 @@ class CustomerSubledgerEqualsLedgerTests(TestCase):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل", opening_balance=Decimal("300")
-        )
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=Decimal("300"))
         self.product = Product.objects.create(
             company=self.company,
             name="صنف",

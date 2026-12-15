@@ -26,8 +26,8 @@ class PurchaseReturnFreePriceTests(TestCase):
         self.today = datetime.date.today()
 
     def _gl(self, code):
-        agg = effective_journal_lines(self.company).filter(account__code=code).aggregate(
-            d=Sum("debit"), c=Sum("credit")
+        agg = (
+            effective_journal_lines(self.company).filter(account__code=code).aggregate(d=Sum("debit"), c=Sum("credit"))
         )
         return (agg["d"] or Decimal("0")) - (agg["c"] or Decimal("0"))
 

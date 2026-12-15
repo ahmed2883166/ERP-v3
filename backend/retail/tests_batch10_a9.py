@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from accounting.services import effective_journal_lines, seed_default_chart
+from accounting.services import seed_default_chart
 from core.models import Branch, User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules

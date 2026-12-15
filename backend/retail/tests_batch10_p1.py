@@ -1,7 +1,5 @@
 """دفعة 10 — محتمل: باركود "" مكرر يرد 500 بدل حفظ الصنف بلا باركود."""
 
-from decimal import Decimal
-
 from django.test import TestCase
 from rest_framework.test import APIClient
 

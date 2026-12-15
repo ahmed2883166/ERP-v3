@@ -689,13 +689,24 @@ def _contracting_open_items(company, as_of_date, branch=None):
         qs = qs.filter(project__branch=branch)
     if not qs:
         return []
+    # شرط التاريخ على التحصيل والإفراج أيضًا: تحصيل جرى بعد تاريخ
+    # التقرير لا يخصم من مستحق ذلك التاريخ (مستخلص 1 فبراير بـ72,000
+    # وتحصيل 50,000 في 5 فبراير → تقرير 3 فبراير = 72,000 لا 22,000).
     collections = dict(
-        BillingCollection.objects.filter(billing__in=qs, status=BillingCollection.Status.POSTED)
+        BillingCollection.objects.filter(
+            billing__in=qs,
+            status=BillingCollection.Status.POSTED,
+            collection_date__lte=as_of_date,
+        )
         .values_list("billing_id")
         .annotate(total=Sum("amount"))
     )
     releases = dict(
-        RetentionRelease.objects.filter(billing__in=qs, status=RetentionRelease.Status.POSTED)
+        RetentionRelease.objects.filter(
+            billing__in=qs,
+            status=RetentionRelease.Status.POSTED,
+            release_date__lte=as_of_date,
+        )
         .values_list("billing_id")
         .annotate(total=Sum("amount"))
     )

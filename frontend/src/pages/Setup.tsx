@@ -37,6 +37,8 @@ export default function SetupPage() {
   const [preventSelfApproval, setPreventSelfApproval] = useState(true);
   // Step 3 — activities
   const [selected, setSelected] = useState<string[]>(["retail"]);
+  // مفتاح الترخيص: يطلبه المورّد مرة واحدة عند إنشاء الشركة على نسخة مرخّصة.
+  const [licenseKey, setLicenseKey] = useState("");
 
   const activities = useLoad<Activity[]>(() => apiGet<Activity[]>("/modules/activities/"));
 
@@ -71,6 +73,7 @@ export default function SetupPage() {
               first_name: adminFirstName,
             },
         activities: selected,
+        license: licenseKey.trim(),
       });
       applyAuth({ user: res.user, token: res.token, auth_mode: res.auth_mode });
       navigate("/", { replace: true });
@@ -218,6 +221,18 @@ export default function SetupPage() {
                   ))}
                 </div>
               )}
+              <label className="field">
+                <span>مفتاح الترخيص</span>
+                <textarea
+                  value={licenseKey}
+                  onChange={(e) => setLicenseKey(e.target.value)}
+                  rows={3}
+                  placeholder="الصق مفتاح الترخيص الذي وصلك من المورّد"
+                />
+              </label>
+              <p className="muted">
+                إن كانت نسختك تحتاج ترخيصًا فلن تكتمل الخطوة بدونه — اطلبه من المورّد.
+              </p>
               <ErrorBox message={error} />
               <div className="row-between">
                 <Button variant="outline-secondary" type="button" onClick={() => setStep(2)}>

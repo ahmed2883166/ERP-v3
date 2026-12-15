@@ -329,6 +329,28 @@ CONTROL_ACCOUNT_CODES = {
     "2320": "تأمين وادخار أصحاب العربيات المحتجَز",
 }
 
+# نوع الحساب المتوقع لكل كود في الدليل الافتراضي. يُستخدم للتحقق أن الحساب
+# الموجود في دليل الشركة هو فعلًا الحساب المقصود، لا كود أُعيد استخدامه
+# لطبيعة أخرى في دليل مخصص.
+_DEFAULT_CHART_KINDS = {code: kind for code, _name, kind in DEFAULT_CHART}
+
+
+def control_account_reason(account) -> str | None:
+    """سبب اعتبار حساب الشركة رقابيًا، أو None إن لم يكن رقابيًا.
+
+    تُقرأ الحسابات من دليل الشركة نفسه: الكود يجب أن يكون من قائمة الحسابات
+    الرقابية **و** أن تكون طبيعة الحساب في دليل هذه الشركة مطابقة للطبيعة
+    المتوقعة في الدليل الافتراضي. بهذا لا يُطلق تحذير على حساب يحمل الكود
+    نفسه لمعنى مختلف في دليل مخصص، ولا على كود غير موجود أصلًا.
+    """
+    reason = CONTROL_ACCOUNT_CODES.get(account.code)
+    if reason is None:
+        return None
+    expected_kind = _DEFAULT_CHART_KINDS.get(account.code)
+    if expected_kind is not None and account.kind != expected_kind:
+        return None
+    return reason
+
 
 def seed_default_chart(company: Company):
     """إنشاء دليل الحسابات الافتراضي للشركة (إن لم يكن موجودًا)."""
@@ -1165,12 +1187,12 @@ def post_journal(
             {
                 "account_code": acc.code,
                 "account_name": acc.name_ar,
-                "control_for": CONTROL_ACCOUNT_CODES[acc.code],
+                "control_for": f"{acc.name_ar} — {control_account_reason(acc)}",
                 "debit": str(d),
                 "credit": str(c),
             }
             for acc, d, c, *_rest in prepared
-            if acc.code in CONTROL_ACCOUNT_CODES
+            if control_account_reason(acc) is not None
         ]
         if control_lines:
             log_action(

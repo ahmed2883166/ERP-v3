@@ -240,6 +240,16 @@ def _breakdown_warehouse_arg(chunk):
     return (_NO_WAREHOUSE if warehouse_id is None else warehouse_id), True
 
 
+def _restored_warehouse_id(*, company, branch, warehouse, allow_inactive):
+    """مخزن إعادة الشريحة كما استقر عليه الاستلام فعلًا.
+
+    الوسيط قد يكون كائن مخزن أو معرّفه أو `_NO_WAREHOUSE`؛ لذلك يُحلّ
+    بنفس دالة الاستلام بدل قراءة `.pk` على ما ليس كائنًا.
+    """
+    resolved = _resolve_warehouse(company, branch, warehouse, allow_inactive=allow_inactive)
+    return resolved.pk if resolved is not None else None
+
+
 def resolve_cost_method(company, product) -> str:
     """طريقة تقييم المنتج: طريقته الخاصة، وإلا طريقة الشركة الافتراضية."""
     if product.cost_method:
@@ -1048,7 +1058,7 @@ def restore_stock_layers(
     source_id="",
     created_by=None,
     warehouse=None,
-):
+) -> list[dict]:
     """إعادة شرائح مستهلَكة بعينها (عكس صرف): طبقة FIFO المستهلَكة
     تُزاد كميتها كما كانت فيبقى ترتيبها وتكلفتها، لا طبقة جديدة
     بمتوسط مخلوط. شريحة بلا layer_id (مخزون قديم/AVG/STD) أو
@@ -1064,7 +1074,11 @@ def restore_stock_layers(
     الأصلي (مرتجع صرفية مواد مشروع مثلًا). عند تمريره تُستلم كل شريحة
     كطبقة في ذلك المخزن بتكلفتها المحفوظة، لا تُضاف لطبقة أصلية في
     مخزن آخر — فطبقة بمخزنين تكسر رصيد كل مخزن وترتيب FIFO.
+    تُعيد الشرائح كما استُعيدت فعلًا (layer_id الفعلي أو None لمسار
+    AVG/STD، والكمية والتكلفة والمخزن) — يُحفظ هذا التفصيل في مستند
+    الإرجاع ليعكس نفسه لاحقًا بخصم الطبقات نفسها لا بـFIFO عام.
     """
+    restored: list[dict] = []
     for chunk in breakdown:
         quantity = Decimal(str(chunk["quantity"]))
         unit_cost = Decimal(str(chunk["unit_cost"]))
@@ -1107,8 +1121,21 @@ def restore_stock_layers(
                 source_type=source_type,
                 source_id=source_id,
                 created_by=created_by,
-                warehouse=warehouse_arg,
+                warehouse=warehouse or warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
+            )
+            restored.append(
+                {
+                    "layer_id": None,
+                    "quantity": str(quantity),
+                    "unit_cost": str(unit_cost),
+                    "warehouse_id": _restored_warehouse_id(
+                        company=company,
+                        branch=branch,
+                        warehouse=warehouse or warehouse_arg,
+                        allow_inactive=warehouse_stored,
+                    ),
+                }
             )
             continue
         layer = (
@@ -1133,10 +1160,27 @@ def restore_stock_layers(
                 warehouse=warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
             )
+            restored.append(
+                {
+                    "layer_id": None,
+                    "quantity": str(quantity),
+                    "unit_cost": str(unit_cost),
+                    "warehouse_id": _restored_warehouse_id(
+                        company=company,
+                        branch=branch,
+                        warehouse=warehouse_arg,
+                        allow_inactive=warehouse_stored,
+                    ),
+                }
+            )
             continue
         layer.quantity += quantity
-        layer.save(update_fields=["quantity"])
-        stock = _get_stock(company, branch, product, warehouse=layer.warehouse)
+        if warehouse is not None and layer.warehouse_id != warehouse.pk:
+            layer.warehouse = warehouse
+            layer.save(update_fields=["quantity", "warehouse"])
+        else:
+            layer.save(update_fields=["quantity"])
+        stock = _get_stock(company, branch, product, warehouse=warehouse or layer.warehouse)
         stock.quantity += quantity
         stock.save(update_fields=["quantity"])
         _log_movement(
@@ -1151,6 +1195,15 @@ def restore_stock_layers(
             created_by=created_by,
             warehouse=layer.warehouse,
         )
+        restored.append(
+            {
+                "layer_id": layer.pk,
+                "quantity": str(quantity),
+                "unit_cost": str(unit_cost),
+                "warehouse_id": layer.warehouse_id,
+            }
+        )
+    return restored
 
 
 @transaction.atomic

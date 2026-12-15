@@ -1806,18 +1806,6 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
 # ---------------------------------------------------------------------------
 
 
-def _stock_in_kinds():
-    from retail.models import StockMovement
-
-    return {
-        StockMovement.Kind.PURCHASE_RECEIPT,
-        StockMovement.Kind.SALES_RETURN,
-        StockMovement.Kind.TRANSFER_IN,
-        StockMovement.Kind.ADJUSTMENT_GAIN,
-        StockMovement.Kind.OPENING,
-    }
-
-
 def _local_date(value):
     """تاريخ الحركة بالتوقيت المحلي — created_at مخزَّن UTC."""
     return timezone.localtime(value).date() if timezone.is_aware(value) else value.date()
@@ -2002,7 +1990,12 @@ def stock_ledger(
             }
         )
 
-    # الطبقات: مجموع وتكلفة لكل (صنف، مخزن) في استعلام تجميع واحد.
+    # أرصدة التقييم لكل (صنف، مخزن) حسب طريقة تكلفة الصنف: FIFO على طبقات
+    # التكلفة، وAVG/STD على صف المخزون — لا طبقات لهما، فكانتا تُقرآن كفرق
+    # مطابقة كامل (10 مقابل 0) وتقييم فاضي.
+    from retail.models import Product as _Product
+    from retail.models import Stock as _Stock
+
     layers = StockCostLayer.objects.filter(company=company, quantity__gt=0)
     if branch is not None:
         layers = layers.filter(branch=branch)
@@ -2010,34 +2003,80 @@ def stock_ledger(
         layers = layers.filter(product=product)
     if warehouse is not None:
         layers = layers.filter(warehouse=warehouse)
-    # SUM(quantity * unit_cost) مباشرة: Django يترجم التعبير المركّب إلى SQL.
-    # بلا Coalesce حول التعبير المركّب (Coalesce فوقه يرفع "is an aggregate")،
-    # والقيمة الفارغة تُعالج في Python.
-    layer_value = Sum(F("quantity") * F("unit_cost"))
+
     layer_totals = {}
-    # الأسماء المستعارة ليست "quantity" حتى لا يحلّ F("quantity") إلى التجميع
-    # نفسه فيصير SUM داخل SUM.
     for row in layers.values("product_id", "warehouse_id").annotate(
-        layer_quantity=Sum("quantity"), layer_value=layer_value
+        layer_quantity=Sum("quantity"), layer_value=Sum(F("quantity") * F("unit_cost"))
     ):
         layer_totals[(row["product_id"], row["warehouse_id"])] = (
             row["layer_quantity"] or Decimal("0"),
             row["layer_value"] or Decimal("0"),
         )
 
+    stock_scope = _Stock.objects.filter(company=company)
+    if branch is not None:
+        stock_scope = stock_scope.filter(branch=branch)
+    if product is not None:
+        stock_scope = stock_scope.filter(product=product)
+    if warehouse is not None:
+        stock_scope = stock_scope.filter(warehouse=warehouse)
+    stock_rows = {
+        (row["product_id"], row["warehouse_id"]): row
+        for row in stock_scope.values(
+            "product_id", "warehouse_id", "quantity", "average_cost", "average_cost_initialized"
+        )
+    }
+
+    known_product_ids = (
+        {key[0] for key in closing_by_key} | {key[0] for key in layer_totals} | {key[0] for key in stock_rows}
+    )
+    product_meta = {
+        row["id"]: row
+        for row in _Product.objects.filter(company=company, pk__in=known_product_ids).values(
+            "id", "cost_method", "standard_cost", "purchase_price"
+        )
+    }
+    default_method = getattr(company, "default_cost_method", None) or "FIFO"
+
+    def _cost_method(product_id):
+        """طريقة التكلفة الفعلية: طريقة الصنف وإلا طريقة الشركة (كما في محرك التكلفة)."""
+        return (product_meta.get(product_id) or {}).get("cost_method") or default_method
+
+    balance_totals = {}
+    for key in set(layer_totals) | set(stock_rows):
+        product_id, warehouse_id = key
+        method = _cost_method(product_id)
+        if method == "FIFO":
+            balance_totals[key] = layer_totals.get(key, (Decimal("0"), Decimal("0")))
+            continue
+        row = stock_rows.get(key)
+        if row is None:
+            balance_totals[key] = (Decimal("0"), Decimal("0"))
+            continue
+        meta = product_meta.get(product_id) or {}
+        quantity = row["quantity"] or Decimal("0")
+        if method == "STD":
+            unit_cost = meta.get("standard_cost") or meta.get("purchase_price") or Decimal("0")
+        else:
+            unit_cost = row["average_cost"] or Decimal("0")
+            if not row["average_cost_initialized"]:
+                # رصيد قديم بلا متوسط مهيأ: يُقيَّم بسعر الشراء كما يفعل محرك التكلفة.
+                unit_cost = meta.get("purchase_price") or Decimal("0")
+        balance_totals[key] = (quantity, quantity * unit_cost)
+
     # المطابقة: مجموع الحركات لكل (صنف، مخزن) من الخريطة المجمَّعة نفسها.
     ledger_by_product_warehouse = {}
     for (_branch_id, warehouse_id, product_id), quantity in closing_by_key.items():
         key = (product_id, warehouse_id)
         ledger_by_product_warehouse[key] = ledger_by_product_warehouse.get(key, Decimal("0")) + quantity
-    keys = set(ledger_by_product_warehouse) | set(layer_totals)
+    keys = set(ledger_by_product_warehouse) | set(balance_totals)
     product_ids = {key[0] for key in keys}
     product_names = dict(Product.objects.filter(company=company, pk__in=product_ids).values_list("id", "name"))
     warehouse_names = dict(Warehouse.objects.values_list("id", "name"))
     mismatches = []
     for key in sorted(keys, key=lambda k: (k[0], k[1] or 0)):
         ledger_quantity = ledger_by_product_warehouse.get(key, Decimal("0"))
-        layer_quantity = layer_totals.get(key, (Decimal("0"), Decimal("0")))[0]
+        layer_quantity = balance_totals.get(key, (Decimal("0"), Decimal("0")))[0]
         difference = ledger_quantity - layer_quantity
         if difference != 0:
             mismatches.append(
@@ -2054,7 +2093,7 @@ def stock_ledger(
 
     valuation = []
     per_product = {}
-    for (product_id, _warehouse_id), (quantity, value) in layer_totals.items():
+    for (product_id, _warehouse_id), (quantity, value) in balance_totals.items():
         qty, cost = per_product.get(product_id, (Decimal("0"), Decimal("0")))
         per_product[product_id] = (qty + quantity, cost + value)
     # أحدث تقييم مرحّل لكل صنف — استعلام واحد ثم اختيار الأحدث في الذاكرة.

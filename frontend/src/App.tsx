@@ -89,6 +89,7 @@ const PriceListsPage = lazy(() => import("./pages/PriceLists"));
 const DeliveryNotesPage = lazy(() => import("./pages/DeliveryNotes"));
 const StockCountsPage = lazy(() => import("./pages/StockCounts"));
 const StockMovementsPage = lazy(() => import("./pages/StockMovements"));
+const CostLayersPage = lazy(() => import("./pages/CostLayers").then((m) => ({ default: m.CostLayersPage })));
 const BatchesPage = lazy(() => import("./pages/Batches"));
 const InventoryNrvPage = lazy(() => import("./pages/InventoryNrv"));
 const GoodsReceiptsPage = lazy(() => import("./pages/procurement/GoodsReceipts"));
@@ -735,6 +736,7 @@ export default function App() {
                   <Route path="/retail/stock-counts" element={<StockCountsPage />} />
                   <Route path="/retail/stock-counts/new" element={<StockCountsPage />} />
                   <Route path="/retail/stock-movements" element={<StockMovementsPage />} />
+                  <Route path="/retail/cost-layers" element={<CostLayersPage />} />
                   <Route path="/retail/batches" element={<BatchesPage />} />
                   <Route path="/retail/nrv-assessments" element={<InventoryNrvPage />} />
                   <Route path="/retail/nrv-assessments/new" element={<InventoryNrvPage />} />

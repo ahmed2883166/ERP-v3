@@ -393,6 +393,13 @@ class CustomerAdvanceAllocationTests(TestCase):
         self.assertEqual(entry.details["origin"], "MANUAL")
         self.assertEqual(Decimal(entry.details["amount"]), Decimal("1500"))
         self.assertEqual(entry.details["invoice"], invoice.pk)
+        # الاستجابة تحمل صاحب التخصيص، فالشاشة تعرض «مين خصّص».
+        from retail.serializers import CustomerAdvanceSerializer
+
+        advance.refresh_from_db()
+        row = CustomerAdvanceSerializer(advance).data["allocations"][0]
+        self.assertEqual(row["created_by"], self.user.pk)
+        self.assertTrue(row["created_by_name"])
 
     # 16) فاتورة نقدية لا تُخصَّص عليها الدفعة المقدمة (محصّلة أصلًا).
     def test_cash_invoice_is_not_allocated(self):

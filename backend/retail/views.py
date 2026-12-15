@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum
+from django.db.models import DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -2166,7 +2166,16 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     queryset = (
         CustomerAdvance.objects.select_related("customer", "branch", "treasury_account")
-        .prefetch_related("recognitions", "allocations", "refunds")
+        .prefetch_related(
+            "recognitions",
+            "refunds",
+            Prefetch(
+                "allocations",
+                queryset=CustomerAdvanceAllocation.objects.select_related("invoice", "created_by").order_by(
+                    "-allocation_date", "-id"
+                ),
+            ),
+        )
         .all()
     )
     serializer_class = CustomerAdvanceSerializer

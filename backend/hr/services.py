@@ -3985,7 +3985,8 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
             description=f"عكس سلفة مهمة {trip.destination} — {trip.employee.full_name_ar}",
             counterpart_account=custody,
             created_by=actor,
-            branch=trip.advance_transaction.branch or trip.employee.branch,
+            # TreasuryTransaction لا تحمل فرعًا: فرع الحركة هو فرع خزينتها.
+            branch=trip.advance_transaction.treasury_account.branch or trip.employee.branch,
         )
         # العكس يُسجَّل على المهمة: بلا هذا الأثر تعود المهمة مسودة وسلفتها
         # ما زالت مرتبطة بها، فلا تُلغى ولا تُسوّى ولا تُصرف من جديد.

@@ -3770,7 +3770,10 @@ def create_customer_receipt(
         counterpart_lines=counterpart_lines,
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
-        branch=branch,
+        # بلا branch: قيد حركة الخزينة يتبع فرع حساب الخزينة نفسه (سلوك
+        # post_treasury_transaction في كل الموديولات)؛ الإيصال وحده يأخذ
+        # فرع الشيك. تمرير فرع الإيصال هنا كان ينقل قيد بنك مشترك بلا فرع
+        # إلى فرع الشيك ويخالف عزل القيود حسب الحساب.
     )
     if _settled_unrealized != 0:
         from currency.services import reclassify_settled_unrealized_fx

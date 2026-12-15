@@ -1,6 +1,6 @@
 // طلبات عروض أسعار الموردين (الحزمة ب): طلب RFQ لعدة موردين، عروض
 // كل مورد، مقارنة مرتبة (السعر ثم مدة التوريد)، وترسية تنشئ أمر شراء.
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -44,6 +44,8 @@ export default function RFQsPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("purchasing:create");
   const canApprove = hasPerm("purchasing:approve");
+  // إرسال عرض المورد للمورد ورفضه يمران على "purchasing:edit" في الخادم.
+  const canEdit = hasPerm("purchasing:edit");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/purchasing/rfqs/new"));
@@ -122,6 +124,31 @@ export default function RFQsPage() {
         (rfq.lines ?? []).map((l) => ({ rfq_line: String(l.id), unit_price: 0 })),
       );
     }
+  };
+
+  // إجراءات عرض المورد (إرسال/رفض): بعد النجاح نعيد تحميل عروض الطلب
+  // والمقارنة وقائمة الطلبات (لأن عدد العروض وحالة الطلب يتغيران).
+  const quoteActions = useDocAction("/purchasing/quotes", async () => {
+    if (expandedId) {
+      await loadQuotes(expandedId);
+      await loadComparison(expandedId);
+    }
+    await reload();
+  });
+
+  const sendQuote = async (q: SupplierQuote) => {
+    await quoteActions.act(q.id, "send", q.supplier_name ?? `#${q.id}`);
+  };
+
+  const declineQuote = async (q: SupplierQuote) => {
+    if (
+      !window.confirm(
+        `رفض عرض المورّد ${q.supplier_name ?? `#${q.id}`}؟ ` +
+          "يخرج العرض من المقارنة ولا يمكن ترسيته بعد الرفض.",
+      )
+    )
+      return;
+    await quoteActions.act(q.id, "decline", q.supplier_name ?? `#${q.id}`);
   };
 
   const setLine = (i: number, patch: Partial<RfqLineDraft>) =>
@@ -323,6 +350,7 @@ export default function RFQsPage() {
         />
         <ErrorBox message={actions.error} />
         <ErrorBox message={quoteError} />
+        <ErrorBox message={quoteActions.error} />
         {list.loading ? (
           <Loading />
         ) : list.error ? (
@@ -346,8 +374,8 @@ export default function RFQsPage() {
               </thead>
               <tbody>
                 {(list.data ?? []).map((r) => (
-                  <>
-                    <tr key={r.id}>
+                  <Fragment key={r.id}>
+                    <tr>
                       <td>{r.number ?? r.id}</td>
                       <td>{r.title || "—"}</td>
                       <td className="nowrap">{fmtDateDMY(r.rfq_date)}</td>
@@ -388,6 +416,7 @@ export default function RFQsPage() {
                                   <th>مدة التوريد (يوم)</th>
                                   <th>صالح حتى</th>
                                   <th>الإجمالي</th>
+                                  <th>إجراءات</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -398,6 +427,23 @@ export default function RFQsPage() {
                                     <td>{q.delivery_days ?? "—"}</td>
                                     <td>{q.valid_until ?? "—"}</td>
                                     <td>{q.total ? fmtMoney(Number(q.total)) : "—"}</td>
+                                    <td className="row-actions">
+                                      {q.status === "DRAFT" && canEdit && (
+                                        <Button variant="primary" size="sm" type="button" disabled={quoteActions.busy(q.id, "send")} onClick={() => void sendQuote(q)}
+                                          title="يعلّم العرض مرسلًا للمورّد — لا يمكن الإرسال مرتين"
+                                        >
+                                          إرسال للمورّد
+                                        </Button>
+                                      )}{" "}
+                                      {q.status !== "AWARDED" &&
+                                        q.status !== "DECLINED" &&
+                                        canEdit && (
+                                          <Button variant="outline-danger" size="sm" type="button" disabled={quoteActions.busy(q.id, "decline")} onClick={() => void declineQuote(q)}
+                                          >
+                                            رفض
+                                          </Button>
+                                        )}
+                                    </td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -522,7 +568,7 @@ export default function RFQsPage() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

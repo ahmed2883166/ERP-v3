@@ -5,6 +5,7 @@ from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models.functions import Lower, Trim
 
 from .fields import EncryptedCharField
 
@@ -125,6 +126,15 @@ class Company(models.Model):
     class Meta:
         verbose_name = "شركة"
         verbose_name_plural = "الشركات"
+        constraints = [
+            # اسم الشركة فريد بلا حساسية لحالة الأحرف ولا للمسافات الطرفية:
+            # فحص الاسم في الخدمة وحده لا يمنع طلبين متزامنين من المرور
+            # معًا، فيُنشأ اسمان متطابقان. القيد هو الحكم النهائي.
+            models.UniqueConstraint(
+                Lower(Trim("name")),
+                name="uniq_company_name_normalized",
+            ),
+        ]
         ordering = ["name"]
 
     def __str__(self):

@@ -135,20 +135,37 @@ def create_company_with_setup(
 ):
     """إنشاء شركة + فرع رئيسي + سنة مالية حالية. لا ينشئ دليل الحسابات
     (مسؤولية accounting) ولا يفعّل الموديولات (مسؤولية modules)."""
+    from django.db import IntegrityError
+    from django.db.models.functions import Lower, Trim
+
     from .models import Company
 
     currency = get_or_create_currency(currency_code)
-    company = Company.objects.create(
-        name=name,
-        tax_number=tax_number,
-        phone=phone,
-        email=email,
-        address=address,
-        currency=currency,
-        country=country if country in ("EG", "SA") else "EG",
-        activities=list(activities or []),
-        prevent_self_approval=prevent_self_approval,
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("اسم الشركة مطلوب.")
+    # فحص مبكر برسالة واضحة، والقيد الفريد في قاعدة البيانات هو الحكم عند
+    # التزامن: طلبان بنفس الاسم في اللحظة نفسها يمرّان على الفحص معًا،
+    # فيلتقط أحدهما IntegrityError ويُترجم لنفس الرسالة.
+    duplicate = (
+        Company.objects.annotate(_normalized=Lower(Trim("name"))).filter(_normalized=clean_name.lower()).exists()
     )
+    if duplicate:
+        raise ValueError(f"يوجد شركة بالاسم «{clean_name}» بالفعل — اختر اسمًا آخر.")
+    try:
+        company = Company.objects.create(
+            name=clean_name,
+            tax_number=tax_number,
+            phone=phone,
+            email=email,
+            address=address,
+            currency=currency,
+            country=country if country in ("EG", "SA") else "EG",
+            activities=list(activities or []),
+            prevent_self_approval=prevent_self_approval,
+        )
+    except IntegrityError:
+        raise ValueError(f"يوجد شركة بالاسم «{clean_name}» بالفعل — اختر اسمًا آخر.") from None
     Branch.objects.create(company=company, name="الفرع الرئيسي", is_main=True)
     create_fiscal_year(company, timezone.localdate().year)
     return company

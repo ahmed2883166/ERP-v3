@@ -505,8 +505,20 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 
 
 # ------------------------------------------------------- إقرار القيمة المضافة
-def vat_opening_balance(company: Company, period_start) -> Decimal:
+# قيود الإقرار نفسها (سداد/استرداد إقرار سابق، وتسويته اليدوية): تُحتسب
+# في رصيد الفترة التي وقعت فيها لأنها حركات 2100 حقيقية، بخلاف ضريبة
+# الفواتير التي تدخل بحساب الفترة لا بالرصيد الافتتاحي.
+VAT_RETURN_SOURCES = ("vat_settlement", "vat_adjustment")
+
+
+def vat_opening_balance(company: Company, period_start, period_end=None) -> Decimal:
     """رصيد 2100 الافتتاحي للإقرار: حركات الحساب قبل أول يوم في الفترة.
+
+    مع period_end تُضاف حركات الإقرارات (سداد/استرداد/تسوية يدوية) الواقعة
+    داخل الفترة نفسها: سداد إقرار يناير في فبراير يخفض 2100 في فبراير،
+    فإغفاله يجعل إقرار فبراير يعيد إظهار المستحق المسدد أصلًا (1,000 + 300
+    بدل 300). ضريبة فواتير الفترة لا تدخل هنا لأنها تُحسب في الإقرار
+    بحساب الفترة، فإدخالها بالرصيد الافتتاحي يعدّها مرتين.
 
     موجب = رصيد دائن (مستحق علينا يُرحّل من شهور سابقة)، سالب = رصيد مدين
     (لنا). الرصيد الدائن المتبقي في 2100 آخر شهر هو نفسه الافتتاحي في الشهر
@@ -531,7 +543,31 @@ def vat_opening_balance(company: Company, period_start) -> Decimal:
     ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
     credit = totals["credit"] or Decimal("0")
     debit = totals["debit"] or Decimal("0")
+    if period_end is not None:
+        inside = JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            entry__entry_date__gte=period_start,
+            entry__entry_date__lte=period_end,
+            entry__source_type__in=VAT_RETURN_SOURCES,
+            account=account,
+        ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+        credit += inside["credit"] or Decimal("0")
+        debit += inside["debit"] or Decimal("0")
     return _to_cents(credit - debit)
+
+
+def vat_net_payable(output_tax, input_tax, opening_balance, adjustment=Decimal("0")) -> Decimal:
+    """صافي الإقرار = الرصيد الافتتاحي + مخرجات − مدخلات + التسوية اليدوية.
+
+    مصدر واحد لكل مسار يحسب صافي الإقرار: المعاينة، إعادة حساب الإقرار،
+    وتعديل التسوية من الشاشة. مسار التعديل كان يحسبها بلا الرصيد
+    الافتتاحي، فيحفظ رقمًا أقل من الصحيح بمقدار الافتتاحي (5,000 افتتاحي
+    + 20,000 مخرجات − 12,000 مدخلات + 1,000 تسوية = 14,000 لا 9,000).
+    """
+    return _to_cents(
+        Decimal(output_tax or 0) - Decimal(input_tax or 0) + Decimal(opening_balance or 0) + Decimal(adjustment or 0)
+    )
 
 
 def vat_preview(company: Company, period_start, period_end) -> dict:
@@ -547,10 +583,10 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
     summary = sales_tax(company, period_start, period_end)
     output = Decimal(str(summary["output"]["net_output_tax"]))
     input_tax = Decimal(str(summary["input"]["net_input_tax"]))
-    opening = vat_opening_balance(company, period_start)
+    opening = vat_opening_balance(company, period_start, period_end)
     # الصافي = الرصيد الافتتاحي + مخرجات − مدخلات: هو نفسه رصيد 2100 آخر
     # الفترة، فتسويته تصفّر الحساب بلا بقية.
-    net = _to_cents(output - input_tax + opening)
+    net = vat_net_payable(output, input_tax, opening)
     return {
         "period_start": str(period_start),
         "period_end": str(period_end),
@@ -672,7 +708,7 @@ def _recompute_vat_figures(locked: VatReturn) -> dict:
     locked.opening_balance = Decimal(preview["opening_balance"])
     locked.output_tax = Decimal(preview["output_tax"])
     locked.input_tax = Decimal(preview["input_tax"])
-    locked.net_payable = _to_cents(locked.output_tax - locked.input_tax + locked.opening_balance + locked.adjustment)
+    locked.net_payable = vat_net_payable(locked.output_tax, locked.input_tax, locked.opening_balance, locked.adjustment)
     return preview
 
 

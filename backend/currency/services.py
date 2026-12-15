@@ -433,7 +433,20 @@ def reverse_settled_unrealized_fx(settlement_entry, reversal, *, user=None):
         reversal_of__isnull=True,
     ).order_by("pk")
     for entry in entries:
-        reverse_journal(entry, created_by=user, entry_date=reversal.entry_date)
+        reversal_entry = reverse_journal(entry, created_by=user, entry_date=reversal.entry_date)
+        log_action(
+            user=user,
+            company=entry.company,
+            action="reverse",
+            resource_type="fx_unrealized_reclass",
+            object_id=entry.pk,
+            label=entry.number,
+            details={
+                "settlement_entry": settlement_entry.pk,
+                "reversal_entry": reversal_entry.number,
+                "settlement_reversal": reversal.pk,
+            },
+        )
 
 
 def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):

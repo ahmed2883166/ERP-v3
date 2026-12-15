@@ -603,3 +603,86 @@ class FxSupplierCarryingTests(FxPartnerStatementTests):
         after = self._statement("customer", self.customer, self.settle_day)
         self.assertEqual(after["closing_balance"], "0.00")
         self.assertEqual(Decimal(after["closing_balance"]), gl(self.company, "1100"))
+
+
+class FxSettlementReversalTests(FxPartnerStatementTests):
+    def _assert_reclassification_reversed(self, txn, settlement_reversal):
+        from accounting.models import JournalEntry
+
+        original = JournalEntry.objects.get(
+            company=self.company,
+            source_type="fx_unrealized_reclass",
+            source_id=str(txn.journal_entry_id),
+            reversal_of__isnull=True,
+        )
+        self.assertEqual(original.status, JournalEntry.Status.REVERSED)
+        reversal = JournalEntry.objects.get(reversal_of=original)
+        self.assertEqual(reversal.entry_date, settlement_reversal.entry_date)
+
+    def test_receipt_reversal_puts_realized_gain_back_in_unrealized(self):
+        from currency.services import revalue_open_invoices
+        from retail.services import reverse_customer_receipt
+
+        invoice = self._sales_invoice("S-FX-REVERSE", "500")
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("42")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        self.assertEqual(gl(self.company, "4720"), Decimal("-1000"))
+        receipt = create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.cash,
+            amount=Decimal("6300"),
+            receipt_date=self.settle_day,
+            allocations=[{"invoice": invoice.pk, "amount": "6300", "amount_fc": "150"}],
+            created_by=self.user,
+        )
+        self.assertEqual(gl(self.company, "4720"), Decimal("-700"))
+        self.assertEqual(gl(self.company, "4710"), Decimal("-300"))
+        reversed_receipt = reverse_customer_receipt(receipt, created_by=self.user)
+        self._assert_reclassification_reversed(receipt.treasury_transaction, reversed_receipt.reversal_entry)
+        self.assertEqual(gl(self.company, "4720"), Decimal("-1000"))
+        self.assertEqual(gl(self.company, "4710"), Decimal("0"))
+        self.assertEqual(gl(self.company, "1100"), Decimal("21000"))
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("100000"))
+
+    def test_supplier_payment_reversal_puts_realized_gain_back_in_unrealized(self):
+        from currency.services import revalue_open_invoices
+        from purchasing.services import reverse_supplier_payment
+
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            invoice_date=self.today,
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+        )
+        PurchaseInvoiceLine.objects.create(invoice=invoice, product=self.product, quantity=1, unit_cost=Decimal("500"))
+        post_purchase_invoice(invoice, user=self.user)
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("38")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        self.assertEqual(gl(self.company, "4720"), Decimal("-1000"))
+        payment = create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
+            payment_date=self.settle_day,
+            amount=Decimal("5700"),
+            allocations=[{"invoice": invoice.pk, "amount": "5700", "amount_fc": "150"}],
+            user=self.user,
+            confirm_negative_treasury=True,
+        )
+        self.assertEqual(gl(self.company, "4720"), Decimal("-700"))
+        self.assertEqual(gl(self.company, "4710"), Decimal("-300"))
+        reversed_payment = reverse_supplier_payment(payment, user=self.user)
+        self._assert_reclassification_reversed(payment.treasury_transaction, reversed_payment.reversal_entry)
+        self.assertEqual(gl(self.company, "4720"), Decimal("-1000"))
+        self.assertEqual(gl(self.company, "4710"), Decimal("0"))
+        self.assertEqual(gl(self.company, "2000"), Decimal("-19000"))

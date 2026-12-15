@@ -2592,6 +2592,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
             company=payment.company,
             unrealized=_settled_unrealized,
             entry_date=payment.payment_date,
+            settlement_entry=txn.journal_entry,
             user=user,
             branch=payment.branch,
             label=f"دفعة {payment.number}",
@@ -2663,6 +2664,9 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPay
     ):
         raise ValueError("قيد الدفعة مطابَق في تسوية بنكية — فكّ المطابقة أولًا قبل عكس الدفعة.")
     reversal = reverse_journal(entry, created_by=user)
+    from currency.services import reverse_settled_unrealized_fx
+
+    reverse_settled_unrealized_fx(entry, reversal, user=user)
     payment.status = SupplierPayment.Status.REVERSED
     payment.reversal_entry = reversal
     payment.save(update_fields=["status", "reversal_entry"])

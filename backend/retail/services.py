@@ -2548,13 +2548,41 @@ def pos_sale(
 # ---------------------------------------------------------------------------
 
 
-def _return_adjustment_reversals(sales_return: SalesReturn, lines, product_net: Decimal):
+def _prior_return_line_values(invoice_id, exclude_pk=None):
+    """كميات وقيمة المرتجعات السابقة المرحّلة على بنود فاتورة واحدة.
+
+    يعيد (qty_by_line, net_by_line, unlinked_net): الكمية المرتجعة سابقًا
+    لكل بند فاتورة، وصافي قيمة البند كما رُدّ فعلًا (line_total المخزَّن)،
+    وقيمة بنود المرتجعات غير المرتبطة ببند فاتورة. المرتجع المعكوس قيده
+    غير فعّال فلا يدخل الحساب.
+    """
+    rows = SalesReturnLine.objects.filter(
+        invoice_line__invoice_id=invoice_id,
+        sales_return__status=SalesReturn.Status.POSTED,
+    ).filter(effective_linked_journal_q("sales_return__journal_entry"))
+    if exclude_pk:
+        rows = rows.exclude(sales_return_id=exclude_pk)
+    qty, net, unlinked = {}, {}, Decimal("0")
+    for row in rows.values("invoice_line_id", "quantity", "line_total"):
+        if row["invoice_line_id"] is None:
+            unlinked += row["line_total"] or Decimal("0")
+            continue
+        key = row["invoice_line_id"]
+        qty[key] = qty.get(key, Decimal("0")) + (row["quantity"] or Decimal("0"))
+        net[key] = net.get(key, Decimal("0")) + (row["line_total"] or Decimal("0"))
+    return qty, net, unlinked
+
+
+def _return_adjustment_reversals(sales_return: SalesReturn, lines):
     """نصيب هذا المرتجع من بنود الفاتورة المرنة بحسب سياسة كل بند.
 
     REVERSE_PROPORTIONALLY: يُعكس البند وضريبته بنسبة قيمة المنتجات
-    المرتجعة تراكميًا من صافي منتجات الفاتورة (قبل البنود المرنة)،
-    فالمرتجع الكامل يعكس الصافي كله والجزئي نصيبه، ومرتجعات جزئية
-    متتالية لا تتجاوز البند أبدًا (الهدف التراكمي ناقص ما سبق).
+    المرتجعة تراكميًا من صافي منتجات الفاتورة (بعد الخصم التجاري وقبل
+    البنود المرنة)، فالمرتجع الكامل يعكس الصافي كله والجزئي نصيبه،
+    ومرتجعات جزئية متتالية لا تتجاوز البند أبدًا (الهدف التراكمي ناقص
+    ما سبق). السابق والحالي يُقاسان على أساس واحد: صافي بند الفاتورة
+    بعد حصته من خصم المستند، لا سعره قبل الخصم — وإلا خرجت النسبة
+    التراكمية أكبر من الحقيقة في المرتجعات المتتابعة.
     KEEP: يبقى البند كما هو ولا يدخل المرتجع.
     يعيد (صافي المبلغ، صافي الضريبة، تفصيل JSON، سطور حسابات موقعة).
     """
@@ -2573,42 +2601,54 @@ def _return_adjustment_reversals(sales_return: SalesReturn, lines, product_net: 
         return Decimal("0"), Decimal("0"), [], []
     invoice = SalesInvoice.objects.get(pk=invoice_id)
     invoice_lines = list(invoice.lines.all())
-    denominator = sum((line.line_total or Decimal("0") for line in invoice_lines), Decimal("0"))
-    denominator -= invoice.discount_total_fc or Decimal("0")
-    # مرتجعات مرحّلة سابقة على نفس الفاتورة (قيدها فعّال): صافي
-    # منتجاتها = subtotal ناقص ما عكسته من بنود مرنة.
-    prior_returns = (
-        SalesReturn.objects.filter(status=SalesReturn.Status.POSTED)
-        .filter(effective_linked_journal_q("journal_entry"))
-        .filter(
-            models_Q(sales_invoice_id=invoice_id)
-            | models_Q(sales_invoice__isnull=True, lines__invoice_line__invoice_id=invoice_id)
-        )
-        .distinct()
+    line_totals = [line.line_total or Decimal("0") for line in invoice_lines]
+    gross_denominator = sum(line_totals, Decimal("0"))
+    doc_discount = invoice.discount_total_fc or Decimal("0")
+    # أساس النسبة: صافي الفاتورة بعد خصمها التجاري (خصم المستند).
+    denominator = gross_denominator - doc_discount
+    doc_shares = dict(
+        zip([line.pk for line in invoice_lines], _allocate_discount(line_totals, gross_denominator, doc_discount))
     )
-    if sales_return.pk:
-        prior_returns = prior_returns.exclude(pk=sales_return.pk)
+    prior_qty, _prior_net_by_line, unlinked_net = _prior_return_line_values(
+        invoice_id, exclude_pk=sales_return.pk if sales_return.pk else None
+    )
+    # كميات هذا المرتجع على كل بند فاتورة، وقيمة بنوده غير المرتبطة
+    # ببند فاتورة (مرتجع بلا سند بيع أو فاتورة نقل مجمّعة) كما هي.
+    current_qty_by_line = {}
+    unlinked_current = Decimal("0")
+    for line in lines:
+        if line.invoice_line_id:
+            current_qty_by_line[line.invoice_line_id] = current_qty_by_line.get(line.invoice_line_id, Decimal("0")) + (
+                line.quantity or Decimal("0")
+            )
+        else:
+            unlinked_current += line.line_total or Decimal("0")
     if denominator > 0:
-        prior_net = sum(
-            ((row.subtotal or Decimal("0")) - (row.adjustments_total or Decimal("0")) for row in prior_returns),
-            Decimal("0"),
-        )
-        before = min(max(prior_net / denominator, Decimal("0")), Decimal("1"))
-        after = min(max((prior_net + product_net) / denominator, Decimal("0")), Decimal("1"))
+        # السابق والحالي بقيمة الكمية المرتجعة على صافي بند الفاتورة بعد
+        # حصته من الخصم التجاري — نفس الأساس، فتصل النسبة إلى 1 عند
+        # المرتجع الكامل ولا تتجاوزه في المتتابع.
+        prior_value = unlinked_net
+        current_value = unlinked_current
+        for line in invoice_lines:
+            qty = line.quantity or Decimal("0")
+            if qty <= 0:
+                continue
+            net_line = (line.line_total or Decimal("0")) - doc_shares[line.pk]
+            returned_before = min(prior_qty.get(line.pk, Decimal("0")), qty)
+            returned_now = min(current_qty_by_line.get(line.pk, Decimal("0")), qty - returned_before)
+            prior_value += (net_line * returned_before / qty).quantize(CENT, rounding=ROUND_HALF_UP)
+            current_value += (net_line * returned_now / qty).quantize(CENT, rounding=ROUND_HALF_UP)
+        before = min(max(prior_value / denominator, Decimal("0")), Decimal("1"))
+        after = min(max((prior_value + current_value) / denominator, Decimal("0")), Decimal("1"))
     else:
         # منتجات بلا قيمة (مجانية) وبند مرن عليها: النسبة بالكمية.
         invoice_qty = sum((line.quantity or Decimal("0") for line in invoice_lines), Decimal("0"))
         if invoice_qty <= 0:
             return Decimal("0"), Decimal("0"), [], []
-        prior_qty = SalesReturnLine.objects.filter(
-            invoice_line__invoice_id=invoice_id,
-            sales_return__status=SalesReturn.Status.POSTED,
-        ).filter(effective_linked_journal_q("sales_return__journal_entry")).exclude(
-            sales_return_id=sales_return.pk
-        ).aggregate(total=models_Sum("quantity"))["total"] or Decimal("0")
+        prior_returned = sum(prior_qty.values(), Decimal("0"))
         current_qty = sum((line.quantity or Decimal("0") for line in lines), Decimal("0"))
-        before = min(max(prior_qty / invoice_qty, Decimal("0")), Decimal("1"))
-        after = min(max((prior_qty + current_qty) / invoice_qty, Decimal("0")), Decimal("1"))
+        before = min(max(prior_returned / invoice_qty, Decimal("0")), Decimal("1"))
+        after = min(max((prior_returned + current_qty) / invoice_qty, Decimal("0")), Decimal("1"))
     total_amount = Decimal("0")
     total_tax = Decimal("0")
     detail = []
@@ -2650,12 +2690,15 @@ def _return_adjustment_reversals(sales_return: SalesReturn, lines, product_net: 
 
 
 def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
-    """إجماليات المرتجع من بنوده + نصيبه من بنود الفاتورة المرنة."""
+    """إجماليات المرتجع من بنوده + نصيبه من بنود الفاتورة المرنة.
+
+    يُطبَّق هنا وراثة خصم مستند الفاتورة (A11) لا عند الترحيل وحده،
+    فالمعاينة قبل الترحيل تُظهر نفس الصافي الذي سيُرحَّل.
+    """
     lines = list(sales_return.lines.select_related("invoice_line").all()) if sales_return.pk else []
+    _inherit_invoice_document_discount(sales_return, lines)
     subtotal, discount_total, tax_total, _total = compute_doc_totals(lines, sales_return.discount_total)
-    adj_total, adj_tax, detail, account_lines = _return_adjustment_reversals(
-        sales_return, lines, subtotal - discount_total
-    )
+    adj_total, adj_tax, detail, account_lines = _return_adjustment_reversals(sales_return, lines)
     sales_return.adjustments_total = adj_total
     sales_return.adjustments_tax_total = adj_tax
     sales_return.adjustments_detail = detail
@@ -2733,6 +2776,74 @@ def _validate_return_tracking(sales_return: SalesReturn, lines) -> dict:
                 )
             plan[line.pk] = {"serial_numbers": numbers}
     return plan
+
+
+def _invoice_document_discount_shares(invoice):
+    """حصص بنود الفاتورة من خصم المستند التجاري، بلا فقد قرش.
+
+    يعيد {invoice_line_pk: الحصة}. التوزيع بأكبر البواقي كما في
+    compute_doc_totals، فمجموع الحصص = خصم المستند بالضبط.
+    """
+    invoice_lines = list(invoice.lines.all())
+    totals = [line.line_total or Decimal("0") for line in invoice_lines]
+    subtotal = sum(totals, Decimal("0"))
+    shares = _allocate_discount(totals, subtotal, invoice.discount_total_fc or Decimal("0"))
+    return {line.pk: share for line, share in zip(invoice_lines, shares)}
+
+
+def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None:
+    """بند المرتجع يرث حصته من خصم مستند الفاتورة (A11).
+
+    خصم المستند يوزَّع على بنود الفاتورة بنسبة كل بند عند الترحيل، فسعر
+    البند الصافي أقل من سعره الظاهر. مرتجع بسعر البند الكامل يرد للعميل
+    أكثر مما دفع فعلًا. هنا يُضبط خصم بند المرتجع بحيث يكون صافيه = صافي
+    بند الفاتورة × (الكمية المرتجعة تراكميًا ÷ كمية البند)، والتراكمي
+    يخصم ما رُدّ فعلًا في المرتجعات السابقة، فلا يزيد مجموع الخصم الموروث
+    على حصة البند من خصم المستند ولو تعددت المرتجعات الجزئية.
+    """
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    if invoice is None or invoice.status != SalesInvoice.Status.POSTED:
+        return
+    if (invoice.discount_total_fc or Decimal("0")) <= 0:
+        return
+    shares = _invoice_document_discount_shares(invoice)
+    by_pk = {line.pk: line for line in invoice.lines.all()}
+    prior_qty, prior_net, _unlinked = _prior_return_line_values(
+        invoice.pk, exclude_pk=sales_return.pk if sales_return.pk else None
+    )
+    for line in lines:
+        if not line.invoice_line_id:
+            continue
+        invoice_line = by_pk.get(line.invoice_line_id)
+        if invoice_line is None or (invoice_line.quantity or Decimal("0")) <= 0:
+            continue
+        gross_line = invoice_line.line_total or Decimal("0")
+        net_line = gross_line - shares[invoice_line.pk]
+        cum_qty = min(
+            prior_qty.get(invoice_line.pk, Decimal("0")) + (line.quantity or Decimal("0")),
+            invoice_line.quantity,
+        )
+        net_cum = (net_line * cum_qty / invoice_line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        # المتبقي من صافي البند بعد ما رُدّ فعلًا في المرتجعات السابقة:
+        # مرتجع قديم سُجّل بسعر البند قبل الإصلاح لا يُعوَّض هنا بردّ زائد.
+        target_net = net_cum - prior_net.get(invoice_line.pk, Decimal("0"))
+        gross = ((line.quantity or Decimal("0")) * (line.unit_price or Decimal("0"))).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        inherited = (gross - target_net).quantize(CENT, rounding=ROUND_HALF_UP)
+        # سقف هذا المرتجع: حصته هو من خصم بند الفاتورة بحسب كميته، فلا
+        # يبتلع مرتجع واحد خصم مرتجع آخر (كان مرتجع زائد الكمية يظهر
+        # بصافي صفر بدل خطأ الكمية).
+        cap = (shares[invoice_line.pk] * (line.quantity or Decimal("0")) / invoice_line.quantity).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        inherited = min(max(inherited, Decimal("0")), gross, cap)
+        # خصم بند أدخله المستخدم أكبر من الموروث يبقى كما هو (ردّ أقل)،
+        # فلا يرفع الإصلاح قيمة الردّ فوق ما اختاره المستخدم.
+        if inherited > (line.discount_amount or Decimal("0")):
+            line.discount_amount = inherited
+            # line_total يُحسب في save من الخصم، فيُحفظ بالصافي الجديد.
+            line.save(update_fields=["discount_amount", "line_total"])
 
 
 @transaction.atomic
@@ -3646,17 +3757,6 @@ def create_customer_receipt(
     for _inv, _alloc_amount, fx in checked_allocations:
         if fx and fx.get("carrying_settled") is not None and fx.get("settled_original_base") is not None:
             _settled_unrealized += fx["carrying_settled"] - fx["settled_original_base"]
-    if _settled_unrealized != 0:
-        from currency.services import reclassify_settled_unrealized_fx
-
-        reclassify_settled_unrealized_fx(
-            company=company,
-            unrealized=_settled_unrealized,
-            entry_date=receipt_date,
-            user=created_by,
-            branch=branch,
-            label="تحصيل عميل",
-        )
     assert_not_before_last_numbered(company, CustomerReceipt, "receipt_date", receipt_date, label="سند القبض")
     number = _next_number(company, "receipt_counter", "RCPT")
     txn = post_treasury_transaction(
@@ -3671,6 +3771,18 @@ def create_customer_receipt(
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
     )
+    if _settled_unrealized != 0:
+        from currency.services import reclassify_settled_unrealized_fx
+
+        reclassify_settled_unrealized_fx(
+            company=company,
+            unrealized=_settled_unrealized,
+            entry_date=receipt_date,
+            settlement_entry=txn.journal_entry,
+            user=created_by,
+            branch=branch,
+            label="تحصيل عميل",
+        )
     receipt = CustomerReceipt.objects.create(
         company=company,
         branch=branch,
@@ -6142,6 +6254,9 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
     ):
         raise ValueError("قيد الإيصال مطابَق في تسوية بنكية — فكّ المطابقة أولًا قبل عكس الإيصال.")
     reversal = reverse_journal(entry, created_by=created_by)
+    from currency.services import reverse_settled_unrealized_fx
+
+    reverse_settled_unrealized_fx(entry, reversal, user=created_by)
     receipt.status = CustomerReceipt.Status.REVERSED
     receipt.reversal_entry = reversal
     receipt.save(update_fields=["status", "reversal_entry"])

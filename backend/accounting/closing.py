@@ -563,7 +563,10 @@ def _early_close_blocker(fiscal_year, today=None):
     (allow_early_close) لحالة نقل نشاط/تصفية.
     """
     today = today or clock_today()
-    if fiscal_year.end_date < today:
+    # الإقفال مسموح في يوم نهاية السنة نفسه: السنة تنتهي بنهاية ٣١ ديسمبر،
+    # ورفض الإقفال في ذلك اليوم كان يجعل الإقفال في موعده مستحيلًا ويؤجله
+    # ليوم بعده. المانع يخص الأيام التي تسبق نهاية السنة فقط.
+    if fiscal_year.end_date <= today:
         return None
     return {
         "kind": "early_close",

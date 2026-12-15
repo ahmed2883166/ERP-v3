@@ -51,6 +51,7 @@ from .serializers import (
 )
 from audit.services import audit_changes, audit_snapshot, audit_values, log_action
 
+
 from .services import (
     build_periods,
     create_company_with_full_setup,
@@ -68,6 +69,16 @@ from .session_auth import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _truthy(value):
+    """قراءة علم من حمولة الطلب: JSON قد يرسل true أو "true" أو "1"."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
 
 _BRANCH_AUDIT_FIELDS = ("company_id", "name", "address", "phone", "is_main")
 # حقول «بيانات الشركة» التي تُقرأ في سطر تعديل واحد: ترويسة كل مستند
@@ -1438,8 +1449,15 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         assert_company_wide_admin(self.request.user, self.get_company(), action="إقفال السنة المالية")
         fy = self.get_object()
+        # الإقفال المبكر لسنة لم تنتهِ: يُمرَّر المعامل الصريح فقط إن أرسله
+        # الطلب؛ والخدمة ترفضه لغير المشرف العام.
         try:
-            fy, entry = close_fiscal_year(self.get_company(), fy, user=request.user)
+            fy, entry = close_fiscal_year(
+                self.get_company(),
+                fy,
+                user=request.user,
+                allow_early_close=_truthy(request.data.get("allow_early_close")),
+            )
         except ValueError as exc:
             return Response(
                 {"detail": str(exc), "blockers": pre_close_check(self.get_company(), fy)},

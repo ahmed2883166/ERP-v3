@@ -7,6 +7,8 @@
 import datetime
 from decimal import Decimal
 
+from django.test import override_settings
+
 from assets.models import AssetInsuranceClaim
 from assets.services import (
     approve_insurance_claim,
@@ -21,6 +23,7 @@ from assets.tests import AssetsTestBase, gl_balance
 D = Decimal
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))  # سيناريو 2027 كامل: كل أشهره ماضية
 class InsuranceClaimTests(AssetsTestBase):
     def _asset_80k(self):
         self._fund(self.cash, "500000")

@@ -36,7 +36,9 @@ class VatSettlementReversalTests(TestCase):
         vat = self._submitted()
         self.assertEqual(vat.net_payable, Decimal("-140.00"))
         balance_before = TreasuryAccount.objects.get(pk=self.cash.pk).current_balance
-        settle_vat_return(vat, treasury_account=self.cash, settlement_date=self.month_end, user=self.user)
+        settle_vat_return(
+            vat, treasury_account=self.cash, settlement_date=self.month_end, user=self.user, allow_credit_refund=True
+        )
         vat.refresh_from_db()
         first_settlement = vat.settlement_entry
         self.assertIsNotNone(first_settlement)
@@ -50,7 +52,9 @@ class VatSettlementReversalTests(TestCase):
         self.assertIsNone(vat.settlement_entry_id)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.cash.pk).current_balance, balance_before)
 
-        settle_vat_return(vat, treasury_account=self.cash, settlement_date=self.month_end, user=self.user)
+        settle_vat_return(
+            vat, treasury_account=self.cash, settlement_date=self.month_end, user=self.user, allow_credit_refund=True
+        )
         vat.refresh_from_db()
         self.assertIsNotNone(vat.settlement_entry_id)
         self.assertNotEqual(vat.settlement_entry_id, first_settlement.pk)

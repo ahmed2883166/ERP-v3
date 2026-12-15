@@ -14,7 +14,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.services import effective_journal_lines, get_account
 from assets.models import Asset, AssetCategory, AssetDepreciation
@@ -46,6 +46,7 @@ def month_seq(year, month, count):
             year += 1
 
 
+@override_settings(TEST_TODAY=datetime.date(2035, 12, 31))  # بعد نهاية جدول 60 شهرًا: كل الأقساط واقعة
 class DepreciationClosingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()

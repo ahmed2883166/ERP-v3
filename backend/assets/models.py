@@ -12,12 +12,14 @@
   ويُهلك كوحدة مستقلة ضمن قيد الشهر المجمّع للأصل.
 """
 
+import calendar
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q, Sum
+from core.clock import today as clock_today
 
 MONEY = {"max_digits": 15, "decimal_places": 2}
 
@@ -319,22 +321,36 @@ class Asset(models.Model):
                 allocated += share
         return [tuple(u) for u in result]
 
-    def accumulated_for_unit(self, component):
+    def accumulated_for_unit(self, component, as_of=None):
         """مجمع إهلاك وحدة (مكوّن أو الجزء الأساسي) من سطور الإهلاك المرحّلة
         + انخفاضات القيمة المرحّلة (الاضمحلال يخفض القيمة الدفترية عبر
         المجمع، مثل الإهلاك) − عكسات الاضمحلال المرحّلة (العكس مدين
-        المجمع فيعيد القيمة الدفترية). المسودة والمعكوس لا يؤثران."""
+        المجمع فيعيد القيمة الدفترية). المسودة والمعكوس لا يؤثران.
+
+        الرصيد الحالي يُحسب حتى اليوم فقط: تشغيل إهلاك شهر مستقبلي (أو
+        اضمحلال/عكسه بتاريخ لاحق) يُرحَّل بقيده وتاريخه، لكنه لا يخفض
+        القيمة الدفترية اليوم — وإلا ظهر الأصل مضمحلًا بشهر لم يأتِ بعد.
+        """
         rows = self.depreciations.filter(component=component, journal_entry__status="POSTED")
+        impair_qs = self.adjustments.filter(component=component, kind=AssetAdjustment.Kind.IMPAIRMENT)
+        reversal_qs = self.impairment_reversals.filter(
+            component=component, status=AssetImpairmentReversal.Status.POSTED
+        )
+        if as_of is not None:
+            rows = rows.filter(period_date__lte=as_of)
+            impair_qs = impair_qs.filter(event_date__lte=as_of)
+            reversal_qs = reversal_qs.filter(event_date__lte=as_of)
         total = rows.aggregate(total=Sum("amount"))["total"] or Decimal("0")
-        impair = self.adjustments.filter(
-            component=component,
-            kind=AssetAdjustment.Kind.IMPAIRMENT,
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-        reversed_impairment = self.impairment_reversals.filter(
-            component=component,
-            status=AssetImpairmentReversal.Status.POSTED,
-        ).aggregate(total=Sum("reversal_amount"))["total"] or Decimal("0")
+        impair = impair_qs.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        reversed_impairment = reversal_qs.aggregate(total=Sum("reversal_amount"))["total"] or Decimal("0")
         return total + impair - reversed_impairment
+
+    def disposed_as_of(self, day=None):
+        """هل الاستبعاد واقع فعلًا في هذا اليوم (لا مجرد مسجَّل بتاريخ لاحق)؟"""
+        if self.status != self.Status.DISPOSED:
+            return False
+        day = day or clock_today()
+        return self.disposals.filter(disposal_date__lte=day, reversal_journal__isnull=True).exists()
 
     @property
     def accumulated_depreciation(self):
@@ -357,13 +373,36 @@ class Asset(models.Model):
             total += self.accumulated_for_unit(component)
         return total
 
+    def accumulated_as_of(self, day):
+        """مجمع الإهلاك حتى يوم معين — أساس القيمة الدفترية اليوم.
+
+        القسط المؤرخ بعد اليوم (تشغيل إهلاك شهر مستقبلي) رُحّل بقيده لكنه
+        لم يصبح إهلاكًا بعد، فلا يخفض القيمة الدفترية اليوم.
+        """
+        total = Decimal("0")
+        if self.status == self.Status.DISPOSED:
+            total += self.accumulated_for_unit(None, as_of=day)
+            for component in self.components.all():
+                total += self.accumulated_for_unit(component, as_of=day)
+            return total
+        for component, _cost, _salv, _life, _start in self.units():
+            total += self.accumulated_for_unit(component, as_of=day)
+        return total
+
     @property
     def net_book_value(self):
         # المستبعد أُقفل في الدفتر (1400/1410) — قيمته الدفترية صفر
-        # مهما بقيت تكلفته التاريخية في السجل.
-        if self.status == self.Status.DISPOSED:
+        # مهما بقيت تكلفته التاريخية في السجل. الاستبعاد بتاريخ لاحق
+        # لا يُسقط قيمة الأصل اليوم: الأصل ما زال مستخدمًا ومُهلكًا
+        # شهريًا حتى تاريخ استبعاده.
+        if self.disposed_as_of():
             return Decimal("0")
-        return self.original_cost - self.accumulated_depreciation
+        # الإهلاك يُرحّل بقسط شهري بتاريخ نهاية الشهر: قسط الشهر الجاري
+        # (المُرحّل اليوم) إهلاك واقع في هذا الشهر لا في المستقبل، فحدّ
+        # «اليوم» هنا هو نهاية الشهر الجاري — وما بعده شهور لم تأتِ بعد.
+        day = clock_today()
+        month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
+        return self.original_cost - self.accumulated_as_of(month_end)
 
     @property
     def depreciable_amount(self):

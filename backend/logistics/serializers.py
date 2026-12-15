@@ -31,6 +31,7 @@ from .models import (
     WaybillExtraCharge,
 )
 from .services import (
+    assert_no_overlapping_owner_agreement,
     compute_waybill_amounts,
     insurance_balance,
     lookup_route_price,
@@ -321,6 +322,8 @@ class OwnerAgreementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "company",
             "owner",
             "owner_name",
+            "valid_from",
+            "valid_to",
             "withholding_type",
             "withholding_type_display",
             "withholding_rate",
@@ -340,11 +343,30 @@ class OwnerAgreementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     def validate(self, attrs):
         c = _company(self, attrs)
-        _check(c, "owner", attrs.get("owner", getattr(self.instance, "owner", None)))
+        owner = attrs.get("owner", getattr(self.instance, "owner", None))
+        _check(c, "owner", owner)
         month = attrs.get("release_month", getattr(self.instance, "release_month", 12))
         day = attrs.get("release_day", getattr(self.instance, "release_day", 31))
         if not (1 <= month <= 12 and 1 <= day <= 31):
             raise serializers.ValidationError("تاريخ صرف التأمين/الادخار غير صحيح.")
+        valid_from = attrs.get("valid_from", getattr(self.instance, "valid_from", None))
+        valid_to = attrs.get("valid_to", getattr(self.instance, "valid_to", None))
+        if valid_from and valid_to and valid_to < valid_from:
+            raise serializers.ValidationError({"valid_to": "نهاية سريان الاتفاق لا تسبق بدايته."})
+        is_active = attrs.get("is_active", getattr(self.instance, "is_active", True))
+        # الفحص على الاتفاقات النشطة فقط: اتفاق موقوف (is_active=False) تاريخ
+        # لا يشارك في الاحتجاز فلا يتعارض مع غيره.
+        if c is not None and owner is not None and is_active:
+            try:
+                assert_no_overlapping_owner_agreement(
+                    c,
+                    owner,
+                    valid_from=valid_from,
+                    valid_to=valid_to,
+                    exclude_pk=getattr(self.instance, "pk", None),
+                )
+            except ValueError as exc:
+                raise serializers.ValidationError({"owner": str(exc)}) from None
         return attrs
 
 

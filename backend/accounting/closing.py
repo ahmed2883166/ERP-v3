@@ -14,6 +14,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.db.models import F, Q, Sum
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 from audit.services import log_action
 
@@ -552,18 +553,48 @@ def pre_close_check(company, fiscal_year):
     return blockers
 
 
+def _early_close_blocker(fiscal_year, today=None):
+    """مانع «سنة لم تنتهِ بعد» — أو None إن كانت السنة منتهية.
+
+    إقفال سنة جارية يصفّر إيراداتها ومصروفاتها حتى تاريخ الإقفال فقط،
+    فأي حركة تُرحَّل بعدها في السنة نفسها تقع في سنة مقفلة: إما تُرفض
+    فيضيع عمل الشهر الباقي، أو تُفتح السنة من جديد فيتلخبط رصيد الأرباح
+    المرحلة. الافتراضي رفض واضح، والاستثناء بمعامل صريح للمشرف العام
+    (allow_early_close) لحالة نقل نشاط/تصفية.
+    """
+    today = today or timezone.localdate()
+    if fiscal_year.end_date < today:
+        return None
+    return {
+        "kind": "early_close",
+        "title": "السنة المالية لم تنتهِ بعد",
+        "path": "/accounting/fiscal-years",
+        "count": 1,
+        "items": [f"{fiscal_year.name}: تنتهي {fiscal_year.end_date} — اليوم {today}"],
+        "hint": (
+            "لا تُقفل سنة جارية: قيد الإقفال يصفّر إيراداتها ومصروفاتها حتى تاريخ الإقفال، "
+            "فتُقيَّد أي حركة بعدها على سنة مقفلة. إن كان الإقفال المبكر مطلوبًا فعلًا "
+            "(نقل نشاط/تصفية)، ينفّذه المشرف العام بالمعامل الصريح allow_early_close."
+        ),
+    }
+
+
 def preview_close(company, fiscal_year):
     """معاينة قيد الإقفال قبل تنفيذه: صفوف الإقفال وصافي الربح/الخسارة
     + قائمة موانع الإقفال (إن وُجدت) — بلا ترحيل.
 
     لا يرفض المعاينةَ وجودُ موانع — بل يعرضها (can_close=False) حتى
-    تُزال أولًا. يُرفض فقط إقفال سنة مقفلة بالفعل.
+    تُزال أولًا. يُرفض فقط إقفال سنة مقفلة بالفعل. ومانع «السنة لم تنتهِ»
+    يُعرض هنا أيضًا فلا يبدأ المستخدم الإقفال على سنة جارية ثم يُفاجأ.
     """
     if fiscal_year.company_id != company.pk:
         raise ValueError("السنة المالية لا تنتمي إلى هذه الشركة.")
     if fiscal_year.is_closed:
         raise ValueError("السنة المالية مقفلة بالفعل.")
     blockers = pre_close_check(company, fiscal_year)
+    early = _early_close_blocker(fiscal_year)
+    if early is not None:
+        blockers = [early, *blockers]
     rows, net = _pl_balances(company, fiscal_year)
     closing_lines = []
     for row in rows:
@@ -598,10 +629,13 @@ def preview_close(company, fiscal_year):
 
 
 @transaction.atomic
-def close_fiscal_year(company, fiscal_year, *, user=None):
+def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=False):
     """إقفال سنة مالية: قيد إقفال واحد + غلق السنة وفتراتها.
 
     القواعد:
+    - سنة لم تنتهِ بعد (نهايتها اليوم أو لاحقًا): مرفوضة افتراضيًا
+      برسالة واضحة، والاستثناء بمعامل صريح allow_early_close
+      (allow_early_close=True) ولا يمرّ إلا من مشرف عام.
     - سنة مقفلة بالفعل أو لها قيد إقفال: مرفوض.
     - أي مانع من فحص ما قبل الإقفال (قيود مسودة، فواتير/مرتجعات/
       دورات مرتبات/مستخلصات غير مرحّلة داخل السنة، إهلاك أو استهلاك
@@ -627,6 +661,21 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
         raise ValueError("السنة المالية مقفلة بالفعل.")
     if fiscal_year.closing_entry_id is not None:
         raise ValueError("السنة لها قيد إقفال بالفعل.")
+    # الإقفال المبكر: رفض افتراضي واضح، والاستثناء بمعامل صريح من مشرف عام.
+    early = _early_close_blocker(fiscal_year)
+    if early is not None:
+        if not allow_early_close:
+            raise ValueError(
+                f"السنة المالية {fiscal_year.name} لم تنتهِ بعد (نهايتها {fiscal_year.end_date}) — "
+                "لا تُقفل سنة جارية: قيد الإقفال يصفّر إيراداتها ومصروفاتها حتى تاريخ الإقفال، "
+                "فتُقيَّد أي حركة بعدها على سنة مقفلة. إن كان الإقفال المبكر مطلوبًا فعلًا "
+                "(نقل نشاط/تصفية)، نفّذه المشرف العام بالمعامل الصريح allow_early_close."
+            )
+        if user is None or not getattr(user, "is_superuser", False):
+            raise ValueError(
+                f"الإقفال المبكر للسنة {fiscal_year.name} قبل نهايتها ({fiscal_year.end_date}) "
+                "متاح للمشرف العام فقط — راجع مدير النظام."
+            )
     blockers = pre_close_check(company, fiscal_year)
     if blockers:
         summary = "؛ ".join(f"{b['title']}: {b['count']}" for b in blockers)
@@ -693,6 +742,10 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
             "net_profit": str(net),
             "closing_entry": entry.number if entry else None,
             "has_activity": bool(rows),
+            # إقفال مبكر بمعامل صريح: يُسجَّل بالتاريخ المطلوب وبمن نفّذه،
+            # فلا يبدو في السجل إقفالًا عاديًا لسنة منتهية.
+            "early_close": bool(early),
+            "fiscal_year_end": str(fiscal_year.end_date),
         },
     )
     return fiscal_year, entry

@@ -2750,6 +2750,18 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     sales_return._state.fields_cache.clear()
     if sales_return.status != SalesReturn.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل مرتجع ليس مسودة.")
+    # مرتجع بلا فاتورة أصل: لا مستند يثبت البيع ولا سعرًا ولا كمية مباعة،
+    # فهو باب إخراج مخزون ورد نقدي بلا سند بيع. يتطلب صلاحية اعتماد مدير
+    # (retail:approve) — صلاحية إنشاء/ترحيل المرتجع لا تكفي، وإلا صار أي
+    # كاتب مبيعات قادرًا على إنشاء مرتجع كامل بلا بيع أصلي.
+    if sales_return.sales_invoice_id is None:
+        from permissions.services import user_has_permission
+
+        if created_by is None or not user_has_permission(created_by, sales_return.company, "retail", "approve"):
+            raise ValueError(
+                "مرتجع بيع بلا فاتورة أصل يتطلب اعتماد مدير — صلاحية الترحيل وحدها لا تكفي. "
+                "اربط المرتجع بفاتورته الأصلية، أو رحّله من حساب مدير يملك صلاحية اعتماد المبيعات."
+            )
     # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
     # منسوخة من الفاتورة بعملتها، وترحيلها كأنها بالأساسي يرحّل
     # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.

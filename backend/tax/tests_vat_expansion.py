@@ -94,7 +94,10 @@ class VatReturnExpansionTests(TestCase):
         second = create_vat_return(self.company, start2, end2, user=self.user)
         self.assertNotEqual(first.period_key, second.period_key)
         self.assertEqual(first.net_payable, Decimal("-140.00"))
-        self.assertEqual(second.net_payable, Decimal("0.00"))
+        # الرصيد الدائن يُرحّل افتتاحيًا للشهر التالي (لا استرداد تلقائي)،
+        # فإقرار الشهر الثاني يحمل الرصيد نفسه حتى يُستهلك.
+        self.assertEqual(second.opening_balance, Decimal("-140.00"))
+        self.assertEqual(second.net_payable, Decimal("-140.00"))
 
     def test_zero_net_return_submit_and_no_settlement(self):
         start, end = self._period(0)
@@ -102,7 +105,9 @@ class VatReturnExpansionTests(TestCase):
         self.assertEqual(vat.net_payable, Decimal("0.00"))
         submit_vat_return(vat, user=self.user)
         with self.assertRaises(ValueError):
-            settle_vat_return(vat, treasury_account=self.cash, settlement_date=end, user=self.user)
+            settle_vat_return(
+            vat, treasury_account=self.cash, settlement_date=end, user=self.user, allow_credit_refund=True
+        )
 
     def test_draft_refresh_picks_late_invoice_submitted_unchanged(self):
         start, end = self._period(0)
@@ -137,12 +142,16 @@ class VatReturnExpansionTests(TestCase):
         start, end = self._period(0)
         vat = create_vat_return(self.company, start, end, user=self.user)
         submit_vat_return(vat, user=self.user)
-        settle_vat_return(vat, treasury_account=self.cash, settlement_date=end, user=self.user)
+        settle_vat_return(
+            vat, treasury_account=self.cash, settlement_date=end, user=self.user, allow_credit_refund=True
+        )
         vat.refresh_from_db()
         # قيد التسوية بتاريخ التسوية الفعلي الممرَّر (هنا نهاية الفترة).
         self.assertEqual(vat.settlement_entry.entry_date, end)
         with self.assertRaises(ValueError):
-            settle_vat_return(vat, treasury_account=self.cash, settlement_date=end, user=self.user)
+            settle_vat_return(
+            vat, treasury_account=self.cash, settlement_date=end, user=self.user, allow_credit_refund=True
+        )
         self.assertTrue(AuditLog.objects.filter(resource_type="vat_return", object_id=vat.pk, action="submit").exists())
         self.assertTrue(AuditLog.objects.filter(resource_type="vat_return", object_id=vat.pk, action="post").exists())
         # إقرار فترة تالية مسترد يُسوّى مستقلًا (تسويات متعددة عبر الفترات).
@@ -180,7 +189,9 @@ class VatReturnExpansionTests(TestCase):
             ],
             check_filed_vat_period=False,
         )
-        settle_vat_return(vat2, treasury_account=self.cash, settlement_date=end2, user=self.user)
+        settle_vat_return(
+            vat2, treasury_account=self.cash, settlement_date=end2, user=self.user, allow_credit_refund=True
+        )
         vat2.refresh_from_db()
         self.assertIsNotNone(vat2.settlement_entry)
         self.assertEqual(vat2.settlement_entry.entry_date, end2)

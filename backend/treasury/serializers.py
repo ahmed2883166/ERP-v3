@@ -9,12 +9,22 @@ from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
 from core.permissions import company_from_request
 
 from .models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction, TreasuryTransfer
-from .services import TreasuryLinkError, validate_treasury_account_links, validate_treasury_account_relink
+from .services import (
+    TreasuryLinkError,
+    treasury_balance_as_of,
+    validate_treasury_account_links,
+    validate_treasury_account_relink,
+)
 
 
 class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    # الرصيد المعروض على تاريخ <= اليوم: الحركة المؤرخة في المستقبل لا
+    # تنقص رصيد اليوم. الرقم المخزَّن (كل ما رُحّل) يبقى متاحًا في
+    # posted_balance لمرجع المطابقة الدفتري.
+    current_balance = serializers.SerializerMethodField()
+    posted_balance = serializers.SerializerMethodField()
 
     class Meta:
         model = TreasuryAccount
@@ -30,9 +40,16 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "branch_name",
             "opening_balance",
             "current_balance",
+            "posted_balance",
             "is_active",
         ]
-        read_only_fields = ["company", "current_balance"]
+        read_only_fields = ["company", "current_balance", "posted_balance"]
+
+    def get_current_balance(self, obj):
+        return str(treasury_balance_as_of(obj))
+
+    def get_posted_balance(self, obj):
+        return str(obj.current_balance)
 
     def validate(self, attrs):
         instance = self.instance

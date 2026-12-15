@@ -73,7 +73,9 @@ class VatReturnGuardTests(TestCase):
 
     def test_settled_return_cannot_be_deleted(self):
         vat = self._submitted()
-        settle_vat_return(vat, treasury_account=self.cash, settlement_date=self.month_end, user=self.user)
+        settle_vat_return(
+            vat, treasury_account=self.cash, settlement_date=self.month_end, user=self.user, allow_credit_refund=True
+        )
         vat.refresh_from_db()
         entry_id = vat.settlement_entry_id
         self.assertIsNotNone(entry_id)
@@ -330,7 +332,7 @@ class VatReturnCompanyWideWriteTests(TestCase):
         submit_vat_return(vat, user=self.user)
         resp = self.acc_client.post(
             f"/api/tax/vat-returns/{vat.pk}/settle/",
-            {"treasury_account": self.cash.pk, "settlement_date": str(self.month_end)},
+            {"treasury_account": self.cash.pk, "settlement_date": str(self.month_end), "allow_credit_refund": True},
             format="json",
         )
         self.assertEqual(resp.status_code, 403, resp.content)

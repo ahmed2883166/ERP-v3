@@ -289,7 +289,11 @@ class YearCycleTests(TestCase):
         self.assertEqual(Decimal(bs_before["liabilities"]), Decimal("20000.00"))
         self.assertEqual(Decimal(bs_before["net_income"]), Decimal("200000.00"))
 
-        fy, entry = close_fiscal_year(self.company, self.fy26, user=self.user)
+        # إقفال سنة لم تنتهِ (2026 تُقفل قبل 31 ديسمبر) مسموح فقط بمعامل
+        # صريح ومن مشرف عام — السلوك الجديد المحمي بهذا الاختبار.
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
+        fy, entry = close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
         self.assertTrue(fy.is_closed)
         self.assertIsNotNone(entry)
         closing_bs = balance_sheet(self.company, self.end26)
@@ -325,7 +329,7 @@ class YearCycleTests(TestCase):
         )
 
         # إعادة الإقفال: الربح في 3200 مرة واحدة لا مرتين.
-        fy, entry2 = close_fiscal_year(self.company, self.fy26, user=self.user)
+        fy, entry2 = close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
         self.assertTrue(fy.is_closed)
         self.assertIsNotNone(entry2)
         self.assertNotEqual(entry2.pk, entry.pk)

@@ -356,7 +356,15 @@ class ShipperProfile(models.Model):
 
 
 class OwnerAgreement(models.Model):
-    """اتفاق صاحب عربية: تأمين/ادخار محتجَز يُرد لاحقًا (التزام لا إيراد)."""
+    """اتفاق صاحب عربية: تأمين/ادخار محتجَز يُرد لاحقًا (التزام لا إيراد).
+
+    الاتفاق مؤرخ بفترة سريان: صاحب العربية قد يغيّر نوع الاحتجاز أو نسبته
+    بعد سنة، والاتفاق القديم يبقى تاريخًا يُقرأ منه احتجاز بوالصه. لذلك
+    أكثر من اتفاق مسموح على مر الزمن، وممنوع اتفاقان نشطان لفترتين
+    متداخلتين — بوليصة واحدة كان يمكن أن تُحتجز بنسبتين مختلفتين.
+    الفترة الفارغة الطرف مفتوحة: بلا valid_from = ساري من البداية، وبلا
+    valid_to = ساري حتى إشعار آخر.
+    """
 
     class WithholdingType(models.TextChoices):
         NONE = "NONE", "بدون احتجاز"
@@ -364,12 +372,14 @@ class OwnerAgreement(models.Model):
         SAVINGS = "SAVINGS", "ادخار"
 
     company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="owner_agreements")
-    owner = models.OneToOneField(
+    owner = models.ForeignKey(
         "partners.Supplier",
         on_delete=models.CASCADE,
         verbose_name="صاحب العربية",
-        related_name="logistics_agreement",
+        related_name="logistics_agreements",
     )
+    valid_from = models.DateField("ساري من", null=True, blank=True)
+    valid_to = models.DateField("ساري حتى", null=True, blank=True)
     withholding_type = models.CharField(
         "نوع الاحتجاز", max_length=16, choices=WithholdingType.choices, default=WithholdingType.NONE
     )
@@ -385,13 +395,39 @@ class OwnerAgreement(models.Model):
     class Meta:
         verbose_name = "اتفاق صاحب عربية"
         verbose_name_plural = "اتفاقات أصحاب العربيات"
-        ordering = ["owner__name"]
+        ordering = ["owner__name", "valid_from"]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(withholding_rate__gte=0) & models.Q(withholding_rate__lte=100),
                 name="ck_owner_withholding_rate",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(valid_to__isnull=True)
+                | models.Q(valid_from__isnull=True)
+                | models.Q(valid_to__gte=models.F("valid_from")),
+                name="ck_owner_agreement_valid_range",
+            ),
         ]
+
+    def is_effective_on(self, day):
+        """هل الاتفاق ساري في يوم معين (الطرف الفارغ مفتوح)؟"""
+        if not self.is_active:
+            return False
+        if self.valid_from is not None and day < self.valid_from:
+            return False
+        if self.valid_to is not None and day > self.valid_to:
+            return False
+        return True
+
+    def periods_overlap(self, other):
+        """هل فترتا اتفاقين متداخلتان (الطرف الفارغ = مفتوح)؟"""
+        start_a, end_a = self.valid_from, self.valid_to
+        start_b, end_b = other.valid_from, other.valid_to
+        if end_a is not None and start_b is not None and end_a < start_b:
+            return False
+        if end_b is not None and start_a is not None and end_b < start_a:
+            return False
+        return True
 
 
 class RoutePrice(models.Model):

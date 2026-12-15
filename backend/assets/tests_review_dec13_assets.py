@@ -7,6 +7,8 @@ import datetime
 from decimal import Decimal
 
 from accounting.services import get_account
+from django.test import override_settings
+
 from assets.models import AssetComponent
 from assets.tests import AssetsTestBase, gl_balance
 
@@ -239,6 +241,7 @@ class RegisterTotalsTests(AssetsTestBase):
         self.assertEqual(gl_balance(self.company, "1400"), Decimal("100000.00"))
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))  # سيناريو 2027 كامل: كل أشهره ماضية
 class ImpairmentBelowSalvageTests(AssetsTestBase):
     """44: اضمحلال تحت التخريدية يترك مجمعًا معلقًا بعد الاستبعاد."""
 

@@ -54,6 +54,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.clock import today as clock_today
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.permissions import assert_treasury_in_branch
 from core.services import assert_not_self_approval, next_number
@@ -194,6 +195,49 @@ def compute_waybill_amounts(waybill) -> dict:
     }
 
 
+def effective_owner_agreement(company, owner, day):
+    """اتفاق صاحب العربية الساري في يوم معين — الأحدث بدايةً إن تعدّد.
+
+    الاتفاق مؤرخ: احتجاز البوليصة يُقرأ من الاتفاق الساري في تاريخ البوليصة
+    نفسه، لا من بطاقة واحدة تتغيّر فتغيّر احتجاز بوالص قديمة.
+    """
+    if owner is None:
+        return None
+    return (
+        OwnerAgreement.objects.filter(company=company, owner=owner, is_active=True)
+        .filter(Q(valid_from__isnull=True) | Q(valid_from__lte=day))
+        .filter(Q(valid_to__isnull=True) | Q(valid_to__gte=day))
+        .order_by("-valid_from", "-pk")
+        .first()
+    )
+
+
+def assert_no_overlapping_owner_agreement(company, owner, *, valid_from, valid_to, exclude_pk=None):
+    """اتفاقان نشطان لفترتين متداخلتين لنفس صاحب العربية: مرفوض.
+
+    التداخل يعني أن البوليصة الواحدة تقع في اتفاقين، فأي منهما يُحتسب؟
+    نسبة تُخصم من مستحق صاحب العربية لا تُترك للترجيح: يُرفض الحفظ
+    برسالة تسمّي الاتفاق المتعارض وفترته، وتُعدّل إحدى الفترتين.
+    الطرف الفارغ مفتوح، فاتفاق بلا تاريخ بداية يتداخل مع كل ما يسبقه
+    والعكس صحيح.
+    """
+    if owner is None:
+        return
+    candidate = OwnerAgreement(valid_from=valid_from, valid_to=valid_to)
+    qs = OwnerAgreement.objects.filter(company=company, owner=owner, is_active=True)
+    if exclude_pk:
+        qs = qs.exclude(pk=exclude_pk)
+    for other in qs:
+        if candidate.periods_overlap(other):
+            start = other.valid_from or "البداية"
+            end = other.valid_to or "مفتوح"
+            raise ValueError(
+                f"يوجد اتفاق نشط لنفس صاحب العربية في فترة متداخلة ({start} — {end}) — "
+                "لا يُسمح بأكثر من اتفاق نشط في الفترة نفسها. أنهِ الاتفاق القائم بتحديد «ساري حتى» "
+                "قبل بداية الاتفاق الجديد، أو عدّل فترته."
+            )
+
+
 def refresh_waybill_snapshots(waybill, *, apply_agreement=True):
     """تحديث المندوب والربح والاحتجاز قبل التسليم/التسوية."""
     if waybill.delegate_id is None:
@@ -206,7 +250,12 @@ def refresh_waybill_snapshots(waybill, *, apply_agreement=True):
     waybill.commission_amount = amounts["commission_amount"]
     waybill.profit_amount = amounts["profit_amount"]
     if apply_agreement and waybill.settlement_id is None:
-        agreement = OwnerAgreement.objects.filter(company=waybill.company, owner=waybill.owner, is_active=True).first()
+        # الاحتجاز من الاتفاق الساري في تاريخ البوليصة (أو اليوم إن لم يُسجّل
+        # تاريخ بعد) — اتفاق سابق انتهى لا يحتجز بوالص اليوم، واتفاق لاحق
+        # لا يحتجز بوالص سابقة.
+        agreement = effective_owner_agreement(
+            waybill.company, waybill.owner, waybill.pickup_date or clock_today()
+        )
         if agreement:
             waybill.withholding_type = agreement.withholding_type
             waybill.withholding_rate = agreement.withholding_rate
@@ -743,11 +792,22 @@ def release_waybill_invoice(waybill_id, *, company, actor=None):
     return waybill
 
 
-def insurance_balance(owner, company=None) -> Decimal:
-    """رصيد التأمين/الادخار: محتجَز في تسويات مرحّلة − مصروف − مطالبات منه."""
-    settlements = OwnerSettlement.objects.filter(owner=owner, status=OwnerSettlement.Status.POSTED)
-    releases = InsuranceRelease.objects.filter(owner=owner, status=InsuranceRelease.Status.POSTED)
-    claims = OwnerClaim.objects.filter(owner=owner, deduction_source=OwnerClaim.Source.INSURANCE)
+def insurance_balance(owner, company=None, as_of=None) -> Decimal:
+    """رصيد التأمين/الادخار: محتجَز في تسويات مرحّلة − مصروف − مطالبات منه.
+
+    الرصيد الحالي يُحسب على تاريخ <= اليوم: تسوية أو صرف أو مطالبة بتاريخ
+    مستقبلي لم تحدث بعد، فلا تُغيّر رصيد اليوم.
+    """
+    day = as_of or clock_today()
+    settlements = OwnerSettlement.objects.filter(
+        owner=owner, status=OwnerSettlement.Status.POSTED, settlement_date__lte=day
+    )
+    releases = InsuranceRelease.objects.filter(
+        owner=owner, status=InsuranceRelease.Status.POSTED, release_date__lte=day
+    )
+    claims = OwnerClaim.objects.filter(
+        owner=owner, deduction_source=OwnerClaim.Source.INSURANCE, claim_date__lte=day
+    )
     if company is not None:
         settlements = settlements.filter(company=company)
         releases = releases.filter(company=company)
@@ -2118,6 +2178,119 @@ def _ratio(numerator, denominator):
     if not denominator:
         return None
     return (Decimal(numerator) / Decimal(denominator)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _entry_amount(entry, prefixes):
+    """صافي حركة قيد على حسابات ببادئة معينة: (مدين − دائن) للحسابات المطابقة.
+
+    يستخدم لحساب الإيراد من قيد فاتورة (4xxx دائن) والتكلفة من قيد إثبات
+    التكلفة (5xxx/6xxx مدين) — الرقم الذي في الدفتر فعلًا، لا المبلغ المحسوب
+    من أسعار المستند.
+    """
+    if entry is None:
+        return ZERO
+    total = ZERO
+    for line in entry.lines.select_related("account").all():
+        if line.account.code.startswith(prefixes):
+            total += line.debit - line.credit
+    return money(total)
+
+
+def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None):
+    """تقرير ربح البوليصة: رقم الدفتر هو المعتمد، وربح المستند للمقارنة.
+
+    ربح المستند (سعر الشركة − مستحق صاحب العربية من أسعار البوليصة) رقم
+    تقديري يُحسب قبل الترحيل، وقد يختلف عن الدفتر بسبب بنود إضافية/خصومات
+    أو مرتجعات أو احتجاز لم يُثبت. عرضه بجانب رقم الدفتر بلا تمييز يجعل
+    التقرير يعطي رقمين متضاربين لنفس البوليصة.
+
+    لذلك: الإيراد والتكلفة والربح المعتمدة تُقرأ من قيود الدفتر (قيد فاتورة
+    الشركة وقيد إثبات التكلفة) بعد توزيع إيراد الفاتورة على بوالصها بقيمة
+    كل بوليصة؛ وربح البوليصة من المستند يظهر في عمود مستقل معنون
+    «للمقارنة» مع الفرق بينهما، ولا يُجمع في إجمالي الربح المعتمد.
+    """
+    waybills_qs = Waybill.objects.filter(company=company).select_related(
+        "shipper",
+        "owner",
+        "sales_invoice",
+        "sales_invoice__journal_entry",
+        "cost_recognition_journal",
+    )
+    if branch is not None:
+        waybills_qs = waybills_qs.filter(branch=branch)
+    if date_from:
+        waybills_qs = waybills_qs.filter(pickup_date__gte=date_from)
+    if date_to:
+        waybills_qs = waybills_qs.filter(pickup_date__lte=date_to)
+    waybills = list(waybills_qs.order_by("pickup_date", "id"))
+
+    # توزيع إيراد كل فاتورة على بوالصها بقيمة كل بوليصة من إجمالي بوالص
+    # الفاتورة كلها — نفس أساس توزيع البنود المرنة في تقرير النقل.
+    invoice_waybills = {}
+    for waybill in waybills:
+        if waybill.sales_invoice_id:
+            invoice_waybills.setdefault(waybill.sales_invoice_id, []).append(waybill)
+    invoice_revenue = {}
+    for invoice_id, group in invoice_waybills.items():
+        entry = group[0].sales_invoice.journal_entry
+        if entry is None or not journal_entry_is_effective(entry):
+            continue
+        total = _entry_amount(entry, ("4",))
+        weights = [max(money(compute_waybill_amounts(wb)["client_total"]), ZERO) for wb in group]
+        weight_total = sum(weights, ZERO)
+        for waybill, weight in zip(group, weights):
+            share = ZERO if weight_total == 0 else money(total * weight / weight_total)
+            invoice_revenue[waybill.pk] = share
+
+    rows = []
+    for waybill in waybills:
+        if waybill.status == Waybill.Status.CANCELLED:
+            continue
+        amounts = compute_waybill_amounts(waybill)
+        ledger_revenue = invoice_revenue.get(waybill.pk, ZERO)
+        ledger_cost = ZERO
+        if waybill.cost_recognition_journal_id and journal_entry_is_effective(waybill.cost_recognition_journal):
+            ledger_cost = money(-_entry_amount(waybill.cost_recognition_journal, ("5", "6")))
+        ledger_profit = money(ledger_revenue - ledger_cost)
+        document_profit = money(amounts["profit_amount"])
+        rows.append(
+            {
+                "id": waybill.pk,
+                "number": waybill.number,
+                "pickup_date": str(waybill.pickup_date) if waybill.pickup_date else "",
+                "shipper_name": waybill.shipper.name if waybill.shipper_id else "",
+                "owner_name": waybill.owner.name if waybill.owner_id else "",
+                "route": f"{waybill.origin} → {waybill.destination}",
+                "status": waybill.status,
+                # المعتمد: من الدفتر
+                "ledger_revenue": str(ledger_revenue),
+                "ledger_cost": str(ledger_cost),
+                "ledger_profit": str(ledger_profit),
+                # للمقارنة فقط: من مستند البوليصة
+                "document_profit": str(document_profit),
+                "document_profit_label": "للمقارنة",
+                "difference": str(money(document_profit - ledger_profit)),
+            }
+        )
+
+    def _total(key):
+        return money(sum((Decimal(row[key]) for row in rows), ZERO))
+
+    return {
+        "basis": "ledger",
+        "basis_note": (
+            "الرقم المعتمد هو رقم الدفتر (قيد الفاتورة وقيد إثبات التكلفة). "
+            "ربح البوليصة من المستند يظهر للمقارنة فقط ولا يدخل في الإجمالي المعتمد."
+        ),
+        "rows": rows,
+        "totals": {
+            "ledger_revenue": str(_total("ledger_revenue")),
+            "ledger_cost": str(_total("ledger_cost")),
+            "ledger_profit": str(_total("ledger_profit")),
+            "document_profit": str(_total("document_profit")),
+            "difference": str(_total("difference")),
+        },
+    }
 
 
 def trip_profitability_report(company, *, branch=None, date_from=None, date_to=None):

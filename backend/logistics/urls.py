@@ -18,6 +18,7 @@ from .views import (
     TransportInvoiceAdjustmentViewSet,
     TripExpenseViewSet,
     TripProfitabilityView,
+    WaybillProfitView,
     TripViewSet,
     VehicleAlertsView,
     VehicleViewSet,
@@ -49,6 +50,7 @@ urlpatterns = [
     path("reports/", LogisticsReportsView.as_view()),
     path("reports/unbilled/", LogisticsUnbilledRevenueView.as_view(), name="logistics-unbilled"),
     path("reports/trip-profitability/", TripProfitabilityView.as_view(), name="logistics-trip-profitability"),
+    path("reports/waybill-profit/", WaybillProfitView.as_view(), name="logistics-waybill-profit"),
     path("vehicle-alerts/", VehicleAlertsView.as_view(), name="logistics-vehicle-alerts"),
     path("", include(router.urls)),
 ]

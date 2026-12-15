@@ -1662,6 +1662,15 @@ def _assert_returnable(issue, quantity, warehouse):
         raise ValueError("المخزن المستلم من فرع آخر.")
 
 
+@audited(
+    action="create",
+    resource_type="material_issue_return",
+    document=MaterialIssueReturn,
+    source=None,
+    log_document="result",
+    fields=MATERIAL_ISSUE_RETURN_AUDIT_FIELDS,
+    label_field="number",
+)
 def create_material_issue_return(
     *,
     company,

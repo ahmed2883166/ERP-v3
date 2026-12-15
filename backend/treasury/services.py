@@ -38,24 +38,18 @@ def treasury_balance_as_of(account, day=None):
         receipts=Sum("amount", filter=Q(kind=TreasuryTransaction.Kind.RECEIPT)),
         payments=Sum("amount", filter=Q(kind=TreasuryTransaction.Kind.PAYMENT)),
     )
-    future_in = (
-        TreasuryTransfer.objects.filter(
-            to_account=account,
-            transfer_date__gt=day,
-            status=TreasuryTransfer.Status.POSTED,
-            reversal_entry__isnull=True,
-        ).aggregate(total=Sum("amount"))["total"]
-        or Decimal("0")
-    )
-    future_out = (
-        TreasuryTransfer.objects.filter(
-            from_account=account,
-            transfer_date__gt=day,
-            status=TreasuryTransfer.Status.POSTED,
-            reversal_entry__isnull=True,
-        ).aggregate(total=Sum("amount"))["total"]
-        or Decimal("0")
-    )
+    future_in = TreasuryTransfer.objects.filter(
+        to_account=account,
+        transfer_date__gt=day,
+        status=TreasuryTransfer.Status.POSTED,
+        reversal_entry__isnull=True,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    future_out = TreasuryTransfer.objects.filter(
+        from_account=account,
+        transfer_date__gt=day,
+        status=TreasuryTransfer.Status.POSTED,
+        reversal_entry__isnull=True,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     return (
         Decimal(account.current_balance)
         - (future["receipts"] or Decimal("0"))

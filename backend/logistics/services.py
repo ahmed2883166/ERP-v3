@@ -253,9 +253,7 @@ def refresh_waybill_snapshots(waybill, *, apply_agreement=True):
         # الاحتجاز من الاتفاق الساري في تاريخ البوليصة (أو اليوم إن لم يُسجّل
         # تاريخ بعد) — اتفاق سابق انتهى لا يحتجز بوالص اليوم، واتفاق لاحق
         # لا يحتجز بوالص سابقة.
-        agreement = effective_owner_agreement(
-            waybill.company, waybill.owner, waybill.pickup_date or clock_today()
-        )
+        agreement = effective_owner_agreement(waybill.company, waybill.owner, waybill.pickup_date or clock_today())
         if agreement:
             waybill.withholding_type = agreement.withholding_type
             waybill.withholding_rate = agreement.withholding_rate
@@ -805,9 +803,7 @@ def insurance_balance(owner, company=None, as_of=None) -> Decimal:
     releases = InsuranceRelease.objects.filter(
         owner=owner, status=InsuranceRelease.Status.POSTED, release_date__lte=day
     )
-    claims = OwnerClaim.objects.filter(
-        owner=owner, deduction_source=OwnerClaim.Source.INSURANCE, claim_date__lte=day
-    )
+    claims = OwnerClaim.objects.filter(owner=owner, deduction_source=OwnerClaim.Source.INSURANCE, claim_date__lte=day)
     if company is not None:
         settlements = settlements.filter(company=company)
         releases = releases.filter(company=company)

@@ -106,8 +106,8 @@ class VatReturnExpansionTests(TestCase):
         submit_vat_return(vat, user=self.user)
         with self.assertRaises(ValueError):
             settle_vat_return(
-            vat, treasury_account=self.cash, settlement_date=end, user=self.user, allow_credit_refund=True
-        )
+                vat, treasury_account=self.cash, settlement_date=end, user=self.user, allow_credit_refund=True
+            )
 
     def test_draft_refresh_picks_late_invoice_submitted_unchanged(self):
         start, end = self._period(0)
@@ -150,8 +150,8 @@ class VatReturnExpansionTests(TestCase):
         self.assertEqual(vat.settlement_entry.entry_date, end)
         with self.assertRaises(ValueError):
             settle_vat_return(
-            vat, treasury_account=self.cash, settlement_date=end, user=self.user, allow_credit_refund=True
-        )
+                vat, treasury_account=self.cash, settlement_date=end, user=self.user, allow_credit_refund=True
+            )
         self.assertTrue(AuditLog.objects.filter(resource_type="vat_return", object_id=vat.pk, action="submit").exists())
         self.assertTrue(AuditLog.objects.filter(resource_type="vat_return", object_id=vat.pk, action="post").exists())
         # إقرار فترة تالية مسترد يُسوّى مستقلًا (تسويات متعددة عبر الفترات).

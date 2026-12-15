@@ -97,8 +97,8 @@ class VatSettleTreasuryControlTests(TestCase):
         self.bank.save(update_fields=["is_active"])
         with self.assertRaises(ValueError) as ctx:
             settle_vat_return(
-            vat, treasury_account=self.bank, settlement_date=self.end, user=self.user, allow_credit_refund=True
-        )
+                vat, treasury_account=self.bank, settlement_date=self.end, user=self.user, allow_credit_refund=True
+            )
         self.assertIn("غير نشط", str(ctx.exception))
         vat.refresh_from_db()
         self.assertIsNone(vat.settlement_entry_id)
@@ -109,8 +109,8 @@ class VatSettleTreasuryControlTests(TestCase):
         vat = self._submitted(adjustment="5000")  # مستحق 4860 على رصيد 1000
         with self.assertRaises(NegativeTreasuryConfirmationRequired):
             settle_vat_return(
-            vat, treasury_account=self.bank, settlement_date=self.end, user=self.user, allow_credit_refund=True
-        )
+                vat, treasury_account=self.bank, settlement_date=self.end, user=self.user, allow_credit_refund=True
+            )
         vat.refresh_from_db()
         self.assertIsNone(vat.settlement_entry_id)
         self.assertFalse(TreasuryTransaction.objects.filter(company=self.company).exists())

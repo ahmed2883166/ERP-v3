@@ -389,6 +389,25 @@ class SecondaryPruneTests(TestCase):
             settings_obj.save(update_fields=["secondary_dir"])
             with override_settings(BACKUP_SECONDARY_ROOT=root):
                 for index in range(3):
+                    # ملف موسوم بشركته: التقليم يعمل على وسم الشركة وحدها.
+                    name = backup_services.backup_filename_now(company=company)
+                    path = Path(primary, name)
+                    path.write_bytes(b"PGDMP-enc")
+                    with patch.object(backup_services.crypto, "is_encrypted_file", return_value=True):
+                        result = backup_services.copy_to_secondary(company, path, prefix="erp-v3-backup-", keep=2)
+                    self.assertTrue(result["ok"], result)
+            copied = sorted((Path(root) / "secondary").glob("*.dump"))
+        self.assertEqual(len(copied), 2, copied)
+
+    def test_untagged_secondary_copies_are_not_pruned(self):
+        """ملف بلا وسم شركة قد يكون لشركة أخرى — التقليم لا يمسّه (دفعة 13)."""
+        company, branch, admin, roles = make_company()
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as primary:
+            settings_obj = backup_services.get_backup_settings(company)
+            settings_obj.secondary_dir = str(Path(root) / "secondary")
+            settings_obj.save(update_fields=["secondary_dir"])
+            with override_settings(BACKUP_SECONDARY_ROOT=root):
+                for index in range(3):
                     # كما في BackupDownloadView: اسم بلا معرّف شركة.
                     name = backup_services.backup_filename_now()
                     path = Path(primary, name)
@@ -397,7 +416,7 @@ class SecondaryPruneTests(TestCase):
                         result = backup_services.copy_to_secondary(company, path, prefix="erp-v3-backup-", keep=2)
                     self.assertTrue(result["ok"], result)
             copied = sorted((Path(root) / "secondary").glob("*.dump"))
-        self.assertEqual(len(copied), 2, copied)
+        self.assertEqual(len(copied), 3, copied)
 
 
 # ---------------------------------------------------------------------------

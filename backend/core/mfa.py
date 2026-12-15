@@ -410,6 +410,18 @@ def _active_challenge(raw):
     return challenge
 
 
+def _consume_challenge(challenge):
+    """إغلاق التحدي تحديثًا شرطيًا: فائز واحد فقط عند التزامن.
+
+    قراءة consumed_at ثم حفظها تسمح لطلبين متزامنين بالمرور من الفحص
+    قبل أن يستهلك أحدهما التحدي، فتُفتح جلستان من تحدٍّ واحد. الشرط
+    في التحديث نفسه يجعل الثاني يرى صفر صفوف.
+    """
+    return (
+        MfaChallenge.objects.filter(pk=challenge.pk, consumed_at__isnull=True).update(consumed_at=timezone.now()) == 1
+    )
+
+
 def _register_failed_attempt(challenge):
     """يحسب المحاولة الفاشلة على التحدي وعلى عدّاد حظر الدخول."""
     challenge.attempts += 1
@@ -441,8 +453,8 @@ def verify_challenge(challenge_token, code):
         if attempts >= CHALLENGE_MAX_ATTEMPTS:
             raise MfaError("محاولات كثيرة بكود خاطئ. سجّل الدخول من جديد.", code="too_many_attempts", status=429)
         raise MfaError("الكود غير صحيح. أدخل الكود الحالي من تطبيق المصادقة.", code="bad_code")
-    challenge.consumed_at = timezone.now()
-    challenge.save(update_fields=["consumed_at"])
+    if not _consume_challenge(challenge):
+        raise MfaError("انتهى هذا التحدّي. سجّل الدخول من جديد.", code="challenge_used", status=401)
     _audit("mfa_login_verified", user=challenge.user, extra={"device_id": device.pk})
     return challenge.user
 
@@ -464,8 +476,11 @@ def use_recovery_code(challenge_token, code):
         if not updated:
             _register_failed_attempt(challenge)
             raise MfaError("رمز الاسترجاع غير صحيح أو مستخدم من قبل.", code="bad_recovery_code")
-        challenge.consumed_at = timezone.now()
-        challenge.save(update_fields=["consumed_at"])
+        # استهلاك التحدي شرطيًا داخل نفس المعاملة: طلبان برمزين مختلفين
+        # لا يفتحان جلستين من تحدٍّ واحد، وفشل الاستهلاك يرجّع الرمز
+        # فلا يُحرق رمز استرجاع في محاولة خاسرة.
+        if not _consume_challenge(challenge):
+            raise MfaError("انتهى هذا التحدّي. سجّل الدخول من جديد.", code="challenge_used", status=401)
     _audit(
         "mfa_recovery_used",
         user=challenge.user,

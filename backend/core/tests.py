@@ -5,6 +5,7 @@ from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount
 from core.models import Company, FiscalYear
+from core.testing import unique_company_name
 from modules.models import CompanyModule, Module
 from permissions.models import Role, UserRole
 
@@ -12,11 +13,13 @@ from permissions.models import Role, UserRole
 class SetupFlowTests(TestCase):
     def test_setup_creates_everything(self):
         client = APIClient()
+        # اسم فريد: قيد وحدة الاسم يمنع تكرار اسم شركة في نفس القاعدة.
+        company_name = unique_company_name()
         resp = client.post(
             "/api/setup/",
             {
                 "company": {
-                    "name": "شركة الاختبار",
+                    "name": company_name,
                     "currency_code": "EGP",
                     "tax_number": "123",
                     "phone": "01000000000",
@@ -27,7 +30,7 @@ class SetupFlowTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        company = Company.objects.get(name="شركة الاختبار")
+        company = Company.objects.get(name=company_name)
 
         # توكن + شركة + مستخدم في الرد
         self.assertIn("token", resp.data)

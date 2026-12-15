@@ -9,6 +9,7 @@ from .services import (
     PermissionEscalation,
     assert_branch_within_actor,
     assert_can_assign_role,
+    assert_can_update_role_assignment,
     assert_can_write_role_permissions,
     role_permission_codes,
 )
@@ -211,6 +212,7 @@ class UserRoleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         actor = _actor_of(self)
         try:
             assert_can_assign_role(actor, user, role, company)
+            assert_can_update_role_assignment(actor, self.instance, role, company)
             assert_branch_within_actor(actor, company, branch)
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None

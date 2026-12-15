@@ -68,7 +68,7 @@ class SensitiveSettingsAuditTests(TestCase):
         self.assertIsNotNone(entry, "تعديل بيانات الشركة لم يُسجَّل في سجل التدقيق")
         self.assertEqual(entry.details.get("event"), "company_updated")
         changes = self._changes(entry)
-        self.assertEqual(changes["name"], ("شركة الاختبار", "شركة الاختبار الحديثة"))
+        self.assertEqual(changes["name"], (self.company.name, "شركة الاختبار الحديثة"))
         self.assertEqual(changes["tax_number"], ("", "123456789"))
         self.assertEqual(entry.user_id, self.user.pk)
         self.assertEqual(entry.details.get("actor_username"), self.user.username)

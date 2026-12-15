@@ -72,6 +72,19 @@ def parse_key(text: str, public_key_pem: str = "") -> licensing.License:
 
         if license_obj.expires < timezone.localdate():
             raise EntitlementError("الترخيص منتهي — راجع المورّد لتجديده.")
+    # ارتباط الجهاز يُفحص هنا أيضًا: البوابة ترفض المفتاح الصادر لجهاز آخر،
+    # فقبوله في الإعداد كان يُرجع نجاحًا ثم يرفض الوسيط كل طلب بعده.
+    # ترخيص بلا machine مقصود (بلا ارتباط جهاز) ويُقبل صريحًا.
+    if getattr(license_obj, "machine", ""):
+        from .license_gate import machine_id
+
+        given = (machine_id() or "").strip()
+        if not given:
+            raise EntitlementError(
+                "الترخيص مرتبط بجهاز محدد، ولم يصل معرّف الجهاز — شغّل البرنامج من ملف التشغيل الرسمي."
+            )
+        if given.lower() != license_obj.machine.lower():
+            raise EntitlementError("الترخيص صادر لجهاز آخر — راجع المورّد لترخيص هذا الجهاز.")
     return license_obj
 
 

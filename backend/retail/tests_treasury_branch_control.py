@@ -15,6 +15,7 @@ from accounting.models import JournalEntry
 from accounting.services import get_account, seed_default_chart
 from core.models import Branch, User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_customer_with_opening
 from permissions.services import assign_role, seed_default_roles
@@ -25,7 +26,7 @@ from treasury.models import TreasuryAccount
 
 class RetailTreasuryBranchControlTests(TestCase):
     def setUp(self):
-        self.company = create_company_with_setup(name="شركة الاختبار")
+        self.company = create_company_with_setup(name=unique_company_name())
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "retail")

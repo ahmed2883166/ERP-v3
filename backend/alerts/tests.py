@@ -16,6 +16,7 @@ from assets.services import seed_asset_categories
 from cheques.models import Cheque
 from core.models import Branch, User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from custody.models import Custody
 from hr.models import Employee
 from hr.services import seed_company_hr_defaults
@@ -27,7 +28,7 @@ from treasury.models import TreasuryAccount
 
 
 def make_company():
-    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")

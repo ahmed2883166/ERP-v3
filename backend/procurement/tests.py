@@ -11,6 +11,7 @@ from accounting.models import JournalEntry
 from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.services import activate_activity, activate_core_modules
 from partners.services import (
     create_customer_with_opening,
@@ -31,7 +32,7 @@ from treasury.models import TreasuryAccount
 
 
 def make_company():
-    company = create_company_with_setup(name="شركة الاختبار")
+    company = create_company_with_setup(name=unique_company_name())
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")

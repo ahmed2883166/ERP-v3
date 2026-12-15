@@ -617,9 +617,61 @@ def assert_not_own_assignment(actor, user):
 
 
 def assert_can_assign_role(actor, user, role, company):
-    """حارس الإسناد: بلا تعديل ذاتي، وبلا دور أعلى من المُسنِد."""
+    """حارس الإسناد: بلا تعديل ذاتي، وبلا دور أعلى من المُسنِد، وبلا منح حساس.
+
+    فحص «صلاحيات الدور ≤ صلاحيات المُسنِد» لا يكفي: دور قائم يحمل صلاحية
+    حساسة (بيانات مرتبات، أو إدارة الصلاحيات نفسها) يمكن أن يكون داخل
+    صلاحيات المُسنِد، فيسنده فيمنح الحساسة لغيره رغم أن السياسة تحصر
+    منحها في المدير العام. الحارس هنا على محتوى الدور المُسنَد نفسه.
+    """
     assert_not_own_assignment(actor, user)
     assert_role_within_actor(actor, company, role, verb="إسناد")
+    assert_admin_only_grants(actor, company, _permission_codes([role.pk]))
+
+
+def _admin_role_id(company):
+    """معرّف دور admin في الشركة، أو None إن لم يوجد."""
+    from .models import Role
+
+    return Role.objects.filter(company=company, code="admin").values_list("pk", flat=True).first()
+
+
+def assert_can_update_role_assignment(actor, assignment, role, company):
+    """تعديل إسناد قائم: حماية حساب المدير، ومنع خفض آخر إسناد إدارة.
+
+    فحص التصعيد على الدور الجديد وحده لا يرى أن الإسناد المعدَّل هو إسناد
+    مدير الشركة: مدير فرع يغيّر دور مدير الشركة من admin إلى viewer يمرّ
+    (viewer ليس أعلى من صلاحياته) فتُزال الإدارة من آخر مدير رغم وجود
+    حماية منفصلة عند إيقاف/حذف الحساب. والحارسان هنا على نفس الحالة.
+    """
+    if actor is not None and getattr(actor, "is_superuser", False):
+        return
+    if assignment is None or assignment.pk is None or company is None:
+        return
+    admin_role_id = _admin_role_id(company)
+    if admin_role_id is None:
+        return
+    was_admin = assignment.role_id == admin_role_id
+    becomes_admin = role is not None and role.pk == admin_role_id
+    if not was_admin or becomes_admin:
+        return
+    target = getattr(assignment, "user", None)
+    remaining = (
+        UserRole.objects.filter(
+            company=company,
+            role_id=admin_role_id,
+            user__is_active=True,
+        )
+        .exclude(pk=assignment.pk)
+        .exclude(user_id=getattr(target, "pk", None))
+        .exists()
+    )
+    if not remaining:
+        raise PermissionEscalation(
+            "لا يمكن خفض آخر إسناد يمنح الإدارة في الشركة — عيّن مديرًا آخر أولًا ثم عدّل هذا الإسناد."
+        )
+    if is_effective_admin(target, company) and not is_effective_admin(actor, company):
+        raise PermissionEscalation("حساب المدير محمي — لا تعديل إسناد دوره إلا مدير آخر في الشركة.")
 
 
 def assert_branch_within_actor(actor, company, branch, *, verb="إسناد"):
@@ -739,7 +791,7 @@ def assert_not_stripping_own_role(actor, company, role, new_codes):
 
 # صلاحيات لا يمنحها إلا المدير العام (دور admin): بيانات مرتبات أفراد،
 # فقرار منحها إداري — ولا يكفي أن يملكها الفاعل نفسه.
-ADMIN_ONLY_GRANTS = frozenset({"reports:view_payroll"})
+ADMIN_ONLY_GRANTS = frozenset({"reports:view_payroll", "permissions:manage"})
 
 
 def assert_admin_only_grants(actor, company, new_codes):

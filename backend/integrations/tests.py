@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from hr.models import AttendanceRecord, Employee
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_customer_with_opening
@@ -23,7 +24,7 @@ from .services import compute_zakat, payload_preview
 
 def make_company(country="EG", currency="EGP"):
     company = create_company_with_setup(
-        name="شركة الاختبار", country=country, currency_code=currency, tax_number="123456789"
+        name=unique_company_name(), country=country, currency_code=currency, tax_number="123456789"
     )
     seed_default_chart(company)
     activate_core_modules(company)

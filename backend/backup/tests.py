@@ -284,7 +284,7 @@ class BackupTests(TestCase):
     def test_reset_request_creates_backup_first(self):
         data = request_reset(self.user)
         self.assertIn("token", data)
-        self.assertEqual(data["company_name"], "شركة الاختبار")
+        self.assertEqual(data["company_name"], self.company.name)
         backup = data["backup"]
         path = backup_dir() / backup["filename"]
         try:
@@ -295,7 +295,7 @@ class BackupTests(TestCase):
             self.assertTrue(
                 ResetRequest.objects.filter(
                     user=self.user,
-                    company_name="شركة الاختبار",
+                    company_name=self.company.name,
                 ).exists()
             )
         finally:
@@ -312,7 +312,7 @@ class BackupTests(TestCase):
     def test_reset_wrong_token_refused(self):
         self._request()
         with self.assertRaises(BackupError):
-            confirm_reset(self.user, "bad-token", ADMIN_PASSWORD, "شركة الاختبار")
+            confirm_reset(self.user, "bad-token", ADMIN_PASSWORD, self.company.name)
         self.assertEqual(Company.objects.count(), 1)
 
     def test_reset_wrong_password_refused(self):
@@ -322,7 +322,7 @@ class BackupTests(TestCase):
                 self.user,
                 data["token"],
                 "wrong-password",
-                "شركة الاختبار",
+                self.company.name,
             )
         self.assertIn("كلمة سر", str(ctx.exception))
         self.assertEqual(Company.objects.count(), 1)
@@ -341,7 +341,7 @@ class BackupTests(TestCase):
     def test_reset_without_request_refused(self):
         # بلا طلب رمز أصلًا — لا يوجد رمز صالح.
         with self.assertRaises(BackupError):
-            confirm_reset(self.user, "no-such-token", ADMIN_PASSWORD, "شركة الاختبار")
+            confirm_reset(self.user, "no-such-token", ADMIN_PASSWORD, self.company.name)
         self.assertEqual(Company.objects.count(), 1)
 
     def test_reset_success_wipes_business_keeps_admin(self):
@@ -354,7 +354,7 @@ class BackupTests(TestCase):
             self.user,
             data["token"],
             ADMIN_PASSWORD,
-            "شركة الاختبار",
+            self.company.name,
         )
         # التصفير مقيّد بشركة الطالب: الشركة الثانية لا تُمسّ.
         self.assertEqual(Company.objects.count(), 1)
@@ -441,7 +441,7 @@ class BackupRestoreDataTests(TransactionTestCase):
                 companies = conn.execute("SELECT count(*) FROM core_company").fetchone()[0]
                 self.assertEqual(companies, 1)
                 name = conn.execute("SELECT name FROM core_company").fetchone()[0]
-                self.assertEqual(name, "شركة الاختبار")
+                self.assertEqual(name, self.company.name)
                 products = conn.execute("SELECT count(*) FROM retail_product").fetchone()[0]
                 self.assertEqual(products, 1)
         finally:

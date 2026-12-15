@@ -25,6 +25,7 @@ from backup import services as backup_services
 from core import mfa
 from core.models import MfaDevice, User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.services import activate_core_modules
 from permissions.models import Permission, Role, RolePermission, UserRole
 from permissions.services import assign_role, seed_default_roles
@@ -35,9 +36,9 @@ from permissions.services import assign_role, seed_default_roles
 # ---------------------------------------------------------------------------
 
 
-def make_company(name="شركة الاختبار"):
+def make_company(name=None):
     """شركة كاملة (دليل حسابات + موديولات + أدوار) ومدير لها."""
-    company = create_company_with_setup(name=name, currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=name or unique_company_name(), currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

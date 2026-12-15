@@ -20,6 +20,7 @@ from accounting.services import (
 from alerts.services import collect_alerts
 from core.models import Currency, User
 from core.services import create_company_with_setup, create_fiscal_year
+from core.testing import unique_company_name
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryTransaction
@@ -29,7 +30,7 @@ from cash_commitments.models import CashCommitment
 
 
 def make_company(username="admin"):
-    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

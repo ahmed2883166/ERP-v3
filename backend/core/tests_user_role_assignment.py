@@ -14,6 +14,7 @@ from rest_framework.test import APIClient
 
 from core.models import User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.services import activate_core_modules
 from permissions.models import Permission, Role, RolePermission, UserRole
 from permissions.services import assign_role, get_user_permissions, seed_default_roles
@@ -22,7 +23,7 @@ PASSWORD = "Secret-123-x"
 
 
 def make_company():
-    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     activate_core_modules(company)
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()

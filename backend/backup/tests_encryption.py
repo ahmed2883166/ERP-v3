@@ -153,7 +153,7 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
     def _assert_restores(self, path):
         services.restore_to_database(path, SCRATCH_DB)
         with _scratch_conn(SCRATCH_DB) as conn:
-            self.assertEqual(conn.execute("SELECT name FROM core_company").fetchone()[0], "شركة الاختبار")
+            self.assertEqual(conn.execute("SELECT name FROM core_company").fetchone()[0], self.company.name)
             self.assertEqual(conn.execute("SELECT count(*) FROM retail_product").fetchone()[0], 1)
 
     def test_encrypt_then_restore_and_no_plaintext_left(self):

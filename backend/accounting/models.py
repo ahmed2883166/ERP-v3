@@ -39,6 +39,12 @@ class ChartOfAccount(models.Model):
     )
     is_active = models.BooleanField("نشط", default=True)
 
+    # الدور الرقابي للحساب: مفتاح من CONTROL_ACCOUNT_ROLES (accounting/services.py)
+    # أو فراغ. يُضبط لدليل الشركة الافتراضي عند إنشائه، ويستطيع المشغّل ضبطه
+    # لأي حساب في دليل مخصص. الحقل هو مصدر الحقيقة: القيد اليدوي على حساب
+    # دورُه رقابي يُسجَّل تحذيرًا في سجل التدقيق (انظر post_journal).
+    control_role = models.CharField("الدور الرقابي", max_length=64, blank=True, default="")
+
     class Meta:
         verbose_name = "حساب"
         verbose_name_plural = "دليل الحسابات"

@@ -338,25 +338,30 @@ _DEFAULT_CHART_KINDS = {code: kind for code, _name, kind in DEFAULT_CHART}
 def control_account_reason(account) -> str | None:
     """سبب اعتبار حساب الشركة رقابيًا، أو None إن لم يكن رقابيًا.
 
-    تُقرأ الحسابات من دليل الشركة نفسه: الكود يجب أن يكون من قائمة الحسابات
-    الرقابية **و** أن تكون طبيعة الحساب في دليل هذه الشركة مطابقة للطبيعة
-    المتوقعة في الدليل الافتراضي. بهذا لا يُطلق تحذير على حساب يحمل الكود
-    نفسه لمعنى مختلف في دليل مخصص، ولا على كود غير موجود أصلًا.
+    الحكم من حقل control_role على حساب الشركة نفسه، لا من الكود: دليل افتراضي
+    يأخذه عند الإنشاء، ودليل مخصص يضبطه المشغّل على أي حساب يريد. فحساب يحمل
+    كودًا رقابيًا لمعنى مختلف لا يُعدّ رقابيًا، وحساب بدور رقابي بكود مختلف
+    يُفحص كما يجب.
     """
-    reason = CONTROL_ACCOUNT_CODES.get(account.code)
-    if reason is None:
+    role = (getattr(account, "control_role", "") or "").strip()
+    if not role:
         return None
-    expected_kind = _DEFAULT_CHART_KINDS.get(account.code)
-    if expected_kind is not None and account.kind != expected_kind:
-        return None
-    return reason
+    return CONTROL_ACCOUNT_CODES.get(role, role)
 
 
 def seed_default_chart(company: Company):
     """إنشاء دليل الحسابات الافتراضي للشركة (إن لم يكن موجودًا)."""
     existing = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
     to_create = [
-        ChartOfAccount(company=company, code=code, name_ar=name, kind=kind)
+        ChartOfAccount(
+            company=company,
+            code=code,
+            name_ar=name,
+            kind=kind,
+            # الحسابات الرقابية تأخذ دورها من الدليل الافتراضي؛ الشركة تستطيع
+            # تغييره أو ضبطه على حسابات أخرى بدليلها المخصص.
+            control_role=code if code in CONTROL_ACCOUNT_CODES else "",
+        )
         for code, name, kind in DEFAULT_CHART
         if code not in existing
     ]

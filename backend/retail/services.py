@@ -2744,6 +2744,13 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     for line in lines:
         if line.invoice_line_id and line.invoice_line.invoice.branch_id != sales_return.branch_id:
             raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
+        # ضريبة بند المرتجع = ضريبة بند الفاتورة المرتبط (A11): نسبة
+        # مختلفة ترد ضريبة لم تُحصَّل أو تترك جزءًا منها على العميل.
+        if line.invoice_line_id and Decimal(str(line.tax_rate)) != Decimal(str(line.invoice_line.tax_rate)):
+            raise ValueError(
+                f"نسبة ضريبة بند المرتجع ({line.tax_rate}%) لا تساوي نسبة ضريبة بند الفاتورة "
+                f"({line.invoice_line.tax_rate}%) للمنتج {line.product.name} — المرتجع يعكس ضريبة البيع."
+            )
         if line.invoice_line_id and line.invoice_line.invoice.currency_id is not None:
             raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
         if line.invoice_line_id and line.invoice_line.invoice.status != SalesInvoice.Status.POSTED:

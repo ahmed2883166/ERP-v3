@@ -1472,6 +1472,22 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         error = line_tax_rate_error(tax_rate)
         if error:
             raise serializers.ValidationError({"tax_rate": error})
+        # بند مرتجع مرتبط ببند فاتورة يعكس ضريبة الفاتورة نفسها (A11):
+        # نسبة أعلى من الفاتورة ترد ضريبة لم تُحصَّل، وأقل تترك ضريبة
+        # البيع معلقة على العميل.
+        if (
+            invoice_line is not None
+            and attrs.get("tax_rate") is not None
+            and Decimal(str(attrs["tax_rate"])) != Decimal(str(invoice_line.tax_rate))
+        ):
+            raise serializers.ValidationError(
+                {
+                    "tax_rate": (
+                        f"نسبة ضريبة بند المرتجع ({attrs['tax_rate']}%) لا تساوي نسبة ضريبة بند الفاتورة "
+                        f"({invoice_line.tax_rate}%) — المرتجع يعكس ضريبة البيع نفسها."
+                    )
+                }
+            )
         discount = attrs.get("discount_amount")
         if discount is not None:
             discount = Decimal(str(discount))

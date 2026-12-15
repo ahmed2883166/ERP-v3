@@ -1455,6 +1455,16 @@ export interface CustomerAdvanceRecognition {
   created_at?: string;
 }
 
+export interface CustomerAdvanceRecognition {
+  id: number;
+  amount: number;
+  recognition_date: string;
+  revenue_account_code: string;
+  reversed: boolean;
+  notes?: string;
+  created_at?: string;
+}
+
 /** تخصيص دفعة مقدمة على فاتورة بيع: مدين 2140 / دائن 1100. */
 export interface CustomerAdvanceAllocation {
   id: number;
@@ -1462,6 +1472,11 @@ export interface CustomerAdvanceAllocation {
   invoice_number?: string | null;
   amount: string | number;
   allocation_date: string;
+  /** مصدر التخصيص: AUTO (استهلاك تلقائي عند ترحيل الفاتورة) أو MANUAL (يدوي). */
+  origin?: "AUTO" | "MANUAL" | string;
+  /** منشئ التخصيص واسمه المعروض (null للتخصيصات القديمة بلا فاعل). */
+  created_by?: number | null;
+  created_by_name?: string | null;
   reversed: boolean;
   notes?: string | null;
   created_at?: string;

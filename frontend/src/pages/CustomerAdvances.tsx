@@ -68,7 +68,7 @@ export default function CustomerAdvancesPage() {
   const [recRevenueCode, setRecRevenueCode] = useState("4000");
   const [recNotes, setRecNotes] = useState("");
 
-  // تخصيص على فاتورة (نموذج مضمّن أسفل الصف).
+  // تخصيص يدوي (نموذج مضمّن أسفل الصف).
   const [allocatingId, setAllocatingId] = useState<number | null>(null);
   const [allocInvoices, setAllocInvoices] = useState<InvoiceOption[]>([]);
   const [allocInvoicesLoading, setAllocInvoicesLoading] = useState(false);
@@ -462,6 +462,11 @@ export default function CustomerAdvancesPage() {
                   const remaining = Number(adv.remaining_amount);
                   const busy = busyId === adv.id;
                   const canConsume = canPost && adv.status !== "REVERSED" && remaining > 0;
+                  // دفعة عليها تخصيص يدوي (ولو معكوسًا) لا يلتقطها التخصيص التلقائي
+                  // عند ترحيل فاتورة جديدة — الشارة تخبر المحاسب بالسبب.
+                  const manualLocked = (adv.allocations ?? []).some(
+                    (allocation) => allocation.origin === "MANUAL",
+                  );
                   return (
                     <Fragment key={adv.id}>
                       <tr>
@@ -475,7 +480,14 @@ export default function CustomerAdvancesPage() {
                         <td>{fmtMoney(adv.allocated_amount ?? 0)}</td>
                         <td>{fmtMoney(adv.refunded_amount ?? 0)}</td>
                         <td>{fmtMoney(remaining)}</td>
-                        <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
+                        <td>
+                          <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
+                          {manualLocked && (
+                            <div>
+                              <StatusBadge tone="amber">تحت تحكم يدوي</StatusBadge>
+                            </div>
+                          )}
+                        </td>
                         <td className="actions-cell">
                         <div className="row-menu-wrap">
                           <Button
@@ -494,7 +506,7 @@ export default function CustomerAdvancesPage() {
                             <div className="row-menu" role="menu">
                               {canConsume && (
                                 <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); void openAllocate(adv); }}>
-                                  تخصيص على فاتورة
+                                  تخصيص يدوي
                                 </Button>
                               )}
                               {canConsume && (
@@ -688,16 +700,22 @@ export default function CustomerAdvancesPage() {
                                 <table className="table">
                                   <thead>
                                     <tr>
-                                      <th>رقم الفاتورة</th><th>المبلغ</th><th>التاريخ</th>
-                                      <th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
+                                      <th>التاريخ</th><th>رقم الفاتورة</th><th>المبلغ</th>
+                                      <th>المصدر</th><th>خصّصه</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
                                     </tr>
                                   </thead>
                                   <tbody>
                                     {(adv.allocations ?? []).map((allocation) => (
                                       <tr key={allocation.id}>
+                                        <td className="nowrap">{fmtDateDMY(allocation.allocation_date)}</td>
                                         <td>{allocation.invoice_number ?? allocation.invoice}</td>
                                         <td>{fmtMoney(allocation.amount)}</td>
-                                        <td className="nowrap">{fmtDateDMY(allocation.allocation_date)}</td>
+                                        <td>
+                                          <StatusBadge tone={allocation.origin === "MANUAL" ? "amber" : "blue"}>
+                                            {allocation.origin === "MANUAL" ? "يدوي" : "تلقائي"}
+                                          </StatusBadge>
+                                        </td>
+                                        <td>{allocation.created_by_name || "—"}</td>
                                         <td>{allocation.notes || "—"}</td>
                                         <td>
                                           <StatusBadge tone={allocation.reversed ? "red" : "green"}>

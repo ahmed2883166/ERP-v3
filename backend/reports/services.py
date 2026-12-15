@@ -2108,6 +2108,61 @@ def _cash_balance(company, as_of_date, branch=None):
     return _sum_codes(_balance_map(company, date_to=as_of_date, branch=branch), _cash_codes(company))
 
 
+def fx_reclass_review(company, date_from, date_to, branch=None):
+    """مراجعة يدوية لقيود إعادة تصنيف فروق العملة القديمة — قراءة فقط.
+
+    قيود `fx_unrealized_reclass` التي رُحّلت قبل ربطها بحركة التحصيل/
+    الدفعة (`source_id` فارغ) لا يمكن نسبتها بأمان إلى مستند بعينه،
+    فتُعرض هنا للمراجعة اليدوية بدل تخمينها. الدالة لا تنشئ ولا تعدّل
+    ولا تعكس شيئًا؛ عكسها يبقى قرارًا يدويًا من اليومية.
+    """
+    from accounting.models import JournalEntry
+    from accounting.services import EFFECTIVE_STATUSES
+
+    qs = JournalEntry.objects.filter(
+        company=company,
+        source_type="fx_unrealized_reclass",
+        source_id="",
+        entry_date__gte=date_from,
+        entry_date__lte=date_to,
+    )
+    if branch is not None:
+        from django.db.models import Q
+
+        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True))
+    rows = []
+    for entry in qs.prefetch_related("lines__account").order_by("entry_date", "id"):
+        unrealized = Decimal("0")
+        realized = Decimal("0")
+        for line in entry.lines.all():
+            code = line.account.code
+            if code in ("4720", "5720"):
+                unrealized += line.debit - line.credit
+            elif code in ("4710", "5710"):
+                realized += line.debit - line.credit
+        rows.append(
+            {
+                "entry_id": entry.pk,
+                "number": entry.number,
+                "entry_date": str(entry.entry_date),
+                "description": entry.description,
+                "status": entry.status,
+                "counts_in_balances": entry.status in EFFECTIVE_STATUSES,
+                "unrealized_side": str(_money(unrealized)),
+                "realized_side": str(_money(realized)),
+                "note": "بلا رابط مستند — العكس يدوي بعد مراجعة المستند الأصلي",
+            }
+        )
+    return {
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "count": len(rows),
+        "total_unrealized_side": str(_money(sum((Decimal(r["unrealized_side"]) for r in rows), Decimal("0")))),
+        "rows": rows,
+        "read_only": True,
+    }
+
+
 def cash_flow(company, date_from, date_to, branch=None):
     """قائمة التدفقات النقدية — الطريقة المباشرة من القيود الفعّالة:
     كل سطر على حساب نقدي (1000/1010/1020 + المربوطة بخزينة) يُوزَّع

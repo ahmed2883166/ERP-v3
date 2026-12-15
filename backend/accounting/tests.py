@@ -105,7 +105,7 @@ class JournalTests(TestCase):
         resp = self.client.post(f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400)
 
-    def test_reversal_defaults_to_original_date_and_checks_that_period(self):
+    def test_reversal_defaults_to_reversal_day_and_needs_that_period_open(self):
         original_date = datetime.date(self.today.year, 5, 15)
         entry = post_journal(
             company=self.company,
@@ -116,15 +116,6 @@ class JournalTests(TestCase):
                 {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("500")},
             ],
         )
-        # إقفال فترة اليوم لا يمنع عكسًا بتاريخ الأصل المفتوح.
-        Period.objects.filter(
-            fiscal_year__company=self.company,
-            start_date__lte=self.today,
-            end_date__gte=self.today,
-        ).update(is_closed=True)
-        reversal = reverse_journal(entry, created_by=self.user)
-        self.assertEqual(reversal.entry_date, original_date)
-
         second = post_journal(
             company=self.company,
             entry_date=original_date,
@@ -134,10 +125,20 @@ class JournalTests(TestCase):
                 {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("100")},
             ],
         )
+        # إقفال فترة الأصل لا يمنع العكس: العكس يقع في يوم العكس لا في مايو.
         Period.objects.filter(
             fiscal_year__company=self.company,
             start_date__lte=original_date,
             end_date__gte=original_date,
+        ).update(is_closed=True)
+        reversal = reverse_journal(entry, created_by=self.user)
+        self.assertEqual(reversal.entry_date, self.today)
+
+        # وإقفال فترة اليوم نفسه يمنع: لا فترة مفتوحة تستقبل العكس.
+        Period.objects.filter(
+            fiscal_year__company=self.company,
+            start_date__lte=self.today,
+            end_date__gte=self.today,
         ).update(is_closed=True)
         with self.assertRaises(ValueError):
             reverse_journal(second, created_by=self.user)

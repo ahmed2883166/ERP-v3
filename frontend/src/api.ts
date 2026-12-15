@@ -1432,6 +1432,8 @@ export interface SalesReturn {
 export interface CustomerReceipt {
   id: number;
   number?: string;
+  /** POSTED مرحّل، REVERSED معكوس — العكس من مساره يبقي المستند للسجل. */
+  status?: "POSTED" | "REVERSED";
   receipt_date: string;
   amount: number;
   customer?: number | null;

@@ -10,7 +10,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
@@ -25,6 +25,7 @@ export default function CustomerReceiptsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
+  const canReverse = hasPerm("retail:reverse");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/receipts/new"));
@@ -85,6 +86,30 @@ export default function CustomerReceiptsPage() {
     () => apiGet<CustomerReceipt[]>(listUrl()),
     [companyId, debouncedSearch, dateFrom, dateTo],
   );
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  /** عكس الإيصال: يُلغي القيد ويردّ حركة الخزينة ويعيد ذمة الفواتير. */
+  const reverseReceipt = async (receipt: CustomerReceipt) => {
+    const label = receipt.number ?? receipt.id;
+    if (
+      !window.confirm(
+        `عكس إيصال القبض ${label} بمبلغ ${fmtMoney(receipt.amount)}؟ سيُلغى قيد التحصيل وتُردّ الحركة من الخزينة وتعود ذمة الفواتير كما كانت قبل الإيصال.`,
+      )
+    ) {
+      return;
+    }
+    setActionError(null);
+    setBusyId(receipt.id);
+    try {
+      await apiPost<CustomerReceipt>(`/retail/customer-receipts/${receipt.id}/reverse/`, {});
+      receipts.setData(await apiGet<CustomerReceipt[]>(listUrl()));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر عكس الإيصال");
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -300,6 +325,7 @@ export default function CustomerReceiptsPage() {
             setDateTo("");
           }}
         />
+        <ErrorBox message={actionError} />
         {receipts.loading ? (
           <Loading />
         ) : receipts.error ? (
@@ -311,7 +337,7 @@ export default function CustomerReceiptsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة</th><th>سجل</th>
+                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -330,8 +356,24 @@ export default function CustomerReceiptsPage() {
                         : "—"}
                     </td>
                     <td>{r.notes ?? "—"}</td>
-                    <td><PrintDocumentButton docType="customer_receipt" id={r.id} /></td>
-                    <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button></td>
+                    <td>
+                      {r.status === "REVERSED" ? (
+                        <StatusBadge tone="red">معكوس</StatusBadge>
+                      ) : (
+                        <StatusBadge tone="green">مرحّل</StatusBadge>
+                      )}
+                    </td>
+                    <td>
+                      <div className="row-actions">
+                        <PrintDocumentButton docType="customer_receipt" id={r.id} />
+                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button>
+                        {canReverse && r.status !== "REVERSED" && (
+                          <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void reverseReceipt(r)}>
+                            {busyId === r.id ? "جارٍ العكس…" : "عكس"}
+                          </Button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

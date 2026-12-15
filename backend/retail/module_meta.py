@@ -41,6 +41,13 @@ MODULE_META = {
             "icon": "history",
         },
         {"key": "batches", "label_ar": "التشغيلات والسيريالات", "path": "/retail/batches", "icon": "barcode"},
+        # طبقات التكلفة: كانت بياناتها تُقرأ من الـAPI بلا شاشة.
+        {
+            "key": "cost-layers",
+            "label_ar": "طبقات تكلفة المخزون",
+            "path": "/retail/cost-layers",
+            "icon": "layers",
+        },
         {
             "key": "nrv-assessments",
             "label_ar": "تقييم المخزون NRV",

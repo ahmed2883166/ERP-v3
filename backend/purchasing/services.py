@@ -2577,6 +2577,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         description=f"دفعة للمورّد {supplier.name}",
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
+        branch=payment.branch,
     )
     # الجزء غير المحقق الذي خرج مع هذه الدفعة يُنقل إلى المحقق: الرصيد
     # المسدد خرج من الميزانية، فلا يجوز أن يبقى فرقه في 4720/5720.
@@ -3209,6 +3210,7 @@ def create_supplier_advance(
         counterpart_account=get_or_create_account(company, SUPPLIER_ADVANCE_CODE),
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
+        branch=branch,
     )
     advance = SupplierAdvance.objects.create(
         company=company,

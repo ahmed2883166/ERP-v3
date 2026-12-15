@@ -1613,6 +1613,8 @@ def create_direct_expense(
         description=f"مصروف مباشر — مشروع {project.name}: {description}",
         counterpart_account=get_or_create_account(company, "6300"),
         created_by=user,
+        # فرع المصروف نفسه: حركة خزينة بلا فرع تُخرج المصروف من تقارير فرعه.
+        branch=branch,
     )
     expense = DirectExpense.objects.create(
         company=company,

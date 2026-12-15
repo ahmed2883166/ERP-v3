@@ -220,3 +220,73 @@ class RetentionReleaseTreasuryReversalTests(SubcontractorRetentionCycleTests):
         reverse_journal(release.treasury_transaction.journal_entry, created_by=self.user)
         self.assertEqual(subcontractor_retention_held(self.contract), D("1000.00"))
         self.assertEqual(gl_balance(self.company, "2300"), D("-1000.00"))
+
+
+class GeneralTreasuryBranchTests(SubcontractorRetentionCycleTests):
+    """خزينة عامة بلا فرع + مستند على فرع مشروع: الحركة تاخد فرع المستند.
+
+    post_treasury_transaction تاخد فرع الخزينة لما مفيش فرع صريح، فالخلل
+    يظهر فقط مع خزينة عامة: الحركة تُسجَّل بلا فرع فتَسقط من تقارير فرع
+    المشروع رغم أن المستند عليه.
+    """
+
+    def _general_cash(self):
+        general = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=None,
+            name="خزينة عامة",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+        )
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=general,
+            kind="RECEIPT",
+            amount=D("100000"),
+            transaction_date=datetime.date(YEAR, 1, 2),
+            description="تمويل الخزينة العامة",
+            created_by=self.user,
+        )
+        return general
+
+    def test_direct_expense_on_a_project_branch_keeps_its_branch(self):
+        from contracting.services import create_direct_expense
+
+        general = self._general_cash()
+        expense = create_direct_expense(
+            company=self.company,
+            branch=self.branch,
+            project=self.project,
+            treasury_account=general,
+            description="مصروف مباشر على فرع المشروع",
+            amount=D("500"),
+            expense_date=self.day,
+            user=self.user,
+        )
+        self.assertIsNone(general.branch_id, "الخزينة عامة بلا فرع")
+        self.assertEqual(expense.treasury_transaction.journal_entry.branch_id, self.branch.pk)
+
+    def test_reversal_of_a_general_treasury_payment_keeps_the_document_branch(self):
+        general = self._general_cash()
+        certificate = create_subcontractor_certificate(
+            company=self.company,
+            contract=self.contract,
+            certificate_date=self.day,
+            amount=D("4000"),
+            user=self.user,
+        )
+        approve_subcontractor_certificate(certificate.pk, company=self.company, actor=self.approver)
+        payment = create_subcontractor_payment(
+            company=self.company,
+            branch=self.branch,
+            contract=self.contract,
+            treasury_account=general,
+            payment_date=self.day,
+            amount=D("3600"),
+            certificate=certificate,
+            user=self.user,
+        )
+        self.assertEqual(payment.treasury_transaction.journal_entry.branch_id, self.branch.pk)
+        reverse_subcontractor_payment(payment.pk, company=self.company, actor=self.user)
+        payment.refresh_from_db()
+        self.assertEqual(payment.reversal_transaction.journal_entry.branch_id, self.branch.pk)

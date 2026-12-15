@@ -3770,6 +3770,7 @@ def create_customer_receipt(
         counterpart_lines=counterpart_lines,
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
+        branch=branch,
     )
     if _settled_unrealized != 0:
         from currency.services import reclassify_settled_unrealized_fx

@@ -2366,6 +2366,8 @@ def disburse_loan(
         counterpart_account=receivable,
         created_by=actor,
         confirm_negative_treasury=confirm_negative_treasury,
+        # السلفة مستند موظف بلا فرع: فرع الحركة فرع الموظف (أو فرع الخزينة).
+        branch=loan.employee.branch_id and loan.employee.branch or treasury_account.branch,
     )
     loan.disbursement_transaction = txn
     loan.disbursed_at = timezone.now()
@@ -3494,6 +3496,7 @@ def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=
             description=f"صرف صافي نهاية خدمة {settlement.employee.full_name_ar}",
             counterpart_account=accounts["payable"],
             created_by=actor,
+            branch=settlement.employee.branch or treasury_account.branch,
         )
         settlement.payment_transaction = txn
         settlement.payment_reversal_transaction = None
@@ -3540,6 +3543,7 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None):
                 description=f"عكس صرف نهاية خدمة {settlement.employee.full_name_ar}",
                 counterpart_account=accounts["payable"],
                 created_by=actor,
+                branch=settlement.employee.branch or txn.branch,
             )
             settlement.payment_reversal_transaction = counter
         settlement.status = EndOfServiceSettlement.Status.POSTED
@@ -3733,6 +3737,7 @@ def pay_trip_advance(trip_id, treasury_account, actor=None, branch=None):
         description=f"سلفة مهمة عمل {trip.destination} — {trip.employee.full_name_ar}",
         counterpart_account=custody,
         created_by=actor,
+        branch=trip.employee.branch or treasury_account.branch,
     )
     trip.advance_transaction = txn
     trip.advance_reversal_transaction = None
@@ -3896,6 +3901,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
             description=f"صرف فرق مهمة {trip.destination} — {trip.employee.full_name_ar}",
             counterpart_account=payable,
             created_by=actor,
+            branch=trip.employee.branch or treasury_account.branch,
         )
     else:
         custody = get_or_create_account(trip.company, "1160")
@@ -3908,6 +3914,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
             description=f"رد باقي سلفة مهمة {trip.destination} — {trip.employee.full_name_ar}",
             counterpart_account=custody,
             created_by=actor,
+            branch=trip.employee.branch or treasury_account.branch,
         )
     trip.difference_transaction = txn
     trip.status = BusinessTrip.Status.CLOSED
@@ -3978,6 +3985,7 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
             description=f"عكس سلفة مهمة {trip.destination} — {trip.employee.full_name_ar}",
             counterpart_account=custody,
             created_by=actor,
+            branch=trip.advance_transaction.branch or trip.employee.branch,
         )
         # العكس يُسجَّل على المهمة: بلا هذا الأثر تعود المهمة مسودة وسلفتها
         # ما زالت مرتبطة بها، فلا تُلغى ولا تُسوّى ولا تُصرف من جديد.

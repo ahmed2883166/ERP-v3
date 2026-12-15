@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.closing import close_fiscal_year, reopen_fiscal_year
 from accounting.services import (
@@ -178,6 +178,11 @@ class BranchCashFlowTests(TestCase):
 
 
 class ClosingAcrossBranchesTests(TestCase):
+    def _close_after_year_end(self):
+        year = self._fy()
+        with override_settings(TEST_TODAY=year.end_date + datetime.timedelta(days=1)):
+            return close_fiscal_year(self.company, year, user=self.user)
+
     def setUp(self):
         self.company, self.main, self.second, self.user = _setup("cf2")
         self.cash = get_account(self.company, "1000")
@@ -232,7 +237,7 @@ class ClosingAcrossBranchesTests(TestCase):
 
     def test_close_moves_profit_to_retained_per_branch(self):
         self._assert_company_equals_branches()
-        close_fiscal_year(self.company, self._fy(), user=self.user)
+        self._close_after_year_end()
         self._assert_company_equals_branches()
         self.assertEqual(_net(self._tb(None), "4100"), Decimal("0"))
         self.assertEqual(_net(self._tb(None), "6100"), Decimal("0"))
@@ -241,7 +246,7 @@ class ClosingAcrossBranchesTests(TestCase):
         self.assertEqual(_net(self._tb(None), "3200"), Decimal("-2000"))
 
     def test_reopen_restores_branch_balances(self):
-        close_fiscal_year(self.company, self._fy(), user=self.user)
+        self._close_after_year_end()
         fy = self._fy()
         fy.refresh_from_db()
         reopen_fiscal_year(self.company, fy, user=self.user)
@@ -251,7 +256,7 @@ class ClosingAcrossBranchesTests(TestCase):
         self.assertEqual(_net(self._tb(None), "3200"), Decimal("0"))
 
     def test_reversal_after_reopen_takes_the_document_branch(self):
-        close_fiscal_year(self.company, self._fy(), user=self.user)
+        self._close_after_year_end()
         fy = self._fy()
         fy.refresh_from_db()
         reopen_fiscal_year(self.company, fy, user=self.user)

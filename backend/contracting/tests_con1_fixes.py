@@ -3,7 +3,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.closing import close_fiscal_year, pre_close_check
 from accounting.services import effective_journal_lines, get_account, post_journal
@@ -26,6 +26,11 @@ YEAR = 2026
 
 
 class ContractingCon1Tests(TestCase):
+    def _close_after_year_end(self):
+        year = self.fy
+        with override_settings(TEST_TODAY=year.end_date + datetime.timedelta(days=1)):
+            return close_fiscal_year(self.company, year, user=self.user)
+
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
         self.approver = make_approver(self.company, self.branch, self.roles)
@@ -95,7 +100,7 @@ class ContractingCon1Tests(TestCase):
         self.assertEqual(billing.status, ProgressBilling.Status.APPROVED)
         kinds = {b["kind"] for b in pre_close_check(self.company, self.fy)}
         self.assertNotIn("progress_billings", kinds)
-        close_fiscal_year(self.company, self.fy, user=self.user)
+        self._close_after_year_end()
         self.fy.refresh_from_db()
         self.assertTrue(self.fy.is_closed)
 

@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from accounting.closing import close_fiscal_year, pre_close_check
+from accounting.closing import pre_close_check
 from accounting.services import effective_journal_lines
 from contracting.models import ProgressBilling
 from contracting.services import (
@@ -44,7 +44,7 @@ class ClosingCoverageTests(ContractingCon1Tests):
         billing.refresh_from_db()
         self.assertEqual(billing.status, ProgressBilling.Status.APPROVED)
         self.assertNotIn("progress_billings", self._kinds())
-        close_fiscal_year(self.company, self.fy, user=self.user)
+        self._close_after_year_end()
         self.fy.refresh_from_db()
         self.assertTrue(self.fy.is_closed)
         # الذمة المتبقية قائمة بعد الإقفال (تحصيل 40,000 من 95,000 صافي)
@@ -56,7 +56,7 @@ class ClosingCoverageTests(ContractingCon1Tests):
             billing.pk, D("5000"), company=self.company, release_date=datetime.date(YEAR, 9, 1), actor=self.approver
         )
         self.assertNotIn("progress_billings", self._kinds())
-        close_fiscal_year(self.company, self.fy, user=self.user)
+        self._close_after_year_end()
         self.fy.refresh_from_db()
         self.assertTrue(self.fy.is_closed)
 
@@ -69,6 +69,6 @@ class ClosingCoverageTests(ContractingCon1Tests):
         self.assertEqual(self.gl("4300"), D("0"))
         self.assertEqual(self.gl("2300"), D("0"))
         self.assertNotIn("progress_billings", self._kinds())
-        close_fiscal_year(self.company, self.fy, user=self.user)
+        self._close_after_year_end()
         self.fy.refresh_from_db()
         self.assertTrue(self.fy.is_closed)

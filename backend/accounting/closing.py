@@ -14,9 +14,9 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.db.models import F, Q, Sum
 from django.db.models.functions import Coalesce
-from django.utils import timezone
 
 from audit.services import log_action
+from core.clock import today as clock_today
 
 from .models import ChartOfAccount, JournalEntry
 from .services import (
@@ -562,7 +562,7 @@ def _early_close_blocker(fiscal_year, today=None):
     المرحلة. الافتراضي رفض واضح، والاستثناء بمعامل صريح للمشرف العام
     (allow_early_close) لحالة نقل نشاط/تصفية.
     """
-    today = today or timezone.localdate()
+    today = today or clock_today()
     if fiscal_year.end_date < today:
         return None
     return {

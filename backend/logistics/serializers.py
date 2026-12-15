@@ -1,6 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 import os
 
+from django.db import transaction
 from rest_framework import serializers
 from rest_framework.reverse import reverse
 
@@ -349,25 +350,43 @@ class OwnerAgreementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         day = attrs.get("release_day", getattr(self.instance, "release_day", 31))
         if not (1 <= month <= 12 and 1 <= day <= 31):
             raise serializers.ValidationError("تاريخ صرف التأمين/الادخار غير صحيح.")
-        valid_from = attrs.get("valid_from", getattr(self.instance, "valid_from", None))
-        valid_to = attrs.get("valid_to", getattr(self.instance, "valid_to", None))
+        self._check_overlap(c, owner, attrs, self.instance)
+        return attrs
+
+    @staticmethod
+    def _check_overlap(company, owner, validated_data, instance=None):
+        valid_from = validated_data.get("valid_from", getattr(instance, "valid_from", None))
+        valid_to = validated_data.get("valid_to", getattr(instance, "valid_to", None))
         if valid_from and valid_to and valid_to < valid_from:
             raise serializers.ValidationError({"valid_to": "نهاية سريان الاتفاق لا تسبق بدايته."})
-        is_active = attrs.get("is_active", getattr(self.instance, "is_active", True))
-        # الفحص على الاتفاقات النشطة فقط: اتفاق موقوف (is_active=False) تاريخ
-        # لا يشارك في الاحتجاز فلا يتعارض مع غيره.
-        if c is not None and owner is not None and is_active:
+        is_active = validated_data.get("is_active", getattr(instance, "is_active", True))
+        if company is not None and owner is not None and is_active:
             try:
                 assert_no_overlapping_owner_agreement(
-                    c,
+                    company,
                     owner,
                     valid_from=valid_from,
                     valid_to=valid_to,
-                    exclude_pk=getattr(self.instance, "pk", None),
+                    exclude_pk=getattr(instance, "pk", None),
                 )
             except ValueError as exc:
                 raise serializers.ValidationError({"owner": str(exc)}) from None
-        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        company, owner = validated_data["company"], validated_data["owner"]
+        Supplier.objects.select_for_update().get(pk=owner.pk)
+        self._check_overlap(company, owner, validated_data)
+        return super().create(validated_data)
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        locked = OwnerAgreement.objects.select_for_update().get(pk=instance.pk)
+        owner = validated_data.get("owner", locked.owner)
+        # A reassignment shares the same ordered supplier locks as other writes.
+        list(Supplier.objects.filter(pk__in=[locked.owner_id, owner.pk]).order_by("pk").select_for_update())
+        self._check_overlap(locked.company, owner, validated_data, locked)
+        return super().update(locked, validated_data)
 
 
 class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

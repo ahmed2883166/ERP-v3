@@ -689,13 +689,24 @@ def _contracting_open_items(company, as_of_date, branch=None):
         qs = qs.filter(project__branch=branch)
     if not qs:
         return []
+    # شرط التاريخ على التحصيل والإفراج أيضًا: تحصيل جرى بعد تاريخ
+    # التقرير لا يخصم من مستحق ذلك التاريخ (مستخلص 1 فبراير بـ72,000
+    # وتحصيل 50,000 في 5 فبراير → تقرير 3 فبراير = 72,000 لا 22,000).
     collections = dict(
-        BillingCollection.objects.filter(billing__in=qs, status=BillingCollection.Status.POSTED)
+        BillingCollection.objects.filter(
+            billing__in=qs,
+            status=BillingCollection.Status.POSTED,
+            collection_date__lte=as_of_date,
+        )
         .values_list("billing_id")
         .annotate(total=Sum("amount"))
     )
     releases = dict(
-        RetentionRelease.objects.filter(billing__in=qs, status=RetentionRelease.Status.POSTED)
+        RetentionRelease.objects.filter(
+            billing__in=qs,
+            status=RetentionRelease.Status.POSTED,
+            release_date__lte=as_of_date,
+        )
         .values_list("billing_id")
         .annotate(total=Sum("amount"))
     )
@@ -2106,6 +2117,112 @@ def _cash_balance(company, as_of_date, branch=None):
     حسابات الخزينة المخصصة. branch يقصره على قيود الفرع (نفس نطاق
     ميزان مراجعة الفرع)؛ None = كل الفروع شاملًا بلا فرع."""
     return _sum_codes(_balance_map(company, date_to=as_of_date, branch=branch), _cash_codes(company))
+
+
+def subcontractor_payables_report(company, branch=None):
+    """التزامات مقاولي الباطن — قراءة فقط، منفصلة عن تقرير الموردين.
+
+    التزام مقاول الباطن يُقيَّد على نفس حساب الموردين 2000، فكان يغيب عن
+    أعمار الموردين (الذي يقرأ الموردين لا المقاولين) فيبدو الالتزام
+    ناقصًا. هنا يُعرض لكل عقد: المستحق (قيمة العقد − المعتمَد والمدفوع)،
+    والمحجوز القائم على 2300، ورصيد 2000 المنسوب للعقد، مع تمييز صريح
+    أنها التزامات مقاولي باطن. لا تنشئ ولا تعدّل شيئًا.
+    """
+    from contracting.models import SubcontractorContract
+    from contracting.services import subcontractor_outstanding, subcontractor_retention_held
+
+    contracts = (
+        SubcontractorContract.objects.filter(company=company)
+        .exclude(status=SubcontractorContract.Status.CANCELLED)
+        .select_related("subcontractor", "project")
+        .order_by("subcontractor__name", "id")
+    )
+    if branch is not None:
+        contracts = contracts.filter(project__branch=branch)
+    rows = []
+    for contract in contracts:
+        outstanding = subcontractor_outstanding(company, contract)
+        held = subcontractor_retention_held(contract)
+        rows.append(
+            {
+                "contract_id": contract.pk,
+                "contract_number": contract.number,
+                "title": contract.title,
+                "subcontractor": contract.subcontractor.name,
+                "subcontractor_id": contract.subcontractor_id,
+                "supplier_id": contract.subcontractor.supplier_id,
+                "project": contract.project.name if contract.project_id else "",
+                "status": contract.status,
+                "contract_amount": str(_money(contract.amount)),
+                "certified": str(_money(contract.amount - outstanding)),
+                "outstanding": str(_money(outstanding)),
+                "retention_held": str(_money(held)),
+            }
+        )
+    return {
+        "kind": "subcontractor_payables",
+        "label": "التزامات مقاولي الباطن (منفصلة عن الموردين العاديين)",
+        "count": len(rows),
+        "total_outstanding": str(_money(sum((Decimal(r["outstanding"]) for r in rows), Decimal("0")))),
+        "total_retention_held": str(_money(sum((Decimal(r["retention_held"]) for r in rows), Decimal("0")))),
+        "rows": rows,
+        "read_only": True,
+    }
+
+
+def fx_reclass_review(company, date_from, date_to, branch=None):
+    """مراجعة يدوية لقيود إعادة تصنيف فروق العملة القديمة — قراءة فقط.
+
+    قيود `fx_unrealized_reclass` التي رُحّلت قبل ربطها بحركة التحصيل/
+    الدفعة (`source_id` فارغ) لا يمكن نسبتها بأمان إلى مستند بعينه،
+    فتُعرض هنا للمراجعة اليدوية بدل تخمينها. الدالة لا تنشئ ولا تعدّل
+    ولا تعكس شيئًا؛ عكسها يبقى قرارًا يدويًا من اليومية.
+    """
+    from accounting.models import JournalEntry
+    from accounting.services import EFFECTIVE_STATUSES
+
+    qs = JournalEntry.objects.filter(
+        company=company,
+        source_type="fx_unrealized_reclass",
+        source_id="",
+        entry_date__gte=date_from,
+        entry_date__lte=date_to,
+    )
+    if branch is not None:
+        from django.db.models import Q
+
+        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True))
+    rows = []
+    for entry in qs.prefetch_related("lines__account").order_by("entry_date", "id"):
+        unrealized = Decimal("0")
+        realized = Decimal("0")
+        for line in entry.lines.all():
+            code = line.account.code
+            if code in ("4720", "5720"):
+                unrealized += line.debit - line.credit
+            elif code in ("4710", "5710"):
+                realized += line.debit - line.credit
+        rows.append(
+            {
+                "entry_id": entry.pk,
+                "number": entry.number,
+                "entry_date": str(entry.entry_date),
+                "description": entry.description,
+                "status": entry.status,
+                "counts_in_balances": entry.status in EFFECTIVE_STATUSES,
+                "unrealized_side": str(_money(unrealized)),
+                "realized_side": str(_money(realized)),
+                "note": "بلا رابط مستند — العكس يدوي بعد مراجعة المستند الأصلي",
+            }
+        )
+    return {
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "count": len(rows),
+        "total_unrealized_side": str(_money(sum((Decimal(r["unrealized_side"]) for r in rows), Decimal("0")))),
+        "rows": rows,
+        "read_only": True,
+    }
 
 
 def cash_flow(company, date_from, date_to, branch=None):
@@ -3682,6 +3799,26 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         for doc in landed_docs.filter(document_date__gte=date_from, document_date__lte=date_to):
             events.append(
                 (doc.document_date, 1, "تكاليف إضافية", doc.number, Decimal("0"), doc.total_amount, doc.total_amount)
+            )
+        # استرداد نقدي من مورّد مرحّل: قيده دائن 2000 (قبض مقابل الموردين)،
+        # فهو يزيد المستحق كما في supplier_outstanding. إغفاله كان يجعل
+        # رصيد الكشف أعلى من المستحق ومن رصيد 2000 بمقدار الاسترداد.
+        from procurement.models import SupplierRefund
+
+        refunds = (
+            SupplierRefund.objects.filter(
+                company=company,
+                supplier=partner,
+                status=SupplierRefund.Status.POSTED,
+                **({"branch": branch} if branch is not None else {}),
+            )
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .order_by("refund_date", "id")
+        )
+        opening += sum((row.amount for row in refunds.filter(refund_date__lt=date_from)), Decimal("0"))
+        for row in refunds.filter(refund_date__gte=date_from, refund_date__lte=date_to):
+            events.append(
+                (row.refund_date, 1, "استرداد نقدي من المورّد", row.number, Decimal("0"), row.amount, row.amount)
             )
         for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
             amount = inv.total - (inv.wht_amount or Decimal("0"))

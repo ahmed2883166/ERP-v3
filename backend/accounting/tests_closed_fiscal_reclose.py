@@ -156,3 +156,33 @@ class BranchClosingAttributionTests(TestCase):
             self.assertTrue(sheet["balanced"], sheet)
             self.assertEqual(sheet["equity"], equity)
             self.assertEqual(sheet["net_income"], "0.00")
+
+
+class ManualEndPeriodClosingTests(TestCase):
+    def test_close_year_when_final_period_was_closed_manually(self):
+        company, user = make_company()
+        year = create_fiscal_year(company, 2024)
+        cycle_end = year.end_date
+        closing_month = year.periods.get(end_date=cycle_end)
+        lines = [
+            {"account": "1000", "debit": Decimal("1000")},
+            {"account": "4000", "credit": Decimal("1000")},
+        ]
+        post_journal(company=company, entry_date=datetime.date(2024, 6, 15), description="إيراد", lines=lines)
+        closing_month.is_closed = True
+        closing_month.save(update_fields=["is_closed"])
+        with self.assertRaisesMessage(ValueError, "مقفلة"):
+            post_journal(company=company, entry_date=cycle_end, description="قيد يدوي", lines=lines)
+        year, entry = close_fiscal_year(company, year, user=user)
+        self.assertTrue(year.is_closed)
+        self.assertEqual(entry.entry_date, cycle_end)
+        self.assertEqual(entry.source_type, "closing")
+        closing_month.refresh_from_db()
+        self.assertTrue(closing_month.is_closed)
+        self.assertFalse(closing_month.closed_by_year_close)
+        reopen_fiscal_year(company, year, user=user)
+        closing_month.refresh_from_db()
+        self.assertTrue(closing_month.is_closed)
+        self.assertFalse(closing_month.closed_by_year_close)
+        with self.assertRaisesMessage(ValueError, "مقفلة"):
+            post_journal(company=company, entry_date=cycle_end, description="قيد يدوي", lines=lines)

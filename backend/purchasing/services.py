@@ -1,6 +1,6 @@
 """خدمات المشتريات — ترحيل فواتير الشراء والمرتجعات ومدفوعات الموردين."""
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q
@@ -298,6 +298,19 @@ def apply_invoice_currency_totals(invoice: PurchaseInvoice) -> PurchaseInvoice:
     invoice.wht_amount_fc = wht_fc
     invoice.wht_amount = wht_base
     return invoice
+
+
+def _allocate_base_cents(raw, target):
+    """Round line amounts to cents without changing the document total."""
+    rounded = [amount.quantize(CENT, rounding=ROUND_DOWN) for amount in raw]
+    cents = int((target - sum(rounded, Decimal("0"))) / CENT)
+    if not 0 <= cents <= len(raw):
+        raise ValueError("تعذّر توزيع فرق تقريب فاتورة الشراء على البنود دون تغيير قيمتها.")
+    if cents:
+        indices = sorted(range(len(raw)), key=lambda i: (raw[i] - rounded[i], raw[i]), reverse=True)
+        for i in indices[:cents]:
+            rounded[i] += CENT
+    return rounded
 
 
 @transaction.atomic
@@ -611,15 +624,23 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     grni_clearing = Decimal("0")
     nonrec_applied_to_stock = Decimal("0")
     service_cost_base = Decimal("0")
-    for line in lines:
+    rate = Decimal(str(invoice.exchange_rate or "1"))
+    if grn is None:
+        net_raw = [(line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP) * rate for line in lines]
+        nonrec_raw = [line_non_recoverable_tax(line) * rate for line in lines]
+        net_costs = _allocate_base_cents(net_raw, totals["total"] - totals["tax_total"])
+        nonrec_costs = _allocate_base_cents(
+            nonrec_raw, sum(nonrec_raw, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        )
+    for index, line in enumerate(lines):
         if line.product.is_service:
-            # منتج خدمة: لا مخزون ولا طبقة تكلفة ولا 1200. تكلفته مصروف
-            # مشترى يُديَن بـ 5300 (إلا خدمة إذن استلام فهي مرفوضة أصلًا).
-
-            _rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
-            service_cost_base += ((line.quantity * line.unit_cost + line_non_recoverable_tax(line)) * _rate).quantize(
-                CENT, rounding=ROUND_HALF_UP
-            )
+            # الخدمات مصروف (5300)، لا تدخل المخزون.
+            if grn is None:
+                service_cost_base += net_costs[index] + nonrec_costs[index]
+            else:
+                service_cost_base += (
+                    (line.quantity * line.unit_cost + line_non_recoverable_tax(line)) * rate
+                ).quantize(CENT, rounding=ROUND_HALF_UP)
             line.price_variance = Decimal("0")
             line.nonrec_tax_applied_to_stock = Decimal("0")
             line.nonrec_tax_applied_quantity = Decimal("0")
@@ -662,18 +683,13 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             ).quantize(CENT, rounding=ROUND_HALF_UP)
             line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
             continue
-        # تكلفة المخزون بالعملة الأساسية دائمًا: سعر الوحدة في البند
-        # بعملة الفاتورة، فيُحوَّل قبل الاستلام.
-        from currency.services import convert_to_base
-
-        unit_cost_base = convert_to_base(line.unit_cost, invoice.exchange_rate)
-        # الضريبة غير القابلة للاسترداد جزء من تكلفة الوحدة في
-        # الطبقة/المتوسط (لا سطر 1200 منفصل بلا أثر دفتري).
-        line_nonrec_base = convert_to_base(line_non_recoverable_tax(line), invoice.exchange_rate)
-        if line_nonrec_base > 0 and line.quantity > 0:
-            unit_cost_base = (unit_cost_base + line_nonrec_base / line.quantity).quantize(
-                Decimal("0.0001"), rounding=ROUND_HALF_UP
-            )
+        # لا نقرّب سعر الوحدة قبل ضربه في الكمية. الطبقة والقيد
+        # يأخذان نفس مبلغ البند الموزَّع، بما فيه الضريبة المرسملة.
+        line_nonrec_base = nonrec_costs[index]
+        allocated_cost = net_costs[index] + line_nonrec_base
+        unit_cost_base = line.unit_cost * rate + line_nonrec_base / line.quantity
+        if (unit_cost_base * line.quantity).quantize(CENT, rounding=ROUND_HALF_UP) != allocated_cost:
+            unit_cost_base = allocated_cost / line.quantity
         # المطبَّق فعليًا على المخزون: كامل الضريبة موزعة على كمية
         # البند (STD: لا رسملة، الفرق على 5100) — للمرتجع لاحقًا.
         if resolve_cost_method(invoice.company, line.product) == "STD":
@@ -1393,6 +1409,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     for line in lines:
         invoice_line = resolved_invoice_lines[line.pk]
         applied_share = None
+        removed_layers = []
         method = resolve_cost_method(pr.company, line.product)
         if invoice_line is not None:
             # طبقة الاستلام: بند الفاتورة مباشرة، أو بند إذن الاستلام
@@ -1436,6 +1453,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 # مخزن الإذن لا الافتراضي: طبقة الاستلام في مخزن الإذن،
                 # والمتوسط يُخصم من مخزنه لا من مخزن آخر.
                 warehouse=_grn_warehouse(invoice_line, pr.company, pr.branch),
+                removed_layers=removed_layers,
                 insufficient_layer_message=(
                     f"الكمية المتبقية في طبقة فاتورة الشراء من {line.product.name} "
                     f"لا تكفي لمرتجع {line.quantity} — صُرف جزء منها بالفعل، "
@@ -1453,7 +1471,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 created_by=user,
             )
         line.removed_cost = removed
-        line.save(update_fields=["removed_cost"])
+        line.removed_layers = removed_layers
+        line.save(update_fields=["removed_cost", "removed_layers"])
         removed_total += removed
         line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT, rounding=ROUND_HALF_UP)
         line_nonrec = (line_non_recoverable_tax(line) * rate).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -1655,6 +1674,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
 @transaction.atomic
 def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """عكس مرتجع مورّد: إعادة الكمية لطبقتها الأصلية وعكس قيد المرتجع."""
+    pr = _adopt_locked(pr, PurchaseReturn.objects.select_for_update().get(pk=pr.pk))
+    pr._state.fields_cache.clear()
     if pr.status != PurchaseReturn.Status.POSTED:
         raise ValueError("لا يمكن عكس مرتجع غير مرحّل.")
     if not pr.journal_entry_id:
@@ -1682,6 +1703,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_id=source_id,
                 created_by=user,
                 warehouse=_grn_warehouse(invoice_line, pr.company, pr.branch),
+                removed_layers=line.removed_layers,
             )
         else:
             restore_stock(
@@ -2555,6 +2577,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         description=f"دفعة للمورّد {supplier.name}",
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
+        branch=payment.branch,
     )
     # الجزء غير المحقق الذي خرج مع هذه الدفعة يُنقل إلى المحقق: الرصيد
     # المسدد خرج من الميزانية، فلا يجوز أن يبقى فرقه في 4720/5720.
@@ -2570,6 +2593,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
             company=payment.company,
             unrealized=_settled_unrealized,
             entry_date=payment.payment_date,
+            settlement_entry=txn.journal_entry,
             user=user,
             branch=payment.branch,
             label=f"دفعة {payment.number}",
@@ -2641,6 +2665,9 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPay
     ):
         raise ValueError("قيد الدفعة مطابَق في تسوية بنكية — فكّ المطابقة أولًا قبل عكس الدفعة.")
     reversal = reverse_journal(entry, created_by=user)
+    from currency.services import reverse_settled_unrealized_fx
+
+    reverse_settled_unrealized_fx(entry, reversal, user=user)
     payment.status = SupplierPayment.Status.REVERSED
     payment.reversal_entry = reversal
     payment.save(update_fields=["status", "reversal_entry"])
@@ -3183,6 +3210,7 @@ def create_supplier_advance(
         counterpart_account=get_or_create_account(company, SUPPLIER_ADVANCE_CODE),
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
+        branch=branch,
     )
     advance = SupplierAdvance.objects.create(
         company=company,

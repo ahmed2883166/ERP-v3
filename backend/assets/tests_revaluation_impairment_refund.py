@@ -117,3 +117,32 @@ class RevaluationImpairmentRefundTests(TestCase):
         adj = self._revalue("130000", 20)
         self.assertEqual(adj.to_expense, Decimal("0"))
         self.assertEqual(adj.to_surplus, Decimal("10000"))
+
+
+class ImpairmentReversalLowersRefundableTests(RevaluationImpairmentRefundTests):
+    """عكس اضمحلال مرحّل يخفض الرصيد القابل للرد في إعادة التقييم التالية.
+
+    انخفاض 20,000 ثم عكس 10,000 → المتبقي المحمّل على قائمة الدخل
+    10,000، فزيادة لاحقة ترد 10,000 لا 20,000.
+    """
+
+    def test_reversal_reduces_the_refundable_balance(self):
+        from assets.services import create_impairment_reversal, post_impairment_reversal
+
+        self._impair("20000", 10)
+        # العكس المطلوب 10,000 بالضبط: القيمة القابلة للاسترداد = القيمة
+        # الدفترية قبل العكس + 10,000 (تُقرأ من مسودة أولى ثم تُحذف).
+        probe = create_impairment_reversal(self.asset, Decimal("110000"), datetime.date(Y, 4, 10), user=self.user)
+        carrying_before = probe.carrying_amount_before
+        probe.delete()
+        reversal = create_impairment_reversal(
+            self.asset, carrying_before + Decimal("10000"), datetime.date(Y, 4, 10), user=self.user
+        )
+        post_impairment_reversal(reversal, user=self.user)
+        self.assertEqual(reversal.reversal_amount, Decimal("10000"))
+        # زيادة 30,000 بعد العكس: 10,000 فقط ترد خسارة سبق تحميلها،
+        # والباقي 20,000 إلى احتياطي إعادة التقييم.
+        adj = self._revalue(str(carrying_before + Decimal("40000")), 10)
+        self.assertEqual(adj.amount, Decimal("30000"))
+        self.assertEqual(adj.to_expense, Decimal("10000"))
+        self.assertEqual(adj.to_surplus, Decimal("20000"))

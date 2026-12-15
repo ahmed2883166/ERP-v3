@@ -285,9 +285,13 @@ class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.M
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             serializer.save()
-            from .services import _to_cents
+            from .services import vat_net_payable
 
-            locked.net_payable = _to_cents(locked.output_tax - locked.input_tax + locked.adjustment)
+            # نفس معادلة المعاينة وإعادة الحساب، ومنها الرصيد الافتتاحي:
+            # حسابها هنا بلا الافتتاحي كان يحفظ صافيًا أقل من الصحيح.
+            locked.net_payable = vat_net_payable(
+                locked.output_tax, locked.input_tax, locked.opening_balance, locked.adjustment
+            )
             locked.save(update_fields=["net_payable"])
             return Response(self.get_serializer(locked).data)
 

@@ -9,6 +9,7 @@ from .views import (
     CashFlowView,
     DashboardSummaryView,
     EquityStatementView,
+    FxReclassReviewView,
     GeneralLedgerView,
     IncomeStatementView,
     PartnerStatementView,
@@ -23,6 +24,7 @@ from .views import (
     SalesByProductView,
     SalesTaxView,
     SocialInsuranceView,
+    SubcontractorPayablesView,
     StockReportView,
     TopSuppliersView,
     TrialBalanceComparisonView,
@@ -47,6 +49,8 @@ urlpatterns = [
     # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية (من النواة).
     path("trial-balance/", TrialBalanceComparisonView.as_view(), name="trial-balance-comparison"),
     path("cash-flow/", CashFlowView.as_view(), name="cash-flow"),
+    path("fx-reclass-review/", FxReclassReviewView.as_view(), name="fx-reclass-review"),
+    path("subcontractor-payables/", SubcontractorPayablesView.as_view(), name="subcontractor-payables"),
     path("ratios/", RatiosView.as_view(), name="financial-ratios"),
     # التقارير الضريبية حسب البلد — من النواة (تقرأ النتائج المخزنة فقط).
     path("payroll-tax/", PayrollTaxView.as_view(), name="payroll-tax"),

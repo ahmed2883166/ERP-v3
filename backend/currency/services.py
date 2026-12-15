@@ -378,7 +378,9 @@ def _cumulative_invoice_difference(kind, invoice_id, as_of_date=None):
     return _to_cents(sum((r.difference for r in rows), Decimal("0")))
 
 
-def reclassify_settled_unrealized_fx(*, company, unrealized, entry_date, user=None, branch=None, label=""):
+def reclassify_settled_unrealized_fx(
+    *, company, unrealized, entry_date, settlement_entry, user=None, branch=None, label=""
+):
     """نقل فروق إعادة التقييم غير المحققة التي خرجت بالسداد إلى المحققة.
 
     إعادة التقييم ترحّل الفرق على 4720/5720 (غير محقق). عند سداد الفاتورة
@@ -412,9 +414,39 @@ def reclassify_settled_unrealized_fx(*, company, unrealized, entry_date, user=No
         description=f"تحقق فروق عملة غير محققة {label}".strip(),
         lines=lines,
         source_type="fx_unrealized_reclass",
+        source_id=str(settlement_entry.pk),
         created_by=user,
         branch=branch,
     )
+
+
+def reverse_settled_unrealized_fx(settlement_entry, reversal, *, user=None):
+    """Undo only the reclassification explicitly associated with this settlement."""
+    from accounting.models import JournalEntry
+    from accounting.services import reverse_journal
+
+    entries = JournalEntry.objects.filter(
+        company_id=settlement_entry.company_id,
+        source_type="fx_unrealized_reclass",
+        source_id=str(settlement_entry.pk),
+        status=JournalEntry.Status.POSTED,
+        reversal_of__isnull=True,
+    ).order_by("pk")
+    for entry in entries:
+        reversal_entry = reverse_journal(entry, created_by=user, entry_date=reversal.entry_date)
+        log_action(
+            user=user,
+            company=entry.company,
+            action="reverse",
+            resource_type="fx_unrealized_reclass",
+            object_id=entry.pk,
+            label=entry.number,
+            details={
+                "settlement_entry": settlement_entry.pk,
+                "reversal_entry": reversal_entry.number,
+                "settlement_reversal": reversal.pk,
+            },
+        )
 
 
 def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):

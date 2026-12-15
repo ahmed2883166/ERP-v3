@@ -510,6 +510,20 @@ class SubcontractorRetentionRelease(NumberedDocumentMixin, models.Model):
         verbose_name="حركة الخزينة",
         related_name="subcontractor_retention_releases",
     )
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مصروف"
+        REVERSED = "REVERSED", "معكوس"
+
+    status = models.CharField("الحالة", max_length=10, choices=Status.choices, default=Status.POSTED)
+    reversal_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة عكس الصرف",
+        related_name="subcontractor_retention_release_reversals",
+    )
     number = models.CharField("رقم المستند", max_length=20, blank=True)
     release_date = models.DateField("تاريخ الصرف")
     amount = models.DecimalField("المبلغ المصروف", **MONEY, default=Decimal("0"))

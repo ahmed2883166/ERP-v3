@@ -24,6 +24,7 @@ from retail.costing import (
     restore_stock,
     restore_stock_layers,
 )
+from accounting.services import effective_linked_journal_q
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -500,7 +501,13 @@ def subcontractor_retention_held(contract) -> Decimal:
     held_on_payment = SubcontractorPayment.objects.filter(
         contract=contract, status=SubcontractorPayment.Status.POSTED
     ).aggregate(total=Sum("retention_held"))["total"] or Decimal("0")
-    released = SubcontractorRetentionRelease.objects.filter(contract=contract).aggregate(total=Sum("amount"))[
+    # الصرف المعكوس لا يستهلك المحجوز: عكسه يرجّع المبلغ للرصيد المتاح.
+    # يُستبعد بحالتين: عكس المستند نفسه (status=REVERSED)، وعكس حركة
+    # الخزينة من مسارها العام (قيدها غير فعّال) — وإلا بقي المبلغ مخصومًا
+    # من المتاح رغم رجوعه في الأستاذ.
+    released = SubcontractorRetentionRelease.objects.filter(
+        contract=contract, status=SubcontractorRetentionRelease.Status.POSTED
+    ).filter(effective_linked_journal_q("treasury_transaction__journal_entry")).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
     return _money(certified + held_on_payment - released)
@@ -638,6 +645,9 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
         description=f"عكس دفعة مقاول باطن {document_label(payment)} بتاريخ {fmt_date_ar(payment.payment_date)}",
         counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,
+        # نفس فرع المستند الأصلي: قيد عكس بلا فرع يجعل تقارير الفرع
+        # تختلف عن الشركة رغم توازنها.
+        branch=payment.branch,
     )
     if payment.retention_held > 0:
         accounts = _accounts(payment.company)
@@ -661,6 +671,59 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
     payment.status = SubcontractorPayment.Status.REVERSED
     payment.save(update_fields=("reversal_transaction", "status"))
     return payment
+
+
+@transaction.atomic
+def reverse_subcontractor_retention_release(release_id, *, company, actor=None, branch_scope=None):
+    """عكس صرف محجوز مقاول باطن: قبض خزينة مقابل 2300 يعيد المبلغ
+    للرصيد المحتجز، والمستند يصبح REVERSED فلا يستهلك المحجوز.
+
+    بلا هذا العكس كان صرف المحجوز نهائيًا: خطأ في المبلغ أو في العقد
+    يترك 2300 ناقصًا إلى الأبد وبلا مستند يصحّحه. الأصل يبقى محفوظًا
+    وقيد العكس يلغي أثره في الأستاذ.
+    """
+    from .models import SubcontractorRetentionRelease
+
+    release = (
+        SubcontractorRetentionRelease.objects.select_for_update()
+        .select_related("contract__project", "treasury_account")
+        .get(pk=release_id, company=company)
+    )
+    _require_branch_scope(release.branch, branch_scope, "عكس صرف محجوز مقاول الباطن")
+    if release.status != SubcontractorRetentionRelease.Status.POSTED:
+        raise ValueError("صرف المحجوز معكوس بالفعل — لا يُعكس مرتين.")
+    txn = release.treasury_transaction
+    if txn is None or txn.journal_entry_id is None or txn.journal_entry.status != "POSTED":
+        raise ValueError("صرف المحجوز مرتبط بقيد غير مرحّل — راجع المستند قبل العكس.")
+    accounts = _accounts(company)
+    counter = post_treasury_transaction(
+        company=company,
+        treasury_account=release.treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=release.amount,
+        transaction_date=release.release_date,
+        description=(
+            f"عكس صرف محجوز ضمان مقاول الباطن {release.contract.subcontractor.name} "
+            f"— {release.display_number} بتاريخ {fmt_date_ar(release.release_date)}"
+        ),
+        counterpart_account=accounts["retention_payable"],
+        created_by=actor,
+        branch=release.branch,
+    )
+    release.reversal_transaction = counter
+    release.status = SubcontractorRetentionRelease.Status.REVERSED
+    release.save(update_fields=("reversal_transaction", "status"))
+    log_action(
+        user=actor,
+        company=company,
+        action="reverse",
+        resource_type="subcontractor_retention_release",
+        object_id=release.pk,
+        branch=release.branch,
+        label=release.display_number,
+        details={"amount": str(release.amount), "reversal_transaction": counter.pk},
+    )
+    return release
 
 
 # ---------------------------------------------------------------------------
@@ -1213,6 +1276,7 @@ def reverse_collection(collection_id, *, company, actor=None, branch_scope=None)
         description=f"عكس تحصيل مستخلص {document_label(collection.billing)}",
         counterpart_account=get_or_create_account(collection.company, "1100"),
         created_by=actor,
+        branch=collection.branch,
     )
     collection.reversal_transaction = counter
     collection.status = BillingCollection.Status.REVERSED
@@ -1549,6 +1613,8 @@ def create_direct_expense(
         description=f"مصروف مباشر — مشروع {project.name}: {description}",
         counterpart_account=get_or_create_account(company, "6300"),
         created_by=user,
+        # فرع المصروف نفسه: حركة خزينة بلا فرع تُخرج المصروف من تقارير فرعه.
+        branch=branch,
     )
     expense = DirectExpense.objects.create(
         company=company,
@@ -1604,6 +1670,7 @@ def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None
         description=f"عكس مصروف مباشر {document_label(expense)}",
         counterpart_account=get_or_create_account(expense.company, "6300"),
         created_by=actor,
+        branch=expense.branch,
     )
     expense.reversal_transaction = counter
     expense.status = DirectExpense.Status.REVERSED

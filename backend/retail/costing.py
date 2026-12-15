@@ -1020,6 +1020,7 @@ def remove_receipt_layers(
     created_by=None,
     warehouse=None,
     insufficient_layer_message=None,
+    removed_layers=None,
 ) -> Decimal:
     """إلغاء استلام: سحب الكمية المستلمة من المخزون.
 
@@ -1027,7 +1028,8 @@ def remove_receipt_layers(
       قد صُرف بالفعل (بِيع مثلًا).
     - AVG/STD: البضاعة قابلة للتبادل — يُسحب المبلغ بتكلفة الاستلام الأصلية
       ويُعاد حساب المتوسط (AVG) وفقًا لذلك.
-    يعيد إجمالي قيمة الكمية المسحوبة.
+    يعيد إجمالي قيمة الكمية المسحوبة. ويمكن للمرتجع حفظ شرائح FIFO
+    بإرسال قائمة removed_layers لاستعادتها بعينها لاحقًا.
     """
     quantity = Decimal(str(quantity))
     unit_cost = Decimal(str(unit_cost))
@@ -1069,6 +1071,8 @@ def remove_receipt_layers(
                 break
             take = min(layer.quantity, remaining)
             total += take * layer.unit_cost
+            if removed_layers is not None:
+                removed_layers.append({"layer_id": layer.pk, "quantity": str(take), "unit_cost": str(layer.unit_cost)})
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
             remaining -= take
@@ -1107,7 +1111,17 @@ def remove_receipt_layers(
 
 @transaction.atomic
 def restore_receipt_layers(
-    *, company, branch, product, quantity, unit_cost, source_type, source_id, created_by=None, warehouse=None
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    unit_cost,
+    source_type,
+    source_id,
+    created_by=None,
+    warehouse=None,
+    removed_layers=None,
 ) -> Decimal:
     """عكس إزالة استلام بعينه: الكمية تعود لطبقتها الأصلية (FIFO)
     أو بتكلفتها الأصلية مع إعادة حساب المتوسط (AVG) — استعادة دقيقة
@@ -1133,36 +1147,60 @@ def restore_receipt_layers(
         return (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
     resolved = _resolve_warehouse(company, branch, warehouse)
     stock = _get_stock(company, branch, product, warehouse=resolved)
-    layer = (
+    layers = list(
         _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
         .select_for_update()
         .filter(source_type=source_type, source_id=str(source_id))
         .order_by("created_at", "id")
-        .first()
     )
-    if layer is None:
-        layer = StockCostLayer.objects.create(
-            company=company,
-            branch=branch,
-            warehouse=resolved,
-            product=product,
-            quantity=Decimal("0"),
-            unit_cost=unit_cost,
-            source_type=source_type,
-            source_id=str(source_id),
+    if removed_layers:
+        by_id = {layer.pk: layer for layer in layers}
+        restored = []
+        for part in removed_layers:
+            layer = by_id.get(part["layer_id"])
+            chunk_qty = Decimal(part["quantity"])
+            chunk_cost = Decimal(part["unit_cost"])
+            if layer is None or chunk_qty <= 0 or chunk_cost != layer.unit_cost:
+                raise ValueError("تعذّر مطابقة طبقات المرتجع الأصلية وتكلفتها — راجع تسويات المخزون قبل العكس.")
+            restored.append((layer, chunk_qty))
+        if sum((take for _, take in restored), Decimal("0")) != quantity:
+            raise ValueError("كميات طبقات المرتجع المحفوظة لا تطابق كمية بند المرتجع.")
+    else:
+        if len(layers) > 1:
+            raise ValueError(
+                "المرتجع القديم لا يحفظ توزيع الكمية على طبقات الاستلام المتعددة — راجع المخزون قبل العكس."
+            )
+        layer = (
+            layers[0]
+            if layers
+            else StockCostLayer.objects.create(
+                company=company,
+                branch=branch,
+                warehouse=resolved,
+                product=product,
+                quantity=Decimal("0"),
+                unit_cost=unit_cost,
+                source_type=source_type,
+                source_id=str(source_id),
+            )
         )
-    layer.quantity += quantity
-    layer.save(update_fields=["quantity"])
+        restored = [(layer, quantity)]
+    total = Decimal("0")
+    for layer, take in restored:
+        layer.quantity += take
+        layer.save(update_fields=["quantity"])
+        total += take * layer.unit_cost
     stock.quantity += quantity
     stock.save(update_fields=["quantity"])
-    total = (quantity * layer.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+    movement_unit_cost = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP)
+    total = total.quantize(CENT, rounding=ROUND_HALF_UP)
     _log_movement(
         company=company,
         branch=branch,
         product=product,
         kind=StockMovement.Kind.PURCHASE_RETURN,
         quantity=quantity,
-        unit_cost=layer.unit_cost,
+        unit_cost=movement_unit_cost,
         source_type=source_type,
         source_id=source_id,
         created_by=created_by,

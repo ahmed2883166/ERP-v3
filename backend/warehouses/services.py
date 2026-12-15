@@ -621,7 +621,10 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
 
     reversal = WarehouseTransfer.objects.create(
         company=locked.company,
-        branch=locked.branch,
+        # فرع التحويل العكسي هو فرع مخزن مصدره (مخزن وجهة الأصل) — لا
+        # فرع الأصل: التحويل العكسي يخرج من مخزن الوجهة، وفرع التحويل
+        # يجب أن يطابق فرع مخزن مصدره وإلا رُفض الترحيل.
+        branch=locked.to_warehouse.branch,
         from_warehouse=locked.to_warehouse,
         to_warehouse=locked.from_warehouse,
         transfer_date=timezone.localdate(),

@@ -102,6 +102,42 @@ class DocumentLayerIdentityTests(TestCase):
         self.assertEqual(restored.quantity, Decimal("3"))
         self.assertEqual(restored.unit_cost, Decimal("100.0000"))
 
+    def test_restore_after_removed_receipt_does_not_double_stock(self):
+        """3 وحدات ترجع 3 لا 6: الاستلام عبر receive_stock + الإضافة اليدوية."""
+        from retail.costing import remove_receipt_layers
+        from retail.models import Stock
+
+        self._receive(10, 100)
+        layer = StockCostLayer.objects.get(branch=self.branch, product=self.product)
+        removed = []
+        remove_receipt_layers(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("3"),
+            unit_cost=Decimal("100"),
+            source_type="goods_receipt_line",
+            source_id="GRN-1",
+            warehouse=self.warehouse,
+            removed_layers=removed,
+        )
+        self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("7"))
+        # الطبقة حُذفت بعد الإزالة (تنظيف بيانات)، ثم عُكس المستند.
+        layer.delete()
+        restore_receipt_layers(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("3"),
+            unit_cost=Decimal("100"),
+            source_type="goods_receipt_line",
+            source_id="GRN-1",
+            warehouse=self.warehouse,
+            removed_layers=removed,
+        )
+        # الرصيد 10 لا 13: الكمية التي عادت كطبقة جديدة لم تُضف مرتين.
+        self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("10"))
+
     def test_subtract_breakdowns_matches_layer_even_when_cost_changed(self):
         breakdown = [{"layer_id": 7, "quantity": "5", "unit_cost": "100.0000", "warehouse_id": 1}]
         subtractions = [{"layer_id": 7, "quantity": "2", "unit_cost": "110.0000", "warehouse_id": 1}]

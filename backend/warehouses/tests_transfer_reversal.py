@@ -102,6 +102,35 @@ class WarehouseTransferReversalTests(TestCase):
             Decimal("0"),
         )
 
+    def test_cross_branch_transfer_can_be_reversed(self):
+        """تحويل بين فرعين ثم عكسه: المستند العكسي يخصم من مخزن الوجهة بفرعه."""
+        from core.models import Branch
+
+        branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
+        wh_c = Warehouse.objects.create(
+            company=self.company, branch=branch2, code="RVC", name="مخزن الفرع الثاني", is_default=True
+        )
+        _receive(self.company, self.branch, self.product, 4, 50, self.wh_a)
+        transfer = WarehouseTransfer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            number="WT-X1",
+            from_warehouse=self.wh_a,
+            to_warehouse=wh_c,
+            transfer_date=self.today,
+        )
+        WarehouseTransferLine.objects.create(transfer=transfer, product=self.product, quantity=Decimal("4"))
+        transfer = post_warehouse_transfer(transfer, created_by=self.user)
+        reversal = reverse_warehouse_transfer(transfer, created_by=self.user, reason="خطأ في التحويل")
+        self.assertEqual(reversal.branch_id, branch2.pk)
+        self.assertEqual(
+            Stock.objects.get(branch=branch2, warehouse=wh_c, product=self.product).quantity, Decimal("0")
+        )
+        self.assertEqual(
+            Stock.objects.get(branch=self.branch, warehouse=self.wh_a, product=self.product).quantity, Decimal("4")
+        )
+        self.assertEqual(reversal.lines.get().unit_cost, Decimal("50.0000"))
+
     def test_reversal_of_same_transfer_twice_is_rejected(self):
         _receive(self.company, self.branch, self.product, 4, 50, self.wh_a)
         transfer = self._transfer(4)

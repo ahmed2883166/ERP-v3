@@ -261,6 +261,51 @@ class OpeningStockReversalTrackingTests(TestCase):
         self.assertEqual(layer.batch_id, batch.pk)
         self.assertEqual(layer.quantity * layer.unit_cost, Decimal("1000"))
 
+    def test_batch_opening_reversal_consumes_its_own_batch_layers_only(self):
+        """تشغيلتان في نفس المخزن: عكس الافتتاحي يخصم طبقات تشغيلته وحدها."""
+        from retail.costing import receive_stock
+
+        product = _product(self.company, "BC-7", tracking=Product.TrackingMode.BATCH)
+        warehouse = Warehouse.objects.create(
+            company=self.company, branch=self.branch, code="BCW", name="مخزن", is_default=True
+        )
+        other_batch = ProductBatch.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            batch_number="OP-B3",
+            quantity=Decimal("10"),
+            unit_cost=Decimal("50"),
+        )
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("50"),
+            source_type="test",
+            source_id="seed-other-batch",
+            warehouse=warehouse,
+            batch=other_batch,
+        )
+        entry = create_opening_stock(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("100"),
+            opening_date=self.today,
+            batch_number="OP-B4",
+            created_by=self.user,
+        )
+        opening_batch = ProductBatch.objects.get(branch=self.branch, product=product, batch_number="OP-B4")
+        reverse_opening_stock(entry, reason="إدخال خاطئ", created_by=self.user)
+        # طبقات التشغيلة الأخرى لم تُمس، وطبقات الافتتاحي صُرفت بتكلفتها.
+        self.assertEqual(_layer_quantity(self.company, self.branch, product, batch=other_batch), Decimal("10"))
+        self.assertEqual(_layer_quantity(self.company, self.branch, product, batch=opening_batch), Decimal("0"))
+        opening_batch.refresh_from_db()
+        self.assertEqual(opening_batch.quantity, Decimal("0"))
+
     def test_serial_opening_reversal_removes_serials(self):
         product = _product(self.company, "BC-4", tracking=Product.TrackingMode.SERIAL)
         entry = create_opening_stock(

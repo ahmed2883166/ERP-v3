@@ -1358,6 +1358,7 @@ def restore_receipt_layers(
         )
         restored = [(layer, quantity, unit_cost)]
     total = created_total
+    layer_restored_qty = Decimal("0")
     for layer, take, take_cost in restored:
         # الكمية تعود للطبقة نفسها بقيمة المستند المحفوظة، وتُعاد تكلفة
         # وحدتها كمتوسط داخل الطبقة (قيمتها القائمة + قيمة المستند):
@@ -1371,8 +1372,12 @@ def restore_receipt_layers(
         layer.quantity = new_quantity
         layer.save(update_fields=["quantity", "unit_cost"])
         total += take * take_cost
-    stock.quantity += quantity
-    stock.save(update_fields=["quantity"])
+        layer_restored_qty += take
+    # الكميات التي عادت كطبقات جديدة رفعها receive_stock بنفسه؛ تُضاف
+    # هنا الكميات التي عادت لطبقات قائمة فقط، وإلا تضاعف الرصيد.
+    if layer_restored_qty:
+        stock.quantity += layer_restored_qty
+        stock.save(update_fields=["quantity"])
     movement_unit_cost = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP)
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
     _log_movement(
@@ -1827,17 +1832,29 @@ def reverse_stock_value_adjustment(
             layer.save(update_fields=["unit_cost"])
             reversed_total += (entry_quantity * unit_delta).quantize(CENT, rounding=ROUND_HALF_UP)
         return reversed_total.quantize(CENT, rounding=ROUND_HALF_UP)
+    distribution = _distribute_amount_over_layers(layers, amount)
     reversed_total = Decimal("0")
-    for entry in _distribute_amount_over_layers(layers, amount):
+    for entry in distribution:
         layer = entry["layer"]
         unit_delta = entry["unit_cost"] - layer.unit_cost
-        if unit_delta <= 0:
-            continue
         if layer.unit_cost < unit_delta:
             raise ValueError(f"تكلفة طبقة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
         layer.unit_cost = (layer.unit_cost - unit_delta).quantize(COST4, rounding=ROUND_HALF_UP)
         layer.save(update_fields=["unit_cost"])
         reversed_total += (entry["quantity"] * unit_delta).quantize(CENT, rounding=ROUND_HALF_UP)
+    # نصيب طبقة قرّب لصفر لا يُترك معلّقًا: الباقي يُتحمّل على أكبر طبقة
+    # كما يستوعب التوزيع الأصلي فرق التقريب.
+    remainder = (amount - reversed_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    if remainder != 0 and distribution:
+        target = max(distribution, key=lambda entry: (entry["quantity"], entry["layer"].pk))
+        layer = target["layer"]
+        extra = (remainder / target["quantity"]).quantize(COST4, rounding=ROUND_HALF_UP)
+        new_cost = (layer.unit_cost - extra).quantize(COST4, rounding=ROUND_HALF_UP)
+        if new_cost < 0:
+            raise ValueError(f"تكلفة طبقة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
+        layer.unit_cost = new_cost
+        layer.save(update_fields=["unit_cost"])
+        reversed_total = (reversed_total + target["quantity"] * extra).quantize(CENT, rounding=ROUND_HALF_UP)
     return reversed_total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 

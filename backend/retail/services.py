@@ -3173,7 +3173,8 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             if line.invoice_line_id and line.invoice_line.quantity:
                 invoice_cogs = line.invoice_line.cogs_amount or Decimal("0")
                 if invoice_cogs > 0:
-                    fallback_unit = invoice_cogs * line.quantity / line.invoice_line.quantity / line.quantity
+                    # نصيب الوحدة من التكلفة الأصلية الدقيقة مباشرة.
+                    fallback_unit = invoice_cogs / line.invoice_line.quantity
                     line.unit_cost = fallback_unit
             restore_stock(
                 company=sales_return.company,
@@ -4486,6 +4487,16 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
     locked = OpeningStock.objects.select_for_update().get(pk=entry.pk)
     if locked.status != OpeningStock.Status.POSTED:
         raise ValueError("الرصيد الافتتاحي معكوس أصلًا.")
+    # تشغيلة الرصيد الافتتاحي: الصرف بتكلفة وحدتها ومن طبقاتها وحدها،
+    # وإلا أخذ العكس تكلفة من طبقة تشغيلة أخرى في المخزن نفسه.
+    opening_batch = None
+    if locked.product.tracking_mode == Product.TrackingMode.BATCH and (locked.batch_number or "").strip():
+        opening_batch = ProductBatch.objects.filter(
+            company=locked.company,
+            branch=locked.branch,
+            product=locked.product,
+            batch_number=locked.batch_number,
+        ).first()
     consume_stock_at_cost(
         company=locked.company,
         branch=locked.branch,
@@ -4498,6 +4509,7 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
         created_by=created_by,
         warehouse=locked.warehouse,
         allow_inactive_warehouse=True,
+        batch=opening_batch,
     )
     # عكس أثر التتبع لا الكمية والطبقات فقط: تشغيلة الرصيد الافتتاحي
     # تُنقص بنفس الكمية، وسيريالاته المتاحة تُحذف (وحدات لم تدخل فعلًا).

@@ -21,6 +21,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from . import entitlements
 from .models import (
     Branch,
     Company,
@@ -377,10 +378,28 @@ class SetupView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # الترخيص: إنشاء شركة يحتاج مفتاحًا موقّعًا من المورّد يحدد الأنشطة
+        # والفروع والمستخدمين. الفحص هنا لا يتخطاه DEBUG — تخطيه بمفتاح
+        # LICENSE_ENFORCEMENT=off الصريح وحده.
+        license_obj = None
+        if entitlements.enforcement_on():
+            try:
+                license_obj = entitlements.save_key(data.get("license") or "")
+            except entitlements.EntitlementError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
         # الأنشطة المسموحة فقط
         from modules.services import VALID_ACTIVITIES
 
         activities = [a for a in activities if a in VALID_ACTIVITIES]
+        allowed_activities = entitlements.activity_limit(license_obj)
+        if allowed_activities is not None:
+            refused = [a for a in activities if a not in allowed_activities]
+            if refused:
+                return Response(
+                    {"detail": "ترخيصك لا يشمل هذه الأنشطة: " + "، ".join(sorted(refused))},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         # فصل الأدوار مفعّل افتراضيًا: من أنشأ المستند لا يعتمده، فيلزم
         # مستخدم ثانٍ من اليوم الأول. يُختار صراحة في الإعداد حتى لا
@@ -1021,6 +1040,10 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # الفرع وحدة تنظيم للشركة كلها: إنشاؤه وتعديله وحذفه يمسّ عمل كل
         # الفروع، فلا تكفيه صلاحية core:create/edit/delete وحدها.
         assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة الفروع")
+        try:
+            entitlements.assert_can_add_branch(self.get_company())
+        except entitlements.EntitlementError as exc:
+            raise PermissionDenied(str(exc))
         branch = serializer.save(company=self.get_company())
         _log_admin_change(
             self.request,
@@ -1114,6 +1137,10 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         return UserSerializer
 
     def perform_create(self, serializer):
+        try:
+            entitlements.assert_can_add_user(self.get_company())
+        except entitlements.EntitlementError as exc:
+            raise PermissionDenied(str(exc))
         user = serializer.save(company=self.get_company())
         _log_admin_change(
             self.request,

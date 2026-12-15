@@ -135,6 +135,14 @@ def cmd_issue(opts) -> int:
             raise SystemExit("تاريخ الانتهاء يجب أن يكون بصيغة YYYY-MM-DD (أو اتركه فارغًا لترخيص بلا انتهاء).") from exc
     if opts.notes:
         claims["notes"] = opts.notes.strip()
+    # حدود العميل: الأنشطة المسموحة وعدد الفروع والمستخدمين (0 = بلا حد).
+    activities = [a.strip() for a in (opts.activities or "").split(",") if a.strip()]
+    if activities:
+        claims["activities"] = activities
+    if int(opts.branches or 0) > 0:
+        claims["branches"] = int(opts.branches)
+    if int(opts.users or 0) > 0:
+        claims["users"] = int(opts.users)
 
     payload = json.dumps(claims, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     signature = private.sign(payload.encode("utf-8"), ec.ECDSA(hashes.SHA256()))
@@ -150,6 +158,8 @@ def cmd_issue(opts) -> int:
     print(f"  العميل: {claims['customer']}")
     print(f"  ينتهي: {claims['expires'] or 'بلا انتهاء'}")
     print(f"  الجهاز: {claims['machine'] or 'أي جهاز'}")
+    print(f"  الأنشطة: {', '.join(claims.get('activities', [])) or 'كل الأنشطة'}")
+    print(f"  الفروع: {claims.get('branches', 0) or 'بلا حد'} — المستخدمون: {claims.get('users', 0) or 'بلا حد'}")
     return 0
 
 
@@ -187,6 +197,9 @@ def main(argv=None) -> int:
     p_issue.add_argument("--edition", default="client")
     p_issue.add_argument("--notes", default="")
     p_issue.add_argument("--out", required=True)
+    p_issue.add_argument("--activities", default="", help="أنشطة مفصولة بفاصلة — فارغ = كل الأنشطة")
+    p_issue.add_argument("--branches", type=int, default=0, help="أقصى عدد فروع (0 = بلا حد)")
+    p_issue.add_argument("--users", type=int, default=0, help="أقصى عدد مستخدمين (0 = بلا حد)")
     p_issue.set_defaults(func=cmd_issue)
 
     p_show = sub.add_parser("show", help="فحص ترخيص وطباعة بياناته")

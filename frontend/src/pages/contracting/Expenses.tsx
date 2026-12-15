@@ -6,7 +6,7 @@ import {
   type DirectExpense,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import {
   POSTED_STATUS_AR,
@@ -175,7 +175,7 @@ export default function ExpensesPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/expenses/new">+ مصروف جديد</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/expenses/new">+ مصروف جديد</CreateLink>
         </div>
         <ErrorBox message={actionError} />
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>

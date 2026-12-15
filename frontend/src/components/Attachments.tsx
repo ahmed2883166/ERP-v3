@@ -10,6 +10,7 @@ import {
   type Attachment,
 } from "../api";
 import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, useLoad } from "../components/ui";
 
 import { fmtDateDMY } from "../dates";
@@ -29,6 +30,11 @@ export function AttachmentsCard({
   title?: string;
 }) {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  // الخادم يشترط attachments:create للرفع وattachments:delete للحذف — كانت
+  // الواجهة تعرض الزرين للجميع فيصل الطلب إلى 403 بلا سبب ظاهر.
+  const canUpload = hasPerm("attachments:create");
+  const canDelete = hasPerm("attachments:delete");
   const companyId = companyIdOf(user);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -113,12 +119,14 @@ export function AttachmentsCard({
                   <td>{a.uploaded_by_name ?? "—"}</td>
                   <td className="nowrap">{fmtDateDMY(a.created_at)}</td>
                   <td>
-                    <button className="btn btn-sm" onClick={() => download(a)}>
+                    <button type="button" className="btn btn-sm" onClick={() => download(a)}>
                       تنزيل
                     </button>{" "}
-                    <button className="btn btn-sm btn-danger" onClick={() => remove(a)}>
-                      حذف
-                    </button>
+                    {canDelete && (
+                      <button type="button" className="btn btn-sm btn-danger" onClick={() => remove(a)}>
+                        حذف
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -126,20 +134,26 @@ export function AttachmentsCard({
           </table>
         </div>
       )}
-      <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", alignItems: "center" }}>
-        <input
-          ref={fileRef}
-          type="file"
-          accept={ACCEPTED}
-          disabled={uploading}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void upload(f);
-          }}
-        />
-        {uploading && <span className="muted small">جارٍ الرفع…</span>}
-      </div>
-      <p className="muted small">الأنواع المسموحة: pdf / jpg / png / xlsx / docx — حتى 10 ميجابايت.</p>
+      {canUpload ? (
+        <>
+          <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", alignItems: "center" }}>
+            <input
+              ref={fileRef}
+              type="file"
+              accept={ACCEPTED}
+              disabled={uploading}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void upload(f);
+              }}
+            />
+            {uploading && <span className="muted small">جارٍ الرفع…</span>}
+          </div>
+          <p className="muted small">الأنواع المسموحة: pdf / jpg / png / xlsx / docx — حتى 10 ميجابايت.</p>
+        </>
+      ) : (
+        <p className="muted small">رفع المرفقات يحتاج صلاحية الإنشاء في المرفقات — يمكنك تنزيل المرفقات الموجودة.</p>
+      )}
     </Card>
   );
 }

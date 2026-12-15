@@ -3,7 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Currency, type Employee, type TreasuryAccount } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
@@ -110,7 +110,7 @@ export default function BusinessTripsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/hr/business-trips/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/hr/business-trips/new">+ جديد</CreateLink>
         </div>
         <div className="form-grid" style={{ maxWidth: "24rem", marginBottom: "0.75rem" }}>
           <label className="field">

@@ -31,10 +31,10 @@ import {
   PageHeader,
   StatusBadge,
   useLoad,
-  type BadgeTone,
-} from "../../components/ui";
+  type BadgeTone, CreateLink } from "../../components/ui";
 import { useDebouncedValue } from "../../components/ListFilters";
 import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
+import { AttachmentsCard } from "../../components/Attachments";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -790,7 +790,7 @@ export default function EmployeesPage() {
               </option>
             ))}
           </select>
-          <Link className="btn btn-primary" to="/hr/employees/new">+ موظف جديد</Link>
+          <CreateLink className="btn btn-primary" to="/hr/employees/new">+ موظف جديد</CreateLink>
         </div>
         <ErrorBox message={exportError} />
         {employees.loading ? (
@@ -1146,6 +1146,8 @@ export default function EmployeesPage() {
           )}
           <EmployeeExtras employee={selected} canEdit={canEdit} />
           <EmployeeFamilyBenefits employee={selected} canEdit={canEdit} />
+          {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
+          <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
         </Card>
       )}
 

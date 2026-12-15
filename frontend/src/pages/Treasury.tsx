@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { fmtDateDMY, fmtDateTimeDMY, todayISO } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
@@ -535,7 +535,7 @@ export default function TreasuryPage() {
       {isAccounts && (
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/treasury/accounts/new">+ حساب جديد</Link>
+          <CreateLink className="btn btn-primary" to="/treasury/accounts/new">+ حساب جديد</CreateLink>
         </div>
         <ListFilters
           search={accSearch}
@@ -826,7 +826,7 @@ export default function TreasuryPage() {
       {isTransfers && (
         <Card>
           <div style={{ marginBottom: "0.75rem" }}>
-            <Link className="btn btn-primary" to="/treasury/transfers/new">+ تحويل جديد</Link>
+            <CreateLink className="btn btn-primary" to="/treasury/transfers/new">+ تحويل جديد</CreateLink>
           </div>
           <ErrorBox message={trError} />
           {(transfers.data ?? []).length === 0 ? (
@@ -873,7 +873,7 @@ export default function TreasuryPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/treasury/movements/new">+ حركة جديدة</Link>
+          <CreateLink className="btn btn-primary" to="/treasury/movements/new">+ حركة جديدة</CreateLink>
         </div>
         <ListFilters
           search={txSearch}
@@ -978,7 +978,7 @@ export default function TreasuryPage() {
         <>
           <Card title="حركات العملات الأجنبية">
             <div style={{ marginBottom: "0.75rem" }}>
-              <Link className="btn btn-primary" to="/treasury/fx/new">+ حركة بعملة أجنبية</Link>
+              <CreateLink className="btn btn-primary" to="/treasury/fx/new">+ حركة بعملة أجنبية</CreateLink>
             </div>
             {fxDocs.loading ? (
               <Loading />

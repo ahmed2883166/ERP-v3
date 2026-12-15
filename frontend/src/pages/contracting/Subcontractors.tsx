@@ -5,7 +5,7 @@ import {
   type Subcontractor,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { useContractingLookups } from "./shared";
 import { Button } from "../../components/Button";
 
@@ -175,7 +175,7 @@ export default function SubcontractorsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/subcontractors/new">+ مقاول باطن جديد</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/subcontractors/new">+ مقاول باطن جديد</CreateLink>
         </div>
         {list.loading ? (
           <Loading />

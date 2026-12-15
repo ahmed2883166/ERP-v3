@@ -13,7 +13,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
@@ -153,7 +153,7 @@ export default function BonusRunsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/hr/bonus-runs/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/hr/bonus-runs/new">+ جديد</CreateLink>
         </div>
         {runs.loading ? <Loading /> : runs.error ? <ErrorBox message={runs.error} /> : (
           <div className="table-wrap"><table className="table">

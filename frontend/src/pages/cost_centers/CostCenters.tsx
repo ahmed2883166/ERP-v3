@@ -1,6 +1,6 @@
 // مراكز التكلفة — إدارة القائمة المسطحة (كود فريد لكل شركة + اسم).
 // لا بذرة افتراضية: كل شركة تعرّف مراكزها بنفسها.
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -10,7 +10,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -22,8 +22,11 @@ export default function CostCentersPage() {
   const canEdit = hasPerm("cost_centers:edit");
   const canDelete = hasPerm("cost_centers:delete");
   const companyId = companyIdOf(user);
-  // شاشتان: القائمة ومسار الإنشاء.
+  // ثلاث شاشات: القائمة، الإنشاء، وتعديل مركز قائم.
   const isNew = Boolean(useMatch("/cost-centers/new"));
+  const editMatch = useMatch("/cost-centers/:id/edit");
+  const editingId = editMatch ? Number(editMatch.params.id) : null;
+  const showForm = isNew || editingId !== null;
   const navigate = useNavigate();
 
   const [code, setCode] = useState("");
@@ -51,12 +54,28 @@ export default function CostCentersPage() {
     centers.setData(await apiGet<CostCenter[]>(centersQuery()));
   };
 
+  // تعبئة نموذج التعديل مرة واحدة (لا تُمسح الكتابة عند تحديث القائمة).
+  const prefilledFor = useRef<number | null>(null);
+  const editingCenter = (centers.data ?? []).find((c) => c.id === editingId) ?? null;
+  useEffect(() => {
+    if (editingId === null || !editingCenter || prefilledFor.current === editingId) return;
+    prefilledFor.current = editingId;
+    setCode(editingCenter.code);
+    setName(editingCenter.name);
+  }, [editingId, editingCenter]);
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId || !code.trim() || !name.trim()) return;
     setFormError(null);
     setSaving(true);
     try {
+      if (editingId !== null) {
+        await costCentersApi.update(editingId, { code: code.trim(), name: name.trim() });
+        await refresh();
+        navigate("/cost-centers");
+        return;
+      }
       await costCentersApi.create({
         code: code.trim(),
         name: name.trim(),
@@ -87,6 +106,13 @@ export default function CostCentersPage() {
   };
 
   const remove = async (c: CostCenter) => {
+    // الحذف كان بضغطة واحدة: مركز مستخدم في سطور قيود لا يُسترجع رقمه.
+    if (
+      !window.confirm(
+        `حذف مركز التكلفة «${c.name}»؟ لا يمكن التراجع — والتاريخ المحاسبي يفقد إسناده لهذا المركز.`,
+      )
+    )
+      return;
     setBusyId(c.id);
     setRowError(null);
     try {
@@ -102,15 +128,21 @@ export default function CostCentersPage() {
   return (
     <div>
       <PageHeader
-        title={isNew ? "مركز تكلفة جديد" : "مراكز التكلفة"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "المصروف التحليلي — إسناد مصروفات القيود إلى مراكز"}
+        title={editingId !== null ? "تعديل مركز تكلفة" : isNew ? "مركز تكلفة جديد" : "مراكز التكلفة"}
+        subtitle={
+          editingId !== null
+            ? "عدّل الكود أو الاسم — الحفظ يرجع للقائمة"
+            : isNew
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : "المصروف التحليلي — إسناد مصروفات القيود إلى مراكز"
+        }
       />
-      {isNew && (
+      {showForm && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/cost-centers">← رجوع للقائمة</Link>
         </div>
       )}
-      {isNew && canCreate && (
+      {showForm && (editingId !== null ? canEdit : canCreate) && (
         <Card title="بيانات المركز">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
@@ -134,18 +166,18 @@ export default function CostCentersPage() {
             {formError && <ErrorBox message={formError} />}
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الحفظ…" : "إضافة"}
+                {saving ? "جارٍ الحفظ…" : editingId !== null ? "حفظ التعديل" : "إضافة"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/cost-centers">رجوع للقائمة</Link>
             </div>
           </form>
         </Card>
       )}
-      {!isNew && (
+      {!showForm && (
         <>
       <Card title="المراكز">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/cost-centers/new">+ مركز تكلفة جديد</Link>
+          <CreateLink className="btn btn-primary" to="/cost-centers/new">+ مركز تكلفة جديد</CreateLink>
         </div>
         <ListFilters
           search={search}
@@ -181,14 +213,19 @@ export default function CostCentersPage() {
                       <td>{c.is_active ? "نشط" : "موقوف"}</td>
                       <td>
                         {canEdit && (
-                          <button
-                            className="btn btn-ghost"
-                            type="button"
-                            disabled={busyId === c.id}
-                            onClick={() => toggleActive(c)}
-                          >
-                            {c.is_active ? "إيقاف" : "تفعيل"}
-                          </button>
+                          <>
+                            <Link className="btn btn-sm btn-outline-primary" to={`/cost-centers/${c.id}/edit`}>
+                              تعديل
+                            </Link>{" "}
+                            <button
+                              className="btn btn-ghost"
+                              type="button"
+                              disabled={busyId === c.id}
+                              onClick={() => toggleActive(c)}
+                            >
+                              {c.is_active ? "إيقاف" : "تفعيل"}
+                            </button>
+                          </>
                         )}{" "}
                         {canDelete && (
                           <Button variant="danger" type="button" disabled={busyId === c.id} onClick={() => remove(c)}

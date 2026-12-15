@@ -16,7 +16,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -304,7 +304,7 @@ export function VatReturnPage() {
         <>
       <Card title="الإقرارات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/tax/vat-return/new">+ إقرار جديد</Link>
+          <CreateLink className="btn btn-primary" to="/tax/vat-return/new">+ إقرار جديد</CreateLink>
         </div>
         {list.loading ? (
           <Loading />

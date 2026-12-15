@@ -9,7 +9,7 @@ import {
   type SubcontractorContractLine,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import {
   CONTRACT_STATUS_AR,
   StatusPill,
@@ -366,7 +366,7 @@ export default function SubContractsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/sub-contracts/new">+ عقد مقاول باطن جديد</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/sub-contracts/new">+ عقد مقاول باطن جديد</CreateLink>
         </div>
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
           <label className="field">

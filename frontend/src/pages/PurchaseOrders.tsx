@@ -9,7 +9,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -24,6 +24,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { AttachmentsCard } from "../components/Attachments";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
@@ -40,6 +41,8 @@ const STATUS_OPTIONS = [
 
 export default function PurchaseOrdersPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
+  // مستند مفتوح لقائمة مرفقاته (كان أمر الشراء بلا واجهة مرفقات أصلًا).
+  const [attachDoc, setAttachDoc] = useState<{ id: number; number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("purchasing:create");
@@ -194,7 +197,7 @@ export default function PurchaseOrdersPage() {
         <>
       <Card title="قائمة أوامر الشراء">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/purchasing/orders/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/purchasing/orders/new">+ جديد</CreateLink>
         </div>
         <ErrorBox message={actions.error} />
         <ListFilters
@@ -230,7 +233,7 @@ export default function PurchaseOrdersPage() {
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
                   <th>البنود</th><th>الإجمالي</th>
-                  <th>طباعة</th><th>سجل</th>{canApprove && <th>إجراءات</th>}
+                  <th>طباعة</th><th>سجل</th><th>مرفقات</th>{canApprove && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -249,6 +252,15 @@ export default function PurchaseOrdersPage() {
                     <td>{fmtMoney(o.total ?? 0)}</td>
                     <td><PrintDocumentButton docType="purchase_order" id={o.id} /></td>
                     <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === o.id ? null : o)}>سجل</button></td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        onClick={() => setAttachDoc(attachDoc?.id === o.id ? null : o)}
+                      >
+                        {attachDoc?.id === o.id ? "إخفاء" : "مرفقات"}
+                      </button>
+                    </td>
                     {canApprove && (
                       <td className="row-actions">
                         {status === "DRAFT" && (
@@ -272,6 +284,13 @@ export default function PurchaseOrdersPage() {
         )}
       </Card>
         </>
+      )}
+      {attachDoc && (
+        <AttachmentsCard
+          model="purchasing.purchaseorder"
+          objectId={attachDoc.id}
+          title={`مرفقات أمر الشراء ${attachDoc.number ?? attachDoc.id}`}
+        />
       )}
       {historyDoc && (
         <Card title={`سجل أمر الشراء رقم ${historyDoc.number ?? historyDoc.id}`}>

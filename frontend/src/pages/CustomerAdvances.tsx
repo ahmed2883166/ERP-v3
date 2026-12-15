@@ -10,7 +10,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -233,7 +233,7 @@ export default function CustomerAdvancesPage() {
         <>
       <Card title="قائمة الدفعات المقدمة">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/retail/customer-advances/new">+ دفعة مقدمة جديدة</Link>
+          <CreateLink className="btn btn-primary" to="/retail/customer-advances/new">+ دفعة مقدمة جديدة</CreateLink>
         </div>
         <ListFilters
           search={search}

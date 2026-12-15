@@ -11,7 +11,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AccrualInstallmentsPanel } from "./AccrualInstallmentsPanel";
 import { todayISO, fmtDateDMY } from "../../dates";
@@ -170,6 +170,9 @@ export default function AccrualsPage() {
   const payTarget = accruals.data?.find((a) => a.id === payId);
 
   if (accruals.loading) return <Loading />;
+  // خطأ التحميل كان يُبتلع فتظهر «لا توجد استحقاقات بعد» بدل السبب.
+  if (accruals.error)
+    return <LoadError error={accruals.error} onRetry={accruals.retry} />;
   return (
     <div>
       <PageHeader
@@ -234,7 +237,7 @@ export default function AccrualsPage() {
         <>
       <Card title="الاستحقاقات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/accruals/new">+ استحقاق جديد</Link>
+          <CreateLink className="btn btn-primary" to="/accruals/new">+ استحقاق جديد</CreateLink>
         </div>
         <ListFilters
           search={search}
@@ -300,7 +303,7 @@ export default function AccrualsPage() {
           </tbody>
         </table>
         </div>
-        {(accruals.data ?? []).length === 0 && <EmptyState title="لا توجد استحقاقات بعد." />}
+        {!accruals.error && (accruals.data ?? []).length === 0 && <EmptyState title="لا توجد استحقاقات بعد." />}
       </Card>
 
       {scheduleId !== null && accruals.data?.find((a) => a.id === scheduleId) && (

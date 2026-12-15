@@ -13,7 +13,7 @@ import {
 import { useAuth } from "../../auth";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError } from "../../components/ui";
 import { today } from "../commercial";
 import { insuranceClaimsApi, type AssetInsuranceClaim } from "./api";
 import { DateInput } from "../../components/DateInput";
@@ -163,10 +163,12 @@ export default function InsuranceClaimsPage() {
         <>
       <Card title="المطالبات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/assets/insurance-claims/new">+ مطالبة جديدة</Link>
+          <CreateLink className="btn btn-primary" to="/assets/insurance-claims/new">+ مطالبة جديدة</CreateLink>
         </div>
         {list.loading ? (
           <Loading />
+        ) : list.error ? (
+          <LoadError error={list.error} onRetry={list.retry} />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -199,7 +201,7 @@ export default function InsuranceClaimsPage() {
             </table>
           </div>
         )}
-        {(list.data ?? []).length === 0 && <EmptyState title="لا توجد مطالبات بعد — اضغط «+ مطالبة جديدة» لتسجيل أول حادث ومطالبة." />}
+        {!list.error && (list.data ?? []).length === 0 && <EmptyState title="لا توجد مطالبات بعد — اضغط «+ مطالبة جديدة» لتسجيل أول حادث ومطالبة." />}
       </Card>
         </>
       )}

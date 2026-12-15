@@ -12,7 +12,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { today, useLookups } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import {
@@ -301,7 +301,7 @@ export default function TransfersPage() {
         <>
       <Card title="سجل النقل">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/assets/movements/new">+ نقل جديد</Link>
+          <CreateLink className="btn btn-primary" to="/assets/movements/new">+ نقل جديد</CreateLink>
         </div>
         <label className="field" style={{ maxWidth: "16rem", marginBottom: "0.75rem" }}>
           <span>الحالة</span>

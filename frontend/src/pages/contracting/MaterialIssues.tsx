@@ -6,7 +6,7 @@ import {
   type MaterialIssue,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import {
   POSTED_STATUS_AR,
@@ -196,7 +196,7 @@ export default function MaterialIssuesPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/contracting/material-issues/new">+ صرفية مواد جديدة</Link>
+          <CreateLink className="btn btn-primary" to="/contracting/material-issues/new">+ صرفية مواد جديدة</CreateLink>
         </div>
         <ErrorBox message={actionError} />
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>

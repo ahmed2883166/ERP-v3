@@ -9,7 +9,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   cashCommitmentsApi,
@@ -296,7 +296,7 @@ export default function CashCommitmentsPage() {
         <>
       <Card title="الالتزامات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/cash_commitments/new">+ التزام نقدي</Link>
+          <CreateLink className="btn btn-primary" to="/cash_commitments/new">+ التزام نقدي</CreateLink>
         </div>
         <ListFilters
           search={search}

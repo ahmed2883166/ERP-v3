@@ -10,11 +10,12 @@ import {
   type SubcontractorCertificate,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { StatusPill, today, useContractingLookups } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { EmptyState } from "../../components/EmptyState";
 
 const CERT_STATUS_AR: Record<string, string> = {
@@ -183,9 +184,9 @@ export default function CertificatesPage() {
       {!isNew && (
         <Card title="الشهادات">
           <div style={{ marginBottom: "0.75rem" }}>
-            <Link className="btn btn-primary" to="/contracting/sub-certificates/new">
+            <CreateLink className="btn btn-primary" to="/contracting/sub-certificates/new">
               + شهادة جديدة
-            </Link>
+            </CreateLink>
           </div>
           <ErrorBox message={actionError} />
           {list.loading ? (
@@ -205,7 +206,7 @@ export default function CertificatesPage() {
                     <th>القيمة</th>
                     <th>محجوز الضمان</th>
                     <th>الحالة</th>
-                    {canApprove && <th>إجراءات</th>}
+                    <th>إجراءات</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -219,16 +220,17 @@ export default function CertificatesPage() {
                       <td>
                         <StatusPill status={c.status} labels={CERT_STATUS_AR} />
                       </td>
-                      {canApprove && (
-                        <td className="row-actions">
-                          {c.status === "DRAFT" && (
+                      <td className="row-actions">
+                          {/* المستخلص يُطبع في كل حالاته — كان الخادم يبني
+                              مستند subcontractor_certificate بلا أي زر في الواجهة. */}
+                          <PrintDocumentButton docType="subcontractor_certificate" id={c.id} />{" "}
+                          {canApprove && c.status === "DRAFT" && (
                             <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === c.id} onClick={() => void approve(c)}
                             >
                               {busyId === c.id ? "جارٍ…" : "اعتماد"}
                             </Button>
                           )}
                         </td>
-                      )}
                     </tr>
                   ))}
                 </tbody>

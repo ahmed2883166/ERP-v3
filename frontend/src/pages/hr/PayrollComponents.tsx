@@ -22,8 +22,7 @@ import {
   ErrorBox,
   Loading,
   PageHeader,
-  useLoad,
-} from "../../components/ui";
+  useLoad, CreateLink } from "../../components/ui";
 import {
   COMPONENT_KIND_LABELS,
   COMPONENT_METHOD_LABELS,
@@ -170,9 +169,9 @@ export default function PayrollComponentsPage() {
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           {canCreate && (
-            <Link className="btn btn-primary" to="/hr/payroll-components/new">
+            <CreateLink className="btn btn-primary" to="/hr/payroll-components/new">
               + بند جديد
-            </Link>
+            </CreateLink>
           )}
         </div>
 

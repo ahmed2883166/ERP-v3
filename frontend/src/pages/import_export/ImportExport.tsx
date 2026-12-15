@@ -15,24 +15,35 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
 
-/** اقتراح تلقائي للمطابقة: عنوان العمود يحوي اسم الحقل أو العكس. */
-function suggestMapping(
+/**
+ * اقتراح تلقائي للمطابقة: عنوان العمود يحوي اسم الحقل أو العكس.
+ *
+ * العمود بلا عنوان يُستثنى من الفرعين معًا: الشرط القديم
+ * `label.includes("")` صحيح دائمًا، فأول عمود فارغ العنوان كان يُطابق أول
+ * حقل (الاسم) ويُسقط ما بعده (السعر) — استيراد بلا أسعار وأسماء من عمود
+ * فاضي. الاختبار في __tests__/importMapping.test.ts يثبت الحالتين.
+ */
+export function suggestMapping(
   entity: ImportExportEntity,
   columns: ImportColumn[],
 ): Record<string, number> {
-  const norm = (s: string) => s.replace(/\s+/g, "");
+  const norm = (s: string | null | undefined) => String(s ?? "").replace(/\s+/g, "");
   const mapping: Record<string, number> = {};
+  const used = new Set<number>();
   for (const field of entity.fields) {
-    const hit = columns.find(
-      (c) =>
-        // عمود بعنوان فارغ كان يطابق كل الحقول (includes("") صحيحة دائمًا)
-        // فيربط كل الحقول بعمود واحد. العمود بلا عنوان لا يُطابق تلقائيًا.
-        (!!norm(c.header) && norm(c.header).includes(norm(field.label_ar))) ||
-        norm(field.label_ar).includes(norm(c.header)),
-    );
+    const label = norm(field.label_ar);
+    if (!label) continue;
+    const hit = columns.find((c) => {
+      const header = norm(c.header);
+      if (!header || used.has(c.index)) return false;
+      return header.includes(label) || label.includes(header);
+    });
     // عمود واحد لحقل واحد: المطابقة المكررة كانت تربط حقلين بنفس العمود
     // فيُكتب نفس الرقم في حقلين عند الاستيراد.
-    if (hit && !Object.values(mapping).includes(hit.index)) mapping[field.key] = hit.index;
+    if (hit) {
+      mapping[field.key] = hit.index;
+      used.add(hit.index);
+    }
   }
   return mapping;
 }

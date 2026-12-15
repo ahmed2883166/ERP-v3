@@ -104,11 +104,14 @@ export function buildPriceOverrides(cart: PosCartLine[]): PosPriceOverride[] {
     });
 }
 
-/** كمية صحيحة أكبر من صفر — الإدخال الغلط لا يصل للسلة أصلًا (FE-07). */
+/**
+ * كمية أكبر من صفر بثلاث خانات عشرية — نفس دقة الخادم (Decimal 3 منازل).
+ * كان الاقتطاع لعدد صحيح يمنع بيع 0.5 كجم من الشاشة رغم قبول الخادم لها.
+ */
 export function normalizeQuantity(value: number): number {
   if (!Number.isFinite(value)) return 1;
-  const whole = Math.trunc(value);
-  return whole < 1 ? 1 : whole;
+  const rounded = Math.round(value * 1000) / 1000;
+  return rounded < 0.001 ? 0.001 : rounded;
 }
 
 /** خصم بند غير سالب ولا يتجاوز قيمة البند. */

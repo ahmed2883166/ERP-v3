@@ -6,7 +6,7 @@ import {
   type SubcontractorRetentionRelease,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { today, useContractingLookups } from "./shared";
 import { DateInput } from "../../components/DateInput";
@@ -160,9 +160,9 @@ export default function RetentionReleasesPage() {
         <Card>
           <div style={{ marginBottom: "0.75rem" }}>
             {canPost && (
-              <Link className="btn btn-primary" to="/contracting/retention-releases/new">
+              <CreateLink className="btn btn-primary" to="/contracting/retention-releases/new">
                 + صرف محجوز
-              </Link>
+              </CreateLink>
             )}
           </div>
           {list.loading ? (

@@ -16,8 +16,7 @@ import {
   ErrorBox,
   Loading,
   PageHeader,
-  useLoad,
-} from "../components/ui";
+  useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -30,6 +29,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { AttachmentsCard } from "../components/Attachments";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
@@ -54,6 +54,8 @@ export default function SalesOrdersPage() {
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
+  // مستند مفتوح لقائمة مرفقاته (كان أمر البيع بلا واجهة مرفقات أصلًا).
+  const [attachFor, setAttachFor] = useState<{ id: number; number?: string | null } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -233,9 +235,9 @@ export default function SalesOrdersPage() {
           <ErrorBox message={actions.error} />
           {canCreate && (
             <div style={{ marginBottom: "0.75rem" }}>
-              <Link className="btn btn-primary" to="/retail/orders/new">
+              <CreateLink className="btn btn-primary" to="/retail/orders/new">
                 + أمر بيع جديد
-              </Link>
+              </CreateLink>
             </div>
           )}
           {notice && <div className="success-box">{notice}</div>}
@@ -275,6 +277,7 @@ export default function SalesOrdersPage() {
                     <th>العميل</th>
                     <th>الإجمالي</th>
                     <th>الحالة</th>
+                    <th>مرفقات</th>
                     {showActions && <th>إجراءات</th>}
                   </tr>
                 </thead>
@@ -287,6 +290,15 @@ export default function SalesOrdersPage() {
                       <td className="num">{fmtMoney(o.total ?? 0)}</td>
                       <td>
                         <DocumentStatusBadge status={o.status} />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary"
+                          onClick={() => setAttachFor(attachFor?.id === o.id ? null : o)}
+                        >
+                          {attachFor?.id === o.id ? "إخفاء" : "مرفقات"}
+                        </button>
                       </td>
                       {showActions && (
                         <td className="row-actions">
@@ -331,6 +343,13 @@ export default function SalesOrdersPage() {
             </div>
           )}
         </Card>
+      )}
+      {attachFor && (
+        <AttachmentsCard
+          model="retail.salesorder"
+          objectId={attachFor.id}
+          title={`مرفقات أمر البيع ${attachFor.number ?? attachFor.id}`}
+        />
       )}
     </div>
   );

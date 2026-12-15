@@ -12,7 +12,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -242,7 +242,7 @@ export default function StockCountsPage() {
         <>
       <Card title="جلسات الجرد">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/retail/stock-counts/new">+ جديد</Link>
+          <CreateLink className="btn btn-primary" to="/retail/stock-counts/new">+ جديد</CreateLink>
         </div>
         <ListFilters
           search={search}

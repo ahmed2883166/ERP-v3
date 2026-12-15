@@ -3,7 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Category, type Product } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -100,7 +100,9 @@ export default function ProductsPage() {
     setTaxCode(p.tax_code != null ? String(p.tax_code) : "");
     setTrackingMode(p.tracking_mode ?? "NONE");
     setFormError(null);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // النموذج لا يظهر إلا في مسار /new: بلا هذا الانتقال كان الزر لا يفعل
+    // شيئًا ظاهرًا، ثم يفتح «+ منتج جديد» النموذج ببيانات القديم فيعدّله.
+    navigate("/retail/products/new");
   };
 
   const removeProduct = async (p: Product) => {
@@ -318,7 +320,7 @@ export default function ProductsPage() {
         <>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/retail/products/new">+ منتج جديد</Link>
+          <CreateLink className="btn btn-primary" to="/retail/products/new" onClick={resetForm}>+ منتج جديد</CreateLink>
         </div>
         <ListFilters
           search={search}

@@ -220,7 +220,7 @@ export function PricedLinesEditor({
             <input
               type="number"
               min="0"
-              step="1"
+              step="0.001"
               value={inputValue(l.quantity)}
               onChange={(e) =>
                 setLine(i, { quantity: readInput(e.target.value) })
@@ -363,7 +363,7 @@ export function QtyLinesEditor({
           <input
             type="number"
             min="0"
-            step="1"
+            step="0.001"
             placeholder="الكمية"
             value={inputValue(l.quantity)}
             onChange={(e) =>

@@ -15,7 +15,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { apiGet, apiPost, companyIdOf, type PrintTemplate } from "../api";
 import { useAuth } from "../auth";
 import { ErrorBox } from "./ui";
-import { fmtDateDMY } from "../dates";
+import { fmtDateDMY, todayISO } from "../dates";
 
 export type PrintDocType =
   | "sales_invoice"
@@ -257,7 +257,9 @@ export function PrintPreview({
   };
 
   // صيغة موحّدة للتاريخ في المطبوعات: DD/MM/YYYY بأرقام لاتينية.
-  const today = printDate ?? fmtDateDMY(new Date().toISOString().slice(0, 10));
+  // التاريخ المحلي لا UTC: بين منتصف الليل والثانية صباحًا بتوقيت القاهرة
+  // يكون تاريخ UTC لا يزال أمس، فكان المطبوع يحمل تاريخ أمس (toISOString).
+  const today = printDate ?? fmtDateDMY(todayISO());
 
   return (
     <div className="erp-modal-backdrop" onClick={onClose}>

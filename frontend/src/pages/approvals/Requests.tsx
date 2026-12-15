@@ -19,8 +19,7 @@ import {
   Loading,
   PageHeader,
   StatusBadge,
-  useLoad,
-} from "../../components/ui";
+  useLoad, CreateLink } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 
@@ -235,7 +234,7 @@ export function RequestsPage() {
         <>
       <Card title="الطلبات">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/approvals/requests/new">+ طلب اعتماد جديد</Link>
+          <CreateLink className="btn btn-primary" to="/approvals/requests/new">+ طلب اعتماد جديد</CreateLink>
         </div>
         <div className="form-grid">
           <label className="field">

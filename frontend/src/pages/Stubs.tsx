@@ -7,11 +7,15 @@ function Stub({
   endpoint,
   fields,
   createPerm,
+  editPerm,
+  deletePerm,
 }: {
   title: string;
   endpoint: string;
   fields: FieldDef[];
   createPerm?: string;
+  editPerm?: string;
+  deletePerm?: string;
 }) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
@@ -23,6 +27,8 @@ function Stub({
       fields={fields}
       companyId={companyId}
       createPerm={createPerm}
+      editPerm={editPerm}
+      deletePerm={deletePerm}
     />
   );
 }
@@ -72,6 +78,7 @@ export function ShipmentsPage() {
     <Stub
       title="الشحنات"
       endpoint="/logistics/shipments/"
+      createPerm="logistics:create"
       fields={[
         { key: "customer", label: "العميل", type: "select", optionsEndpoint: "/partners/customers/?company=0" },
         { key: "origin", label: "من", type: "text" },
@@ -212,6 +219,8 @@ export function MenuItemsPage() {
       title="قائمة الطعام"
       endpoint="/restaurant/menu-items/"
       createPerm="restaurant:create"
+      editPerm="restaurant:edit"
+      deletePerm="restaurant:delete"
       fields={[
         { key: "name", label: "اسم الصنف", type: "text", required: true },
         { key: "category", label: "الفئة", type: "text" },
@@ -236,6 +245,8 @@ export function RestaurantOrdersPage() {
       title="طلبات الطاولات"
       endpoint="/restaurant/orders/"
       createPerm="restaurant:create"
+      editPerm="restaurant:edit"
+      deletePerm="restaurant:delete"
       fields={[
         { key: "table_number", label: "رقم الطاولة", type: "number", required: true },
         { key: "status", label: "الحالة", type: "select", options: RESTAURANT_ORDER_STATUS },

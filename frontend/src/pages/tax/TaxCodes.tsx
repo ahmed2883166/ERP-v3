@@ -14,7 +14,7 @@ import {
 } from "./api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -230,7 +230,7 @@ export function TaxCodesPage() {
         <>
       <Card title="الأكواد">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/tax/tax-codes/new">+ كود ضريبي جديد</Link>
+          <CreateLink className="btn btn-primary" to="/tax/tax-codes/new">+ كود ضريبي جديد</CreateLink>
         </div>
         <div className="form-grid">
           <label className="field">

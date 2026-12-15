@@ -327,10 +327,44 @@ def _method_keys(text, needle):
     return None
 
 
+def _state_object_keys(text, name):
+    """مفاتيح كائن حالة: `const [name, setX] = useState<Row>({...})`."""
+    pattern = rf"const\s*\[\s*{re.escape(name)}\s*,\s*\w+\s*\]\s*=\s*useState[^(]*\(\s*\{{"
+    match = re.search(pattern, text)
+    if match is None:
+        return set()
+    brace = text.index("{", match.end() - 1)
+    return set(_object_keys(text, brace))
+
+
+def _factory_keys(text, name):
+    """مفاتيح حمولة تُبنى في دالة (`const payload = () => ({...})`).
+
+    الدالة تُعيد كائنًا صريحًا، وأحيانًا تنشر فوقه كائن الحالة (`...vehicle`).
+    تُقرأ مفاتيح الكائن المُعاد، وتُضاف مفاتيح كائن الحالة المنشور، ومفاتيح
+    الحالة التي تُمرَّر كوسيط في مواضع نداء الدالة (`buildPayload(form)`).
+    """
+    match = re.search(rf"(?:const|let|var)\s+{re.escape(name)}\s*=\s*(?:\([^)]*\)|\w+)\s*=>\s*\(?\s*\{{", text)
+    if match is None:
+        match = re.search(rf"function\s+{re.escape(name)}\s*\([^)]*\)\s*\{{\s*return\s*\{{", text)
+    if match is None:
+        return None
+    brace = text.index("{", match.end() - 1)
+    close = _matching(text, brace, "{", "}")
+    body = text[brace:close]
+    keys = set(_object_keys(text, brace))
+    for spread in re.finditer(r"\.\.\.\s*([A-Za-z_$][\w$]*)", body):
+        keys |= _state_object_keys(text, spread.group(1))
+    for call in re.finditer(rf"{re.escape(name)}\s*\(\s*([A-Za-z_$][\w$]*)\s*\)", text):
+        keys |= _state_object_keys(text, call.group(1))
+    return sorted(keys)
+
+
 def payload_keys(page, locator):
     """مفاتيح الحمولة التي ترسلها الشاشة.
 
-    locator: ("const", اسم ثابت) أو ("apiPost", نقطة النهاية) أو ("call", اسم نداء).
+    locator: ("const", اسم ثابت) أو ("apiPost", نقطة النهاية) أو ("call", اسم نداء)
+    أو ("factory", اسم دالة تبني الحمولة وتعيدها).
     """
     text = (PAGES / page).read_text(encoding="utf-8")
     kind, value = locator
@@ -338,6 +372,8 @@ def payload_keys(page, locator):
         return _const_keys(text, value)
     if kind == "call":
         return _method_keys(text, value)
+    if kind == "factory":
+        return _factory_keys(text, value)
     return _call_keys(text, value)
 
 
@@ -432,11 +468,11 @@ SCREENS = [
         EmployeeInsuranceEventSerializer,
         frozenset(),
     ),
-    ("logistics/index.tsx", ("apiPost", "/logistics/vehicles/"), VehicleSerializer, frozenset()),
-    ("logistics/index.tsx", ("apiPost", "/logistics/drivers/"), DriverSerializer, frozenset()),
+    ("logistics/index.tsx", ("factory", "vehiclePayload"), VehicleSerializer, frozenset()),
+    ("logistics/index.tsx", ("factory", "driverPayload"), DriverSerializer, frozenset()),
     ("logistics/trips.tsx", ("apiPost", "/logistics/trips/"), TripSerializer, frozenset()),
     ("logistics/trips.tsx", ("apiPost", "/logistics/trip-expenses/"), TripExpenseSerializer, frozenset()),
-    ("logistics/index.tsx", ("apiPost", "/logistics/waybills/"), WaybillSerializer, frozenset()),
+    ("logistics/index.tsx", ("factory", "buildWaybillPayload"), WaybillSerializer, frozenset()),
     ("logistics/index.tsx", ("apiPost", "/logistics/waybill-additions/"), WaybillExtraChargeSerializer, frozenset()),
     ("logistics/index.tsx", ("apiPost", "/logistics/claims/"), OwnerClaimSerializer, frozenset()),
     ("logistics/index.tsx", ("apiPost", "/logistics/driver-custodies/"), DriverCustodySerializer, frozenset()),

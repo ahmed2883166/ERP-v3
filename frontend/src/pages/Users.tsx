@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   apiDelete,
@@ -12,6 +12,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
+import { FloatingMenu } from "../components/FloatingMenu";
 
 function asList<T>(data: T[] | { results?: T[] } | null): T[] {
   if (!data) return [];
@@ -68,6 +69,8 @@ export default function UsersPage() {
   const [tempPassword, setTempPassword] = useState("");
   const [q, setQ] = useState("");
   const [menuFor, setMenuFor] = useState<number | null>(null);
+  // أزرار الإجراءات لكل صف — القائمة الطافية تُحسب من موضع زرها.
+  const menuAnchors = useRef<Record<number, HTMLButtonElement | null>>({});
   const [resetFor, setResetFor] = useState<number | null>(null);
 
   // نموذج الإنشاء / التعديل.
@@ -373,12 +376,14 @@ export default function UsersPage() {
                   </td>
                   <td className="actions-cell">
                     <div className="row-menu-wrap">
-                      <Button plain type="button" aria-label="إجراءات" aria-haspopup="menu" aria-expanded={menuFor === u.id} onClick={() => setMenuFor(menuFor === u.id ? null : u.id)}
+                      <Button plain type="button" aria-label="إجراءات" aria-haspopup="menu" aria-expanded={menuFor === u.id}
+                        ref={(element: HTMLButtonElement | null) => { menuAnchors.current[u.id] = element; }}
+                        onClick={() => setMenuFor(menuFor === u.id ? null : u.id)}
                       >
                         ⋯
                       </Button>
                       {menuFor === u.id && (
-                        <div className="row-menu" role="menu">
+                        <FloatingMenu anchor={menuAnchors.current[u.id]} onClose={() => setMenuFor(null)}>
                           <Button plain type="button" onClick={() => {
                               startEdit(u);
                               setMenuFor(null);
@@ -440,7 +445,7 @@ export default function UsersPage() {
                               حذف
                             </Button>
                           )}
-                        </div>
+                        </FloatingMenu>
                       )}
                     </div>
                   </td>

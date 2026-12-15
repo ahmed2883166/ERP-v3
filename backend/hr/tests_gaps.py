@@ -21,7 +21,7 @@ from hr.models import (
     RecruitmentRequest,
     SalaryIncreaseDecision,
 )
-from hr.services import disburse_loan
+from hr.services import disburse_loan, salary_for_date
 from hr.tests import HrTestBase
 
 FEB_2027 = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
@@ -112,7 +112,10 @@ class SalaryIncreaseTests(HrTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         emp.refresh_from_db()
         other.refresh_from_db()
-        self.assertEqual(emp.basic_salary, Decimal("33000.00"))
+        # السريان فبراير 2027 مستقبلي: الزيادة في السجل التاريخي وحده،
+        # وبطاقة الموظف تبقى على الراتب الساري اليوم (مراجعة 15/12 — بند D4).
+        self.assertEqual(emp.basic_salary, Decimal("30000.00"))
+        self.assertEqual(salary_for_date(emp, datetime.date(2027, 2, 1)), Decimal("33000.00"))
         self.assertEqual(other.basic_salary, Decimal("10000"))
         history = emp.salary_history.get()
         self.assertEqual(history.effective_date, datetime.date(2027, 2, 1))

@@ -173,13 +173,18 @@ class UploadView(APIView):
 
 
 class PreviewView(APIView):
-    """معاينة الاستيراد — تحقق كامل بلا إنشاء أي سجل."""
+    """معاينة الاستيراد — تحقق كامل بلا إنشاء أي سجل.
+
+    المعاينة تعرض أول صفوف الملف كما ستُستورد (ومنها رواتب الموظفين)،
+    فتتطلب صلاحية الكيان نفسها كالتصدير — لا import_export:create وحدها.
+    """
 
     required_permission = ("import_export", "create")
 
     @_service_error
     def post(self, request):
         company, entity_key, uploaded = _parse_upload(request)
+        _require_entity_permission(request, company, entity_key)
         mapping = _parse_mapping(request)
         _, rows = read_workbook(uploaded)
         return Response(preview_import(entity_key, company, mapping, rows, branch=branch_from_request(request)))
@@ -227,7 +232,26 @@ class ExportView(APIView):
         entity_def(entity_key)
         _require_entity_permission(request, company, entity_key)
         # التصدير داخل نطاق الفرع: مستخدم فرع لا يُنزل بيانات فرع آخر.
-        buf = export_workbook(entity_key, company, branch=branch_from_request(request))
+        branch = branch_from_request(request)
+        buf = export_workbook(entity_key, company, branch=branch)
+        # تصدير ملف بيانات كيان أثرٌ يُسأل عنه بعدين: من نزّل رواتب/أرصدة
+        # ومتى. كان التصدير بلا أي سطر في سجل التدقيق.
+        from audit.services import log_action
+
+        log_action(
+            user=request.user,
+            company=company,
+            action="export",
+            resource_type="import_export",
+            label=f"تصدير {entity_def(entity_key)['label_ar']}",
+            branch=branch,
+            details={
+                "entity": entity_key,
+                "size": len(buf.getvalue()),
+                "format": "xlsx",
+                "branch": getattr(branch, "pk", None),
+            },
+        )
         return _xlsx_response(buf, f"{entity_key}-export.xlsx")
 
 

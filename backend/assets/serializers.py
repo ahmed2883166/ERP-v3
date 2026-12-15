@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from django.db.models import Sum
 from rest_framework import serializers
 
 from core.models import Branch
@@ -285,6 +286,20 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
                     raise serializers.ValidationError(
                         {field: "لا تُغيَّر حسابات/فئة الأصل بعد الاقتناء — الأثر المحاسبي مرحّل بالفعل؛ صحّح بقيد تسوية."}
                     )
+        # تكلفة أصل غير مقتنى: «الأساسي + المكونات = التكلفة» يبقى صحيحًا.
+        # تعديل التكلفة وحدها كان يترك الجزء الأساسي على قيمته فينفصل
+        # السجل عن مجموعه (3,000 + 4,000 = 7,000 لسجل تكلفته 3,000).
+        if instance is not None and "original_cost" in attrs:
+            from decimal import Decimal as _Decimal
+
+            new_cost = _Decimal(str(attrs["original_cost"]))
+            allocated = instance.components.filter(status=AssetComponent.Status.ACTIVE).aggregate(
+                total=Sum("original_cost")
+            )["total"] or _Decimal("0")
+            if new_cost < allocated:
+                raise serializers.ValidationError(
+                    {"original_cost": "تكلفة الأصل لا تقل عن مجموع تكلفة مكوناته النشطة."}
+                )
         comps = attrs.get("components_data") or []
         cost = attrs.get("original_cost", getattr(instance, "original_cost", None))
         if cost is not None and Decimal(str(cost)) <= 0:
@@ -348,6 +363,22 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
                     }
                 )
         return attrs
+
+    def update(self, instance, validated_data):
+        """تعديل التكلفة قبل الاقتناء يعيد توزيعها: الأساسي = التكلفة − المكونات.
+
+        بعد الاقتناء التكلفة مقفولة أصلًا (validate)، فالتوزيع هنا لا يمس
+        إلا أصلًا لم يُقتنَ ولم يُهلَك.
+        """
+        new_cost = validated_data.get("original_cost")
+        if new_cost is not None and Decimal(str(new_cost)) != instance.original_cost:
+            from decimal import Decimal as _Decimal
+
+            allocated = instance.components.filter(status=AssetComponent.Status.ACTIVE).aggregate(
+                total=Sum("original_cost")
+            )["total"] or _Decimal("0")
+            validated_data["base_cost"] = _Decimal(str(new_cost)) - allocated
+        return super().update(instance, validated_data)
 
     def create(self, validated_data):
         from .services import next_asset_code, sync_asset_cost
@@ -851,6 +882,26 @@ class AssetPhysicalInventorySerializer(CompanyScopedRelatedFieldsMixin, serializ
             "created_at",
         ]
         read_only_fields = ["company", "document_number", "created_at"]
+
+    def validate(self, attrs):
+        """حالة الجرد وفرعه لا تُكتب من الشاشة.
+
+        الإتمام خدمة تُحلّل الفروقات وتنشئ الحركات، والفرع يحدّد ما يُعدّ؛
+        تمريرهما بـPATCH كان يُتمّ جردًا بلا أي أثر أو ينقل جرد فرع إلى
+        فرع آخر بلا خدمة. ملاحظات الجرد وحدها تُعدَّل بعد الإنشاء.
+        """
+        instance = self.instance
+        if instance is not None:
+            for field, label in (("status", "حالة الجرد"), ("branch", "فرع الجرد")):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {field: f"{label} لا يُغيَّر من شاشة التعديل — استخدم إتمام الجرد أو أنشئ جردًا للفرع المطلوب."}
+                    )
+            if "count_date" in attrs and attrs["count_date"] != instance.count_date:
+                raise serializers.ValidationError(
+                    {"count_date": "تاريخ الجرد لا يُغيَّر بعد إنشائه — المتوقع حُفظ لحظته؛ أنشئ جردًا بتاريخه."}
+                )
+        return attrs
 
     def _lines(self, obj):
         return obj.lines.all()

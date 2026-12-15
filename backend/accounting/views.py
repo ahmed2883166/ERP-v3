@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.history import DocumentHistoryMixin
-from audit.services import audit_changes, audit_values, log_action
+from audit.services import audit_changes, audit_values, log_action, log_model_change
 from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
@@ -167,6 +167,17 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
 
         if instance.status != JournalEntry.Status.DRAFT:
             raise DRFValidationError({"detail": "لا يمكن حذف قيد مرحّل — اعكسه بدلًا من حذفه."})
+        # حذف مسودة قيد يمحو مستندًا محاسبيًا: لقطة كاملة في التدقيق قبل
+        # اختفاء الصف. القيد المرحّل لا يُحذف أصلًا (يُعكس)، فالحذف هنا
+        # للمسودة وحدها ومع ذلك يُسجَّل.
+        log_model_change(
+            instance=instance,
+            fields=("number", "entry_date", "description", "status", "branch", "source_type", "source_id"),
+            action="delete",
+            resource_type="journal_entry",
+            user=self.request.user,
+            label=str(instance),
+        )
         super().perform_destroy(instance)
 
     def get_queryset(self):

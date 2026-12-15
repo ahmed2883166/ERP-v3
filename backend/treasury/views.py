@@ -9,6 +9,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
+from audit.services import log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from django.db.models import Q
 
@@ -150,6 +151,16 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
 
         if instance.has_account_movements():
             raise ValidationError({"detail": "لا يُحذف حساب خزينة عليه حركات أو رصيد افتتاحي مرحّل؛ عطّله بدل الحذف."})
+        # اللقطة قبل الحذف: حذف حساب خزينة يغيّر أين يُصرف النقد، فلا
+        # يمر بلا حدث في سجل التدقيق (كان يمر).
+        log_model_change(
+            instance=instance,
+            fields=("name", "kind", "account", "branch", "current_balance", "is_active"),
+            action="delete",
+            resource_type="treasury_account",
+            user=self.request.user,
+            label=str(instance),
+        )
         try:
             instance.delete()
         except ProtectedError as exc:

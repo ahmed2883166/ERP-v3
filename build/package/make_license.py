@@ -179,6 +179,21 @@ def cmd_show(opts) -> int:
     return 0
 
 
+def _non_negative_int(value: str) -> int:
+    """حد عددي للترخيص: صفر أو أكثر (0 = بلا حد) — والسالبة خطأ إدخال.
+
+    القبول الضمني لسالب ثم إسقاطه من المطالبات كان يُخرج ترخيصًا بلا
+    حد عند كتابة -1، أي أوسع من المطلوب بدل أن يرفض الإدخال.
+    """
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("أدخل عددًا صحيحًا (0 = بلا حد).") from None
+    if number < 0:
+        raise argparse.ArgumentTypeError("الحد لا يكون سالبًا (0 = بلا حد).")
+    return number
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="توليد مفاتيح الترخيص وإصدار تراخيص عملاء Admrail ERP v3.")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -198,8 +213,8 @@ def main(argv=None) -> int:
     p_issue.add_argument("--notes", default="")
     p_issue.add_argument("--out", required=True)
     p_issue.add_argument("--activities", default="", help="أنشطة مفصولة بفاصلة — فارغ = كل الأنشطة")
-    p_issue.add_argument("--branches", type=int, default=0, help="أقصى عدد فروع (0 = بلا حد)")
-    p_issue.add_argument("--users", type=int, default=0, help="أقصى عدد مستخدمين (0 = بلا حد)")
+    p_issue.add_argument("--branches", type=_non_negative_int, default=0, help="أقصى عدد فروع (0 = بلا حد)")
+    p_issue.add_argument("--users", type=_non_negative_int, default=0, help="أقصى عدد مستخدمين (0 = بلا حد)")
     p_issue.set_defaults(func=cmd_issue)
 
     p_show = sub.add_parser("show", help="فحص ترخيص وطباعة بياناته")

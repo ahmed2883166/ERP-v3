@@ -85,10 +85,20 @@ def journal_screen_reversal_allowed(entry) -> bool:
     # reverse_customer_receipt / reverse_supplier_payment ويصبغ
     # المستند REVERSED (وقيد العكس) في معاملة واحدة.
     doc_txn = getattr(root, "treasury_transaction", None)
-    if doc_txn is not None and (
-        getattr(doc_txn, "customer_receipt", None) is not None or getattr(doc_txn, "supplier_payment", None) is not None
-    ):
-        return False
+    if doc_txn is not None:
+        if (
+            getattr(doc_txn, "customer_receipt", None) is not None
+            or getattr(doc_txn, "supplier_payment", None) is not None
+        ):
+            return False
+        # حركة خزينة تخص مستندًا آخر (صرف عهدة، مرتجع تسوية عهدة، تسوية
+        # أو تمويل صندوق نثريات، مستند عملة أجنبية): عكس قيدها من اليومية
+        # يردّ النقد ويعكس القيد ويترك المستند قائمًا، فيُعكس المستند
+        # بعدها فيردّ المبلغ مرة ثانية. تُعكس من شاشة المستند وحدها.
+        from treasury.services import treasury_transaction_document_screen
+
+        if treasury_transaction_document_screen(doc_txn) is not None:
+            return False
     return bool(
         getattr(root, "treasury_transaction", None) is not None
         or getattr(root, "treasury_transfer", None) is not None
@@ -1064,6 +1074,10 @@ def post_journal(
 
     number = next_number(company, "journal_counter", "JE")
 
+    # حد الحقل 500 حرف: بيان أطول (وصف مستند طويل، أو بيان قيد عكسي
+    # يضم بيان الأصل) كان يصل للقاعدة فيفشل الترحيل بخطأ 500. يُقصّ
+    # هنا عند الحد، والشاشات ترفض الأطول برسالة 400 قبل الوصول.
+    description = (description or "")[:500]
     entry = JournalEntry.objects.create(
         company=company,
         branch=branch,
@@ -1088,7 +1102,7 @@ def post_journal(
                 account=acc,
                 debit=d,
                 credit=c,
-                description=desc,
+                description=(desc or "")[:500],
                 cost_center=cc,
                 debit_fc=dfc,
                 credit_fc=cfc,
@@ -1290,6 +1304,18 @@ def reverse_journal(
     while root.reversal_of_id is not None:
         root = root.reversal_of
         depth += 1
+    # حركة خزينة تخص مستندًا تشغيليًا (صرف عهدة، مرتجع تسوية عهدة،
+    # تسوية/تمويل صندوق نثريات، مستند عملة أجنبية): عكس قيدها من هنا
+    # يعكس القيد ويردّ الرصيد ويترك المستند قائمًا، فيُعكس المستند بعدها
+    # من شاشته فيُنشأ قبض/صرف مقابل ثانٍ — أي ردّ المبلغ مرتين. كل
+    # المستندات تعكس حركتها بحركة مقابلة من شاشتها، لا بـreverse_journal.
+    from treasury.services import treasury_transaction_document_screen
+
+    owned_screen = treasury_transaction_document_screen(getattr(root, "treasury_transaction", None))
+    if owned_screen is not None:
+        raise ValueError(
+            f"هذا القيد لحركة خزينة ناتجة عن مستند — اعكس المستند من {owned_screen} ليُعكس المستند وحركته وقيده معًا."
+        )
     # قيدا استبدال مكوّن أصل (شراء الجديد وتقاعد القديم) لا يُعكسان
     # منفردين من دفتر اليومية: عكس أحدهما وحده يحرّك حساب الأصل
     # 1400 دون مزامنة سجل الاستبدال وحالتي المكوّنين وتكلفة السجل،

@@ -18,7 +18,7 @@ effective_journal_lines (مرحّل + معكوس يلغيه قيد العكس) �
 
 import calendar
 import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
@@ -674,15 +674,31 @@ def _lock_recon_and_line(recon, line):
 
 
 @transaction.atomic
+@transaction.atomic
 def create_reconciliation(*, company, treasury_account, year, month, statement_balance, created_by=None):
-    """إنشاء مطابقة شهرية جديدة لحساب بنكي."""
+    """إنشاء مطابقة شهرية جديدة لحساب بنكي.
+
+    رصيد الكشف يُقرأ رقمًا صريحًا: نص غير رقمي كان يرفع InvalidOperation
+    فيصل خطأ 500 بدل 400 برسالة. والحساب يُقفل قبل فحص التكرار حتى
+    يتسلسل إنشاءان متزامنان لنفس الشهر فيرى الثاني صف الأول فيُرفض.
+    """
     _require_bank_account(treasury_account)
     if treasury_account.company_id != company.pk:
         raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
-    if not (1 <= int(month) <= 12):
+    try:
+        year = int(year)
+        month = int(month)
+    except (TypeError, ValueError):
+        raise ValueError("السنة والشهر يجب أن يكونا رقمين.") from None
+    if not (1 <= month <= 12):
         raise ValueError("الشهر يجب أن يكون بين 1 و 12.")
-    if not (2000 <= int(year) <= 2100):
+    if not (2000 <= year <= 2100):
         raise ValueError("السنة غير صحيحة.")
+    try:
+        statement_balance = Decimal(str(statement_balance))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("رصيد كشف البنك غير صحيح — أدخل رقمًا.") from None
+    TreasuryAccount.objects.select_for_update().filter(pk=treasury_account.pk).first()
     if BankReconciliation.objects.filter(
         company=company,
         treasury_account=treasury_account,
@@ -695,7 +711,7 @@ def create_reconciliation(*, company, treasury_account, year, month, statement_b
         treasury_account=treasury_account,
         year=year,
         month=month,
-        statement_balance=Decimal(str(statement_balance)),
+        statement_balance=statement_balance,
         created_by=created_by,
     )
     log_action(

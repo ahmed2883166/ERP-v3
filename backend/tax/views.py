@@ -144,6 +144,18 @@ class TaxCodeViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.Mod
             seed_tax_codes(company)
         return super().list(request, *args, **kwargs)
 
+    def perform_destroy(self, instance):
+        """الكود المستخدم في مستندات مرحّلة لا يُحذف — يُوقف بدل الحذف."""
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        from .services import assert_tax_code_treatment_editable
+
+        try:
+            assert_tax_code_treatment_editable(instance, changes_treatment=False)
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from None
+        super().perform_destroy(instance)
+
     def get_queryset(self):
         qs = super().get_queryset()
         # ?effective_on=YYYY-MM-DD — الأكواد السارية في ذلك التاريخ فقط.

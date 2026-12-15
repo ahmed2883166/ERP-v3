@@ -3162,6 +3162,48 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
     return result
 
 
+def _fx_revaluation_moves(company, *, partner, partner_type, branch):
+    """حركات فروق إعادة التقييم على شريك: الصف (+) وعكسه (−).
+
+    الصف الذي عُكس قيده من شاشة القيود يبقى حالته POSTED وقيده REVERSED —
+    أثره ملغًى فيُستبعد. والعكس الصريح (reverse_invoice_revaluation)
+    يظهر حركة مستقلة بتاريخ قيد العكس بقيمة سالبة، وإلا اختلاف الكشف عن
+    رصيد 1100/2000 في الشهر الذي وقع فيه العكس.
+    """
+    from accounting.models import JournalEntry
+    from currency.models import FxInvoiceRevaluation
+
+    if partner_type == "customer":
+        kind = FxInvoiceRevaluation.InvoiceKind.SALES
+        partner_filter = {"sales_invoice__customer": partner}
+        branch_filter = {"sales_invoice__branch": branch} if branch is not None else {}
+    else:
+        kind = FxInvoiceRevaluation.InvoiceKind.PURCHASE
+        partner_filter = {"purchase_invoice__supplier": partner}
+        branch_filter = {"purchase_invoice__branch": branch} if branch is not None else {}
+    rows = FxInvoiceRevaluation.objects.filter(
+        company=company,
+        invoice_kind=kind,
+        status__in=[FxInvoiceRevaluation.Status.POSTED, FxInvoiceRevaluation.Status.REVERSED],
+        **partner_filter,
+        **branch_filter,
+    ).select_related("journal_entry", "reversal_journal", "sales_invoice", "purchase_invoice")
+    moves = []
+    for row in rows:
+        document = row.sales_invoice or row.purchase_invoice
+        number = document.number if document is not None else ""
+        posted = row.journal_entry is not None and row.journal_entry.status == JournalEntry.Status.POSTED
+        explicit_reversal = row.reversal_journal_id is not None
+        # الصف المعكوس صراحةً (reverse_invoice_revaluation) كان مرحّلًا ثم
+        # عُكس، فيظهر هو وعكسه معًا. المعكوس من شاشة القيود (قيده REVERSED
+        # بلا عكس صريح) أثره ملغًى تمامًا فلا يظهر.
+        if posted or explicit_reversal:
+            moves.append((row.as_of_date, 4, "إعادة تقييم عملة", number, row.difference))
+        if explicit_reversal and row.reversal_journal.status == JournalEntry.Status.POSTED:
+            moves.append((row.reversal_journal.entry_date, 4, "عكس إعادة تقييم عملة", number, -row.difference))
+    return moves
+
+
 def partner_statement(company, partner_type, partner, date_from, date_to, branch=None) -> dict:
     """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.
 
@@ -3323,14 +3365,56 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             ),
             Decimal("0"),
         )
-        opening += FxInvoiceRevaluation.objects.filter(
+        opening += sum(
+            (
+                move[4]
+                for move in _fx_revaluation_moves(company, partner=partner, partner_type="customer", branch=branch)
+                if move[0] < date_from
+            ),
+            Decimal("0"),
+        )
+
+        # مستخلصات المقاولات على عميل المشروع قبل بداية الكشف: المستخلص
+        # والإفراج عن المحجوز والتحصيل كلها حركات على ذمة العميل، وكانت
+        # غائبة عن الافتتاحي فيبدأ الكشف من صفر ويخالف 1100 بعد أول شهر.
+        from contracting.models import BillingCollection as _BillingCollection
+        from contracting.models import ProgressBilling as _ProgressBilling
+        from contracting.models import RetentionRelease as _RetentionRelease
+
+        _contract_bills = _ProgressBilling.objects.filter(
             company=company,
-            invoice_kind="SALES",
-            sales_invoice__customer=partner,
-            **({"sales_invoice__branch": branch} if branch is not None else {}),
-            status=FxInvoiceRevaluation.Status.POSTED,
-            as_of_date__lt=date_from,
-        ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
+            project__client=partner,
+            status__in=[_ProgressBilling.Status.APPROVED, _ProgressBilling.Status.PAID],
+            journal_entry__isnull=False,
+            journal_entry__status="POSTED",
+            **({"project__branch": branch} if branch is not None else {}),
+        )
+        opening += sum(
+            (billing.net_amount or Decimal("0") for billing in _contract_bills.filter(billing_date__lt=date_from)),
+            Decimal("0"),
+        )
+        opening += sum(
+            (
+                release.amount
+                for release in _RetentionRelease.objects.filter(
+                    billing__in=_contract_bills,
+                    status=_RetentionRelease.Status.POSTED,
+                    release_date__lt=date_from,
+                )
+            ),
+            Decimal("0"),
+        )
+        opening -= sum(
+            (
+                collection.amount
+                for collection in _BillingCollection.objects.filter(
+                    billing__in=_contract_bills,
+                    status=_BillingCollection.Status.POSTED,
+                    collection_date__lt=date_from,
+                )
+            ),
+            Decimal("0"),
+        )
 
         # الدفعات المقدمة التزام إيراد مقدم 2140 منفصل عن ذمة 1100:
         # لا تخفض المستحق ولا تظهر رصيدًا سالبًا، بل قسم مستقل
@@ -3485,22 +3569,17 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     -collection.amount,
                 )
             )
-        for rev in FxInvoiceRevaluation.objects.filter(
-            company=company,
-            invoice_kind="SALES",
-            sales_invoice__customer=partner,
-            **({"sales_invoice__branch": branch} if branch is not None else {}),
-            status=FxInvoiceRevaluation.Status.POSTED,
-            as_of_date__gte=date_from,
-            as_of_date__lte=date_to,
-        ).select_related("sales_invoice"):
-            diff = rev.difference
+        for move_date, order, label, number, diff in _fx_revaluation_moves(
+            company, partner=partner, partner_type="customer", branch=branch
+        ):
+            if not (date_from <= move_date <= date_to):
+                continue
             events.append(
                 (
-                    rev.as_of_date,
-                    4,
-                    "إعادة تقييم عملة",
-                    rev.sales_invoice.number if rev.sales_invoice else "",
+                    move_date,
+                    order,
+                    label,
+                    number,
                     diff if diff > 0 else Decimal("0"),
                     -diff if diff < 0 else Decimal("0"),
                     diff,
@@ -3567,14 +3646,14 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             events.append(
                 (c.consumption_date, 3, "استهلاك دفعة مقدمة", c.invoice.number, c.amount, Decimal("0"), -c.amount)
             )
-        opening += FxInvoiceRevaluation.objects.filter(
-            company=company,
-            invoice_kind="PURCHASE",
-            purchase_invoice__supplier=partner,
-            **({"purchase_invoice__branch": branch} if branch is not None else {}),
-            status=FxInvoiceRevaluation.Status.POSTED,
-            as_of_date__lt=date_from,
-        ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
+        opening += sum(
+            (
+                move[4]
+                for move in _fx_revaluation_moves(company, partner=partner, partner_type="supplier", branch=branch)
+                if move[0] < date_from
+            ),
+            Decimal("0"),
+        )
         # PP-01: التكاليف الإضافية دائنة على 2000 لمستحقها فتظهر
         # في كشفه افتتاحًا وحركة، وإلا اختلف الكشف عن الدفتر.
         from procurement.models import LandedCostDocument
@@ -3605,22 +3684,17 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             if amount is None:
                 amount = _settled_amount(pay)
             events.append((pay.payment_date, 3, "دفعة لمورّد", pay.number, amount, Decimal("0"), -amount))
-        for rev in FxInvoiceRevaluation.objects.filter(
-            company=company,
-            invoice_kind="PURCHASE",
-            purchase_invoice__supplier=partner,
-            **({"purchase_invoice__branch": branch} if branch is not None else {}),
-            status=FxInvoiceRevaluation.Status.POSTED,
-            as_of_date__gte=date_from,
-            as_of_date__lte=date_to,
-        ).select_related("purchase_invoice"):
-            diff = rev.difference
+        for move_date, order, label, number, diff in _fx_revaluation_moves(
+            company, partner=partner, partner_type="supplier", branch=branch
+        ):
+            if not (date_from <= move_date <= date_to):
+                continue
             events.append(
                 (
-                    rev.as_of_date,
-                    4,
-                    "إعادة تقييم عملة",
-                    rev.purchase_invoice.number if rev.purchase_invoice else "",
+                    move_date,
+                    order,
+                    label,
+                    number,
                     -diff if diff < 0 else Decimal("0"),
                     diff if diff > 0 else Decimal("0"),
                     diff,

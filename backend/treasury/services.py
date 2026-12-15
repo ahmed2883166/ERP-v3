@@ -714,6 +714,46 @@ def reverse_treasury_transfer(transfer, *, created_by=None, confirm_negative_tre
     return locked
 
 
+DOCUMENT_TREASURY_SCREENS = (
+    # (اسم علاقة الحركة بالمستند، شاشة المستند التي تُعكس منها)
+    ("custody_issue", "شاشة العهد"),
+    ("custody_issue_reversal", "شاشة العهد"),
+    ("custody_settlement_return", "شاشة تسويات العهد"),
+    ("custody_settlement_reversal", "شاشة تسويات العهد"),
+    ("petty_cash_settlement", "شاشة النثريات"),
+    ("petty_cash_settlement_reversal", "شاشة النثريات"),
+    ("petty_cash_funding", "شاشة النثريات"),
+    ("fx_source", "شاشة مستندات العملة"),
+    ("fx_reversal", "شاشة مستندات العملة"),
+)
+
+
+def treasury_transaction_document_screen(txn):
+    """شاشة المستند الذي أنشأ حركة الخزينة، أو None لحركة يدوية.
+
+    حركة الخزينة الناتجة عن مستند تشغيلي (صرف عهدة، مرتجع تسوية عهدة،
+    تسوية/تمويل صندوق نثريات، مستند عملة أجنبية) لا تُعكس من شاشة
+    الخزينة ولا من دفتر اليومية: عكسها هناك يعكس القيد ويردّ الرصيد
+    ويترك المستند قائمًا، فيُعكس المستند بعدها من شاشته فيُنشئ حركة
+    مقابلة ثانية — فيردّ النقد مرتين ويبقى المستند والدفتر متناقضين.
+    عكس المستند من شاشته يحرّك الحركة والقيد والمستند معًا.
+    """
+    if txn is None:
+        return None
+    for accessor, screen in DOCUMENT_TREASURY_SCREENS:
+        if getattr(txn, accessor, None) is not None:
+            return screen
+    return None
+
+
+def _assert_document_owned_transaction_reversed_from_document(txn):
+    screen = treasury_transaction_document_screen(txn)
+    if screen is not None:
+        raise ValueError(
+            f"هذه حركة ناتجة عن مستند — اعكس المستند من {screen} ليُعكس المستند وحركته وقيده معًا، لا من حركة الخزينة."
+        )
+
+
 @transaction.atomic
 def reverse_treasury_transaction(txn, *, created_by=None, confirm_negative_treasury=None) -> TreasuryTransaction:
     """عكس حركة خزينة مرحّلة: قيد عكسي يعيد رصيد الحساب كما كان.
@@ -727,6 +767,7 @@ def reverse_treasury_transaction(txn, *, created_by=None, confirm_negative_treas
     خطوة تالية) يترك العكس مطبَّقًا بلا أثر تدقيقي.
     """
     locked = TreasuryTransaction.objects.select_for_update(of=("self",)).select_related("journal_entry").get(pk=txn.pk)
+    _assert_document_owned_transaction_reversed_from_document(locked)
     if locked.journal_entry_id is None:
         raise ValueError("الحركة بلا قيد مرحّل — لا شيء يُعكس.")
     if locked.journal_entry.status != "POSTED":
@@ -982,6 +1023,15 @@ def create_treasury_fx(
     amount_fc, rate, base = compute_fx_base(amount_fc, exchange_rate)
     if treasury_account.company_id != company.pk:
         raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    # حركة بعملة أجنبية على حساب بعملة أخرى: رصيد الحساب (بعملته) كان
+    # يُنقص بالمبلغ الأساسي للعملة الأجنبية، فيختلط رصيدان بعملتين
+    # ويصير الرصيد والمطابقة والفرق غير المحقق أرقامًا بلا معنى.
+    if treasury_account.currency_id != currency.pk:
+        raise ValueError(
+            f"عملة المستند ({currency.code}) لا تطابق عملة حساب الخزينة "
+            f"({treasury_account.currency.code if treasury_account.currency_id else 'بلا عملة'}) — "
+            "اختر حسابًا بعملة المستند نفسها."
+        )
     if counterpart_account.company_id != company.pk:
         raise ValueError("الحساب المقابل لا ينتمي إلى هذه الشركة.")
     if kind not in (TreasuryTransaction.Kind.RECEIPT, TreasuryTransaction.Kind.PAYMENT):

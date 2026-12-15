@@ -196,6 +196,13 @@ def settle_custody(
     if locked.status == Custody.Status.REVERSED:
         raise ValidationError("لا يمكن تسوية عهدة معكوسة.")
     settlement_date = settlement_date or timezone.localdate()
+    if isinstance(settlement_date, str):
+        settlement_date = datetime.date.fromisoformat(settlement_date)
+    # تسوية بتاريخ قبل صرف العهدة: المصروفات الموثقة تُرحّل قبل وجود
+    # النقد في 1160 فيصير الحساب دائنًا بلا عهدة، ويُقارن المرتجع برصيد
+    # لم يكن قد صُرف بعد.
+    if settlement_date < locked.issue_date:
+        raise ValidationError(f"تاريخ التسوية ({settlement_date}) أقدم من تاريخ صرف العهدة ({locked.issue_date}).")
     returned = _money(returned_amount or ZERO)
     if returned < 0:
         raise ValidationError("المبلغ المرتجع لا يمكن أن يكون سالبًا.")

@@ -1845,67 +1845,146 @@ def _layers_by_key(company, *, branch=None, product=None, warehouse=None):
     return totals
 
 
-def _movement_value(movement) -> Decimal:
+DEFAULT_LEDGER_PAGE_SIZE = 200
+MAX_LEDGER_PAGE_SIZE = 1000
+
+
+def _movement_value(movement, assessments=None) -> Decimal:
     """قيمة الحركة. حركة تخفيض NRV بكمية صفر وتكلفتها = NRV، فحاصل
     الكمية × التكلفة يساوي صفرًا ولا يعبّر عن التخفيض؛ قيمتها مبلغ التخفيض
     المحفوظ في تقييم المخزون المرتبط (book_value_before − after)، وتُعرض
-    سالبة لأنها تخفيض."""
+    سالبة لأنها تخفيض.
+
+    ``assessments`` خريطة معرّف تقييم ← تقييم تُمرَّر من الدفتر بعد جلبه في
+    استعلام واحد؛ بلا تمريرها تُقرأ واحدة لكل سطر (مسار قديم للاستخدام
+    الفردي فقط)."""
     if movement.kind != "NRV_WRITE_DOWN":
         return movement.total_cost
     from retail.models import InventoryValuationAssessment
 
     if movement.source_type == "nrv_assessment" and movement.source_id.isdigit():
-        assessment = InventoryValuationAssessment.objects.filter(pk=int(movement.source_id)).first()
+        assessment_id = int(movement.source_id)
+        if assessments is not None:
+            assessment = assessments.get(assessment_id)
+        else:
+            assessment = InventoryValuationAssessment.objects.filter(pk=assessment_id).first()
         if assessment is not None:
             return -assessment.adjustment_amount
     return Decimal("0")
 
 
-def stock_ledger(company, *, date_from=None, date_to=None, product=None, warehouse=None, branch=None) -> dict:
-    """دفتر حركة المخزون لصنف/مخزن/فترة.
+def stock_ledger(
+    company,
+    *,
+    date_from=None,
+    date_to=None,
+    product=None,
+    warehouse=None,
+    branch=None,
+    page=1,
+    page_size=DEFAULT_LEDGER_PAGE_SIZE,
+) -> dict:
+    """دفتر حركة المخزون لصنف/مخزن/فترة — مجمَّعًا في قاعدة البيانات.
 
-    الرصيد الجاري يُبنى من أول نشاط للصنف (لا من بداية الفترة): تُقرأ كل
-    الحركات حتى نهاية الفترة، ثم تُعرض حركات الفترة وحدها برصيدها بعد كل
-    حركة — وإلا بدأ الدفتر من صفر وكذب على من يقرأه.
+    الرصيد الجاري يُبنى من أول نشاط للصنف (لا من بداية الفترة): رصيد ما قبل
+    الصفحة يُحسب باستعلام تجميع واحد (SUM قبل أول سطر في الصفحة لكل مفتاح
+    ظاهر فيها)، ثم يُضاف تراكميًا داخل الصفحة — فالصفحة الواحدة تُقرأ بـLIMIT
+    في قاعدة البيانات لا بجلب كل الحركات إلى الذاكرة.
 
-    المطابقة: رصيد آخر حركة لكل (صنف، مخزن) يُقارن بمجموع كميات طبقات
-    التكلفة لنفس المفتاح. الفرق يُعاد في mismatches ولا يُخفى ولا يُقرَّب
-    إلى صفر.
+    المطابقة: مجموع حركات كل (صنف، مخزن) حتى نهاية الفترة (استعلام تجميع
+    واحد) مقابل مجموع كميات الطبقات لنفس المفتاح (استعلام تجميع واحد).
+    الفرق يُعاد في mismatches ولا يُخفى ولا يُقرَّب إلى صفر.
 
-    التقييم: تكلفة الرصيد من الطبقات مقابل صافي القيمة البيعية من آخر تقييم
-    مرحّل للصنف (أو للمخزن إن حُدِّد)، والتنبيه عندما التكلفة أعلى.
+    التقييم: تكلفة الرصيد من الطبقات مقابل NRV من آخر تقييم مرحّل لكل صنف —
+    تُجلب كل التقييمات في استعلام واحد ثم يُختار الأحدث لكل صنف في الذاكرة،
+    فلا استعلام لكل حساب.
     """
-    from retail.models import InventoryValuationAssessment, StockMovement
+    from django.db.models import F, Q, Sum
+    from django.db.models.functions import Coalesce
+
+    from retail.models import InventoryValuationAssessment, StockCostLayer, StockMovement
     from warehouses.models import Warehouse
 
-    movements = StockMovement.objects.filter(company=company)
-    if branch is not None:
-        movements = movements.filter(branch=branch)
-    if product is not None:
-        movements = movements.filter(product=product)
-    if warehouse is not None:
-        movements = movements.filter(warehouse=warehouse)
-    if date_to is not None:
-        movements = movements.filter(created_at__date__lte=date_to)
-    movements = movements.select_related("product", "warehouse", "branch").order_by("created_at", "id")
+    # page_size=None تعني «بلا تقسيم»: مسار التصدير يحتاج كل السطور في ملف
+    # واحد، والشاشة تحتاج صفحة واحدة فقط.
+    paged = page_size is not None
+    if paged:
+        page_size = max(1, min(int(page_size), MAX_LEDGER_PAGE_SIZE))
+        page = max(1, int(page or 1))
 
+    def _scoped(queryset):
+        if branch is not None:
+            queryset = queryset.filter(branch=branch)
+        if product is not None:
+            queryset = queryset.filter(product=product)
+        if warehouse is not None:
+            queryset = queryset.filter(warehouse=warehouse)
+        return queryset
+
+    movements = _scoped(StockMovement.objects.filter(company=company))
+    # كل الحركات حتى نهاية الفترة: منها يُبنى الرصيد الجاري والمطابقة.
+    upto = movements.filter(created_at__date__lte=date_to) if date_to is not None else movements
+    period = upto.filter(created_at__date__gte=date_from) if date_from is not None else upto
+
+    key_fields = ("branch_id", "warehouse_id", "product_id")
+    closing_by_key = {
+        (row["branch_id"], row["warehouse_id"], row["product_id"]): row["total"] or Decimal("0")
+        for row in upto.values(*key_fields).annotate(total=Sum("quantity"))
+    }
+
+    totals = period.aggregate(
+        count=Coalesce(Sum("quantity", filter=Q(quantity__gte=0)), Decimal("0")),
+        out=Coalesce(Sum("quantity", filter=Q(quantity__lt=0)), Decimal("0")),
+    )
+    count = period.count()
+    ordered = period.select_related("product", "warehouse", "branch").order_by("created_at", "id")
+    if paged:
+        pages = max(1, (count + page_size - 1) // page_size)
+        page = min(page, pages)
+        offset = (page - 1) * page_size
+        page_movements = list(ordered[offset : offset + page_size])
+    else:
+        # تصدير: كل السطور في ملف واحد.
+        pages = 1
+        page = 1
+        page_movements = list(ordered)
+
+    # رصيد ما قبل أول سطر في الصفحة لكل مفتاح ظاهر فيها — استعلام واحد.
     running = {}
+    if page_movements:
+        first = page_movements[0]
+        page_keys = {(m.branch_id, m.warehouse_id, m.product_id) for m in page_movements}
+        before = movements.filter(Q(created_at__lt=first.created_at) | Q(created_at=first.created_at, id__lt=first.id))
+        if len(page_keys) == 1:
+            before = before.filter(
+                branch_id=first.branch_id, warehouse_id=first.warehouse_id, product_id=first.product_id
+            )
+        else:
+            scope = Q(pk__in=[])
+            for branch_id, warehouse_id, product_id in page_keys:
+                scope |= Q(branch_id=branch_id, warehouse_id=warehouse_id, product_id=product_id)
+            before = before.filter(scope)
+        for row in before.values(*key_fields).annotate(total=Sum("quantity")):
+            running[(row["branch_id"], row["warehouse_id"], row["product_id"])] = row["total"] or Decimal("0")
+
+    # تقييمات NRV للسطور الظاهرة في استعلام واحد (لا استعلام لكل سطر).
+    nrv_ids = [
+        int(m.source_id)
+        for m in page_movements
+        if m.kind == "NRV_WRITE_DOWN" and m.source_type == "nrv_assessment" and m.source_id.isdigit()
+    ]
+    assessments = {}
+    if nrv_ids:
+        for assessment in InventoryValuationAssessment.objects.filter(pk__in=nrv_ids):
+            assessments[assessment.pk] = assessment
+
     rows = []
-    total_in = Decimal("0")
-    total_out = Decimal("0")
-    for movement in movements:
+    for movement in page_movements:
         key = (movement.branch_id, movement.warehouse_id, movement.product_id)
         running[key] = running.get(key, Decimal("0")) + movement.quantity
-        day = _local_date(movement.created_at)
-        if date_from is not None and day < date_from:
-            continue
-        if movement.quantity >= 0:
-            total_in += movement.quantity
-        else:
-            total_out += -movement.quantity
         rows.append(
             {
-                "date": str(day),
+                "date": str(_local_date(movement.created_at)),
                 "product_id": movement.product_id,
                 "product_name": movement.product.name,
                 "warehouse_id": movement.warehouse_id,
@@ -1916,27 +1995,49 @@ def stock_ledger(company, *, date_from=None, date_to=None, product=None, warehou
                 "direction": "in" if movement.quantity >= 0 else "out",
                 "quantity": str(movement.quantity),
                 "unit_cost": str(movement.unit_cost),
-                "value": str(_movement_value(movement)),
+                "value": str(_movement_value(movement, assessments)),
                 "source_type": movement.source_type,
                 "source_id": movement.source_id,
                 "balance_after": str(running[key]),
             }
         )
 
-    layers = _layers_by_key(company, branch=branch, product=product, warehouse=warehouse)
-    # الرصيد الجاري بمفتاح ثلاثي (فرع، مخزن، صنف)، والطبقات بمفتاح (صنف، مخزن)
-    # لأن المخزن يتبع فرعًا واحدًا. نُجمِّع الحركات على مفتاح الطبقات للمقارنة.
+    # الطبقات: مجموع وتكلفة لكل (صنف، مخزن) في استعلام تجميع واحد.
+    layers = StockCostLayer.objects.filter(company=company, quantity__gt=0)
+    if branch is not None:
+        layers = layers.filter(branch=branch)
+    if product is not None:
+        layers = layers.filter(product=product)
+    if warehouse is not None:
+        layers = layers.filter(warehouse=warehouse)
+    # SUM(quantity * unit_cost) مباشرة: Django يترجم التعبير المركّب إلى SQL.
+    # بلا Coalesce حول التعبير المركّب (Coalesce فوقه يرفع "is an aggregate")،
+    # والقيمة الفارغة تُعالج في Python.
+    layer_value = Sum(F("quantity") * F("unit_cost"))
+    layer_totals = {}
+    # الأسماء المستعارة ليست "quantity" حتى لا يحلّ F("quantity") إلى التجميع
+    # نفسه فيصير SUM داخل SUM.
+    for row in layers.values("product_id", "warehouse_id").annotate(
+        layer_quantity=Sum("quantity"), layer_value=layer_value
+    ):
+        layer_totals[(row["product_id"], row["warehouse_id"])] = (
+            row["layer_quantity"] or Decimal("0"),
+            row["layer_value"] or Decimal("0"),
+        )
+
+    # المطابقة: مجموع الحركات لكل (صنف، مخزن) من الخريطة المجمَّعة نفسها.
     ledger_by_product_warehouse = {}
-    for (branch_id, warehouse_id, product_id), quantity in running.items():
+    for (_branch_id, warehouse_id, product_id), quantity in closing_by_key.items():
         key = (product_id, warehouse_id)
         ledger_by_product_warehouse[key] = ledger_by_product_warehouse.get(key, Decimal("0")) + quantity
-    keys = set(ledger_by_product_warehouse) | set(layers)
-    product_names = dict(Product.objects.filter(company=company).values_list("id", "name"))
+    keys = set(ledger_by_product_warehouse) | set(layer_totals)
+    product_ids = {key[0] for key in keys}
+    product_names = dict(Product.objects.filter(company=company, pk__in=product_ids).values_list("id", "name"))
     warehouse_names = dict(Warehouse.objects.values_list("id", "name"))
     mismatches = []
     for key in sorted(keys, key=lambda k: (k[0], k[1] or 0)):
         ledger_quantity = ledger_by_product_warehouse.get(key, Decimal("0"))
-        layer_quantity = layers.get(key, (Decimal("0"), Decimal("0")))[0]
+        layer_quantity = layer_totals.get(key, (Decimal("0"), Decimal("0")))[0]
         difference = ledger_quantity - layer_quantity
         if difference != 0:
             mismatches.append(
@@ -1953,19 +2054,25 @@ def stock_ledger(company, *, date_from=None, date_to=None, product=None, warehou
 
     valuation = []
     per_product = {}
-    for (product_id, _warehouse_id), (quantity, value) in layers.items():
+    for (product_id, _warehouse_id), (quantity, value) in layer_totals.items():
         qty, cost = per_product.get(product_id, (Decimal("0"), Decimal("0")))
         per_product[product_id] = (qty + quantity, cost + value)
+    # أحدث تقييم مرحّل لكل صنف — استعلام واحد ثم اختيار الأحدث في الذاكرة.
+    assessment_scope = InventoryValuationAssessment.objects.filter(
+        company=company,
+        product_id__in=list(per_product),
+        status=InventoryValuationAssessment.Status.POSTED,
+    )
+    if warehouse is not None:
+        assessment_scope = assessment_scope.filter(warehouse=warehouse)
+    latest_assessments = {}
+    for row in assessment_scope.order_by("product_id", "-assessment_date", "-pk").values(
+        "product_id", "nrv_per_unit", "assessment_date"
+    ):
+        latest_assessments.setdefault(row["product_id"], row)
     for product_id, (quantity, cost_value) in sorted(per_product.items()):
-        assessments = InventoryValuationAssessment.objects.filter(
-            company=company,
-            product_id=product_id,
-            status=InventoryValuationAssessment.Status.POSTED,
-        )
-        if warehouse is not None:
-            assessments = assessments.filter(warehouse=warehouse)
-        assessment = assessments.order_by("-assessment_date", "-pk").first()
-        nrv_per_unit = assessment.nrv_per_unit if assessment else None
+        assessment = latest_assessments.get(product_id)
+        nrv_per_unit = assessment["nrv_per_unit"] if assessment else None
         nrv_value = (quantity * nrv_per_unit).quantize(Decimal("0.01")) if nrv_per_unit is not None else None
         valuation.append(
             {
@@ -1975,7 +2082,7 @@ def stock_ledger(company, *, date_from=None, date_to=None, product=None, warehou
                 "cost_value": str(cost_value.quantize(Decimal("0.01"))),
                 "nrv_per_unit": str(nrv_per_unit) if nrv_per_unit is not None else None,
                 "nrv_value": str(nrv_value) if nrv_value is not None else None,
-                "assessment_date": str(assessment.assessment_date) if assessment else None,
+                "assessment_date": str(assessment["assessment_date"]) if assessment else None,
                 "at_risk": bool(nrv_value is not None and cost_value > nrv_value),
             }
         )
@@ -1985,12 +2092,15 @@ def stock_ledger(company, *, date_from=None, date_to=None, product=None, warehou
         "date_to": str(date_to) if date_to else None,
         "product_id": product.pk if product is not None else None,
         "warehouse_id": warehouse.pk if warehouse is not None else None,
-        "count": len(rows),
+        "count": count,
+        "page": page,
+        "page_size": page_size if paged else count,
+        "pages": pages,
         "rows": rows,
         "totals": {
-            "in_quantity": str(total_in),
-            "out_quantity": str(total_out),
-            "closing_quantity": str(sum(running.values(), Decimal("0"))),
+            "in_quantity": str(totals["count"]),
+            "out_quantity": str(-(totals["out"] or Decimal("0"))),
+            "closing_quantity": str(sum(closing_by_key.values(), Decimal("0"))),
         },
         "reconciliation": {
             "keys_checked": len(keys),

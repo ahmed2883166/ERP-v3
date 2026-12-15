@@ -56,6 +56,9 @@ interface StockLedgerData {
   date_from: string | null;
   date_to: string | null;
   count: number;
+  page: number;
+  page_size: number;
+  pages: number;
   rows: LedgerRow[];
   totals: { in_quantity: string; out_quantity: string; closing_quantity: string };
   reconciliation: { keys_checked: number; ok: boolean; mismatches: Mismatch[] };
@@ -76,6 +79,8 @@ export function StockLedgerPage() {
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
   const [showPrint, setShowPrint] = useState(false);
+  // الدفتر مقسَّم صفحات في الخادم: الشاشة تطلب صفحة واحدة لا كل الحركات.
+  const [page, setPage] = useState(1);
   const [applied, setApplied] = useState({
     from: monthStart(),
     to: today(),
@@ -89,8 +94,9 @@ export function StockLedgerPage() {
     if (applied.to) q.set("date_to", applied.to);
     if (applied.product) q.set("product", applied.product);
     if (applied.warehouse) q.set("warehouse", applied.warehouse);
+    q.set("page", String(page));
     return apiGet<StockLedgerData>(`/reports/stock-ledger/?${q.toString()}`);
-  }, [companyId, applied.from, applied.to, applied.product, applied.warehouse]);
+  }, [companyId, applied.from, applied.to, applied.product, applied.warehouse, page]);
 
   const report = ledger.data;
   const exportQuery = [
@@ -148,7 +154,10 @@ export function StockLedgerPage() {
             <Button
               variant="primary"
               type="button"
-              onClick={() => setApplied({ from: dateFrom, to: dateTo, product, warehouse })}
+              onClick={() => {
+                setPage(1);
+                setApplied({ from: dateFrom, to: dateTo, product, warehouse });
+              }}
             >
               عرض
             </Button>
@@ -238,6 +247,29 @@ export function StockLedgerPage() {
                 </table>
               </div>
             )}
+            <div className="row-actions" style={{ marginTop: "0.6rem", alignItems: "center" }}>
+              <Button
+                variant="outline-secondary"
+                size="sm"
+                type="button"
+                disabled={page <= 1 || ledger.loading}
+                onClick={() => setPage((current) => Math.max(1, current - 1))}
+              >
+                السابق
+              </Button>
+              <span className="muted small">
+                صفحة {report.page} من {report.pages} — تعرض {rows.length} من {report.count} حركة
+              </span>
+              <Button
+                variant="outline-secondary"
+                size="sm"
+                type="button"
+                disabled={page >= report.pages || ledger.loading}
+                onClick={() => setPage((current) => current + 1)}
+              >
+                التالي
+              </Button>
+            </div>
           </>
         )}
       </Card>

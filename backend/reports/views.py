@@ -150,6 +150,8 @@ class StockLedgerView(_ReportView):
             warehouse = Warehouse.objects.filter(pk=warehouse_id).first()
             if warehouse is None:
                 return Response({"detail": "المخزن غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        # التصدير يحتاج كل السطور؛ الشاشة تحتاج صفحة واحدة.
+        exporting = (request.query_params.get("export") or "").strip().lower() in {"xlsx", "csv"}
         payload = services.stock_ledger(
             company,
             date_from=date_from,
@@ -157,8 +159,12 @@ class StockLedgerView(_ReportView):
             product=product,
             warehouse=warehouse,
             branch=self._branch(request),
+            page=request.query_params.get("page") or 1,
+            page_size=None
+            if exporting
+            else (request.query_params.get("page_size") or services.DEFAULT_LEDGER_PAGE_SIZE),
         )
-        return Response(payload)
+        return self._respond(request, "stock-ledger", payload)
 
 
 class IncomeStatementView(_ReportView):

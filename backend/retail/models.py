@@ -351,7 +351,13 @@ class StockMovement(models.Model):
         verbose_name = "حركة مخزون"
         verbose_name_plural = "حركات المخزون"
         ordering = ["-created_at", "-id"]
-        indexes = [models.Index(fields=["company", "branch", "created_at"])]
+        indexes = [
+            models.Index(fields=["company", "branch", "created_at"]),
+            # دفتر حركة المخزون: تصفية (شركة، مخزن، صنف) وترتيب/تجميع بالتاريخ.
+            models.Index(fields=["company", "warehouse", "product", "created_at"]),
+            # مطابقة الطبقات ودفتر صنف واحد عبر الفروع.
+            models.Index(fields=["company", "product", "created_at"]),
+        ]
 
     @property
     def total_cost(self) -> Decimal:

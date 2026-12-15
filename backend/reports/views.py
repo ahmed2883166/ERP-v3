@@ -100,6 +100,17 @@ class _ReportView(APIView):
         return year, None
 
 
+class SubcontractorPayablesView(_ReportView):
+    """التزامات مقاولي الباطن (2000 + المحجوز 2300) — قراءة فقط."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        payload = services.subcontractor_payables_report(company, branch=self._branch(request))
+        return Response(payload)
+
+
 class FxReclassReviewView(_ReportView):
     """قيود إعادة تصنيف فروق العملة القديمة بلا رابط مستند — قراءة فقط."""
 

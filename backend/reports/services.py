@@ -2108,6 +2108,57 @@ def _cash_balance(company, as_of_date, branch=None):
     return _sum_codes(_balance_map(company, date_to=as_of_date, branch=branch), _cash_codes(company))
 
 
+def subcontractor_payables_report(company, branch=None):
+    """التزامات مقاولي الباطن — قراءة فقط، منفصلة عن تقرير الموردين.
+
+    التزام مقاول الباطن يُقيَّد على نفس حساب الموردين 2000، فكان يغيب عن
+    أعمار الموردين (الذي يقرأ الموردين لا المقاولين) فيبدو الالتزام
+    ناقصًا. هنا يُعرض لكل عقد: المستحق (قيمة العقد − المعتمَد والمدفوع)،
+    والمحجوز القائم على 2300، ورصيد 2000 المنسوب للعقد، مع تمييز صريح
+    أنها التزامات مقاولي باطن. لا تنشئ ولا تعدّل شيئًا.
+    """
+    from contracting.models import SubcontractorContract
+    from contracting.services import subcontractor_outstanding, subcontractor_retention_held
+
+    contracts = (
+        SubcontractorContract.objects.filter(company=company)
+        .exclude(status=SubcontractorContract.Status.CANCELLED)
+        .select_related("subcontractor", "project")
+        .order_by("subcontractor__name", "id")
+    )
+    if branch is not None:
+        contracts = contracts.filter(project__branch=branch)
+    rows = []
+    for contract in contracts:
+        outstanding = subcontractor_outstanding(company, contract)
+        held = subcontractor_retention_held(contract)
+        rows.append(
+            {
+                "contract_id": contract.pk,
+                "contract_number": contract.number,
+                "title": contract.title,
+                "subcontractor": contract.subcontractor.name,
+                "subcontractor_id": contract.subcontractor_id,
+                "supplier_id": contract.subcontractor.supplier_id,
+                "project": contract.project.name if contract.project_id else "",
+                "status": contract.status,
+                "contract_amount": str(_money(contract.amount)),
+                "certified": str(_money(contract.amount - outstanding)),
+                "outstanding": str(_money(outstanding)),
+                "retention_held": str(_money(held)),
+            }
+        )
+    return {
+        "kind": "subcontractor_payables",
+        "label": "التزامات مقاولي الباطن (منفصلة عن الموردين العاديين)",
+        "count": len(rows),
+        "total_outstanding": str(_money(sum((Decimal(r["outstanding"]) for r in rows), Decimal("0")))),
+        "total_retention_held": str(_money(sum((Decimal(r["retention_held"]) for r in rows), Decimal("0")))),
+        "rows": rows,
+        "read_only": True,
+    }
+
+
 def fx_reclass_review(company, date_from, date_to, branch=None):
     """مراجعة يدوية لقيود إعادة تصنيف فروق العملة القديمة — قراءة فقط.
 

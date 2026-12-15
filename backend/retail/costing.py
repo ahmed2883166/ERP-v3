@@ -1513,6 +1513,51 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
         raise ValueError("لقطة التقييم غير صالحة — لا يمكن عكس التخفيض.")
 
 
+def _distribute_amount_over_layers(layers, amount):
+    """توزيع مبلغ على طبقات بنسبة كمياتها — بالقرش وبأكبر البواقي.
+
+    يعيد [{layer, quantity, amount, unit_cost}] بحيث مجموع amount
+    يساوي المبلغ المطلوب بالضبط، وتكلفة الوحدة الجديدة لكل طبقة
+    مقرّبة لأربع منازل، وفرق التقريب مستوعب في أكبر طبقة فلا يبقى
+    قرش معلّق بلا حساب.
+    """
+    amount = Decimal(str(amount)).quantize(CENT, rounding=ROUND_HALF_UP)
+    rows = [layer for layer in layers if layer.quantity > 0]
+    if not rows or amount <= 0:
+        return []
+    shares = allocate_by_ratio(amount, [(layer.pk, layer.quantity) for layer in rows])
+    by_id = {layer.pk: layer for layer in rows}
+    distribution = []
+    for layer_id, share in shares:
+        layer = by_id[layer_id]
+        unit_delta = (share / layer.quantity).quantize(COST4, rounding=ROUND_HALF_UP)
+        distribution.append(
+            {
+                "layer": layer,
+                "quantity": layer.quantity,
+                "amount": share,
+                "unit_cost": (layer.unit_cost + unit_delta).quantize(COST4, rounding=ROUND_HALF_UP),
+            }
+        )
+    added = sum(
+        (entry["quantity"] * (entry["unit_cost"] - entry["layer"].unit_cost) for entry in distribution), Decimal("0")
+    )
+    residual = (amount - added).quantize(CENT, rounding=ROUND_HALF_UP)
+    if residual != 0:
+        target = max(distribution, key=lambda entry: (entry["quantity"], entry["layer"].pk))
+        adjusted_unit = (
+            (target["quantity"] * target["unit_cost"] + residual) / target["quantity"]
+        ).quantize(COST4, rounding=ROUND_HALF_UP)
+        if adjusted_unit < 0:
+            adjusted_unit = Decimal("0")
+        target["unit_cost"] = adjusted_unit
+    for entry in distribution:
+        entry["amount"] = (entry["quantity"] * (entry["unit_cost"] - entry["layer"].unit_cost)).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+    return distribution
+
+
 @transaction.atomic
 def adjust_stock_value(
     *, company, branch, product, amount, source_type="", source_id="", warehouse=None, detail=False, batch_number=None
@@ -1580,17 +1625,35 @@ def adjust_stock_value(
         # (فتبقى قيمة مرفوعة بلا مسار عكس). لا طبقة = لا مبلغ
         # مرسمل على المخزون، ويُرحَّل الفرق على حسابه العادي.
         return _result(Decimal("0"))
-    layer = layers[0]
-    distributed_over = layer.quantity
-    layer.unit_cost = (layer.unit_cost + amount / layer.quantity).quantize(COST4, rounding=ROUND_HALF_UP)
-    layer.save(update_fields=["unit_cost"])
+    # التوزيع على كل طبقات الاستلام المتبقية بنسبة كمياتها (لا الطبقة
+    # الأولى وحدها): الاستلام الواحد قد يُقسَّم طبقتين (وحدة أخيرة
+    # بتكلفة الباقي لضبط القرش)، ورفع الأولى وحدها يترك الثانية على
+    # تكلفتها القديمة فتختلف قيمة الطبقات عن قيمة الاستلام.
+    distribution = _distribute_amount_over_layers(layers, amount)
+    distributed_over = sum((entry["quantity"] for entry in distribution), Decimal("0"))
+    applied = Decimal("0")
+    for entry in distribution:
+        layer = entry["layer"]
+        layer.unit_cost = entry["unit_cost"]
+        layer.save(update_fields=["unit_cost"])
+        applied += entry["amount"]
     _raise_batch_cost(distributed_over)
-    return _result(amount, distributed_over)
+    result = _result(applied, distributed_over)
+    if detail:
+        result["distribution"] = [
+            {
+                "layer_id": entry["layer"].pk,
+                "quantity": str(entry["quantity"]),
+                "amount": str(entry["amount"]),
+            }
+            for entry in distribution
+        ]
+    return result
 
 
 @transaction.atomic
 def reverse_stock_value_adjustment(
-    *, company, branch, product, amount, quantity, source_type="", source_id="", warehouse=None
+    *, company, branch, product, amount, quantity, source_type="", source_id="", warehouse=None, distribution=None
 ):
     """عكس تعديل قيمة مخزون سابق (ضريبة غير قابلة رُسملت بفاتورة
     إذن استلام) بالمبلغ المحفوظ وكمية توزيعه وقت التعديل.
@@ -1637,18 +1700,43 @@ def reverse_stock_value_adjustment(
         raise ValueError(
             f"طبقة استلام {product.name} التي رُسملت عليها الضريبة لم تعد موجودة — لا يمكن عكس الفاتورة بدقة."
         )
-    layer = layers[0]
-    if layer.quantity != quantity:
+    layers_total = sum((layer.quantity for layer in layers), Decimal("0"))
+    if layers_total != quantity:
         raise ValueError(
-            f"تغيّرت كمية طبقة استلام {product.name} منذ رسملة الضريبة "
-            f"({quantity} وقت التعديل، {layer.quantity} الآن) — "
+            f"تغيّرت كمية طبقات استلام {product.name} منذ رسملة الضريبة "
+            f"({quantity} وقت التعديل، {layers_total} الآن) — "
             "لا يمكن عكس فاتورة إذن الاستلام بدقة؛ اعكس الحركات اللاحقة أولًا."
         )
-    if layer.unit_cost < per_unit:
-        raise ValueError(f"تكلفة طبقة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
-    layer.unit_cost = (layer.unit_cost - per_unit).quantize(COST4, rounding=ROUND_HALF_UP)
-    layer.save(update_fields=["unit_cost"])
-    return amount
+    # العكس يوزّع المبلغ على طبقات الاستلام نفسها بنفس نسبة التوزيع
+    # (أو بتفاصيل التوزيع المحفوظة إن أُرسلت)، فيعود كل قرش لطبقته.
+    if distribution:
+        by_id = {layer.pk: layer for layer in layers}
+        reversed_total = Decimal("0")
+        for entry in distribution:
+            layer = by_id.get(entry.get("layer_id"))
+            entry_amount = Decimal(str(entry["amount"]))
+            entry_quantity = Decimal(str(entry["quantity"]))
+            if layer is None or entry_quantity <= 0:
+                raise ValueError("تفاصيل توزيع تعديل القيمة لا تطابق طبقات الاستلام الحالية — راجع المخزون.")
+            unit_delta = (entry_amount / entry_quantity).quantize(COST4, rounding=ROUND_HALF_UP)
+            if layer.unit_cost < unit_delta:
+                raise ValueError(f"تكلفة طبقة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
+            layer.unit_cost = (layer.unit_cost - unit_delta).quantize(COST4, rounding=ROUND_HALF_UP)
+            layer.save(update_fields=["unit_cost"])
+            reversed_total += (entry_quantity * unit_delta).quantize(CENT, rounding=ROUND_HALF_UP)
+        return reversed_total.quantize(CENT, rounding=ROUND_HALF_UP)
+    reversed_total = Decimal("0")
+    for entry in _distribute_amount_over_layers(layers, amount):
+        layer = entry["layer"]
+        unit_delta = entry["unit_cost"] - layer.unit_cost
+        if unit_delta <= 0:
+            continue
+        if layer.unit_cost < unit_delta:
+            raise ValueError(f"تكلفة طبقة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
+        layer.unit_cost = (layer.unit_cost - unit_delta).quantize(COST4, rounding=ROUND_HALF_UP)
+        layer.save(update_fields=["unit_cost"])
+        reversed_total += (entry["quantity"] * unit_delta).quantize(CENT, rounding=ROUND_HALF_UP)
+    return reversed_total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _chunk_row(chunk):

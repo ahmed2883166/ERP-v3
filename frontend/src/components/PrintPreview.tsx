@@ -46,7 +46,9 @@ export type PrintDocType =
   | "social_insurance"
   | "ratios"
   | "analytical_expenses"
-  | "purchase_analytics";
+  | "purchase_analytics"
+  | "fx_reclass_review"
+  | "subcontractor_payables";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -72,6 +74,8 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   ratios: "النسب المالية التحليلية",
   analytical_expenses: "تحليل المصروفات",
   purchase_analytics: "تحليلات المشتريات",
+  fx_reclass_review: "مراجعة إعادة تصنيف فروق العملة",
+  subcontractor_payables: "التزامات مقاولي الباطن",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
   general_ledger: "دفتر الأستاذ العام",

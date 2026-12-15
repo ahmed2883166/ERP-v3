@@ -612,7 +612,13 @@ class WarehouseTransferTrackingScenarioTests(TestCase):
         return post_warehouse_transfer(transfer, created_by=self.user)
 
     def test_cross_branch_batch_transfer_preserves_batch_and_expiry(self):
-        from retail.models import ProductBatch
+        """تحويل تشغيلة: التكلفة المنقولة تكلفة التشغيلة لا أقدم طبقة.
+
+        المخزن فيه رصيد قديم بتكلفة 50 وتشغيلة LOT-1 بتكلفة 100؛
+        تحويل 4 من التشغيلة يُكلَّف 400 (لا 200)، وطبقات الوجهة
+        موسومة بتشغيلة الوجهة نفسها.
+        """
+        from retail.models import ProductBatch, StockCostLayer
 
         product = _product(self.company, "W-BATCH")
         product.tracking_mode = Product.TrackingMode.BATCH
@@ -627,13 +633,27 @@ class WarehouseTransferTrackingScenarioTests(TestCase):
             expiry_date=expiry,
             quantity=Decimal("10"),
         )
-        self._transfer(product, 4, "WT-B1", batch=batch)
+        _receive(self.company, self.branch, product, 10, 100, warehouse=self.wh_a, batch=batch)
+        transfer = self._transfer(product, 4, "WT-B1", batch=batch)
+        line = transfer.lines.get()
+        self.assertEqual(line.unit_cost, Decimal("100.0000"))
+        self.assertEqual(line.unit_cost * line.quantity, Decimal("400"))
         batch.refresh_from_db()
         self.assertEqual(batch.quantity, Decimal("6"))
         dest = ProductBatch.objects.get(branch=self.branch2, product=product, batch_number="LOT-1")
         self.assertEqual(dest.quantity, Decimal("4"))
         self.assertEqual(dest.expiry_date, expiry)
         self.assertEqual(Stock.objects.get(branch=self.branch2, product=product).quantity, Decimal("4"))
+        # طبقات الوجهة موسومة بتشغيلة الوجهة وبتكلفة التشغيلة (100).
+        dest_layers = StockCostLayer.objects.filter(branch=self.branch2, product=product)
+        self.assertEqual(sum((layer.quantity for layer in dest_layers), Decimal("0")), Decimal("4"))
+        self.assertTrue(all(layer.batch_id == dest.pk for layer in dest_layers))
+        self.assertEqual(sum((layer.quantity * layer.unit_cost for layer in dest_layers), Decimal("0")), Decimal("400"))
+        # طبقات المصدر: تشغيلة LOT-1 نقصت 4 وطبقات الـ50 لم تُمس.
+        source_batch_layers = StockCostLayer.objects.filter(branch=self.branch, product=product, batch=batch)
+        self.assertEqual(sum((layer.quantity for layer in source_batch_layers), Decimal("0")), Decimal("6"))
+        untagged = StockCostLayer.objects.filter(branch=self.branch, product=product, batch__isnull=True)
+        self.assertEqual(sum((layer.quantity for layer in untagged), Decimal("0")), Decimal("10"))
 
     def test_cross_branch_serial_transfer_moves_serials(self):
         from retail.models import ProductSerial

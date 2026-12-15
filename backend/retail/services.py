@@ -30,6 +30,7 @@ from core.validation import MAX_LINE_TAX_RATE
 from .costing import (
     _NO_WAREHOUSE,
     allocate_breakdown,
+    allocate_by_ratio,
     apply_nrv_write_down,
     consume_stock,
     consume_stock_at_cost,
@@ -71,6 +72,7 @@ from .models import (
     SalesReturnLine,
     Stock,
     StockAdjustment,
+    StockCostLayer,
     StockCountLine,
     StockCountSession,
     StockMovement,
@@ -4023,6 +4025,23 @@ def post_stock_transfer(
     # MultipleObjectsReturned، والعكس لازم يلمّها كلها).
     total_all = Decimal("0")
     for line in lines:
+        # تشغيلة البند: تُستهلك طبقاتها بتكلفتها وتُوسم طبقات الوجهة بها.
+        transfer_batch = None
+        dest_batch = None
+        if line.product.tracking_mode == Product.TrackingMode.BATCH and line.batch_id:
+            transfer_batch = line.batch
+            if transfer.from_branch_id == transfer.to_branch_id:
+                dest_batch = line.batch
+            else:
+                from .tracking import get_or_create_batch
+
+                dest_batch = get_or_create_batch(
+                    company=transfer.company,
+                    branch=transfer.to_branch,
+                    product=line.product,
+                    batch_number=line.batch.batch_number,
+                    expiry_date=line.batch.expiry_date,
+                )
         total = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_branch,
@@ -4034,6 +4053,8 @@ def post_stock_transfer(
             created_by=created_by,
             from_warehouse=from_warehouse,
             to_warehouse=to_warehouse,
+            batch=transfer_batch,
+            to_batch=dest_batch,
         )
         total_all += total
         # نقل التشغيلة/السيريال مع الكمية — التشغيلة المحددة أو
@@ -4112,6 +4133,82 @@ def post_stock_transfer(
         details={"to_branch": transfer.to_branch.name, "status": transfer.status},
     )
     return transfer
+
+
+def _batch_warehouse_quantities(*, company, branch, product, batch):
+    """كميات تشغيلة في كل مخزن بفرعها — من طبقات التكلفة الموسومة بها.
+
+    ProductBatch مربوطة بالفرع لا بالمخزن، فمخزن التشغيلة الفعلي
+    يُقرأ من طبقاتها لا من المخزن الافتراضي للفرع. تعيد
+    [(warehouse_id, qty)] تنازليًا بالكمية ثم المعرّف (حتمي)، وNone
+    للمخزن تعني الصف القديم بلا مخزن.
+    """
+    rows = (
+        StockCostLayer.objects.filter(
+            company=company,
+            branch=branch,
+            product=product,
+            batch=batch,
+            quantity__gt=0,
+        )
+        .values("warehouse_id")
+        .annotate(total=models_Sum("quantity"))
+        .order_by("warehouse_id")
+    )
+    parts = [(row["warehouse_id"], row["total"]) for row in rows]
+    parts.sort(key=lambda row: (-row[1], row[0] if row[0] is not None else -1))
+    return parts
+
+
+def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created_by=None, location=None):
+    """عجز تشغيلة موزَّعة على أكثر من مخزن: يخصم من مخازن التشغيلة
+    نفسها بنسبة كمياتها (أكبر البواقي) لا من المخزن الافتراضي.
+
+    كل جزء يُصرف من طبقات التشغيلة في مخزنه وبتكلفة وحدتها؛
+    والرفض فقط إن لم تكفِ كمية التشغيلة في أي مخزن.
+    """
+    available = sum((qty for _, qty in parts), Decimal("0"))
+    if available < quantity:
+        raise ValueError(
+            f"رصيد التشغيلة {batch.batch_number} من {line.product.name} لا يكفي للعجز "
+            f"({quantity}) — المتاح {available}."
+        )
+    total_cost = Decimal("0")
+    for warehouse_id, take in allocate_by_ratio(quantity, parts):
+        warehouse_arg = _NO_WAREHOUSE if warehouse_id is None else warehouse_id
+        if batch.unit_cost > 0:
+            cost = consume_stock_at_cost(
+                company=adjustment.company,
+                branch=adjustment.branch,
+                product=line.product,
+                quantity=take,
+                unit_cost=batch.unit_cost,
+                kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+                source_type="stock_adjustment",
+                source_id=adjustment.number,
+                created_by=created_by,
+                warehouse=warehouse_arg,
+                location=location,
+                allow_inactive_warehouse=True,
+                batch=batch,
+            )
+        else:
+            cost = consume_stock(
+                company=adjustment.company,
+                branch=adjustment.branch,
+                product=line.product,
+                quantity=take,
+                kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+                source_type="stock_adjustment",
+                source_id=adjustment.number,
+                created_by=created_by,
+                warehouse=warehouse_arg,
+                location=location,
+                allow_inactive_warehouse=True,
+                batch=batch,
+            )
+        total_cost += cost
+    return total_cost
 
 
 def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
@@ -4229,6 +4326,19 @@ def create_opening_stock(
         serial_numbers=serial_numbers,
         created_by=created_by,
     )
+    opening_batch = None
+    if product.tracking_mode == Product.TrackingMode.BATCH:
+        from .tracking import get_or_create_batch
+
+        # التشغيلة تُحلّ قبل حركة المخزون حتى تُوسم طبقة الافتتاح بها
+        # فتكون تكلفتها من طبقاتها لا من أقدم طبقة لاحقًا.
+        opening_batch = get_or_create_batch(
+            company=company,
+            branch=branch,
+            product=product,
+            batch_number=entry.batch_number,
+            expiry_date=expiry_date,
+        )
     result = receive_stock(
         company=company,
         branch=branch,
@@ -4240,6 +4350,7 @@ def create_opening_stock(
         source_id=entry.pk,
         created_by=created_by,
         warehouse=warehouse,
+        batch=opening_batch,
     )
     # أثر التتبع بعد نجاح حركة المخزون (نفس المعاملة الذرية): تشغيلة
     # بالكمية والتكلفة، أو سيريالات متاحة بعدد الوحدات.
@@ -4334,6 +4445,57 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
         warehouse=locked.warehouse,
         allow_inactive_warehouse=True,
     )
+    # عكس أثر التتبع لا الكمية والطبقات فقط: تشغيلة الرصيد الافتتاحي
+    # تُنقص بنفس الكمية، وسيريالاته المتاحة تُحذف (وحدات لم تدخل فعلًا).
+    # تشغيلة صُرف منها جزء أو سيريال لم يعد متاحًا يمنعان العكس بدل
+    # ترك رصيد تتبّع وهمي يفسد البيع والجرد اللاحق.
+    if locked.product.tracking_mode == Product.TrackingMode.BATCH and (locked.batch_number or "").strip():
+        batch = (
+            ProductBatch.objects.select_for_update()
+            .filter(
+                company=locked.company,
+                branch=locked.branch,
+                product=locked.product,
+                batch_number=locked.batch_number,
+            )
+            .first()
+        )
+        if batch is None:
+            raise ValueError(
+                f"تشغيلة الرصيد الافتتاحي {locked.batch_number} لم تعد موجودة — لا يمكن عكس الرصيد الافتتاحي."
+            )
+        if batch.quantity < locked.quantity:
+            raise ValueError(
+                f"رصيد التشغيلة {batch.batch_number} الآن ({batch.quantity}) أقل من كمية الرصيد الافتتاحي "
+                f"({locked.quantity}) — صُرف جزء منها؛ اعكس حركاته اللاحقة أولًا."
+            )
+        batch.quantity -= locked.quantity
+        batch.save(update_fields=["quantity"])
+    elif locked.product.tracking_mode == Product.TrackingMode.SERIAL:
+        numbers = [str(number) for number in (locked.serial_numbers or [])]
+        serials = list(
+            ProductSerial.objects.select_for_update().filter(
+                company=locked.company,
+                branch=locked.branch,
+                product=locked.product,
+                serial_number__in=numbers,
+            )
+        )
+        found = {serial.serial_number for serial in serials}
+        missing = [number for number in numbers if number not in found]
+        if missing:
+            raise ValueError(
+                f"سيريالات الرصيد الافتتاحي غير موجودة ({', '.join(missing[:5])}) — لا يمكن عكس الرصيد الافتتاحي."
+            )
+        blocked = [
+            serial.serial_number for serial in serials if serial.status != ProductSerial.Status.AVAILABLE
+        ]
+        if blocked:
+            raise ValueError(
+                f"سيريالات الرصيد الافتتاحي لم تعد متاحة ({', '.join(blocked[:5])}) — "
+                "لا يمكن عكس الرصيد الافتتاحي بعد بيعها أو تحويلها."
+            )
+        ProductSerial.objects.filter(pk__in=[serial.pk for serial in serials]).delete()
     if locked.journal_entry_id:
         locked.reversal_journal_entry = reverse_journal(locked.journal_entry, created_by=created_by)
     locked.status = OpeningStock.Status.REVERSED
@@ -4522,6 +4684,16 @@ def post_stock_adjustment(
                     f"تغيّر الرصيد الدفتري لـ {line.product.name} منذ الجرد "
                     f"({line.system_quantity} ← {current_qty}) — أعد الجرد."
                 )
+        # مخازن التشغيلة الفعلية: بند تشغيلة بلا مخزن محدد يُسوّى من
+        # المخازن التي فيها كمية من التشغيلة (لا الافتراضي).
+        batch_parts = []
+        if locked_batch is not None and explicit_warehouse is None:
+            batch_parts = _batch_warehouse_quantities(
+                company=adjustment.company,
+                branch=adjustment.branch,
+                product=line.product,
+                batch=locked_batch,
+            )
         diff = line.counted_quantity - line.system_quantity
         if diff == 0:
             continue
@@ -4543,6 +4715,11 @@ def post_stock_adjustment(
                 )
             line.unit_cost = unit_cost
             line.save(update_fields=["unit_cost"])
+            # زيادة تشغيلة: تُستلم في مخزنها (أكبر كمية من التشغيلة)
+            # لا في المخزن الافتراضي الذي قد لا تحمل طبقةً لها.
+            gain_warehouse = resolved_wh
+            if batch_parts:
+                gain_warehouse = _NO_WAREHOUSE if batch_parts[0][0] is None else batch_parts[0][0]
             receive_stock(
                 company=adjustment.company,
                 branch=adjustment.branch,
@@ -4553,10 +4730,26 @@ def post_stock_adjustment(
                 source_type="stock_adjustment",
                 source_id=adjustment.number,
                 created_by=created_by,
-                warehouse=resolved_wh,
+                warehouse=gain_warehouse,
                 location=location,
+                batch=locked_batch,
             )
             gain_value += (diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        elif explicit_warehouse is None and locked_batch is not None and batch_parts:
+            # عجز تشغيلة بلا مخزن محدد: من مخازن التشغيلة نفسها بنسبة
+            # كمياتها — لا من المخزن الافتراضي.
+            cogs = _consume_batch_shortage(
+                adjustment=adjustment,
+                line=line,
+                batch=locked_batch,
+                parts=batch_parts,
+                quantity=-diff,
+                created_by=created_by,
+                location=location,
+            )
+            line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            line.save(update_fields=["unit_cost"])
+            loss_value += cogs
         elif explicit_warehouse is None and locked_batch is None:
             # عجز على مستوى الفرع: توزيع على مخازن الفرع لا الافتراضي وحده.
             # بند التشغيلة المحددة لا يدخل هنا: عجزه بتكلفة تشغيلته.

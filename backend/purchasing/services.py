@@ -701,6 +701,22 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # فاتورة مباشرة: المخزون دخل بسعر الفاتورة نفسه فلا فرق سعر.
         line.price_variance = Decimal("0")
         line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
+        # تتبع التشغيلة/السيريال عند الاستلام (في نفس المعاملة).
+        from retail.tracking import create_serials, get_or_create_batch, receive_batch
+
+        tracking = line.product.tracking_mode
+        receipt_batch = None
+        if tracking == "BATCH":
+            if not (line.batch_number or "").strip():
+                raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — أدخل رقم التشغيلة في بند الفاتورة.")
+            # التشغيلة تُحلّ قبل حركة المخزون حتى تُوسم طبقة التكلفة بها.
+            receipt_batch = get_or_create_batch(
+                company=invoice.company,
+                branch=invoice.branch,
+                product=line.product,
+                batch_number=line.batch_number.strip(),
+                expiry_date=line.expiry_date,
+            )
         result = receive_stock(
             company=invoice.company,
             branch=invoice.branch,
@@ -710,16 +726,11 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             source_type="purchase_invoice_line",
             source_id=str(line.pk),
             created_by=user,
+            batch=receipt_batch,
         )
         inventory_value += result["inventory_value"]
         variance_total += result["variance"]
-        # تتبع التشغيلة/السيريال عند الاستلام (في نفس المعاملة).
-        from retail.tracking import create_serials, receive_batch
-
-        tracking = line.product.tracking_mode
         if tracking == "BATCH":
-            if not (line.batch_number or "").strip():
-                raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — أدخل رقم التشغيلة في بند الفاتورة.")
             receive_batch(
                 company=invoice.company,
                 branch=invoice.branch,
@@ -2984,6 +2995,22 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             raise ValueError(
                 f"بند {line.product.name} منتج خدمة — لا يُستلم بمخزون؛ أزله من إذن الاستلام وفاتورته كخدمة."
             )
+        from retail.tracking import create_serials, get_or_create_batch, receive_batch
+
+        tracking = line.product.tracking_mode
+        # التشغيلة تُحلّ قبل حركة المخزون حتى تُوسم طبقة التكلفة بها
+        # (تكلفة التشغيلة تُقرأ من طبقاتها لا من أقدم طبقة في المخزن).
+        receipt_batch = None
+        if tracking == "BATCH":
+            if not (line.batch_number or "").strip():
+                raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — أدخل رقم التشغيلة في بند إذن الاستلام.")
+            receipt_batch = get_or_create_batch(
+                company=grn.company,
+                branch=grn.branch,
+                product=line.product,
+                batch_number=line.batch_number.strip(),
+                expiry_date=line.expiry_date,
+            )
         result = receive_stock(
             company=grn.company,
             branch=grn.branch,
@@ -2994,15 +3021,11 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             source_id=str(line.pk),
             created_by=user,
             warehouse=grn.warehouse,
+            batch=receipt_batch,
         )
         inventory_value += result["inventory_value"]
         variance_total += result["variance"]
-        from retail.tracking import create_serials, receive_batch
-
-        tracking = line.product.tracking_mode
         if tracking == "BATCH":
-            if not (line.batch_number or "").strip():
-                raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — أدخل رقم التشغيلة في بند إذن الاستلام.")
             receive_batch(
                 company=grn.company,
                 branch=grn.branch,

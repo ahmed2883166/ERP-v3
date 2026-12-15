@@ -396,8 +396,32 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
     assign_number(transfer, "warehouse_transfer_counter", "WT")
     transfer.save(update_fields=["number"])
     cross_branch = transfer.to_warehouse.branch_id != transfer.from_warehouse.branch_id
+    from retail.models import Product
+    from retail.tracking import (
+        consume_batch,
+        consume_batch_fifo,
+        get_or_create_batch,
+        move_serials,
+    )
+
     total_all = Decimal("0")
     for line in lines:
+        # تشغيلة البند: طبقات التحويل تُستهلك من طبقات التشغيلة نفسها
+        # (تكلفتها لا أقدم طبقة في المخزن) وتُوسم طبقات الوجهة بها.
+        batch_arg = None
+        dest_batch = None
+        if line.product.tracking_mode == Product.TrackingMode.BATCH and line.batch_id:
+            batch_arg = line.batch
+            if cross_branch:
+                dest_batch = get_or_create_batch(
+                    company=transfer.company,
+                    branch=transfer.to_warehouse.branch,
+                    product=line.product,
+                    batch_number=line.batch.batch_number,
+                    expiry_date=line.batch.expiry_date,
+                )
+            else:
+                dest_batch = line.batch
         total = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_warehouse.branch,
@@ -409,16 +433,10 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             source_type="warehouse_transfer",
             source_id=transfer.number,
             created_by=created_by,
+            batch=batch_arg,
+            to_batch=dest_batch,
         )
         if cross_branch:
-            from retail.models import Product
-            from retail.tracking import (
-                consume_batch,
-                consume_batch_fifo,
-                get_or_create_batch,
-                move_serials,
-            )
-
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
                 if line.batch_id:
@@ -429,14 +447,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                         branch=transfer.from_warehouse.branch,
                         company=transfer.company,
                     )
-                    dest = get_or_create_batch(
-                        company=transfer.company,
-                        branch=transfer.to_warehouse.branch,
-                        product=line.product,
-                        batch_number=line.batch.batch_number,
-                        expiry_date=line.batch.expiry_date,
-                    )
-                    _add_batch_quantity(dest, line.quantity, line.batch.unit_cost)
+                    _add_batch_quantity(dest_batch, line.quantity, line.batch.unit_cost)
                 else:
                     consumed = consume_batch_fifo(
                         company=transfer.company,

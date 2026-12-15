@@ -150,7 +150,7 @@ class WarehouseTransferReversalTests(TestCase):
 
     def test_avg_reversal_uses_document_cost_not_current_average(self):
         """AVG: العكس بتكلفة مستند التحويل لا بمتوسط الوجهة الحالي."""
-        from retail.costing import consume_stock, receive_stock
+        from retail.costing import receive_stock
 
         product = Product.objects.create(
             company=self.company,

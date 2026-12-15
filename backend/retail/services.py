@@ -1429,6 +1429,10 @@ def cancel_approved_sales_invoice(invoice: SalesInvoice, *, user=None, reason=""
     invoice.approved_by = None
     invoice.approved_at = None
     invoice.save(update_fields=["status", "rejection_reason", "approved_by", "approved_at"])
+    # تحرير الكمية المحجوزة على أمر البيع: الفاتورة الملغاة لن تُرحَّل،
+    # فبقاء الحجز يجعل الأمر «مفوترًا بالكامل» ويمنع فاتورة بديلة بنفس
+    # الكمية (نفس تحرير الحذف والعكس).
+    _release_order_invoiced(invoice)
     log_action(
         user=user,
         company=invoice.company,

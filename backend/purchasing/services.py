@@ -2263,12 +2263,19 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
     if invoice.status != PurchaseInvoice.Status.POSTED:
         raise ValueError(f"الفاتورة {invoice.number} ليست مرحّلة — لا تُسدَّد.")
     owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
-    returns = PurchaseReturn.objects.filter(
+    # المرتجع يُطرح صافيًا من خصم المنبع المرتجع: قيد المرتجع يخفّض 2000
+    # بالصافي، فطرح الإجمالي يترك فرقًا بقدر الخصم المرتجع (مستحق بعد
+    # خصم منبع 950، مرتجع 200 فيه 10 خصم منبع → المتبقي 760 لا 750).
+    returns_qs = PurchaseReturn.objects.filter(
         company=company,
         supplier=invoice.supplier,
         status=PurchaseReturn.Status.POSTED,
         purchase_invoice=invoice,
-    ).filter(effective_linked_journal_q("journal_entry")).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    ).filter(effective_linked_journal_q("journal_entry"))
+    returns_total, returns_wht = _returns_net_of_wht(returns_qs)
+    returns = (returns_total.get(invoice.pk, Decimal("0")) - returns_wht.get(invoice.pk, Decimal("0"))).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
     from django.db.models import F
     from django.db.models.functions import Coalesce
 

@@ -66,6 +66,8 @@ class AuditLog(models.Model):
         REVERSE_ALLOCATION = "reverse_allocation", "عكس تخصيص دفعة مقدمة"
         REFUND = "refund", "رد من دفعة مقدمة"
         REVERSE_REFUND = "reverse_refund", "عكس رد من دفعة مقدمة"
+        LOCK_AUTO_ALLOCATION = "lock_auto_allocation", "قفل التخصيص التلقائي لدفعة مقدمة"
+        UNLOCK_AUTO_ALLOCATION = "unlock_auto_allocation", "فتح قفل التخصيص التلقائي لدفعة مقدمة"
 
     # قابلة للفراغ: تصفير شركة يفصل سجلها التدقيقي عنها ولا يمحوه،
     # فيبقى الدليل بعد حذف الشركة (company=NULL).

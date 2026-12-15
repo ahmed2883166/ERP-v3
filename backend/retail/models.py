@@ -2191,6 +2191,10 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     recognized_amount = models.DecimalField("المعترف به إيرادًا", default=Decimal("0"), **MONEY)
     allocated_amount = models.DecimalField("المخصص على فواتير", default=Decimal("0"), **MONEY)
     refunded_amount = models.DecimalField("المردود للعميل", default=Decimal("0"), **MONEY)
+    # قفل الاستهلاك التلقائي: مفتوح = الدفعة كلها خارج التخصيص التلقائي
+    # عند ترحيل الفواتير حتى يُقفل المفتاح. التخصيص اليدوي وحده لا يخرج
+    # الدفعة: يستثني مبلغه فقط (allocated_amount)، والباقي يظل مؤهلًا.
+    lock_auto_allocation = models.BooleanField("قفل التخصيص التلقائي", default=False)
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.OPEN)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
@@ -2284,9 +2288,9 @@ class CustomerAdvanceAllocation(models.Model):
 
     class Origin(models.TextChoices):
         # AUTO: استهلاك تلقائي عند ترحيل الفاتورة (الأقدم أولًا).
-        # MANUAL: قرار محاسب صريح على دفعة وفاتورة محددتين. الدفعة التي
-        # خُصّصت يدويًا مرة تخرج من الاستهلاك التلقائي نهائيًا، فيبقى
-        # باقيها تحت تحكم المحاسب لا تلتقطه أول فاتورة تالية.
+        # MANUAL: قرار محاسب صريح على دفعة وفاتورة محددتين. يستثني
+        # مبلغه وحده من الاستهلاك التلقائي؛ وإخراج الدفعة كلها من
+        # التلقائي يحتاج قفل lock_auto_allocation على الدفعة.
         AUTO = "AUTO", "تلقائي عند ترحيل الفاتورة"
         MANUAL = "MANUAL", "يدوي من المحاسب"
 

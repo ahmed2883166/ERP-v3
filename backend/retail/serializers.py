@@ -2570,6 +2570,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "recognized_amount",
             "allocated_amount",
             "refunded_amount",
+            "lock_auto_allocation",
             "remaining_amount",
             "status",
             "notes",
@@ -2585,6 +2586,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "recognized_amount",
             "allocated_amount",
             "refunded_amount",
+            "lock_auto_allocation",
             "status",
             "created_at",
             "recognitions",
@@ -2653,6 +2655,12 @@ class CustomerAdvanceAllocateSerializer(CompanyScopedRelatedFieldsMixin, seriali
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     allocation_date = BlankableDateField()
     notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+
+
+class CustomerAdvanceAutoAllocationLockSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """قفل/فتح الاستهلاك التلقائي: Boolean صريح لا نص."""
+
+    locked = serializers.BooleanField()
 
 
 class CustomerAdvanceRefundRequestSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

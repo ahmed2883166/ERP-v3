@@ -32,6 +32,7 @@ from retail.services import (
     reverse_customer_advance_allocation,
     reverse_customer_advance_refund,
     reverse_sales_invoice,
+    set_customer_advance_auto_allocation_lock,
     sales_invoice_payment_map,
 )
 from retail.tests import make_company
@@ -336,26 +337,27 @@ class CustomerAdvanceAllocationTests(TestCase):
         self.assertEqual(new.allocated_amount, Decimal("3000"))
         self.assertEqual(old.allocated_amount, Decimal("0"))
 
-    # 18) الدفعة المخصصة يدويًا تخرج من الاستهلاك التلقائي، والفاتورة
-    # التالية تأخذ من غيرها ولو كانت هي الأقدم.
-    def test_manual_allocation_takes_precedence_over_auto(self):
+    # 18) التخصيص اليدوي يستثني مبلغه وحده: باقي الدفعة يظل مؤهلًا
+    # للاستهلاك التلقائي على الفاتورة التالية.
+    def test_manual_allocation_excludes_only_its_amount_from_auto(self):
         invoice1 = self._post(self._invoice("4000"))
         manual = self._advance("10000", day=self.today - datetime.timedelta(days=5))
         allocate_customer_advance(manual, invoice=invoice1, amount=Decimal("2000"), created_by=self.user)
         other = self._advance("10000", day=self.today - datetime.timedelta(days=1))
-        self._post(self._invoice("5000"))
+        invoice2 = self._post(self._invoice("5000"))
         manual.refresh_from_db()
         other.refresh_from_db()
-        self.assertEqual(manual.allocated_amount, Decimal("2000"))
-        self.assertEqual(other.allocated_amount, Decimal("5000"))
-        # الالتزام: 8,000 على الدفعة اليدوية و5,000 على الأخرى، والذمة
-        # 2,000 فقط الباقية على الفاتورة الأولى.
+        # الأقدم أولًا: الباقي 8,000 من الدفعة اليدوية يغطي الفاتورة
+        # الجديدة، فلا يمس التلقائي الدفعة الأخرى.
+        self.assertEqual(manual.allocated_amount, Decimal("7000"))
+        self.assertEqual(other.allocated_amount, Decimal("0"))
+        self.assertEqual(invoice2.advance_allocations.get().origin, CustomerAdvanceAllocation.Origin.AUTO)
         self.assertEqual(gl_balance(self.company, "2140"), Decimal("-13000"))
         self.assertEqual(gl_balance(self.company, "1100"), Decimal("2000"))
 
-    # 19) عكس التخصيص اليدوي يرجع الأرقام كما كانت، والدفعة تبقى خارج
-    # الاستهلاك التلقائي بعد ذلك.
-    def test_reverse_manual_allocation_restores_and_stays_manual(self):
+    # 19) عكس التخصيص اليدوي يرجع الأرقام كما كانت، والدفعة تعود
+    # مؤهلة للاستهلاك التلقائي.
+    def test_reverse_manual_allocation_restores_balances(self):
         invoice1 = self._post(self._invoice("4000"))
         manual = self._advance("10000", day=self.today - datetime.timedelta(days=5))
         allocation = allocate_customer_advance(manual, invoice=invoice1, amount=Decimal("2000"), created_by=self.user)
@@ -365,11 +367,10 @@ class CustomerAdvanceAllocationTests(TestCase):
         self.assertEqual(manual.status, CustomerAdvance.Status.OPEN)
         self.assertEqual(gl_balance(self.company, "2140"), Decimal("-10000"))
         self.assertEqual(gl_balance(self.company, "1100"), Decimal("4000"))
-        invoice2 = self._post(self._invoice("3000"))
+        self._post(self._invoice("3000"))
         manual.refresh_from_db()
-        self.assertEqual(manual.allocated_amount, Decimal("0"))
-        self.assertEqual(invoice2.advance_allocations.count(), 0)
-        self.assertEqual(gl_balance(self.company, "1100"), Decimal("7000"))
+        self.assertEqual(manual.allocated_amount, Decimal("3000"))
+        self.assertEqual(gl_balance(self.company, "1100"), Decimal("4000"))
 
     # 20) سجل التدقيق: من، وبأي مبلغ، وأي دفعة وأي فاتورة — للتخصيص
     # اليدوي وعكسه.
@@ -400,6 +401,57 @@ class CustomerAdvanceAllocationTests(TestCase):
         row = CustomerAdvanceSerializer(advance).data["allocations"][0]
         self.assertEqual(row["created_by"], self.user.pk)
         self.assertTrue(row["created_by_name"])
+
+    # 21) مفتاح قفل التخصيص التلقائي يخرج الدفعة كلها من التلقائي.
+    def test_lock_auto_allocation_keeps_advance_out_of_auto(self):
+        invoice1 = self._post(self._invoice("4000"))
+        advance = self._advance("100000", day=self.today - datetime.timedelta(days=3))
+        allocate_customer_advance(advance, invoice=invoice1, amount=Decimal("500"), created_by=self.user)
+        set_customer_advance_auto_allocation_lock(advance, locked=True, created_by=self.user)
+        invoice2 = self._post(self._invoice("20000"))
+        advance.refresh_from_db()
+        self.assertTrue(advance.lock_auto_allocation)
+        self.assertEqual(advance.allocated_amount, Decimal("500"))
+        self.assertEqual(invoice2.advance_allocations.count(), 0)
+        self.assertEqual(gl_balance(self.company, "1100"), Decimal("23500"))
+        # فتح القفل يعيدها مؤهلة للفاتورة التالية.
+        set_customer_advance_auto_allocation_lock(advance, locked=False, created_by=self.user)
+        invoice3 = self._post(self._invoice("20000"))
+        advance.refresh_from_db()
+        self.assertEqual(advance.allocated_amount, Decimal("20500"))
+        self.assertEqual(invoice3.advance_allocations.get().origin, CustomerAdvanceAllocation.Origin.AUTO)
+
+    # 22) نفس الحالة بلا قفل: التلقائي يأخذ من الباقي بعد التخصيص اليدوي.
+    def test_unlocked_advance_stays_eligible_after_manual_allocation(self):
+        invoice1 = self._post(self._invoice("4000"))
+        advance = self._advance("100000", day=self.today - datetime.timedelta(days=3))
+        allocate_customer_advance(advance, invoice=invoice1, amount=Decimal("500"), created_by=self.user)
+        self._post(self._invoice("20000"))
+        advance.refresh_from_db()
+        self.assertEqual(advance.allocated_amount, Decimal("20500"))
+        self.assertEqual(gl_balance(self.company, "2140"), Decimal("-79500"))
+        self.assertEqual(gl_balance(self.company, "1100"), Decimal("3500"))
+
+    # 23) قفل/فتح المفتاح مسجّل في سجل التدقيق بمن فعله وحالته.
+    def test_auto_allocation_lock_is_audited(self):
+        advance = self._advance("10000")
+        set_customer_advance_auto_allocation_lock(advance, locked=True, created_by=self.user)
+        entry = (
+            AuditLog.objects.filter(resource_type="customer_advance", action="lock_auto_allocation")
+            .order_by("-id")
+            .first()
+        )
+        self.assertEqual(entry.user_id, self.user.pk)
+        self.assertTrue(entry.details["locked"])
+        self.assertEqual(entry.details["advance_number"], advance.number)
+        set_customer_advance_auto_allocation_lock(advance, locked=False, created_by=self.user)
+        entry = (
+            AuditLog.objects.filter(resource_type="customer_advance", action="unlock_auto_allocation")
+            .order_by("-id")
+            .first()
+        )
+        self.assertEqual(entry.user_id, self.user.pk)
+        self.assertFalse(entry.details["locked"])
 
     # 16) فاتورة نقدية لا تُخصَّص عليها الدفعة المقدمة (محصّلة أصلًا).
     def test_cash_invoice_is_not_allocated(self):

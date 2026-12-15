@@ -6457,9 +6457,9 @@ def consume_customer_advances_on_invoice(invoice, user=None):
     الاستهلاك يبقى الإيراد صحيحًا لكن ذمة العميل قائمة رغم سداده بالدفعة
     المقدمة، فيُطالب مرتين.
 
-    التخصيص اليدوي يسبق التلقائي: أي دفعة خُصّصت يدويًا مرة (حتى لو
-    عُكس تخصيصها) تخرج من الاستهلاك التلقائي نهائيًا، فيبقى باقيها تحت
-    قرار المحاسب لا تلتقطه أول فاتورة تالية.
+    التخصيص اليدوي يستثني مبلغه وحده (allocated_amount)، والباقي يظل
+    مؤهلًا للاستهلاك التلقائي. وإخراج الدفعة كلها من التلقائي قرار
+    محاسب صريح بمفتاح lock_auto_allocation على الدفعة.
     """
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
         return []
@@ -6475,7 +6475,7 @@ def consume_customer_advances_on_invoice(invoice, user=None):
             advance_date__lte=invoice.invoice_date,
         )
         .exclude(status=CustomerAdvance.Status.REVERSED)
-        .exclude(allocations__origin=CustomerAdvanceAllocation.Origin.MANUAL)
+        .filter(lock_auto_allocation=False)
         .order_by("advance_date", "id")
     )
     allocations = []
@@ -6564,6 +6564,40 @@ def reverse_customer_advance_allocation(allocation, *, created_by=None) -> Custo
         },
     )
     return allocation
+
+
+@transaction.atomic
+def set_customer_advance_auto_allocation_lock(advance, *, locked, created_by=None) -> CustomerAdvance:
+    """قفل/فتح الاستهلاك التلقائي للدفعة: الدفعة كلها تخرج من التخصيص
+    التلقائي عند ترحيل الفواتير ما دام المفتاح مفتوحًا، ثم تعود مؤهلة
+    عند إقفاله. لا يمس أي رصيد ولا قيد، ويُسجَّل في سجل التدقيق.
+    """
+    advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
+    locked = bool(locked)
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا يمكن تغيير قفل التخصيص التلقائي.")
+    previous = advance.lock_auto_allocation
+    if previous == locked:
+        return advance
+    advance.lock_auto_allocation = locked
+    advance.save(update_fields=["lock_auto_allocation"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="lock_auto_allocation" if locked else "unlock_auto_allocation",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={
+            "advance_number": advance.number,
+            "locked": locked,
+            "previous": previous,
+            "customer_id": advance.customer_id,
+            "remaining_amount": str(advance.remaining_amount),
+        },
+    )
+    return advance
 
 
 @transaction.atomic

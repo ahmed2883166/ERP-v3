@@ -8,5 +8,6 @@ export { default as RetentionReleasesPage } from "./RetentionReleases";
 export { default as CertificatesPage } from "./Certificates";
 export { default as BillingsPage } from "./Billings";
 export { default as MaterialIssuesPage } from "./MaterialIssues";
+export { default as MaterialIssueReturnsPage } from "./MaterialIssueReturns";
 export { default as ExpensesPage } from "./Expenses";
 export { default as CostReportPage } from "./CostReport";

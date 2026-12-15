@@ -114,6 +114,8 @@ export default function MaterialIssuesPage() {
     }
   };
 
+  const busy = (id: number, action: string) => busyId === id && busyAction === action;
+
   const remove = async (it: MaterialIssue) => {
     if (!window.confirm(`حذف الصرفية ${it.number ?? it.id}؟`)) return;
     try {
@@ -123,8 +125,6 @@ export default function MaterialIssuesPage() {
       setActionError(err instanceof Error ? err.message : "تعذّر حذف الصرفية");
     }
   };
-
-  const busy = (id: number, action: string) => busyId === id && busyAction === action;
 
   return (
     <div>
@@ -225,8 +225,8 @@ export default function MaterialIssuesPage() {
                   <th>المشروع</th>
                   <th>الصنف</th>
                   <th className="num">الكمية</th>
-                  <th className="num">تكلفة الوحدة</th>
                   <th className="num">إجمالي التكلفة</th>
+                  <th className="num">المتبقي</th>
                   <th>التاريخ</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
@@ -239,16 +239,31 @@ export default function MaterialIssuesPage() {
                     <td>{it.project_name ?? "—"}</td>
                     <td>{it.product_name ?? it.product}</td>
                     <td>{Number(it.quantity ?? 0)}</td>
-                    <td className="num">{fmtMoney(it.unit_cost)}</td>
                     <td className="num">{fmtMoney(it.total_cost)}</td>
+                    <td className="num">
+                      {Number(it.remaining_quantity ?? it.quantity ?? 0).toFixed(3)}
+                    </td>
                     <td className="nowrap">{fmtDateDMY(it.issue_date)}</td>
                     <td><StatusPill status={it.status} labels={POSTED_STATUS_AR} /></td>
-                    <td>
+                    <td className="nowrap">
                       {it.status === "DRAFT" && canPost && (
                         <Button variant="primary" size="sm" type="button" disabled={busy(it.id, "post")} onClick={() => void act(it, "post")}>
                           {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
                         </Button>
                       )}{" "}
+                      {it.status === "POSTED" &&
+                        canReverse &&
+                        Number(it.remaining_quantity ?? it.quantity ?? 0) > 0 && (
+                          <Button
+                            variant="outline-secondary"
+                            size="sm"
+                            type="button"
+                            title="مرتجع جزئي"
+                            onClick={() => navigate(`/contracting/material-issue-returns?issue=${it.id}`)}
+                          >
+                            مرتجع
+                          </Button>
+                        )}{" "}
                       {it.status === "POSTED" && canReverse && (
                         <Button variant="outline-danger" size="sm" type="button" disabled={busy(it.id, "reverse")} onClick={() => void act(it, "reverse")}>
                           {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}

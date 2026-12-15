@@ -306,6 +306,19 @@ export default function CustomerAdvancesPage() {
     );
   };
 
+  const toggleAutoAllocationLock = async (adv: CustomerAdvance) => {
+    const next = !adv.lock_auto_allocation;
+    const message = next
+      ? `قفل الدفعة ${adv.number ?? adv.id} من التخصيص التلقائي؟ لن تستهلكها الفواتير الآجلة القادمة حتى يُفتح القفل، ويظل متبقيها ${fmtMoney(Number(adv.remaining_amount))} كما هو.`
+      : `فتح الدفعة ${adv.number ?? adv.id} للتخصيص التلقائي؟ ستعود مؤهلة لاستهلاك الفواتير الآجلة القادمة.`;
+    if (!window.confirm(message)) return;
+    await runAction(adv.id, () =>
+      apiPost<CustomerAdvance>(`/retail/customer-advances/${adv.id}/auto-allocation-lock/`, {
+        locked: next,
+      }),
+    );
+  };
+
   const reverseRecognition = async (adv: CustomerAdvance, recognitionId: number) => {
     if (!window.confirm("عكس هذا الاعتراف بالإيراد؟ سيعود المبلغ إلى التزام الإيراد المقدم.")) return;
     await runAction(adv.id, () =>
@@ -462,11 +475,10 @@ export default function CustomerAdvancesPage() {
                   const remaining = Number(adv.remaining_amount);
                   const busy = busyId === adv.id;
                   const canConsume = canPost && adv.status !== "REVERSED" && remaining > 0;
-                  // دفعة عليها تخصيص يدوي (ولو معكوسًا) لا يلتقطها التخصيص التلقائي
-                  // عند ترحيل فاتورة جديدة — الشارة تخبر المحاسب بالسبب.
-                  const manualLocked = (adv.allocations ?? []).some(
-                    (allocation) => allocation.origin === "MANUAL",
-                  );
+                  // الشارة تعني شيئًا واحدًا: الدفعة مقفولة بمفتاح
+                  // lock_auto_allocation. التخصيص اليدوي يستثني مبلغه وحده،
+                  // فلا يقفل باقي الدفعة ولا يُظهر الشارة.
+                  const autoLocked = Boolean(adv.lock_auto_allocation);
                   return (
                     <Fragment key={adv.id}>
                       <tr>
@@ -482,9 +494,9 @@ export default function CustomerAdvancesPage() {
                         <td>{fmtMoney(remaining)}</td>
                         <td>
                           <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
-                          {manualLocked && (
+                          {autoLocked && (
                             <div>
-                              <StatusBadge tone="amber">تحت تحكم يدوي</StatusBadge>
+                              <StatusBadge tone="amber">تحت تحكم محاسبي</StatusBadge>
                             </div>
                           )}
                         </td>
@@ -517,6 +529,13 @@ export default function CustomerAdvancesPage() {
                               {canConsume && (
                                 <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); openRecognize(adv); }}>
                                   اعتراف بالإيراد
+                                </Button>
+                              )}
+                              {canPost && adv.status !== "REVERSED" && (
+                                <Button plain className="menu-item" type="button" disabled={busy} onClick={() => { setMenuFor(null); void toggleAutoAllocationLock(adv); }}>
+                                  {adv.lock_auto_allocation
+                                    ? "فتح التخصيص التلقائي للدفعة"
+                                    : "اقفل الدفعة من التخصيص التلقائي"}
                                 </Button>
                               )}
                               <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); setDetailsId(detailsId === adv.id ? null : adv.id); }}>

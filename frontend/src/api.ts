@@ -1509,6 +1509,8 @@ export interface CustomerAdvance {
   /** المخصص على فواتير والمردود للعميل — يُستقطعان من المتبقي. */
   allocated_amount?: string | number;
   refunded_amount?: string | number;
+  /** true = الدفعة كلها خارج التخصيص التلقائي حتى يُفتح القفل. */
+  lock_auto_allocation?: boolean;
   remaining_amount: number;
   status:
     | "OPEN"

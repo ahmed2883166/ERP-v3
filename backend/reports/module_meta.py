@@ -92,6 +92,20 @@ MODULE_META = {
             "path": "/reports/analytical-expenses",
             "icon": "layers",
         },
+        # شاشتان كانتا ناقصتين في الواجهة: مراجعة إعادة تصنيف فروق العملة
+        # القديمة، والتزامات مقاولي الباطن (منفصلة عن تقرير الموردين).
+        {
+            "key": "fx-reclass-review",
+            "label_ar": "مراجعة إعادة تصنيف فروق العملة",
+            "path": "/reports/fx-reclass-review",
+            "icon": "percent",
+        },
+        {
+            "key": "subcontractor-payables",
+            "label_ar": "التزامات مقاولي الباطن",
+            "path": "/reports/subcontractor-payables",
+            "icon": "layers",
+        },
         # الحزمة (ب): تحليلات المشتريات.
         {
             "key": "purchase-analytics",

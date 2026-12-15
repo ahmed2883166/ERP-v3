@@ -329,12 +329,39 @@ CONTROL_ACCOUNT_CODES = {
     "2320": "تأمين وادخار أصحاب العربيات المحتجَز",
 }
 
+# نوع الحساب المتوقع لكل كود في الدليل الافتراضي. يُستخدم للتحقق أن الحساب
+# الموجود في دليل الشركة هو فعلًا الحساب المقصود، لا كود أُعيد استخدامه
+# لطبيعة أخرى في دليل مخصص.
+_DEFAULT_CHART_KINDS = {code: kind for code, _name, kind in DEFAULT_CHART}
+
+
+def control_account_reason(account) -> str | None:
+    """سبب اعتبار حساب الشركة رقابيًا، أو None إن لم يكن رقابيًا.
+
+    الحكم من حقل control_role على حساب الشركة نفسه، لا من الكود: دليل افتراضي
+    يأخذه عند الإنشاء، ودليل مخصص يضبطه المشغّل على أي حساب يريد. فحساب يحمل
+    كودًا رقابيًا لمعنى مختلف لا يُعدّ رقابيًا، وحساب بدور رقابي بكود مختلف
+    يُفحص كما يجب.
+    """
+    role = (getattr(account, "control_role", "") or "").strip()
+    if not role:
+        return None
+    return CONTROL_ACCOUNT_CODES.get(role, role)
+
 
 def seed_default_chart(company: Company):
     """إنشاء دليل الحسابات الافتراضي للشركة (إن لم يكن موجودًا)."""
     existing = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
     to_create = [
-        ChartOfAccount(company=company, code=code, name_ar=name, kind=kind)
+        ChartOfAccount(
+            company=company,
+            code=code,
+            name_ar=name,
+            kind=kind,
+            # الحسابات الرقابية تأخذ دورها من الدليل الافتراضي؛ الشركة تستطيع
+            # تغييره أو ضبطه على حسابات أخرى بدليلها المخصص.
+            control_role=code if code in CONTROL_ACCOUNT_CODES else "",
+        )
         for code, name, kind in DEFAULT_CHART
         if code not in existing
     ]
@@ -1165,12 +1192,12 @@ def post_journal(
             {
                 "account_code": acc.code,
                 "account_name": acc.name_ar,
-                "control_for": CONTROL_ACCOUNT_CODES[acc.code],
+                "control_for": f"{acc.name_ar} — {control_account_reason(acc)}",
                 "debit": str(d),
                 "credit": str(c),
             }
             for acc, d, c, *_rest in prepared
-            if acc.code in CONTROL_ACCOUNT_CODES
+            if control_account_reason(acc) is not None
         ]
         if control_lines:
             log_action(

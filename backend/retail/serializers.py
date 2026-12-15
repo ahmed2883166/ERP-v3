@@ -16,7 +16,9 @@ from treasury.models import TreasuryAccount
 from .models import (
     Category,
     CustomerAdvance,
+    CustomerAdvanceAllocation,
     CustomerAdvanceRecognition,
+    CustomerAdvanceRefund,
     CustomerReceipt,
     DeliveryNote,
     DeliveryNoteLine,
@@ -2488,12 +2490,54 @@ class CustomerAdvanceRecognitionSerializer(CompanyScopedRelatedFieldsMixin, seri
         read_only_fields = fields
 
 
+class CustomerAdvanceAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """تخصيص دفعة مقدمة على فاتورة (عرض للقراءة فقط)."""
+
+    invoice_number = serializers.CharField(source="invoice.number", read_only=True)
+
+    class Meta:
+        model = CustomerAdvanceAllocation
+        fields = [
+            "id",
+            "invoice",
+            "invoice_number",
+            "amount",
+            "allocation_date",
+            "reversed",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class CustomerAdvanceRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """رد من دفعة مقدمة (عرض للقراءة فقط)."""
+
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+
+    class Meta:
+        model = CustomerAdvanceRefund
+        fields = [
+            "id",
+            "treasury_account",
+            "treasury_account_name",
+            "amount",
+            "refund_date",
+            "reversed",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
 class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     recognitions = CustomerAdvanceRecognitionSerializer(many=True, read_only=True)
+    allocations = CustomerAdvanceAllocationSerializer(many=True, read_only=True)
+    refunds = CustomerAdvanceRefundSerializer(many=True, read_only=True)
 
     class Meta:
         model = CustomerAdvance
@@ -2511,20 +2555,28 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "advance_date",
             "amount",
             "recognized_amount",
+            "allocated_amount",
+            "refunded_amount",
             "remaining_amount",
             "status",
             "notes",
             "created_at",
             "recognitions",
+            "allocations",
+            "refunds",
         ]
         read_only_fields = [
             "company",
             "number",
             "treasury_transaction",
             "recognized_amount",
+            "allocated_amount",
+            "refunded_amount",
             "status",
             "created_at",
             "recognitions",
+            "allocations",
+            "refunds",
         ]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
@@ -2579,6 +2631,26 @@ class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serial
     sales_invoice = serializers.PrimaryKeyRelatedField(
         queryset=SalesInvoice.objects.all(), required=False, allow_null=True
     )
+
+
+class CustomerAdvanceAllocateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """تخصيص دفعة مقدمة على فاتورة: فاتورة مرحّلة ومبلغ موجب وتاريخ اختياري."""
+
+    invoice = serializers.PrimaryKeyRelatedField(queryset=SalesInvoice.objects.all())
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    allocation_date = BlankableDateField()
+    notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+
+
+class CustomerAdvanceRefundRequestSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """رد جزئي/كلي من دفعة مقدمة: مبلغ موجب وتاريخ وخزينة اختياريان."""
+
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    refund_date = BlankableDateField()
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
 
 
 class OpeningStockReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

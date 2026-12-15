@@ -32,7 +32,9 @@ from purchasing.models import (
 from retail.costing import stock_values_for_rows
 from retail.models import (
     CustomerAdvance,
+    CustomerAdvanceAllocation,
     CustomerAdvanceRecognition,
+    CustomerAdvanceRefund,
     CustomerReceipt,
     Product,
     SalesInvoice,
@@ -3717,9 +3719,30 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 **({"advance__branch": branch} if branch is not None else {}),
             ).select_related("advance")
         )
+        # تخصيصات الدفعات المقدمة على فواتير العميل (مدين 2140 / دائن
+        # 1100) وردودها (مدين 2140 / دائن الخزينة): بلا إدراجهما يزيد
+        # رصيد قسم المقدم الختامي على رصيد 2140، ويقل رصيد الذمة عن 1100.
+        allocation_rows = list(
+            CustomerAdvanceAllocation.objects.filter(
+                advance__company=company,
+                advance__customer=partner,
+                allocation_date__lte=date_to,
+                **({"advance__branch": branch} if branch is not None else {}),
+            ).select_related("advance", "invoice")
+        )
+        refund_rows = list(
+            CustomerAdvanceRefund.objects.filter(
+                advance__company=company,
+                advance__customer=partner,
+                refund_date__lte=date_to,
+                **({"advance__branch": branch} if branch is not None else {}),
+            ).select_related("advance")
+        )
         flips = _chain_flips(
             [a.treasury_transaction.journal_entry_id if a.treasury_transaction_id else None for a in advance_rows]
             + [r.journal_entry_id for r in recognition_rows]
+            + [r.journal_entry_id for r in allocation_rows]
+            + [r.treasury_transaction.journal_entry_id if r.treasury_transaction_id else None for r in refund_rows]
         )
         all_advance_events = []
         for adv in advance_rows:
@@ -3747,6 +3770,37 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     all_advance_events.append(
                         (flip_date, 4, "إعادة اعتراف بإيراد دفعة مقدمة", rec.advance.number, -rec.amount)
                     )
+        for alloc in allocation_rows:
+            if not alloc.journal_entry_id and alloc.reversed:
+                continue
+            all_advance_events.append(
+                (alloc.allocation_date, 5, "تخصيص دفعة مقدمة على فاتورة", alloc.invoice.number, -alloc.amount)
+            )
+            for flip_date, flip_depth in flips.get(alloc.journal_entry_id, []):
+                if flip_depth % 2 == 1:
+                    all_advance_events.append(
+                        (flip_date, 6, "عكس تخصيص دفعة مقدمة", alloc.invoice.number, alloc.amount)
+                    )
+                else:
+                    all_advance_events.append(
+                        (flip_date, 6, "إعادة تخصيص دفعة مقدمة", alloc.invoice.number, -alloc.amount)
+                    )
+        for refund in refund_rows:
+            journal_id = refund.treasury_transaction.journal_entry_id if refund.treasury_transaction_id else None
+            if not journal_id and refund.reversed:
+                continue
+            all_advance_events.append(
+                (refund.refund_date, 5, "رد من دفعة مقدمة", refund.advance.number, -refund.amount)
+            )
+            for flip_date, flip_depth in flips.get(journal_id, []):
+                if flip_depth % 2 == 1:
+                    all_advance_events.append(
+                        (flip_date, 6, "عكس رد من دفعة مقدمة", refund.advance.number, refund.amount)
+                    )
+                else:
+                    all_advance_events.append(
+                        (flip_date, 6, "إعادة رد من دفعة مقدمة", refund.advance.number, -refund.amount)
+                    )
         advance_opening = sum(
             (delta for ev_date, _o, _t, _n, delta in all_advance_events if ev_date < date_from), Decimal("0")
         )
@@ -3762,6 +3816,52 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             if amount is None:
                 amount = _settled_amount(rcpt)
             events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number, Decimal("0"), amount, -amount))
+        # تخصيص دفعة مقدمة على فاتورة يسدّد ذمة 1100 (دائن) في تاريخه،
+        # وعكس قيده يعيد فتحها — بلا هذين السطرين لا يطابق رصيد الكشف
+        # رصيد 1100 بعد أي تخصيص.
+        for alloc in allocation_rows:
+            journal_id = alloc.journal_entry_id
+            if journal_id is None and alloc.reversed:
+                continue
+            if date_from <= alloc.allocation_date <= date_to:
+                events.append(
+                    (
+                        alloc.allocation_date,
+                        4,
+                        "تخصيص دفعة مقدمة على فاتورة",
+                        alloc.invoice.number,
+                        Decimal("0"),
+                        alloc.amount,
+                        -alloc.amount,
+                    )
+                )
+            for flip_date, flip_depth in flips.get(journal_id, []):
+                if not (date_from <= flip_date <= date_to):
+                    continue
+                if flip_depth % 2 == 1:
+                    events.append(
+                        (
+                            flip_date,
+                            4,
+                            "عكس تخصيص دفعة مقدمة",
+                            alloc.invoice.number,
+                            alloc.amount,
+                            Decimal("0"),
+                            alloc.amount,
+                        )
+                    )
+                else:
+                    events.append(
+                        (
+                            flip_date,
+                            4,
+                            "إعادة تخصيص دفعة مقدمة",
+                            alloc.invoice.number,
+                            Decimal("0"),
+                            alloc.amount,
+                            -alloc.amount,
+                        )
+                    )
         # مستخلصات المقاولات على عميل المشروع: كانت غائبة عن كشف
         # الحساب تمامًا فيظهر عميل مدين بـ15,000 ورصيده في الكشف صفر.
         # القيود بنفس تواريخ الدفاتر: المستخلص (الصافي) بتاريخه،

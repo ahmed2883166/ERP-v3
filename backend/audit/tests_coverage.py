@@ -60,6 +60,13 @@ EXEMPT = {
         "reverse_sales_invoice_and_returns": (
             "مسار مركّب: كل عكس داخلي (reverse_sales_return ثم reverse_sales_invoice) يسجّل حدثه بنفسه، فحدث ثالث كان سيكرر الأثر."
         ),
+        "allocate_customer_advance": (
+            "مغلّف رفيع: يتحقق من الشروط ثم يفوّض _post_customer_advance_allocation الذي يسجّل customer_advance/allocate "
+            "مع رقم الفاتورة والقيد — تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
+        "consume_customer_advances_on_invoice": (
+            "مغلّف دفعة عند ترحيل الفاتورة: كل تخصيص داخلي يمرّ بـ_post_customer_advance_allocation الذي يسجّل حدثه بنفسه."
+        ),
     },
     "assets.services": {
         "post_partial_depreciation": (

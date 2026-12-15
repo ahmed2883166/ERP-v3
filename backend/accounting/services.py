@@ -1402,6 +1402,9 @@ def reverse_journal(
     # (نقدية الدفعة رُدّت عند عكسها) — تُرفض حتى لا ينفصل السجل عن
     # الأستاذ. عكس الاعتراف نفسه (عمق زوجي) مسموح ويُزامَن أدناه.
     recognition_root = getattr(root, "advance_recognition", None)
+    allocation_root = getattr(root, "customer_advance_allocation", None)
+    refund_txn = getattr(root, "treasury_transaction", None)
+    refund_root = getattr(refund_txn, "customer_advance_refund", None) if refund_txn is not None else None
     if recognition_root is not None and depth % 2 == 1:
         from retail.models import CustomerAdvance
 
@@ -1412,14 +1415,26 @@ def reverse_journal(
     # حالة الدفعة أدناه إن لم يوجد اعتراف.
     receipt_txn = getattr(root, "treasury_transaction", None)
     receipt_advance = getattr(receipt_txn, "customer_advance", None) if receipt_txn is not None else None
-    if receipt_advance is not None and depth % 2 == 0 and receipt_advance.recognized_amount > 0:
-        raise ValueError("توجد اعترافات إيراد قائمة على الدفعة المقدمة — اعكسها أولًا ثم اعكس قيد قبض الدفعة.")
+    if (
+        receipt_advance is not None
+        and depth % 2 == 0
+        and (
+            receipt_advance.recognized_amount > 0
+            or receipt_advance.allocated_amount > 0
+            or receipt_advance.refunded_amount > 0
+        )
+    ):
+        raise ValueError(
+            "الدفعة المقدمة مستهلكة (اعتراف إيراد أو تخصيص على فواتير أو رد) — اعكسها أولًا ثم اعكس قيد قبض الدفعة."
+        )
     if entry_date is not None:
         reversal_date = entry_date
     elif (
         getattr(root, "treasury_transaction", None) is not None
         or getattr(root, "treasury_transfer", None) is not None
         or recognition_root is not None
+        or allocation_root is not None
+        or refund_root is not None
     ):
         # تاريخ التنفيذ الفعلي، لكن لا يسبق تاريخ القيد الأصلي:
         # اعتراف دفعة مقدمة عُكس في يناير لا يُؤرَّخ بتاريخ اعترافه
@@ -1600,13 +1615,58 @@ def reverse_journal(
             cust_advance.recognized_amount += recognition.amount
         recognition.save(update_fields=["reversed"])
         if cust_advance.status != CustomerAdvance.Status.REVERSED:
-            if cust_advance.recognized_amount <= 0:
-                cust_advance.status = CustomerAdvance.Status.OPEN
-            elif cust_advance.recognized_amount >= cust_advance.amount:
-                cust_advance.status = CustomerAdvance.Status.RECOGNIZED
-            else:
-                cust_advance.status = CustomerAdvance.Status.PARTIALLY_RECOGNIZED
+            from retail.services import _advance_status
+
+            cust_advance.status = _advance_status(cust_advance)
         cust_advance.save(update_fields=["recognized_amount", "status"])
+    # عكس قيد تخصيص دفعة مقدمة على فاتورة من اليومية يزامن التخصيص
+    # والدفعة في المعاملة نفسها (زوجية العمق: عكس الأصل يلغي، وعكس
+    # العكس يعيد)، وإلا عاد التزام 2140 في الأستاذ وبقي allocated_amount
+    # محسوبًا فتعذّر تخصيص الدفعة مرة أخرى. عكس تخصيص دفعة معكوسة يُرفض.
+    allocation_root = getattr(root, "customer_advance_allocation", None)
+    if allocation_root is not None and depth % 2 == 1:
+        from retail.models import CustomerAdvance
+
+        if allocation_root.advance.status == CustomerAdvance.Status.REVERSED:
+            raise ValueError("الدفعة المقدمة معكوسة — لا يمكن إعادة تطبيق تخصيص عليها بعكس قيد العكس.")
+    if allocation_root is not None:
+        from retail.models import CustomerAdvance, CustomerAdvanceAllocation
+        from retail.services import _advance_status
+
+        allocation = CustomerAdvanceAllocation.objects.select_for_update().get(pk=allocation_root.pk)
+        alloc_advance = CustomerAdvance.objects.select_for_update().get(pk=allocation.advance_id)
+        applied = depth % 2 == 0
+        if applied and not allocation.reversed:
+            allocation.reversed = True
+            alloc_advance.allocated_amount -= allocation.amount
+        elif not applied and allocation.reversed:
+            allocation.reversed = False
+            alloc_advance.allocated_amount += allocation.amount
+        allocation.save(update_fields=["reversed"])
+        if alloc_advance.status != CustomerAdvance.Status.REVERSED:
+            alloc_advance.status = _advance_status(alloc_advance)
+        alloc_advance.save(update_fields=["allocated_amount", "status"])
+    # عكس قيد رد من دفعة مقدمة يزامن الرد والدفعة كذلك، وإلا عاد التزام
+    # 2140 في الأستاذ وبقي refunded_amount محسوبًا.
+    refund_txn = getattr(root, "treasury_transaction", None)
+    refund_root = getattr(refund_txn, "customer_advance_refund", None) if refund_txn is not None else None
+    if refund_root is not None:
+        from retail.models import CustomerAdvance, CustomerAdvanceRefund
+        from retail.services import _advance_status
+
+        refund = CustomerAdvanceRefund.objects.select_for_update().get(pk=refund_root.pk)
+        refund_advance = CustomerAdvance.objects.select_for_update().get(pk=refund.advance_id)
+        applied = depth % 2 == 0
+        if applied and not refund.reversed:
+            refund.reversed = True
+            refund_advance.refunded_amount -= refund.amount
+        elif not applied and refund.reversed:
+            refund.reversed = False
+            refund_advance.refunded_amount += refund.amount
+        refund.save(update_fields=["reversed"])
+        if refund_advance.status != CustomerAdvance.Status.REVERSED:
+            refund_advance.status = _advance_status(refund_advance)
+        refund_advance.save(update_fields=["refunded_amount", "status"])
     # عكس قيد قبض الدفعة المقدمة نفسه من اليومية يزامن حالتها:
     # عكس القبض يجعلها REVERSED (لا تبقى OPEN بلا التزام ولا نقدية
     # في الأستاذ)، وعكس العكس يعيدها لحالتها بحسب المعترف به.
@@ -1616,12 +1676,10 @@ def reverse_journal(
         locked_advance = CustomerAdvance.objects.select_for_update().get(pk=receipt_advance.pk)
         if depth % 2 == 0:
             locked_advance.status = CustomerAdvance.Status.REVERSED
-        elif locked_advance.recognized_amount <= 0:
-            locked_advance.status = CustomerAdvance.Status.OPEN
-        elif locked_advance.recognized_amount >= locked_advance.amount:
-            locked_advance.status = CustomerAdvance.Status.RECOGNIZED
         else:
-            locked_advance.status = CustomerAdvance.Status.PARTIALLY_RECOGNIZED
+            from retail.services import _advance_status
+
+            locked_advance.status = _advance_status(locked_advance)
         locked_advance.save(update_fields=["status"])
     # عكس قيد استبعاد أصل/مكوّن من شاشة القيود يزامن مستند
     # الاستبعاد وحالة الأصل في المعاملة نفسها، وإلا عاد الأستاذ

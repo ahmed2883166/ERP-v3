@@ -2136,15 +2136,30 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     """دفعة مقدمة من عميل قبل وجود فاتورة — التزام إيراد مقدم (2140).
 
     مستند مستقل: النقدية مدين مقابل التزام الإيراد المقدم دائن،
-    ولا يمس ذمم العميل (1100) ولا الإيراد. عند استحقاق الإيراد
-    يُنقل الالتزام إلى حساب الإيراد عبر سجلات الاعتراف
-    (CustomerAdvanceRecognition) جزئيًا أو كليًا.
+    ولا يمس ذمم العميل (1100) ولا الإيراد.
+
+    ثلاث طرق لتصفية الالتزام، لكل منها قيده وربطه المحاسبي:
+    - تخصيص على فاتورة (CustomerAdvanceAllocation): مدين 2140 /
+      دائن 1100 — يسدّد ذمة الفاتورة بلا إيراد جديد. يُستهلك تلقائيًا
+      على أقدم فاتورة آجلة عند ترحيلها، أو يدويًا على فاتورة محددة.
+    - اعتراف بإيراد بلا فاتورة (CustomerAdvanceRecognition): مدين
+      2140 / دائن الإيراد — قرار محاسبي لصلاحية أعلى.
+    - رد جزئي/كلي للعميل (CustomerAdvanceRefund): مدين 2140 /
+      دائن الخزينة.
+    والرصيد المتبقي = المبلغ − المعترف به − المخصص − المردود.
     """
 
     class Status(models.TextChoices):
         OPEN = "OPEN", "مفتوحة"
         PARTIALLY_RECOGNIZED = "PARTIALLY_RECOGNIZED", "معترف بها جزئيًا"
         RECOGNIZED = "RECOGNIZED", "معترف بها بالكامل"
+        PARTIALLY_ALLOCATED = "PARTIALLY_ALLOCATED", "مخصصة جزئيًا على فواتير"
+        # ALLOCATED: استُهلكت بالكامل على فواتير (مع اعتراف جزئي أو بلا
+        # اعتراف) — عمودا recognized_amount وallocated_amount يبيّنان
+        # التوزيع، والحالة تصف الاستهلاك لا مصدره.
+        ALLOCATED = "ALLOCATED", "مخصصة بالكامل على فواتير"
+        PARTIALLY_REFUNDED = "PARTIALLY_REFUNDED", "مردود منها جزئيًا"
+        REFUNDED = "REFUNDED", "مردودة بالكامل"
         REVERSED = "REVERSED", "معكوسة"
 
     company = models.ForeignKey(
@@ -2174,6 +2189,8 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     advance_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     recognized_amount = models.DecimalField("المعترف به إيرادًا", default=Decimal("0"), **MONEY)
+    allocated_amount = models.DecimalField("المخصص على فواتير", default=Decimal("0"), **MONEY)
+    refunded_amount = models.DecimalField("المردود للعميل", default=Decimal("0"), **MONEY)
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.OPEN)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
@@ -2192,7 +2209,7 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
 
     @property
     def remaining_amount(self):
-        return self.amount - self.recognized_amount
+        return self.amount - self.recognized_amount - self.allocated_amount - self.refunded_amount
 
 
 class CustomerAdvanceRecognition(models.Model):
@@ -2203,9 +2220,13 @@ class CustomerAdvanceRecognition(models.Model):
     )
     amount = models.DecimalField("المبلغ", **MONEY)
     recognition_date = models.DateField("تاريخ الاعتراف")
-    # الفاتورة التي يستند إليها الاعتراف (بند محتمل من مراجعة 15 ديسمبر):
-    # بلا ربط، يُعترف بإيراد بلا بيع يقابله فيتضاعف الإيراد عند إصدار
-    # الفاتورة لاحقًا. الاعتراف بلا فاتورة يبقى ممكنًا بصلاحية أعلى.
+    # مهجور (مراجعة 15 ديسمبر): كان ربطًا مرجعيًا للفاتورة بلا ربط
+    # محاسبي، فيُعترف بالإيراد ثم تُرحَّل الفاتورة بالإيراد نفسه فيتضاعف
+    # الإيراد وتبقى ذمة العميل قائمة رغم سداده. البديل المحاسبي
+    # CustomerAdvanceAllocation (مدين 2140 / دائن 1100). يُحتفظ بالحقل
+    # لقراءة السجلات التاريخية فقط، ويرفض recognize_customer_advance
+    # أي اعتراف جديد مربوط بفاتورة. الاعتراف بلا فاتورة يبقى ممكنًا
+    # بصلاحية أعلى.
     sales_invoice = models.ForeignKey(
         "retail.SalesInvoice",
         on_delete=models.PROTECT,
@@ -2237,6 +2258,96 @@ class CustomerAdvanceRecognition(models.Model):
 
     def __str__(self):
         return f"{self.advance.number} — {self.amount}"
+
+
+class CustomerAdvanceAllocation(models.Model):
+    """تخصيص دفعة مقدمة على فاتورة بيع: مدين 2140 / دائن 1100.
+
+    هذا هو الربط المحاسبي الفعلي (بمبلغ وقيد)، لا حقل مرجعي: تخصيص
+    10,000 على فاتورة 10,000 يُطفئ التزام 2140 ويسدّد ذمة 1100 بلا
+    إيراد جديد، فالإيراد يُعترف به مرة واحدة في قيد الفاتورة.
+
+    القيد مستقل عن قيد الفاتورة، فيُعكس التخصيص وحده (من مساره أو من
+    دفتر اليومية) أو تُرفض فاتورته حتى يُعكس، على قاعدة عكس الإيصالات
+    المرتبطة والاستهلاك المكافئ للمورّد.
+    """
+
+    advance = models.ForeignKey(
+        CustomerAdvance, on_delete=models.PROTECT, verbose_name="الدفعة المقدمة", related_name="allocations"
+    )
+    invoice = models.ForeignKey(
+        "retail.SalesInvoice",
+        on_delete=models.PROTECT,
+        verbose_name="الفاتورة",
+        related_name="advance_allocations",
+    )
+    amount = models.DecimalField("المبلغ المخصص", **MONEY)
+    allocation_date = models.DateField("تاريخ التخصيص")
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="customer_advance_allocation",
+    )
+    reversed = models.BooleanField("معكوس", default=False)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="أنشأها"
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تخصيص دفعة مقدمة على فاتورة"
+        verbose_name_plural = "تخصيصات الدفعات المقدمة"
+        ordering = ["-allocation_date", "-id"]
+
+    def __str__(self):
+        return f"{self.advance.number} ← {self.invoice.number}: {self.amount}"
+
+
+class CustomerAdvanceRefund(models.Model):
+    """رد جزئي/كلي من دفعة مقدمة: مدين 2140 / دائن الخزينة.
+
+    ردّ نقد للعميل مقابل تخفيض التزام الإيراد المقدم — لا يمس 1100
+    ولا الإيراد. السقف هو الرصيد غير المستهلك (غير المعترف به وغير
+    المخصص وغير المردود سابقًا)، فيبقى الالتزام المتبقي قائمًا.
+    """
+
+    advance = models.ForeignKey(
+        CustomerAdvance, on_delete=models.PROTECT, verbose_name="الدفعة المقدمة", related_name="refunds"
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك",
+        related_name="customer_advance_refunds",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="customer_advance_refund",
+    )
+    amount = models.DecimalField("المبلغ", **MONEY)
+    refund_date = models.DateField("تاريخ الرد")
+    reversed = models.BooleanField("معكوس", default=False)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="أنشأها"
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "رد من دفعة مقدمة"
+        verbose_name_plural = "ردود الدفعات المقدمة"
+        ordering = ["-refund_date", "-id"]
+
+    def __str__(self):
+        return f"{self.advance.number} — رد {self.amount}"
 
 
 class SalesInvoiceAdjustmentItem(models.Model):

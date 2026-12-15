@@ -12,6 +12,7 @@ from accounting.services import (
     get_or_create_account,
     post_journal,
     reverse_journal,
+    treasury_journal_is_effective,
 )
 from audit.services import log_action
 from core.confirmations import negative_treasury_confirmed
@@ -21,42 +22,51 @@ from core.clock import today as clock_today
 from django.utils import timezone
 
 
-def treasury_balance_as_of(account, day=None):
-    """الرصيد الحالي للخزينة كما في يوم — لا كما في آخر ترحيل.
+def available_balance_as_of(account, day=None):
+    """النقدية المتاحة في حساب خزينة حتى يوم: رصيد الأستاذ في ذلك اليوم.
 
-    الرصيد المخزَّن (current_balance) يُحدَّث مع كل ترحيل، فحركة بتاريخ
-    مستقبلي (سلفة مجدولة، إهلاك/استحقاق لم يحن) تنقص الرصيد اليوم رغم أن
-    نقدها لم يخرج بعد. القاعدة: الرصيد الحالي يحسب الحركات بتاريخ <= اليوم
-    فقط، فالحركات والتحويلات المؤرخة بعد اليوم تُستبعد من الرقم المعروض
-    ومن فحص الرصيد السالب. الرقم المخزَّن يبقى مجموع كل ما رُحّل (مرجع
-    المطابقة الدفتري)، والفرق بينه وبين هذا الرقم هو أثر الحركات المؤجلة.
+    مصدر واحد لكل قارئ يحتاج «المتاح»: بوابة الرصيد السالب، التحويل بين
+    الخزائن، عرض رصيد الخزينة، تخطيط الالتزامات النقدية، ومؤشر اللوحة.
+
+    الحساب: الرصيد الدفتري المخزَّن (current_balance، مجموع كل ما رُحّل)
+    مطروحًا منه أثر الحركات الفعّالة المؤرخة بعد اليوم — فيساوي رصيد
+    الأستاذ حتى ذلك اليوم. الحركة المؤرخة بعد اليوم لا تخصم من متاح اليوم،
+    والحركة المعكوسة لا أثر لها (قيد العكس فعّال ويلغي أصلها) فلا تُخصم
+    ولا تُطرح أصلًا. ويُحسب لكل حساب خزينة على حِدة لا لكل حساب دليل:
+    عدة صناديق قد تشترك في حساب دليل واحد (1000 لكل فرع)، وقراءة رصيد
+    الدليل كانت تنسب رصيد كل الصناديق لكل صندوق.
     """
-    from django.db.models import Q, Sum
-
     day = day or clock_today()
-    future = TreasuryTransaction.objects.filter(treasury_account=account, transaction_date__gt=day).aggregate(
-        receipts=Sum("amount", filter=Q(kind=TreasuryTransaction.Kind.RECEIPT)),
-        payments=Sum("amount", filter=Q(kind=TreasuryTransaction.Kind.PAYMENT)),
+    # الرصيد من الصف الحالي لا من الكائن الممرَّر: قد يكون محمَّلًا قبل
+    # آخر ترحيل (شاشة تُعيد الحساب بعد حركة على الكائن نفسه).
+    balance = Decimal(TreasuryAccount.objects.values_list("current_balance", flat=True).get(pk=account.pk))
+    future_txns = TreasuryTransaction.objects.filter(treasury_account=account, transaction_date__gt=day).select_related(
+        "journal_entry"
     )
+    for txn in future_txns:
+        if not treasury_journal_is_effective(txn):
+            continue
+        balance -= txn.amount if txn.kind == TreasuryTransaction.Kind.RECEIPT else -txn.amount
     future_in = TreasuryTransfer.objects.filter(
         to_account=account,
         transfer_date__gt=day,
         status=TreasuryTransfer.Status.POSTED,
         reversal_entry__isnull=True,
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    )
     future_out = TreasuryTransfer.objects.filter(
         from_account=account,
         transfer_date__gt=day,
         status=TreasuryTransfer.Status.POSTED,
         reversal_entry__isnull=True,
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    return (
-        Decimal(account.current_balance)
-        - (future["receipts"] or Decimal("0"))
-        + (future["payments"] or Decimal("0"))
-        + future_out
-        - future_in
     )
+    balance -= sum((row.amount for row in future_in), Decimal("0"))
+    balance += sum((row.amount for row in future_out), Decimal("0"))
+    return balance
+
+
+def treasury_balance_as_of(account, day=None):
+    """اسم قديم محفوظ للتوافق — نفس available_balance_as_of."""
+    return available_balance_as_of(account, day)
 
 
 def _money(value):
@@ -440,11 +450,14 @@ def _execute_treasury_posting(
         lines.append({"account": locked.account, "debit": Decimal("0"), "credit": amount})
 
     confirmed_negative = None
-    # الرصيد المعروض/المفحوص على تاريخ <= اليوم: حركة مؤرخة في المستقبل
-    # لا تُنقص رصيد اليوم، ولا يُفحص بها رصيد اليوم أصلًا لأن النقد يخرج
-    # في تاريخها لا الآن.
+    # الفحص على رصيد الأستاذ حتى تاريخ الحركة نفسها لا حتى اليوم: صرف
+    # مؤرخ 1 مارس برصيد يومها 2,000 كان يمرّ لأن رصيد اليوم 10,000،
+    # فيبقى الحساب سالبًا 6,000 في ذلك التاريخ بلا تحذير. والعكس كذلك:
+    # صرف مؤرخ في الماضي ورصيد يومه يكفيه كان يُرفض لأن رصيد اليوم
+    # أقل. والحركة المستقبلية تبقى كما كانت (لا تُفحص هنا) —
+    # post_journal يفحصها بتاريخ قيدها برصيدها المتوقع حينها.
     today = clock_today()
-    available = treasury_balance_as_of(locked, today)
+    available = available_balance_as_of(locked, transaction_date)
     if kind == TreasuryTransaction.Kind.PAYMENT and transaction_date <= today:
         if available < amount:
             confirmed = (
@@ -465,8 +478,8 @@ def _execute_treasury_posting(
             confirmed_negative = {
                 "account_code": locked.account.code,
                 "account_name": locked.name,
-                "current_balance": str(locked.current_balance),
-                "resulting_balance": str(locked.current_balance - amount),
+                "current_balance": str(available),
+                "resulting_balance": str(available - amount),
                 "entry_date": str(transaction_date),
             }
 
@@ -478,7 +491,13 @@ def _execute_treasury_posting(
         source_type=journal_source_type or "treasury_transaction",
         source_id=journal_source_id or "",
         created_by=created_by,
-        confirm_negative_treasury=confirm_negative_treasury,
+        # التأكيد يُمرَّر للترحيل فقط حين أنتجت البوابة نفسها تحذيرًا
+        # مؤكَّدًا (وهو الآن محسوب على رصيد تاريخ الحركة). بلا تحذير من
+        # البوابة يُمرَّر False صراحةً: تأكيد جاء لسبب آخر (أو لتحذير
+        # بتاريخ غير تاريخ الحركة) كان يقفل فحص post_journal الحقيقي
+        # ويمرّر الحركة بلا فحصها. False تجعل فحص الترحيل يعمل مستقلًا
+        # ويرفع تحذيره هو إن كان الرصيد سالبًا فعلًا.
+        confirm_negative_treasury=(confirm_negative_treasury if confirmed_negative is not None else False),
         # فرع المستند صاحب الحركة إن مُرّر (دفعة مقدمة بخزينة عامة
         # بلا فرع: قيدها لفرع الدفعة وإلا ظهر التزامها بلا فرع
         # واعترافها مدينًا في فرعها فيختلف ميزان الفرع)، وإلا فرع
@@ -678,7 +697,11 @@ def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, crea
             raise ValueError(f"حساب الخزينة «{account.name}» غير نشط.")
 
     confirmed_negative = None
-    if sender.current_balance < amount:
+    # رصيد الأستاذ حتى تاريخ التحويل لا الحقل المخزَّن (الذي يشمل حركات
+    # مستقبلية): نفس بوابة الحركات، فلا تُرفض تحويلة صحيحة لأن صرفًا
+    # مستقبليًا خفّض الرصيد المخزَّن، ولا تمرّ تحويلة تجعل تاريخها سالبًا.
+    available = available_balance_as_of(sender, transfer_date)
+    if available < amount:
         confirmed = (
             negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
         )
@@ -688,8 +711,8 @@ def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, crea
                     {
                         "account_code": sender.account.code,
                         "account_name": sender.name,
-                        "current_balance": sender.current_balance,
-                        "resulting_balance": sender.current_balance - amount,
+                        "current_balance": available,
+                        "resulting_balance": available - amount,
                         "entry_date": transfer_date,
                     }
                 ]
@@ -697,8 +720,8 @@ def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, crea
         confirmed_negative = {
             "account_code": sender.account.code,
             "account_name": sender.name,
-            "current_balance": str(sender.current_balance),
-            "resulting_balance": str(sender.current_balance - amount),
+            "current_balance": str(available),
+            "resulting_balance": str(available - amount),
             "entry_date": str(transfer_date),
         }
 

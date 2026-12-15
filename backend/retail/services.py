@@ -529,7 +529,9 @@ def _customer_invoice_carrying_remaining(
         advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
     if branch is not None:
         advance_qs = advance_qs.filter(invoice__branch=branch)
-    for invoice_id, amount in advance_qs.values_list("invoice_id", "amount"):
+    for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
+        "invoice_id", "net"
+    ):
         stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
     pool_qs = CustomerReceipt.objects.filter(company=company, customer=customer).select_related(
         "treasury_transaction__journal_entry"
@@ -649,7 +651,9 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
     if branch is not None:
         advance_qs = advance_qs.filter(invoice__branch=branch)
-    for invoice_id, amount in advance_qs.values_list("invoice_id", "amount"):
+    for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
+        "invoice_id", "net"
+    ):
         stored[invoice_id] += amount
 
     allocated = defaultdict(set)
@@ -945,7 +949,9 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
         advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
     if branch is not None:
         advance_qs = advance_qs.filter(invoice__branch=branch)
-    for invoice_id, amount in advance_qs.values_list("invoice_id", "amount"):
+    for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
+        "invoice_id", "net"
+    ):
         stored[invoice_id] += amount
 
     allocated = defaultdict(set)
@@ -1137,7 +1143,9 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
             if branch is not None:
                 advance_qs = advance_qs.filter(invoice__branch=branch)
-            for invoice_id, amount in advance_qs.values_list("invoice_id", "amount"):
+            for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
+                "invoice_id", "net"
+            ):
                 stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
             # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
             # الإيصالات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
@@ -3275,8 +3283,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
 
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
         _assert_treasury_for_document(locked, sales_return.branch, label="المرتجع")
-        if locked.current_balance < refund_total:
-            raise ValueError("رصيد حساب الخزينة لا يكفي لرد المبلغ.")
+        # لا رفض نهائي عند نقص الرصيد: الرد صرف كأي صرف، ويمرّ على بوابة
+        # الرصيد السالب نفسها في post_journal (رصيد الأستاذ حتى تاريخ
+        # المرتجع) فيتوقف برد 409 يطلب تأكيدًا صريحًا بدل حظر دائم.
         refund_account = locked.account
     elif sales_return.customer is not None:
         refund_account = get_account(company, "1100")
@@ -3692,7 +3701,7 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     # أصلًا فتبدو الفاتورة مسددة أكثر من الواقع.
     advance_allocations = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
         effective_linked_journal_q("journal_entry")
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     return (owed - returns - direct - stored - advance_allocations).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
@@ -6619,7 +6628,7 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
 
 
 def _post_customer_advance_allocation(
-    advance, invoice, amount, *, allocation_date, notes="", created_by=None, origin="AUTO"
+    advance, invoice, amount, *, allocation_date, notes="", created_by=None, origin="AUTO", fx=None
 ):
     """ترحيل تخصيص واحد: مدين 2140 / دائن 1100 + سجل التخصيص + تحديث الدفعة.
 
@@ -6630,21 +6639,51 @@ def _post_customer_advance_allocation(
     دفعة وفاتورة محددتين). كل تخصيص يدوي يُسجَّل في سجل التدقيق بمن
     أنشأه ووقته والمبلغ والدفعة والفاتورة.
     """
-    entry = post_journal(
-        company=advance.company,
-        entry_date=allocation_date,
-        description=f"تخصيص دفعة مقدمة {advance.number} على فاتورة {invoice.number}",
-        lines=[
+    # فاتورة أجنبية: القيد بعملة الفاتورة وبسعرها، والمبلغ الأجنبي
+    # المقابل = الأساسي ÷ سعر الفاتورة — فلا تبقى ذمة 1100 الأجنبية
+    # كاملة بعد سداد جزء منها، وتُحسب إعادة التقييم على المتبقي وحده.
+    # سعر القيد = المبلغ ÷ المبلغ الأجنبي (فرق تقريب أقل من مليم) حتى
+    # يتحقق شرط post_journal: الأساسي = الأجنبي × السعر.
+    if fx is not None:
+        currency = invoice.currency
+        rate = fx["rate"]
+        lines = [
+            {
+                "account": get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
+                "debit": amount,
+                "credit": Decimal("0"),
+                "debit_fc": fx["fc_settled"],
+                "credit_fc": Decimal("0"),
+            },
+            {
+                "account": get_account(advance.company, "1100"),
+                "debit": Decimal("0"),
+                "credit": amount,
+                "debit_fc": Decimal("0"),
+                "credit_fc": fx["fc_settled"],
+            },
+        ]
+    else:
+        currency = None
+        rate = None
+        lines = [
             {
                 "account": get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
                 "debit": amount,
                 "credit": Decimal("0"),
             },
             {"account": get_account(advance.company, "1100"), "debit": Decimal("0"), "credit": amount},
-        ],
+        ]
+    entry = post_journal(
+        company=advance.company,
+        entry_date=allocation_date,
+        description=f"تخصيص دفعة مقدمة {advance.number} على فاتورة {invoice.number}",
+        lines=lines,
         source_type="customer_advance_allocation",
         source_id=f"{advance.number}:{invoice.number}",
         created_by=created_by,
+        currency=currency,
+        exchange_rate=rate,
         branch=advance.branch,
     )
     allocation = CustomerAdvanceAllocation.objects.create(
@@ -6654,9 +6693,65 @@ def _post_customer_advance_allocation(
         allocation_date=allocation_date,
         journal_entry=entry,
         origin=origin,
+        settled_fc=fx["fc_settled"] if fx else None,
+        settled_base=(fx.get("settled_original_base") or amount) if fx else None,
+        carrying_settled=(fx.get("carrying_settled") or amount) if fx else None,
         notes=notes,
         created_by=created_by,
     )
+    # فرق العملة المحقق عند التخصيص — كما في الإيصال: النقد (المقدم)
+    # مقابل القيمة الدفترية للجزء المسدد. القيد الأجنبي يحمل حركة الأجنبي
+    # وحدها، وفرق الأساسي لا يدخل قيدًا بعملة أجنبية (يلزمه توازن أجنبي)،
+    # فيُرحّل في قيد مستقل بالعملة الأساسية على 4710/5710 و1100.
+    if fx is not None and fx.get("realized_signed"):
+        realized = Decimal(str(fx["realized_signed"]))
+        if realized != 0:
+            realized_lines = (
+                [
+                    {
+                        "account": get_or_create_account(advance.company, "5710"),
+                        "debit": -realized,
+                        "credit": Decimal("0"),
+                    },
+                    {"account": get_account(advance.company, "1100"), "debit": Decimal("0"), "credit": -realized},
+                ]
+                if realized < 0
+                else [
+                    {"account": get_account(advance.company, "1100"), "debit": realized, "credit": Decimal("0")},
+                    {
+                        "account": get_or_create_account(advance.company, "4710"),
+                        "debit": Decimal("0"),
+                        "credit": realized,
+                    },
+                ]
+            )
+            post_journal(
+                company=advance.company,
+                entry_date=allocation_date,
+                description=f"فرق عملة محقق — تخصيص دفعة مقدمة {advance.number} على فاتورة {invoice.number}",
+                lines=realized_lines,
+                source_type="customer_advance_allocation_fx",
+                source_id=str(allocation.pk),
+                created_by=created_by,
+                branch=advance.branch,
+            )
+    # فرق العملة غير المحقق الذي خرج مع الجزء المسدد يُنقل إلى المحقق
+    # في نفس وقت التخصيص — كما يفعل الإيصال: بلا هذا يبقى في 4720/5720
+    # حتى إعادة التقييم التالية، ويظهر الفرق محققًا هناك متأخرًا.
+    if fx is not None and fx.get("carrying_settled") is not None and fx.get("settled_original_base") is not None:
+        settled_unrealized = fx["carrying_settled"] - fx["settled_original_base"]
+        if settled_unrealized != 0:
+            from currency.services import reclassify_settled_unrealized_fx
+
+            reclassify_settled_unrealized_fx(
+                company=advance.company,
+                unrealized=settled_unrealized,
+                entry_date=allocation_date,
+                settlement_entry=entry,
+                user=created_by,
+                branch=advance.branch,
+                label=f"تخصيص مقدم {advance.number}",
+            )
     advance.allocated_amount += amount
     advance.status = _advance_status(advance)
     advance.save(update_fields=["allocated_amount", "status"])
@@ -6724,6 +6819,9 @@ def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None,
     remaining_invoice = invoice_remaining_for_allocation(advance.company, invoice)
     if amount > remaining_invoice:
         raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من المتبقي على الفاتورة ({remaining_invoice}).")
+    fx = _advance_allocation_fx(
+        advance.company, invoice, amount, remaining_base=remaining_invoice, on_date=allocation_date
+    )
     # تخصيص يدوي صريح: يتخطى ترتيب الأقدم أولًا، ويخرج الدفعة من
     # الاستهلاك التلقائي بعد ذلك (consume_customer_advances_on_invoice).
     return _post_customer_advance_allocation(
@@ -6734,7 +6832,48 @@ def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None,
         notes=notes,
         created_by=created_by,
         origin=CustomerAdvanceAllocation.Origin.MANUAL,
+        fx=fx,
     )
+
+
+def _advance_allocation_fx(company, invoice, amount, *, remaining_base=None, on_date=None):
+    """المبلغ الأجنبي والقيمة الدفترية لتخصيص دفعة مقدمة على فاتورة أجنبية.
+
+    القاعدة: الذمة والفاتورة بعملة أجنبية، والمقدم بالجنيه. المقارنة
+    والسقف بالعملة الأساسية (إجمالي الفاتورة محفوظ أساسيًا)، والمبلغ
+    الأجنبي المسدد = المبلغ الأساسي ÷ سعر صرف الفاتورة — فلا يبقى رصيد
+    1100 الأجنبي كاملًا بعد السداد. سعر القيد يُضبط على المبلغ ÷
+    المبلغ الأجنبي ليبقى الأساسي = الأجنبي × السعر بمليم التقريب.
+
+    ومع remaining_base تُحسب القيمة الدفترية للجزء المسدد بنفس دالة
+    الإيصال (settled_invoice_fx): المتبقي الأصلي + نصيبه من فروق إعادة
+    التقييم المتراكمة. بلا ذلك كان carrying_settled = settled_base
+    فتُحمل فروق الجزء المسدد على المتبقي، وتُسجَّل في إعادة التقييم
+    التالية غير محققة بدل أن تتحقق وقت التخصيص.
+    """
+    if not invoice.currency_id or invoice.currency_id == company.currency_id:
+        return None
+    invoice_rate = Decimal(str(invoice.exchange_rate or 0))
+    if invoice_rate <= 0:
+        return None
+    fc = (Decimal(str(amount)) / invoice_rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    if fc <= 0:
+        return None
+    simple = {"fc_settled": fc, "rate": (Decimal(str(amount)) / fc).quantize(Decimal("0.000001"))}
+    if remaining_base is None:
+        return simple
+    from currency.services import settled_invoice_fx
+
+    full = settled_invoice_fx(
+        company,
+        kind="SALES",
+        invoice=invoice,
+        cash_amount=amount,
+        settlement_date=on_date,
+        remaining_base_original=remaining_base,
+        amount_fc=fc,
+    )
+    return full or simple
 
 
 @transaction.atomic
@@ -6776,6 +6915,10 @@ def consume_customer_advances_on_invoice(invoice, user=None):
         if remaining <= 0:
             continue
         take = min(remaining, owed)
+        remaining_invoice = invoice_remaining_for_allocation(invoice.company, invoice)
+        fx = _advance_allocation_fx(
+            invoice.company, invoice, take, remaining_base=remaining_invoice, on_date=invoice.invoice_date
+        )
         allocations.append(
             _post_customer_advance_allocation(
                 advance,
@@ -6785,6 +6928,7 @@ def consume_customer_advances_on_invoice(invoice, user=None):
                 notes="تخصيص تلقائي عند ترحيل الفاتورة",
                 created_by=user,
                 origin=CustomerAdvanceAllocation.Origin.AUTO,
+                fx=fx,
             )
         )
         owed -= take
@@ -6805,8 +6949,26 @@ def reverse_customer_advance_allocation(allocation, *, created_by=None) -> Custo
     if advance.status == CustomerAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس تخصيص منها.")
     if allocation.journal_entry_id:
+        from accounting.models import JournalEntry
+
+        from currency.services import reverse_settled_unrealized_fx
+
         journal_number = allocation.journal_entry.number
-        reverse_journal(allocation.journal_entry, created_by=created_by)
+        settlement_entry = allocation.journal_entry
+        reversal = reverse_journal(settlement_entry, created_by=created_by)
+        # فرق العملة المحقق وإعادة التصنيف المرتبطان بالتخصيص يُعكسان معه:
+        # بدونهما يبقى 1100 ناقصًا بالقيمة الدفترية بعد عكس التخصيص،
+        # والخسارة المحققة قائمة، ونصيب الفرق يخرج من المتبقي في
+        # التخصيص التالي (settled_portion من صف لم يعد قائمًا).
+        for extra in JournalEntry.objects.filter(
+            company_id=advance.company_id,
+            source_type="customer_advance_allocation_fx",
+            source_id=str(allocation.pk),
+            status=JournalEntry.Status.POSTED,
+            reversal_of__isnull=True,
+        ).order_by("pk"):
+            reverse_journal(extra, created_by=created_by, entry_date=reversal.entry_date)
+        reverse_settled_unrealized_fx(settlement_entry, reversal, user=created_by)
         allocation.refresh_from_db()
         advance.refresh_from_db()
         log_action(

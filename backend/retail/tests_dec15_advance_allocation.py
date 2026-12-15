@@ -18,6 +18,9 @@ from django.test import TestCase
 from accounting.models import JournalLine
 from accounting.services import get_account, reverse_journal
 from audit.models import AuditLog
+from core.services import get_or_create_currency
+from currency.models import ExchangeRate
+from currency.services import invoice_revaluation_preview
 from partners.services import create_customer_with_opening
 from retail.costing import receive_stock
 from retail.models import CustomerAdvance, CustomerAdvanceAllocation, Product, SalesInvoice
@@ -452,6 +455,44 @@ class CustomerAdvanceAllocationTests(TestCase):
         )
         self.assertEqual(entry.user_id, self.user.pk)
         self.assertFalse(entry.details["locked"])
+
+    # 24) فاتورة أجنبية: القيد يحمل المبلغ الأجنبي وسعر الصرف، والذمة
+    # الأجنبية تنقص بالمقدار المسدد، وإعادة التقييم على المتبقي وحده.
+    def test_fx_invoice_allocation_settles_foreign_balance(self):
+        usd = get_or_create_currency("USD")
+        advance = self._advance("20000")
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            currency=usd,
+            exchange_rate=Decimal("50"),
+        )
+        invoice.lines.create(
+            product=self.product, quantity=Decimal("10"), unit_price=Decimal("100"), tax_rate=Decimal("0")
+        )
+        self._post(invoice)
+        invoice.refresh_from_db()
+        advance.refresh_from_db()
+        allocation = invoice.advance_allocations.get()
+        self.assertEqual(allocation.amount, Decimal("20000"))
+        self.assertEqual(allocation.settled_fc, Decimal("400"))
+        self.assertEqual(advance.status, CustomerAdvance.Status.ALLOCATED)
+        # بالجنيه: 50,000 − 20,000 = 30,000. وبالأجنبي: 1,000 − 400 = 600.
+        self.assertEqual(gl_balance(self.company, "1100"), Decimal("30000"))
+        fc_lines = JournalLine.objects.filter(entry__company=self.company, account__code="1100")
+        fc_balance = sum((line.debit_fc - line.credit_fc for line in fc_lines), Decimal("0"))
+        self.assertEqual(fc_balance, Decimal("600"))
+        # إعادة التقييم على المتبقي (600$) لا على الفاتورة كلها.
+        ExchangeRate.objects.create(company=self.company, currency=usd, rate_date=self.today, rate=Decimal("55"))
+        preview = invoice_revaluation_preview(self.company, usd, self.today)
+        row = next(item for item in preview["details"] if item["invoice_id"] == invoice.pk)
+        self.assertEqual(Decimal(row["remaining_fc"]), Decimal("600"))
+        self.assertEqual(Decimal(row["remaining_base_original"]), Decimal("30000"))
+        # 600 × 55 = 33,000 مقابل قيمة دفترية 30,000 → فرق 3,000.
+        self.assertEqual(Decimal(row["difference"]), Decimal("3000"))
 
     # 16) فاتورة نقدية لا تُخصَّص عليها الدفعة المقدمة (محصّلة أصلًا).
     def test_cash_invoice_is_not_allocated(self):

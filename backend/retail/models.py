@@ -2313,6 +2313,13 @@ class CustomerAdvanceAllocation(models.Model):
         MANUAL = "MANUAL", "يدوي من المحاسب"
 
     amount = models.DecimalField("المبلغ المخصص", **MONEY)
+    # فاتورة أجنبية: مبلغ التخصيص بالجنيه، والقيمة الدفترية للجزء
+    # المسدد والمبلغ الأجنبي المقابل يُحفظان لحظة التخصيص — بهما يُحسب
+    # الفرق المحقق (4710/5710) ولا يعود نصيب الجزء المسدد من فروق
+    # إعادة التقييم إلى المتبقي. فاتورة أساسية: تبقى الثلاثة فارغة.
+    settled_fc = models.DecimalField("المبلغ الأجنبي المسدد", null=True, blank=True, **MONEY)
+    settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)
+    carrying_settled = models.DecimalField("القيمة الدفترية المسددة", null=True, blank=True, **MONEY)
     allocation_date = models.DateField("تاريخ التخصيص")
     origin = models.CharField("مصدر التخصيص", max_length=8, choices=Origin.choices, default=Origin.AUTO)
     journal_entry = models.OneToOneField(

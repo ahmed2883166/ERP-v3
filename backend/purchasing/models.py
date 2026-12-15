@@ -1006,6 +1006,12 @@ class SupplierAdvanceConsumption(models.Model):
         PurchaseInvoice, on_delete=models.PROTECT, verbose_name="فاتورة الشراء", related_name="advance_consumptions"
     )
     amount = models.DecimalField("المبلغ", **MONEY)
+    # فاتورة أجنبية: المبلغ الأجنبي المقابل للاستهلاك والقيمة الدفترية
+    # للجزء المسدد. بهما ينقص رصيد 2000 الأجنبي مع الاستهلاك، ويخرج
+    # نصيب الجزء المسدد من فروق إعادة التقييم. فاتورة أساسية: فارغة.
+    settled_fc = models.DecimalField("المبلغ الأجنبي المسدد", null=True, blank=True, **MONEY)
+    settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)
+    carrying_settled = models.DecimalField("القيمة الدفترية المسددة", null=True, blank=True, **MONEY)
     consumption_date = models.DateField("تاريخ الاستهلاك")
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",

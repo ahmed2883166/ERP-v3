@@ -1871,7 +1871,9 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     )
     if as_of_date is not None:
         consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
-    for row in consumption_qs.values("invoice_id").annotate(total=Sum("amount")):
+    for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
+        "invoice_id", "total"
+    ):
         stored[row["invoice_id"]] = stored.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
     allocated_qs = PaymentAllocation.objects.filter(
         payment__company=company,
@@ -2152,7 +2154,9 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
             consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
         if branch is not None:
             consumption_qs = consumption_qs.filter(invoice__branch=branch)
-        for row in consumption_qs.values("invoice_id").annotate(total=Sum("amount")):
+        for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
+            "invoice_id", "total"
+        ):
             explicit[row["invoice_id"]] = explicit.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
         opening = Decimal("0")
         supplier = Supplier.objects.filter(company=company, pk=supplier_id).first()
@@ -2292,7 +2296,7 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     consumed = SupplierAdvanceConsumption.objects.filter(
         effective_linked_journal_q("journal_entry"), invoice=invoice, reversed=False
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     return (owed - returns - stored - consumed).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
@@ -3262,6 +3266,40 @@ def create_supplier_advance(
     return advance
 
 
+def _supplier_consumption_fx(invoice, amount, *, remaining_base=None):
+    """المبلغ الأجنبي والقيمة الدفترية لاستهلاك مقدم على فاتورة شراء أجنبية.
+
+    نفس قاعدة تخصيص مقدم العميل: المبلغ الأساسي ÷ سعر صرف الفاتورة،
+    وسعر القيد = المبلغ ÷ المبلغ الأجنبي ليتحقق شرط post_journal.
+    ومع remaining_base تُحسب القيمة الدفترية للجزء المستهلك بنفس دالة
+    دفعة المورّد (settled_invoice_fx): المتبقي الأصلي + نصيبه من فروق
+    إعادة التقييم المتراكمة، فلا تُحمل فروق الجزء المسدد على المتبقي.
+    """
+    if not invoice.currency_id or invoice.currency_id == invoice.company.currency_id:
+        return None
+    invoice_rate = Decimal(str(invoice.exchange_rate or 0))
+    if invoice_rate <= 0:
+        return None
+    fc = (Decimal(str(amount)) / invoice_rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    if fc <= 0:
+        return None
+    simple = {"fc_settled": fc, "rate": (Decimal(str(amount)) / fc).quantize(Decimal("0.000001"))}
+    if remaining_base is None:
+        return simple
+    from currency.services import settled_invoice_fx
+
+    full = settled_invoice_fx(
+        invoice.company,
+        kind="PURCHASE",
+        invoice=invoice,
+        cash_amount=amount,
+        settlement_date=invoice.invoice_date,
+        remaining_base_original=remaining_base,
+        amount_fc=fc,
+    )
+    return full or simple
+
+
 @transaction.atomic
 def consume_supplier_advances(invoice, user=None):
     """استهلاك أقدم الدفعات المقدمة على فاتورة مرحّلة: مدين 2000/دائن 1190.
@@ -3292,21 +3330,51 @@ def consume_supplier_advances(invoice, user=None):
         if remaining <= 0:
             continue
         take = min(remaining, owed)
-        entry = post_journal(
-            company=invoice.company,
-            entry_date=invoice.invoice_date,
-            description=f"استهلاك دفعة مقدمة {advance.number} على فاتورة شراء {invoice.number}",
-            lines=[
+        # فاتورة أجنبية: القيد بعملة الفاتورة وبسعرها مع المبلغ الأجنبي
+        # المقابل (المبلغ ÷ سعر الفاتورة)، فتنقص ذمة 2000 الأجنبية
+        # بالمقدار المستهلك ولا تبقى كاملة في إعادة التقييم.
+        remaining_invoice = purchase_invoice_remaining_for_allocation(invoice.company, invoice)
+        fx = _supplier_consumption_fx(invoice, take, remaining_base=remaining_invoice)
+        if fx is not None:
+            currency = invoice.currency
+            rate = fx["rate"]
+            lines = [
+                {
+                    "account": get_account(invoice.company, "2000"),
+                    "debit": take,
+                    "credit": Decimal("0"),
+                    "debit_fc": fx["fc_settled"],
+                    "credit_fc": Decimal("0"),
+                },
+                {
+                    "account": get_or_create_account(invoice.company, SUPPLIER_ADVANCE_CODE),
+                    "debit": Decimal("0"),
+                    "credit": take,
+                    "debit_fc": Decimal("0"),
+                    "credit_fc": fx["fc_settled"],
+                },
+            ]
+        else:
+            currency = None
+            rate = None
+            lines = [
                 {"account": get_account(invoice.company, "2000"), "debit": take, "credit": Decimal("0")},
                 {
                     "account": get_or_create_account(invoice.company, SUPPLIER_ADVANCE_CODE),
                     "debit": Decimal("0"),
                     "credit": take,
                 },
-            ],
+            ]
+        entry = post_journal(
+            company=invoice.company,
+            entry_date=invoice.invoice_date,
+            description=f"استهلاك دفعة مقدمة {advance.number} على فاتورة شراء {invoice.number}",
+            lines=lines,
             source_type="supplier_advance_consumption",
             source_id=str(advance.pk),
             created_by=user,
+            currency=currency,
+            exchange_rate=rate,
             branch=invoice.branch,
         )
         consumptions.append(
@@ -3316,9 +3384,63 @@ def consume_supplier_advances(invoice, user=None):
                 amount=take,
                 consumption_date=invoice.invoice_date,
                 journal_entry=entry,
+                settled_fc=fx["fc_settled"] if fx else None,
+                settled_base=(fx.get("settled_original_base") or take) if fx else None,
+                carrying_settled=(fx.get("carrying_settled") or take) if fx else None,
                 created_by=user,
             )
         )
+        # فرق العملة المحقق عند الاستهلاك كما في دفعة المورّد: النقد
+        # مقابل القيمة الدفترية للجزء المستهلك، في قيد مستقل بالعملة
+        # الأساسية لأن القيد الأجنبي يلزمه توازن أجنبي.
+        if fx is not None and fx.get("realized_signed"):
+            realized = Decimal(str(fx["realized_signed"]))
+            if realized != 0:
+                if realized > 0:
+                    realized_lines = [
+                        {
+                            "account": get_or_create_account(invoice.company, "5710"),
+                            "debit": realized,
+                            "credit": Decimal("0"),
+                        },
+                        {"account": get_account(invoice.company, "2000"), "debit": Decimal("0"), "credit": realized},
+                    ]
+                else:
+                    realized_lines = [
+                        {"account": get_account(invoice.company, "2000"), "debit": -realized, "credit": Decimal("0")},
+                        {
+                            "account": get_or_create_account(invoice.company, "4710"),
+                            "debit": Decimal("0"),
+                            "credit": -realized,
+                        },
+                    ]
+                post_journal(
+                    company=invoice.company,
+                    entry_date=invoice.invoice_date,
+                    description=(f"فرق عملة محقق — استهلاك مقدم {advance.number} على فاتورة شراء {invoice.number}"),
+                    lines=realized_lines,
+                    source_type="supplier_advance_consumption_fx",
+                    source_id=f"{advance.number}:{invoice.number}",
+                    created_by=user,
+                    branch=invoice.branch,
+                )
+        # فرق العملة غير المحقق الذي خرج مع الجزء المستهلك يُنقل إلى
+        # المحقق في نفس وقت الاستهلاك كما في دفعة المورّد: التزام، فزيادة
+        # القيمة الدفترية عن الأصل خسارة (unrealized سالب).
+        if fx is not None and fx.get("carrying_settled") is not None and fx.get("settled_original_base") is not None:
+            settled_unrealized = -(fx["carrying_settled"] - fx["settled_original_base"])
+            if settled_unrealized != 0:
+                from currency.services import reclassify_settled_unrealized_fx
+
+                reclassify_settled_unrealized_fx(
+                    company=invoice.company,
+                    unrealized=settled_unrealized,
+                    entry_date=invoice.invoice_date,
+                    settlement_entry=entry,
+                    user=user,
+                    branch=invoice.branch,
+                    label=f"استهلاك مقدم {advance.number}",
+                )
         previous_consumed = advance.consumed_amount
         advance.consumed_amount += take
         advance.status = _supplier_advance_status(advance)
@@ -3357,8 +3479,25 @@ def reverse_supplier_advance_consumption(consumption, user=None):
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس استهلاك منها.")
     if consumption.journal_entry_id:
         # reverse_journal يزامن الاستهلاك والدفعة بنفسه.
+        from accounting.models import JournalEntry
+
+        from currency.services import reverse_settled_unrealized_fx
+
         journal_number = consumption.journal_entry.number
-        reverse_journal(consumption.journal_entry, created_by=user)
+        settlement_entry = consumption.journal_entry
+        reversal = reverse_journal(settlement_entry, created_by=user)
+        # فرق العملة المحقق وإعادة التصنيف المرتبطان بالاستهلاك يُعكسان
+        # معه: بدونهما يبقى 2000 ناقصًا بالقيمة الدفترية، والخسارة
+        # المحققة قائمة، ونصيب الفرق يخرج من المتبقي في المرة القادمة.
+        for extra in JournalEntry.objects.filter(
+            company_id=advance.company_id,
+            source_type="supplier_advance_consumption_fx",
+            source_id=f"{advance.number}:{consumption.invoice.number}",
+            status=JournalEntry.Status.POSTED,
+            reversal_of__isnull=True,
+        ).order_by("pk"):
+            reverse_journal(extra, created_by=user, entry_date=reversal.entry_date)
+        reverse_settled_unrealized_fx(settlement_entry, reversal, user=user)
         consumption.refresh_from_db()
         _log_advance_consumption_reversed(consumption, advance, user, journal_number)
         return consumption

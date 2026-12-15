@@ -483,6 +483,31 @@ def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):
     for row in rows:
         if row.carrying_settled is not None and row.settled_base is not None:
             total += row.carrying_settled - row.settled_base
+    if kind == "SALES":
+        # تخصيصات الدفعات المقدمة على الفاتورة سداد كتحصيل الإيصال: نصيبها
+        # من فروق إعادة التقييم يخرج معها فلا يعود إلى المتبقي.
+        from retail.models import CustomerAdvanceAllocation
+
+        advance_rows = CustomerAdvanceAllocation.objects.filter(invoice_id=invoice_id).filter(
+            effective_linked_journal_q("journal_entry")
+        )
+        if as_of_date is not None:
+            advance_rows = advance_rows.filter(allocation_date__lte=as_of_date)
+        for row in advance_rows:
+            if row.carrying_settled is not None and row.settled_base is not None:
+                total += row.carrying_settled - row.settled_base
+    else:
+        # استهلاك دفعات الموردين المقدمة على فاتورة الشراء: نفس القاعدة.
+        from purchasing.models import SupplierAdvanceConsumption
+
+        consumption_rows = SupplierAdvanceConsumption.objects.filter(invoice_id=invoice_id, reversed=False).filter(
+            effective_linked_journal_q("journal_entry")
+        )
+        if as_of_date is not None:
+            consumption_rows = consumption_rows.filter(consumption_date__lte=as_of_date)
+        for row in consumption_rows:
+            if row.carrying_settled is not None and row.settled_base is not None:
+                total += row.carrying_settled - row.settled_base
     return _to_cents(total)
 
 

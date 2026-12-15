@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import (
@@ -310,6 +310,7 @@ class AcquisitionTests(AssetsTestBase):
         self.assertEqual(original.status, "REVERSED")
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))  # سيناريو 2027 كامل: كل أشهره ماضية
 class DepreciationTests(AssetsTestBase):
     def _acquired(self, **kwargs):
         data = self._create_asset(**kwargs)
@@ -679,6 +680,7 @@ class ReplacementTests(AssetsTestBase):
         self.assertEqual(self._asset(asset_id).original_cost, Decimal("100000"))
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))  # سيناريو 2027 كامل: كل أشهره ماضية
 class ReportPermissionTests(AssetsTestBase):
     def test_register_report_totals(self):
         data = self._create_asset()

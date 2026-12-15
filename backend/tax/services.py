@@ -505,20 +505,62 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 
 
 # ------------------------------------------------------- إقرار القيمة المضافة
+def vat_opening_balance(company: Company, period_start) -> Decimal:
+    """رصيد 2100 الافتتاحي للإقرار: حركات الحساب قبل أول يوم في الفترة.
+
+    موجب = رصيد دائن (مستحق علينا يُرحّل من شهور سابقة)، سالب = رصيد مدين
+    (لنا). الرصيد الدائن المتبقي في 2100 آخر شهر هو نفسه الافتتاحي في الشهر
+    التالي — لا استرداد تلقائي: الرصيد يُستهلك في الإقرارات التالية ولا يخرج
+    نقدًا إلا بتسوية صريحة.
+
+    يُقرأ من الدفتر (لا من إقرار سابق) فلا يغيب عن الإقرار رصيد افتتاحي من
+    قيود يدوية أو تسويات أو أرصدة ترحيل قديمة: أي شيء يقف في 2100 قبل
+    الفترة هو بالضرورة رصيد افتتاحي لها.
+    """
+    from django.db.models import Sum
+
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+
+    account = get_or_create_account(company, "2100")
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry__entry_date__lt=period_start,
+        account=account,
+    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    credit = totals["credit"] or Decimal("0")
+    debit = totals["debit"] or Decimal("0")
+    return _to_cents(credit - debit)
+
+
 def vat_preview(company: Company, period_start, period_end) -> dict:
-    """أرقام إقرار عن فترة من الفواتير المرحّلة (ملخص ضريبة المبيعات)."""
+    """أرقام إقرار عن فترة من الفواتير المرحّلة (ملخص ضريبة المبيعات).
+
+    الصافي = الرصيد الافتتاحي + مخرجات − مدخلات. رصيد دائن آخر
+    الشهر لا يُسترد تلقائيًا: يبقى في 2100 فيدخل افتتاحيًا في إقرار الشهر
+    التالي حتى يُستهلك. والرصيد المدين الافتتاحي (لنا) يُخصم من المستحق
+    بالطريقة نفسها.
+    """
     from reports.services import sales_tax
 
     summary = sales_tax(company, period_start, period_end)
     output = Decimal(str(summary["output"]["net_output_tax"]))
     input_tax = Decimal(str(summary["input"]["net_input_tax"]))
+    opening = vat_opening_balance(company, period_start)
+    # الصافي = الرصيد الافتتاحي + مخرجات − مدخلات: هو نفسه رصيد 2100 آخر
+    # الفترة، فتسويته تصفّر الحساب بلا بقية.
+    net = _to_cents(output - input_tax + opening)
     return {
         "period_start": str(period_start),
         "period_end": str(period_end),
         "period_key": period_start.strftime("%Y-%m"),
+        "opening_balance": str(opening),
         "output_tax": str(_to_cents(output)),
         "input_tax": str(_to_cents(input_tax)),
-        "net_payable": str(_to_cents(output - input_tax)),
+        "net_payable": str(net),
+        # رصيد دائن آخر الفترة: يُرحّل افتتاحيًا للشهر التالي ولا يُسترد تلقائيًا.
+        "carry_forward": str(_to_cents(-net) if net < 0 else Decimal("0.00")),
         "by_code": vat_by_code(company, period_start, period_end),
         "source": {
             "sales_invoices": summary["output"]["sales_invoices"],
@@ -559,6 +601,7 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
                 defaults={
                     "period_start": period_start,
                     "period_end": period_end,
+                    "opening_balance": Decimal(preview["opening_balance"]),
                     "output_tax": Decimal(preview["output_tax"]),
                     "input_tax": Decimal(preview["input_tax"]),
                     "net_payable": Decimal(preview["net_payable"]),
@@ -585,6 +628,7 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
         details={
             "period_start": str(obj.period_start),
             "period_end": str(obj.period_end),
+            "opening_balance": str(obj.opening_balance),
             "output_tax": str(obj.output_tax),
             "input_tax": str(obj.input_tax),
             "net_payable": str(obj.net_payable),
@@ -605,6 +649,7 @@ def _sync_vat_return(target: VatReturn, source: VatReturn) -> None:
     """نسخ حقول الصف المقفل إلى الكائن الممرَّر (الشاشة تسلسله)."""
     for field in (
         "status",
+        "opening_balance",
         "output_tax",
         "input_tax",
         "adjustment",
@@ -624,9 +669,10 @@ def _recompute_vat_figures(locked: VatReturn) -> dict:
     مع الاحتفاظ بالتسوية اليدوية المخزنة على الصف المقفل.
     يعيد المعاينة الحية (لقطة الأكواد A2 وفرق التقديم A3)."""
     preview = vat_preview(locked.company, locked.period_start, locked.period_end)
+    locked.opening_balance = Decimal(preview["opening_balance"])
     locked.output_tax = Decimal(preview["output_tax"])
     locked.input_tax = Decimal(preview["input_tax"])
-    locked.net_payable = _to_cents(locked.output_tax - locked.input_tax + locked.adjustment)
+    locked.net_payable = _to_cents(locked.output_tax - locked.input_tax + locked.opening_balance + locked.adjustment)
     return preview
 
 
@@ -646,7 +692,7 @@ def refresh_vat_return(vat_return: VatReturn) -> VatReturn:
         raise ValueError("لا يمكن تحديث إقرار مقدَّم.")
     net_before = locked.net_payable
     _recompute_vat_figures(locked)
-    locked.save(update_fields=["output_tax", "input_tax", "net_payable"])
+    locked.save(update_fields=["opening_balance", "output_tax", "input_tax", "net_payable"])
     _sync_vat_return(vat_return, locked)
     log_action(
         user=None,
@@ -776,6 +822,7 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
         )
     # A3: أرقام المعاينة/المسودة كما رآها المستخدم قبل التقديم.
     preview_figures = {
+        "opening_balance": vat_return.opening_balance,
         "output_tax": vat_return.output_tax,
         "input_tax": vat_return.input_tax,
         "net_payable": vat_return.net_payable,
@@ -810,6 +857,7 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     vat_return.filed_record = record
     vat_return.save(
         update_fields=[
+            "opening_balance",
             "output_tax",
             "input_tax",
             "net_payable",
@@ -821,6 +869,7 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
         ]
     )
     submitted_figures = {
+        "opening_balance": vat_return.opening_balance,
         "output_tax": vat_return.output_tax,
         "input_tax": vat_return.input_tax,
         "net_payable": vat_return.net_payable,
@@ -919,7 +968,13 @@ def vat_account_balance(company):
 
 @transaction.atomic
 def settle_vat_return(
-    vat_return: VatReturn, *, treasury_account, settlement_date, user=None, confirm_negative_treasury=None
+    vat_return: VatReturn,
+    *,
+    treasury_account,
+    settlement_date,
+    user=None,
+    confirm_negative_treasury=None,
+    allow_credit_refund=False,
 ):
     """تسوية إقرار مقدَّم: صافي مستحق يُدفع (مدين 2100 / دائن الخزينة)،
     وصافي دائن يُسترد (مدين الخزينة / دائن 2100). قيد واحد متوازن.
@@ -961,21 +1016,30 @@ def settle_vat_return(
     net = vat_return.net_payable
     if net == 0:
         raise ValueError("صافي الإقرار صفر — لا تسوية مطلوبة.")
+    if net < 0 and not allow_credit_refund:
+        # رصيد دائن آخر الفترة لا يُسترد تلقائيًا: يبقى في 2100 فيدخل
+        # افتتاحيًا في إقرار الشهر التالي حتى يُستهلك. الاسترداد النقدي
+        # إجراء صريح (allow_credit_refund) لا يمرّ به مسار التسوية العادي.
+        raise ValueError(
+            f"صافي الإقرار {net} رصيد دائن — يُرحّل افتتاحيًا إلى إقرار الشهر التالي، "
+            "ولا يُسترد تلقائيًا. لا تسوية نقدية على رصيد دائن."
+        )
     if treasury_account.company_id != vat_return.company_id:
         raise ValueError("حساب الخزينة لا ينتمي إلى الشركة.")
     # حارس الرصيد: 2100 يحمل مستحق الإقرار عند التقديم (submit). لو الرصيد
     # أقل من المبلغ (قيد تقديم مُعكوس، أو إقرار سابق استهلكه) فالتسوية كانت
     # تدفع أو تسترد نقدًا لا يقابله مستحق. الفحص على الرصيد المتاح كله.
     available = vat_account_balance(vat_return.company)
+    if net < 0 and -available < -net:
+        raise ValueError(
+            f"الرصيد المتاح للاسترداد في 2100 ({-available}) لا يغطي مبلغ الاسترداد ({-net}) — لا يُسترد أكثر مما استُحق."
+        )
     if net > 0 and available < net:
         raise ValueError(
             f"رصيد ضريبة القيمة المضافة (2100) المتاح {available} لا يغطي مبلغ التسوية {net} — "
             "راجع الإقرار والقيود قبل السداد."
         )
-    if net < 0 and -available < -net:
-        raise ValueError(
-            f"الرصيد المتاح للاسترداد في 2100 ({-available}) لا يغطي مبلغ الاسترداد ({-net}) — لا يُسترد أكثر مما استُحق."
-        )
+
     from treasury.models import TreasuryTransaction
     from treasury.services import post_treasury_transaction
 

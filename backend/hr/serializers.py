@@ -4,6 +4,7 @@
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db.models import Q
+from core.clock import today as clock_today
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -692,7 +693,14 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
         return attrs
 
     def create(self, validated_data):
-        validated_data["outstanding_balance"] = validated_data["principal"]
+        # سلفة مجدولة بتاريخ إصدار مستقبلي لم تُصرف بعد: لا رصيد مستحق
+        # عليها اليوم. الصرف في تاريخها (أو بعده) يعيد الرصيد إلى الأصل،
+        # فلا تظهر سلفة لم يخرج نقدها كأنها مصروفة.
+        issue_date = validated_data.get("issue_date")
+        if issue_date is not None and issue_date > clock_today():
+            validated_data["outstanding_balance"] = Decimal("0")
+        else:
+            validated_data["outstanding_balance"] = validated_data["principal"]
         return super().create(validated_data)
 
     def update(self, instance, validated_data):

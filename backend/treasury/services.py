@@ -17,7 +17,46 @@ from audit.services import log_action
 from core.confirmations import negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
+from core.clock import today as clock_today
 from django.utils import timezone
+
+
+def treasury_balance_as_of(account, day=None):
+    """الرصيد الحالي للخزينة كما في يوم — لا كما في آخر ترحيل.
+
+    الرصيد المخزَّن (current_balance) يُحدَّث مع كل ترحيل، فحركة بتاريخ
+    مستقبلي (سلفة مجدولة، إهلاك/استحقاق لم يحن) تنقص الرصيد اليوم رغم أن
+    نقدها لم يخرج بعد. القاعدة: الرصيد الحالي يحسب الحركات بتاريخ <= اليوم
+    فقط، فالحركات والتحويلات المؤرخة بعد اليوم تُستبعد من الرقم المعروض
+    ومن فحص الرصيد السالب. الرقم المخزَّن يبقى مجموع كل ما رُحّل (مرجع
+    المطابقة الدفتري)، والفرق بينه وبين هذا الرقم هو أثر الحركات المؤجلة.
+    """
+    from django.db.models import Q, Sum
+
+    day = day or clock_today()
+    future = TreasuryTransaction.objects.filter(treasury_account=account, transaction_date__gt=day).aggregate(
+        receipts=Sum("amount", filter=Q(kind=TreasuryTransaction.Kind.RECEIPT)),
+        payments=Sum("amount", filter=Q(kind=TreasuryTransaction.Kind.PAYMENT)),
+    )
+    future_in = TreasuryTransfer.objects.filter(
+        to_account=account,
+        transfer_date__gt=day,
+        status=TreasuryTransfer.Status.POSTED,
+        reversal_entry__isnull=True,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    future_out = TreasuryTransfer.objects.filter(
+        from_account=account,
+        transfer_date__gt=day,
+        status=TreasuryTransfer.Status.POSTED,
+        reversal_entry__isnull=True,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    return (
+        Decimal(account.current_balance)
+        - (future["receipts"] or Decimal("0"))
+        + (future["payments"] or Decimal("0"))
+        + future_out
+        - future_in
+    )
 
 
 def _money(value):
@@ -401,8 +440,13 @@ def _execute_treasury_posting(
         lines.append({"account": locked.account, "debit": Decimal("0"), "credit": amount})
 
     confirmed_negative = None
-    if kind == TreasuryTransaction.Kind.PAYMENT:
-        if locked.current_balance < amount:
+    # الرصيد المعروض/المفحوص على تاريخ <= اليوم: حركة مؤرخة في المستقبل
+    # لا تُنقص رصيد اليوم، ولا يُفحص بها رصيد اليوم أصلًا لأن النقد يخرج
+    # في تاريخها لا الآن.
+    today = clock_today()
+    available = treasury_balance_as_of(locked, today)
+    if kind == TreasuryTransaction.Kind.PAYMENT and transaction_date <= today:
+        if available < amount:
             confirmed = (
                 negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
             )
@@ -412,8 +456,8 @@ def _execute_treasury_posting(
                         {
                             "account_code": locked.account.code,
                             "account_name": locked.name,
-                            "current_balance": locked.current_balance,
-                            "resulting_balance": locked.current_balance - amount,
+                            "current_balance": available,
+                            "resulting_balance": available - amount,
                             "entry_date": transaction_date,
                         }
                     ]

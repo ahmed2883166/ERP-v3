@@ -244,7 +244,7 @@ class ManualVatAdjustmentSettlementTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         resp = self.client.post(
             f"/api/tax/vat-returns/{vat_id}/settle/",
-            {"treasury_account": self.cash.pk, "settlement_date": str(self.today)},
+            {"treasury_account": self.cash.pk, "settlement_date": str(self.today), "allow_credit_refund": True},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -268,7 +268,7 @@ class ManualVatAdjustmentSettlementTests(TestCase):
         self.client.post(f"/api/tax/vat-returns/{vat_id}/submit/", {}, format="json")
         resp = self.client.post(
             f"/api/tax/vat-returns/{vat_id}/settle/",
-            {"treasury_account": self.cash.pk, "settlement_date": str(self.today)},
+            {"treasury_account": self.cash.pk, "settlement_date": str(self.today), "allow_credit_refund": True},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)

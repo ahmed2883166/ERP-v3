@@ -164,13 +164,17 @@ class VatReturn(models.Model):
     period_end = models.DateField("نهاية الفترة")
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     # أرقام الإقرار (بالعملة الأساسية) — تُملأ تلقائيًا عند الإنشاء.
+    # الرصيد الافتتاحي: رصيد 2100 قبل أول يوم في الفترة (موجب = دائن لنا
+    # علينا يُرحّل من شهور سابقة، سالب = مدين لنا). الرصيد الدائن آخر شهر
+    # لا يُسترد تلقائيًا؛ يبقى في 2100 فيدخل افتتاحيًا في إقرار الشهر التالي.
+    opening_balance = models.DecimalField("الرصيد الافتتاحي", max_digits=15, decimal_places=2, default=Decimal("0"))
     output_tax = models.DecimalField("ضريبة المخرجات", max_digits=15, decimal_places=2, default=Decimal("0"))
     input_tax = models.DecimalField("ضريبة المدخلات", max_digits=15, decimal_places=2, default=Decimal("0"))
     # تسوية يدوية موجبة/سالبة مع سبب — تُسجَّل في سجل التدقيق عند التقديم.
     adjustment = models.DecimalField("تسوية", max_digits=15, decimal_places=2, default=Decimal("0"))
     adjustment_reason = models.CharField("سبب التسوية", max_length=300, blank=True)
     net_payable = models.DecimalField(
-        "الصافي المستحق (موجب = مستحق، سالب = رصيد دائن)", max_digits=15, decimal_places=2, default=Decimal("0")
+        "الصافي المستحق (موجب = مستحق، سالب = رصيد دائن يُرحّل)", max_digits=15, decimal_places=2, default=Decimal("0")
     )
     settlement_entry = models.OneToOneField(
         "accounting.JournalEntry",

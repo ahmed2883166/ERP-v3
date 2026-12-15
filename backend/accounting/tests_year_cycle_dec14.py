@@ -101,6 +101,9 @@ class FullYearCycleTests(TestCase):
             username="yearapprover", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
         )
         assign_role(self.approver, roles["admin"], self.company, self.branch)
+        # الإقفال المبكر (2026 تُقفل قبل نهايتها) بمعامل صريح ومن مشرف عام.
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_superuser"])
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.fy26 = create_fiscal_year(self.company, 2026)
@@ -396,7 +399,7 @@ class FullYearCycleTests(TestCase):
         self.assertEqual(Decimal(str(is_before["net_income"])), Decimal("7100.00"))
 
         # 3) الإقفال.
-        close_fiscal_year(self.company, self.fy26, user=self.user)
+        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
         self.fy26.refresh_from_db()
         self.assertTrue(self.fy26.is_closed)
         self.assertIsNotNone(self.fy26.closing_entry_id)
@@ -477,7 +480,7 @@ class FullYearCycleTests(TestCase):
 
     def test_backdated_entry_into_closed_year_is_refused(self):
         self.run_year()
-        close_fiscal_year(self.company, self.fy26, user=self.user)
+        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
         with self.assertRaisesMessage(ValueError, "مقفل"):
             post_journal(
                 company=self.company,
@@ -499,7 +502,7 @@ class FullYearCycleTests(TestCase):
 
     def test_reopen_edit_and_close_again(self):
         self.run_year()
-        close_fiscal_year(self.company, self.fy26, user=self.user)
+        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
 
         reopen_fiscal_year(self.company, self.fy26, user=self.user)
         self.fy26.refresh_from_db()
@@ -517,7 +520,7 @@ class FullYearCycleTests(TestCase):
             ],
             created_by=self.user,
         )
-        close_fiscal_year(self.company, self.fy26, user=self.user)
+        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
         self.fy26.refresh_from_db()
         self.assertTrue(self.fy26.is_closed)
 

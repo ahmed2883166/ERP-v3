@@ -378,6 +378,9 @@ class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.M
                 confirm_negative_treasury=(
                     True if str(request.data.get("confirm_negative_treasury")).strip().lower() in _TRUE_FLAGS else None
                 ),
+                # استرداد الرصيد الدائن إجراء صريح لا افتراضي: بلا هذا
+                # العلم يُرحّل الرصيد افتتاحيًا للشهر التالي ولا يخرج نقدًا.
+                allow_credit_refund=str(request.data.get("allow_credit_refund")).strip().lower() in _TRUE_FLAGS,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

@@ -57,7 +57,13 @@ class Fixes18cTests(TestCase):
             ],
             check_filed_vat_period=False,
         )
-        settle_vat_return(vat, treasury_account=self.cash, settlement_date=datetime.date(2026, 12, 20), user=self.user)
+        settle_vat_return(
+            vat,
+            treasury_account=self.cash,
+            settlement_date=datetime.date(2026, 12, 20),
+            user=self.user,
+            allow_credit_refund=True,
+        )
         vat.refresh_from_db()
         self.assertEqual(vat.settlement_entry.entry_date, datetime.date(2026, 12, 20))
 

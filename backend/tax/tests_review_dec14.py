@@ -62,7 +62,13 @@ class VatSettlementBalanceGuardTests(TestCase):
             check_filed_vat_period=False,
         )
         with self.assertRaises(ValueError) as refused:
-            settle_vat_return(vat, treasury_account=self.bank, settlement_date=self.month_end, user=self.user)
+            settle_vat_return(
+                vat,
+                treasury_account=self.bank,
+                settlement_date=self.month_end,
+                user=self.user,
+                allow_credit_refund=True,
+            )
         message = str(refused.exception)
         self.assertIn("لا يغطي", message)
         self.assertIn("140", message)

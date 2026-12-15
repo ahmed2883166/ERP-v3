@@ -87,6 +87,7 @@ from .services import (
     transition_waybill,
     trip_expense_default_account,
     trip_profitability_report,
+    waybill_profit_report,
     unbilled_revenue_report,
     vehicle_alerts,
 )
@@ -783,6 +784,26 @@ class LogisticsReportsView(CompanyScopedMixin, APIView):
             date_to=_date(request.query_params.get("date_to"), "date_to"),
         )
         exported = export_response(request, payload, "logistics-reports", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+class WaybillProfitView(CompanyScopedMixin, APIView):
+    """تقرير ربح البوليصة: رقم الدفتر معتمد، وربح المستند للمقارنة."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        payload = waybill_profit_report(
+            company,
+            branch=branch,
+            date_from=_date(request.query_params.get("date_from"), "date_from"),
+            date_to=_date(request.query_params.get("date_to"), "date_to"),
+        )
+        exported = export_response(request, payload, "waybill-profit", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 
 

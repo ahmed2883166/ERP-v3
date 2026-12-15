@@ -52,7 +52,9 @@ class VatSettleTreasuryControlTests(TestCase):
         vat = self._submitted()
         self.assertEqual(vat.net_payable, Decimal("-140.00"))
         balance_before = TreasuryAccount.objects.get(pk=self.bank.pk).current_balance
-        settle_vat_return(vat, treasury_account=self.bank, settlement_date=self.end, user=self.user)
+        settle_vat_return(
+            vat, treasury_account=self.bank, settlement_date=self.end, user=self.user, allow_credit_refund=True
+        )
         vat.refresh_from_db()
         txn = TreasuryTransaction.objects.get(company=self.company)
         self.assertEqual(txn.kind, TreasuryTransaction.Kind.RECEIPT)
@@ -94,7 +96,9 @@ class VatSettleTreasuryControlTests(TestCase):
         self.bank.is_active = False
         self.bank.save(update_fields=["is_active"])
         with self.assertRaises(ValueError) as ctx:
-            settle_vat_return(vat, treasury_account=self.bank, settlement_date=self.end, user=self.user)
+            settle_vat_return(
+                vat, treasury_account=self.bank, settlement_date=self.end, user=self.user, allow_credit_refund=True
+            )
         self.assertIn("غير نشط", str(ctx.exception))
         vat.refresh_from_db()
         self.assertIsNone(vat.settlement_entry_id)
@@ -104,7 +108,9 @@ class VatSettleTreasuryControlTests(TestCase):
     def test_payment_over_balance_needs_confirmation(self):
         vat = self._submitted(adjustment="5000")  # مستحق 4860 على رصيد 1000
         with self.assertRaises(NegativeTreasuryConfirmationRequired):
-            settle_vat_return(vat, treasury_account=self.bank, settlement_date=self.end, user=self.user)
+            settle_vat_return(
+                vat, treasury_account=self.bank, settlement_date=self.end, user=self.user, allow_credit_refund=True
+            )
         vat.refresh_from_db()
         self.assertIsNone(vat.settlement_entry_id)
         self.assertFalse(TreasuryTransaction.objects.filter(company=self.company).exists())
@@ -133,7 +139,7 @@ class VatSettleTreasuryControlTests(TestCase):
     def test_api_returns_409_then_settles_with_confirmation_header(self):
         vat = self._submitted(adjustment="5000")
         url = f"/api/tax/vat-returns/{vat.pk}/settle/"
-        body = {"treasury_account": self.bank.pk, "settlement_date": str(self.end)}
+        body = {"treasury_account": self.bank.pk, "settlement_date": str(self.end), "allow_credit_refund": True}
         resp = self.client.post(url, body, format="json")
         self.assertEqual(resp.status_code, 409, resp.content)
         self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
@@ -175,7 +181,7 @@ class VatSettleTreasuryControlTests(TestCase):
         # حساب الفرع النشط نفسه يمر.
         resp = self.client.post(
             url,
-            {"treasury_account": self.bank.pk, "settlement_date": str(self.end)},
+            {"treasury_account": self.bank.pk, "settlement_date": str(self.end), "allow_credit_refund": True},
             format="json",
             HTTP_X_BRANCH=str(self.branch.pk),
         )

@@ -10,7 +10,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, reverse_journal
@@ -33,6 +33,7 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))  # سيناريو 2027 كامل: كل أشهره ماضية
 class ReplacementReversalTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()

@@ -162,19 +162,6 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         # تُفوتر أبدًا؛ والعكس يفتح فوترة مزدوجة لشهر مفوتر.
         instance = self.instance
         # بعد وجود دورة فوترة (أو أول أمر شغل مفوتر) صار للعقد أساس مرحّل:
-        # العميل والفرع وبداية المدة تُحدّد ما فُوتر ولمن، وتاريخ النهاية لا
-        # يرجع قبل آخر فترة مولّدة (تُترك بلا غطاء) — وتعديل مدة الاشتراك
-        # نفسه مدعوم (دفعة 4). أما القيم المالية فتتجمّد: تعديلها يجعل العقد
-        # يقول 9,999 والفواتير الصادرة تقول 1,000.
-        if instance is not None and instance.pk is not None:
-            from retail.models import SalesInvoice
-
-            from .models import ServiceBillingCycle, ServiceOrder
-
-            cycles = ServiceBillingCycle.objects.filter(contract=instance).exclude(
-                status=ServiceBillingCycle.Status.CANCELLED
-            )
-        # بعد وجود دورة فوترة (أو أول أمر شغل مفوتر) صار للعقد أساس مرحّل:
         # العميل والفرع يُحدّدان ما فُوتر ولمن، وتاريخ النهاية لا يرجع قبل آخر
         # فترة مولّدة. مدة الاشتراك (بداية/نهاية) تبقى قابلة للتعديل (دفعة 4
         # و7)، أما القيم المالية فتتجمّد: تعديلها يجعل العقد يقول 9,999
@@ -199,35 +186,6 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                         {"end_date": f"تاريخ النهاية لا يسبق نهاية آخر دورة مولّدة ({last_end})."}
                     )
                 if {"price", "total_amount", "hourly_rate", "tax_rate"}.intersection(attrs):
-                    raise serializers.ValidationError(
-                        "لا يمكن تعديل قيم العقد المالية بعد إصدار أول دورة فوترة أو أول أمر شغل مفوتر — "
-                        "اعمل عقدًا جديدًا أو أمر شغل جديد بالسعر الجديد."
-                    )
-                if frozen:
-                    raise serializers.ValidationError(
-                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع بعدها."
-                    )
-                last_end = cycles.order_by("-period_end").values_list("period_end", flat=True).first()
-                new_end = attrs.get("end_date")
-                if new_end is not None and last_end is not None and new_end < last_end:
-                    raise serializers.ValidationError(
-                        {"end_date": f"تاريخ النهاية لا يسبق نهاية آخر دورة مولّدة ({last_end})."}
-                    )
-                if {"price", "total_amount", "hourly_rate", "tax_rate"}.intersection(attrs):
-                    unposted = cycles.filter(
-                        sales_invoice__isnull=False,
-                        sales_invoice__status__in=(
-                            SalesInvoice.Status.DRAFT,
-                            SalesInvoice.Status.PENDING_APPROVAL,
-                            SalesInvoice.Status.APPROVED,
-                        ),
-                    )
-                    if unposted.exists():
-                        raise serializers.ValidationError(
-                            {
-                                "price": "توجد دورة فوترة فاتورتها لم تُرحَّل بعد بسعر العقد الحالي — ألغِ الدورة أو رحّل فاتورتها قبل تغيير السعر."
-                            }
-                        )
                     raise serializers.ValidationError(
                         "لا يمكن تعديل قيم العقد المالية بعد إصدار أول دورة فوترة أو أول أمر شغل مفوتر — "
                         "اعمل عقدًا جديدًا أو أمر شغل جديد بالسعر الجديد."

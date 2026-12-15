@@ -53,6 +53,9 @@ class AuditLog(models.Model):
             "confirm_budget_overrun",
             "تأكيد تجاوز موازنة",
         )
+        # تحذير مسجَّل: العملية مرّت (لم تُمنع) لكنها تستحق انتباهًا —
+        # مثل قيد يدوي على حساب رقابي يُربك مطابقة دفتره الفرعي.
+        WARN = "warn", "تحذير"
         CALCULATE = "calculate", "احتساب"
         RECALCULATE = "recalculate", "إعادة احتساب"
         EXPORT = "export", "تصدير ملف"

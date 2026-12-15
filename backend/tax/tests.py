@@ -188,6 +188,8 @@ class VatReturnTests(TestCase):
             {
                 "treasury_account": self.cash.pk,
                 "settlement_date": str(self.month_end),
+                # استرداد الرصيد الدائن إجراء صريح — الافتراضي ترحيله للشهر التالي.
+                "allow_credit_refund": True,
             },
             format="json",
         )

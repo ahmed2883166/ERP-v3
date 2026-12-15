@@ -406,6 +406,16 @@ class PurchaseServiceAcceptanceSerializer(CompanyScopedRelatedFieldsMixin, seria
             pol = d["purchase_order_line"]
             if order is not None and pol.order_id != order.pk:
                 raise serializers.ValidationError(f"بند أمر الشراء {pol.pk} لا يتبع الأمر {order.number}.")
+        # مورد الاستلام وفرعه هما مورد أمر الشراء وفرعه: استلام باسم مورد
+        # آخر يفتح باب فاتورة خدمة على أمر غيره، وفرع مختلف يفصل الاستلام
+        # عن الأمر في تقارير الفروع. يُفحص عند الإنشاء والتعديل معًا.
+        if order is not None:
+            supplier = attrs.get("supplier") or getattr(self.instance, "supplier", None)
+            branch = attrs.get("branch") or getattr(self.instance, "branch", None)
+            if supplier is not None and supplier.pk != order.supplier_id:
+                raise serializers.ValidationError("مورد الاستلام لا يطابق مورد أمر الشراء.")
+            if branch is not None and order.branch_id is not None and branch.pk != order.branch_id:
+                raise serializers.ValidationError("فرع الاستلام لا يطابق فرع أمر الشراء.")
         return attrs
 
     def create(self, validated_data):

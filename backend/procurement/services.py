@@ -1034,6 +1034,12 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
     from purchasing.models import PurchaseOrder, PurchaseOrderLine
 
     order = PurchaseOrder.objects.select_for_update().get(pk=acc.purchase_order_id)
+    # إعادة فحص المورد والفرع تحت القفل: الاعتماد مسار مستقل عن الـserializer
+    # (خدمة/استدعاء مباشر)، واستلام مورد أو فرع آخر كان يُعتمد على أمر غيره.
+    if acc.supplier_id != order.supplier_id:
+        raise ValueError("مورد الاستلام لا يطابق مورد أمر الشراء — لا يُعتمد استلام على أمر غيره.")
+    if order.branch_id is not None and acc.branch_id != order.branch_id:
+        raise ValueError("فرع الاستلام لا يطابق فرع أمر الشراء — لا يُعتمد استلام على فرع غيره.")
     acc.purchase_order = order
     locked_lines = {
         pol.pk: pol
@@ -1112,6 +1118,19 @@ def require_service_acceptance(invoice) -> None:
     )
     if not acceptances.exists():
         return
+    # البوابة لا تعتمد استلامًا لمورد أو فرع مختلف عن الأمر: الاعتماد في
+    # هذه الحالة لا يثبت استلام الخدمة من المورّد المفوتر.
+    for acc in acceptances:
+        if acc.supplier_id != order.supplier_id:
+            raise ValueError(
+                f"استلام الخدمة {acc.display_number} لمورّد مختلف عن مورد أمر الشراء "
+                f"{order.display_number} — لا يُعتمد لإغلاق بوابة الفاتورة."
+            )
+        if order.branch_id is not None and acc.branch_id != order.branch_id:
+            raise ValueError(
+                f"استلام الخدمة {acc.display_number} على فرع مختلف عن فرع أمر الشراء "
+                f"{order.display_number} — لا يُعتمد لإغلاق بوابة الفاتورة."
+            )
     accepted = accepted_quantities_for_order(order)
     # المفوتر سابقًا على بنود الأمر (فواتير مرحّلة أخرى): البوابة تقارن
     # الكمية التراكمية لا كمية الفاتورة وحدها (A6). خمسة مستلمة مقابل

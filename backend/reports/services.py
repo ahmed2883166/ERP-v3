@@ -1477,6 +1477,55 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     }
 
 
+def _document_discount_by_product(
+    line_model,
+    parent_field,
+    discount_field,
+    company,
+    date_from,
+    date_to,
+    branch,
+    posted_status,
+    date_field,
+):
+    """حصص خصم المستند لكل منتج من بنود مستندات الفترة.
+
+    نفس توزيع retail.services.compute_doc_totals: نسبة إجمالي كل بند من
+    إجمالي المستند بأكبر البواقي، فمجموع الحصص = خصم المستند بالضبط بلا
+    فقد قرش. تُقرأ المستندات التي عليها خصم فقط (لا حمل على الفواتير
+    بلا خصم).
+    """
+    from collections import defaultdict
+
+    from retail.services import _allocate_discount
+
+    filters = {
+        f"{parent_field}__company": company,
+        f"{parent_field}__status": posted_status,
+        f"{parent_field}__{date_field}__gte": date_from,
+        f"{parent_field}__{date_field}__lte": date_to,
+        f"{discount_field}__gt": 0,
+    }
+    if branch is not None:
+        filters[f"{parent_field}__branch"] = branch
+    rows = (
+        line_model.objects.filter(**filters)
+        .values(parent_field, discount_field, "product_id", "line_total")
+        .order_by(parent_field)
+    )
+    per_document = defaultdict(list)
+    for row in rows:
+        per_document[row[parent_field]].append(row)
+    shares = defaultdict(Decimal)
+    for document_rows in per_document.values():
+        totals = [Decimal(row["line_total"] or "0") for row in document_rows]
+        subtotal = sum(totals, Decimal("0"))
+        discount = Decimal(document_rows[0][discount_field] or "0")
+        for row, share in zip(document_rows, _allocate_discount(totals, subtotal, discount)):
+            shares[row["product_id"]] += share
+    return shares
+
+
 def sales_by_product(company, date_from, date_to, branch=None) -> dict:
     """المبيعات حسب المنتج من بنود الفواتير المرحّلة (مطروحًا منها المرتجعات)."""
     lines = (
@@ -1496,7 +1545,7 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
         .order_by("-revenue")
     )
     # المرتجعات المرحّلة في نفس الفترة تُطرح من مبيعات المنتج.
-    from retail.models import SalesReturnLine
+    from retail.models import SalesReturn, SalesReturnLine
 
     returns = (
         SalesReturnLine.objects.filter(
@@ -1516,6 +1565,21 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
     # اتحاد منتجات الفواتير ومنتجات المرتجعات في الفترة: منتج له مرتجع
     # بلا بيع جديد في الفترة يظهر بكمية وإيراد وتكلفة سالبة صافية،
     # ويدخل في الإجمالي وفي أعلى منتجات لوحة المعلومات.
+    # خصم المستند يُوزَّع على بنوده (بأكبر البواقي، بلا فقد قرش) قبل
+    # التجميع: الإيراد المحاسبي للفاتورة هو البنود ناقص خصم المستند،
+    # فتقرير بلا التوزيع كان يقول 1,000 لفاتورة بنودها 1,000 وخصمها 100
+    # والإيراد المرحّل 900 — وترتيب الأكثر مبيعًا في اللوحة يتغير به.
+    discount_by_product = _document_discount_by_product(
+        SalesInvoiceLine,
+        "invoice",
+        "invoice__discount_total",
+        company,
+        date_from,
+        date_to,
+        branch,
+        SalesInvoice.Status.POSTED,
+        "invoice_date",
+    )
     by_product = {}
     for row in lines:
         by_product[row["product__id"]] = {
@@ -1523,9 +1587,22 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
             "product_name": row["product__name"],
             "sku": row["product__sku"],
             "quantity": Decimal(row["quantity"] or "0"),
-            "revenue": Decimal(row["revenue"] or "0"),
+            "revenue": Decimal(row["revenue"] or "0") - discount_by_product.get(row["product__id"], Decimal("0")),
             "cogs": Decimal(row["cogs"] or "0"),
         }
+    # مرتجع عليه خصم مستند: إيراد المرتجع صافي بنوده ناقص خصمه، فالخصم
+    # يُضاف مرة أخرى عند الطرح.
+    return_discount_by_product = _document_discount_by_product(
+        SalesReturnLine,
+        "sales_return",
+        "sales_return__discount_total",
+        company,
+        date_from,
+        date_to,
+        branch,
+        SalesReturn.Status.POSTED,
+        "return_date",
+    )
     for row in returns:
         entry = by_product.setdefault(
             row["product__id"],
@@ -1539,7 +1616,9 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
             },
         )
         entry["quantity"] -= Decimal(row["quantity"] or "0")
-        entry["revenue"] -= Decimal(row["revenue"] or "0")
+        entry["revenue"] -= Decimal(row["revenue"] or "0") - return_discount_by_product.get(
+            row["product__id"], Decimal("0")
+        )
         entry["cogs"] -= Decimal(row["cogs"] or "0")
     rows = [
         {
@@ -1641,7 +1720,19 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
 
 
 def sales_by_period(company, date_from, date_to, group="month", branch=None) -> dict:
-    """المبيعات حسب الفترة (يوم/شهر) من الفواتير المرحّلة."""
+    """المبيعات حسب الفترة (يوم/شهر): فواتير مرحّلة مطروحًا منها المرتجعات.
+
+    نفس أساس sales_by_product وsales_by_customer: المرتجع يدخل فترة تاريخ
+    المرتجع نفسه لا تاريخ فاتورته الأصلية، فالشهر الذي وقع فيه المرتجع
+    يظهر بصافي أقل — والتقرير الدوري الذي تعتمده الإدارة يعرض الصافي لا
+    الإجمالي. ``total`` صافي، و``invoices_total``/``returns_total``
+    تفصيله.
+    """
+    from retail.models import SalesReturn
+
+    def bucket_key(value):
+        return value.isoformat() if group == "day" else value.strftime("%Y-%m")
+
     invoices = SalesInvoice.objects.filter(
         company=company,
         status=SalesInvoice.Status.POSTED,
@@ -1651,14 +1742,51 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
     ).order_by("invoice_date")
     buckets = {}
     for inv in invoices:
-        if group == "day":
-            key = inv.invoice_date.isoformat()
-        else:
-            key = inv.invoice_date.strftime("%Y-%m")
-        entry = buckets.setdefault(key, {"period": key, "count": 0, "total": Decimal("0")})
+        key = bucket_key(inv.invoice_date)
+        entry = buckets.setdefault(
+            key,
+            {
+                "period": key,
+                "count": 0,
+                "invoices_total": Decimal("0"),
+                "returns_count": 0,
+                "returns_total": Decimal("0"),
+            },
+        )
         entry["count"] += 1
-        entry["total"] += Decimal(inv.total)
-    rows = [{"period": k, "count": v["count"], "total": _money(v["total"])} for k, v in sorted(buckets.items())]
+        entry["invoices_total"] += Decimal(inv.total)
+    returns = SalesReturn.objects.filter(
+        company=company,
+        status=SalesReturn.Status.POSTED,
+        return_date__gte=date_from,
+        return_date__lte=date_to,
+        **({"branch": branch} if branch is not None else {}),
+    ).order_by("return_date")
+    for ret in returns:
+        key = bucket_key(ret.return_date)
+        entry = buckets.setdefault(
+            key,
+            {
+                "period": key,
+                "count": 0,
+                "invoices_total": Decimal("0"),
+                "returns_count": 0,
+                "returns_total": Decimal("0"),
+            },
+        )
+        entry["returns_count"] += 1
+        entry["returns_total"] += Decimal(ret.total)
+    rows = [
+        {
+            "period": key,
+            "count": entry["count"],
+            "invoices_total": _money(entry["invoices_total"]),
+            "returns_count": entry["returns_count"],
+            "returns_total": _money(entry["returns_total"]),
+            "total": _money(entry["invoices_total"] - entry["returns_total"]),
+        }
+        for key, entry in sorted(buckets.items())
+    ]
     total = sum((Decimal(r["total"]) for r in rows), Decimal("0"))
     return {
         "company": company.id,

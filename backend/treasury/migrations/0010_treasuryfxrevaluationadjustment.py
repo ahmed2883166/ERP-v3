@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("accounting", "0019_journalentry_uniq_posted_fx_revaluation_per_date"),
+        ("accounting", "0020_journalentry_uniq_posted_fx_revaluation_per_date"),
         ("treasury", "0009_treasuryfxtransaction"),
     ]
 

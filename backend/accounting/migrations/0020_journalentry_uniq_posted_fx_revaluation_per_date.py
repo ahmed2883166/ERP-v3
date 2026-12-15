@@ -6,7 +6,8 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("accounting", "0018_default_payment_terms_days"),
+        # 0019_max_line_discount_pct جاءت من دفعة 4 فوق 0018: التسلسل 0018 → 0019 → 0020.
+        ("accounting", "0019_max_line_discount_pct"),
         ("core", "0025_company_sales_invoice_approval_required"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]

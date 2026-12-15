@@ -66,9 +66,11 @@ def parse_key(text: str, public_key_pem: str = "") -> licensing.License:
     except licensing.LicenseError as exc:
         raise EntitlementError(str(exc)) from exc
     if license_obj.expires is not None:
-        from datetime import date
+        # تاريخ القاهرة لا ساعة الخادم (قاعدة fixes25 G7): قراءة تاريخ
+        # الخادم تجعل صلاحية الترخيص تنتهي أو تمتد بساعة غير ساعة العميل.
+        from django.utils import timezone
 
-        if license_obj.expires < date.today():
+        if license_obj.expires < timezone.localdate():
             raise EntitlementError("الترخيص منتهي — راجع المورّد لتجديده.")
     return license_obj
 

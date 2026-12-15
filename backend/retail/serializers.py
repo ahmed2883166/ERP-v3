@@ -123,6 +123,11 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
 
     def to_internal_value(self, data):
         data = dict(data) if hasattr(data, "keys") else data
+        # باركود فارغ = بلا باركود: يُحوَّل إلى None، وإلا صار "" قيمة
+        # ثانية يكسرها قيد التفرّد داخل الشركة فيرد 500 بدل حفظ الصنف
+        # (بند محتمل من مراجعة 15 ديسمبر).
+        if "barcode" in data and isinstance(data.get("barcode"), str) and not data["barcode"].strip():
+            data["barcode"] = None
         # اختيار كود ضريبي يملأ نسبة الصنف من الكود إن لم تُرسل نسبة صريحة.
         if data.get("tax_code") and "tax_rate" not in data:
             from tax.models import TaxCode
@@ -140,7 +145,61 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         company = attrs.get("company") or (self.instance.company if self.instance else None)
         if code is not None and company is not None and code.company_id != company.pk:
             raise serializers.ValidationError({"tax_code": "الكود الضريبي لا يخص هذه الشركة."})
+        barcode = attrs.get("barcode")
+        if barcode:
+            company = attrs.get("company") or (self.instance.company if self.instance else None)
+            if company is None:
+                request = self.context.get("request")
+                company = getattr(getattr(request, "user", None), "company", None)
+            if company is not None:
+                duplicates = Product.objects.filter(company=company, barcode=barcode)
+                if self.instance is not None:
+                    duplicates = duplicates.exclude(pk=self.instance.pk)
+                if duplicates.exists():
+                    raise serializers.ValidationError({"barcode": "الباركود مستخدم لصنف آخر في نفس الشركة."})
+        if self.instance is not None:
+            self._guard_stock_settings(attrs)
         return attrs
+
+    def _guard_stock_settings(self, attrs):
+        """طريقة التكلفة/التتبع/كونه خدمة لا تتغير بعد وجود مخزون (A7).
+
+        دفتر المخزون (الطبقات/المتوسط) بُني بطريقة معينة وقيمته هي
+        رصيد 1200. تغيير الطريقة بعده يجعل الحركات التالية تُقيَّم
+        بقاعدة أخرى على نفس الرصيد فينفصل الدفتر عن 1200 بلا قيد،
+        وتحويل منتج إلى «خدمة» يُخرجه من التقييم ورصيده باقٍ في الدفتر،
+        وإدخال تتبع تشغيلة/سيريال على مخزون قائم يتركه بلا تشغيلة.
+        التغيير مسموح على منتج بلا مخزون ولا طبقات.
+        """
+        product = self.instance
+        has_stock = (
+            Stock.objects.filter(product=product).exclude(quantity=0).exists()
+            or StockCostLayer.objects.filter(product=product, quantity__gt=0).exists()
+        )
+        if not has_stock:
+            return
+        if "cost_method" in attrs and attrs["cost_method"] != product.cost_method:
+            raise serializers.ValidationError(
+                {
+                    "cost_method": (
+                        "لا يمكن تغيير طريقة تقييم صنف له مخزون قائم — دفتر المخزون بُني بالطريقة "
+                        "الحالية وقيمته هي رصيد 1200. صفّر مخزون الصنف أولًا أو أنشئ صنفًا جديدًا."
+                    )
+                }
+            )
+        if "is_service" in attrs and attrs["is_service"] and not product.is_service:
+            raise serializers.ValidationError(
+                {"is_service": "لا يمكن تحويل صنف له مخزون إلى منتج خدمة — رصيده وطبقاته باقية في دفتر المخزون."}
+            )
+        if "tracking_mode" in attrs and attrs["tracking_mode"] != product.tracking_mode:
+            raise serializers.ValidationError(
+                {
+                    "tracking_mode": (
+                        "لا يمكن تغيير وضع تتبع صنف له مخزون قائم — المخزون الحالي بلا تشغيلة/سيريال، "
+                        "فتبقى حركاته غير متتبعة."
+                    )
+                }
+            )
 
     def validate_tax_rate(self, value):
         # نسبة الصنف هي الافتراضي الذي يورثه كل بند فاتورة، فسالبها أو
@@ -409,6 +468,11 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         كان يجعل صافي البند سالبًا فيمر إجمالي سالب إلى القيد.
         """
         product = attrs.get("product", getattr(self.instance, "product", None))
+        # صنف موقوف لا يُباع (بند محتمل من مراجعة 15 ديسمبر): الإيقاف يعني
+        # «لا مزيد من التعامل»، وبند فاتورة عليه يخرجه للمخزون والذمة رغمه.
+        # (المرتجع لا يُمنع: صنف أُوقف بعد بيعه يبقى قابلًا للرد.)
+        if product is not None and not product.is_active:
+            raise serializers.ValidationError({"product": f"الصنف {product.name} موقوف — لا يُضاف إلى فاتورة بيع."})
         tax_rate = attrs.get("tax_rate")
         if tax_rate is None and product is not None:
             tax_rate = product.tax_rate
@@ -700,6 +764,10 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             from django.utils import timezone
 
             invoice_date = timezone.localdate()
+        # عميل موقوف لا يُباع له (بند محتمل من مراجعة 15 ديسمبر).
+        customer_obj = attrs.get("customer", getattr(self.instance, "customer", None))
+        if customer_obj is not None and not customer_obj.is_active:
+            raise serializers.ValidationError({"customer": f"العميل {customer_obj.name} موقوف — لا تُصدر له فاتورة."})
         order = attrs.get("sales_order", getattr(self.instance, "sales_order", None))
         if order is not None:
             if order.company_id != company.pk:
@@ -1430,6 +1498,24 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         error = line_tax_rate_error(tax_rate)
         if error:
             raise serializers.ValidationError({"tax_rate": error})
+        # بند مرتجع مرتبط ببند فاتورة يعكس ضريبة الفاتورة نفسها (A11):
+        # نسبة أعلى من الفاتورة ترد ضريبة لم تُحصَّل، وأقل تترك ضريبة
+        # البيع معلقة على العميل.
+        if (
+            invoice_line is not None
+            and attrs.get("tax_rate") is not None
+            and Decimal(str(attrs["tax_rate"])) != Decimal(str(invoice_line.tax_rate))
+            # صفر = غير محدد: يُورَّث من الفاتورة في الخدمة لا يُرفض.
+            and not (Decimal(str(attrs["tax_rate"])) == 0 and Decimal(str(invoice_line.tax_rate)) > 0)
+        ):
+            raise serializers.ValidationError(
+                {
+                    "tax_rate": (
+                        f"نسبة ضريبة بند المرتجع ({attrs['tax_rate']}%) لا تساوي نسبة ضريبة بند الفاتورة "
+                        f"({invoice_line.tax_rate}%) — المرتجع يعكس ضريبة البيع نفسها."
+                    )
+                }
+            )
         discount = attrs.get("discount_amount")
         if discount is not None:
             discount = Decimal(str(discount))
@@ -2489,6 +2575,10 @@ class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serial
     recognition_date = BlankableDateField()
     revenue_account_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="4000")
     notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+    # الفاتورة المستند إليها: بلا ربط يُعترف بإيراد بلا بيع يقابله.
+    sales_invoice = serializers.PrimaryKeyRelatedField(
+        queryset=SalesInvoice.objects.all(), required=False, allow_null=True
+    )
 
 
 class OpeningStockReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

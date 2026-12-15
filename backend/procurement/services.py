@@ -903,7 +903,15 @@ def post_supplier_refund(ref, user=None):
     released_remaining = (released - supplier_refunded_total(ref.purchase_return)).quantize(
         CENT, rounding=ROUND_HALF_UP
     )
-    remaining = released_remaining
+    # سقف ثانٍ: رصيد المورّد المدين القائم فعلًا في 2000 (A3). مرتجع
+    # على فاتورة لم تُسدد يترك الذمة دائنة (ما زلنا مدينين له)، فقبض
+    # نقد منه يعيد فتح ذمة لم يسددها: 2000 دائن من جديد والنقد خرج.
+    # لا استرداد إلا بما يزيد على الدائنية — أي بحدود ما دفعناه فعلًا.
+    from purchasing.services import supplier_outstanding
+
+    outstanding = supplier_outstanding(ref.company, ref.supplier)
+    debit_room = (-outstanding).quantize(CENT, rounding=ROUND_HALF_UP) if outstanding < 0 else Decimal("0")
+    remaining = min(released_remaining, debit_room)
     if amount > remaining:
         raise ValueError(
             f"المبلغ ({amount}) يتجاوز المتبقي من المرتجع {ref.purchase_return.number} ({remaining}) — "
@@ -965,6 +973,26 @@ def reverse_supplier_refund(ref, user=None):
 # ---------------------------------------------------------------------------
 # 10) استلام خدمة من المورّد
 # ---------------------------------------------------------------------------
+
+
+def invoiced_quantities_for_order(order, exclude_invoice=None) -> dict:
+    """الكميات المفوترة على بنود أمر شراء من فواتير مرحّلة {pol_id: كمية}.
+
+    exclude_invoice: الفاتورة الجاري ترحيلها — لا تُحسب من المفوتر السابق.
+    """
+    from django.db.models import Sum
+
+    from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
+
+    qs = PurchaseInvoiceLine.objects.filter(
+        invoice__purchase_order=order,
+        invoice__status=PurchaseInvoice.Status.POSTED,
+        purchase_order_line__isnull=False,
+    )
+    if exclude_invoice is not None:
+        qs = qs.exclude(invoice_id=exclude_invoice.pk)
+    rows = qs.values("purchase_order_line_id").annotate(total=Sum("quantity"))
+    return {row["purchase_order_line_id"]: row["total"] or Decimal("0") for row in rows}
 
 
 def accepted_quantities_for_order(order) -> dict:
@@ -1085,15 +1113,21 @@ def require_service_acceptance(invoice) -> None:
     if not acceptances.exists():
         return
     accepted = accepted_quantities_for_order(order)
+    # المفوتر سابقًا على بنود الأمر (فواتير مرحّلة أخرى): البوابة تقارن
+    # الكمية التراكمية لا كمية الفاتورة وحدها (A6). خمسة مستلمة مقابل
+    # فاتورتين كل منهما 5 كانتا تمرّان معًا فيصير المفوتر 10 على استلام 5.
+    already_invoiced = invoiced_quantities_for_order(order, exclude_invoice=invoice)
     lines = list(invoice.lines.select_related("purchase_order_line__product").all())
     for line in lines:
         if not line.purchase_order_line_id:
             continue
         pol = line.purchase_order_line
         have = accepted.get(pol.pk, Decimal("0"))
-        if have < line.quantity:
+        prior = already_invoiced.get(pol.pk, Decimal("0"))
+        if have < prior + line.quantity:
             raise ValueError(
                 f"أمر الشراء {order.display_number} خدمة — يلزم استلام معتمد "
                 f"قبل ترحيل الفاتورة: المستلَم المعتمد من {pol.product.name} "
-                f"({have}) أقل من كمية الفاتورة ({line.quantity})."
+                f"({have}) أقل من المفوتر كاملًا ({prior + line.quantity}"
+                + (f" = {prior} مفوترة سابقًا + {line.quantity} هذه الفاتورة)." if prior else ").")
             )

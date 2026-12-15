@@ -32,13 +32,23 @@ from .services import assert_rfq_in_branch, purchase_invoice_payment_for
 from django.utils import timezone
 
 
-def _purchase_price_from_list(company, supplier, price_list, product, on_date):
+def _purchase_price_from_list(company, supplier, price_list, product, on_date, quantity=None):
     """سعر بند أمر شراء من قائمة أسعار الشراء (صريحة → قائمة
-    المورّد → الافتراضية)، وإلا سعر شراء المنتج."""
+    المورّد → الافتراضية)، وإلا سعر شراء المنتج.
+
+    quantity: كمية البند — بها تُطبَّق شريحة الكمية الصحيحة (A12)؛
+    بلا تمريرها كان أمر بكمية 10 يأخذ سعر شريحة الوحدة.
+    """
     from price_lists.services import resolve_price
 
     price = resolve_price(
-        company=company, kind="PURCHASE", product=product, price_list=price_list, partner=supplier, on_date=on_date
+        company=company,
+        kind="PURCHASE",
+        product=product,
+        price_list=price_list,
+        partner=supplier,
+        on_date=on_date,
+        quantity=quantity if quantity is not None else Decimal("1"),
     )
     return price if price is not None else product.purchase_price
 
@@ -124,7 +134,12 @@ class PurchaseOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
             product = d["product"]
             if d.get("unit_cost") is None:
                 d["unit_cost"] = _purchase_price_from_list(
-                    order.company, order.supplier, order.price_list, product, order.order_date
+                    order.company,
+                    order.supplier,
+                    order.price_list,
+                    product,
+                    order.order_date,
+                    quantity=d.get("quantity"),
                 )
             line = PurchaseOrderLine(order=order, **d)
             line.save()
@@ -154,7 +169,12 @@ class PurchaseOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMix
                 product = d["product"]
                 if d.get("unit_cost") is None:
                     d["unit_cost"] = _purchase_price_from_list(
-                        instance.company, instance.supplier, instance.price_list, product, instance.order_date
+                        instance.company,
+                        instance.supplier,
+                        instance.price_list,
+                        product,
+                        instance.order_date,
+                        quantity=d.get("quantity"),
                     )
                 line = PurchaseOrderLine(order=instance, **d)
                 line.save()
@@ -358,6 +378,12 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             from core.permissions import company_from_request
 
             company = company_from_request(self.context["request"])
+        # مورّد موقوف لا يُشترى منه (بند محتمل من مراجعة 15 ديسمبر).
+        supplier_obj = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        if supplier_obj is not None and not supplier_obj.is_active:
+            raise serializers.ValidationError(
+                {"supplier": f"المورّد {supplier_obj.name} موقوف — لا تُسجَّل له فاتورة شراء."}
+            )
         if company is not None:
             invoice_date = attrs.get("invoice_date")
             if invoice_date is None and self.instance is not None:
@@ -577,6 +603,30 @@ class PurchaseReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMi
                 )
             except ValueError as exc:
                 raise serializers.ValidationError(str(exc)) from exc
+        # بند المرتجع المرتبط ببند فاتورة يعكس سعره وضريبته بالضبط (A1) —
+        # يُرفض هنا برسالة 400 بدل ترحيل يخفّض الذمة بسعر حر.
+        for line in lines or []:
+            invoice_line = line.get("invoice_line")
+            if invoice_line is None:
+                continue
+            if "unit_cost" in line and Decimal(str(line["unit_cost"])) != Decimal(str(invoice_line.unit_cost)):
+                raise serializers.ValidationError(
+                    {
+                        "lines": (
+                            f"سعر بند المرتجع ({line['unit_cost']}) لا يساوي سعر بند فاتورة الشراء "
+                            f"({invoice_line.unit_cost}) — المرتجع يعكس الفاتورة بسعرها."
+                        )
+                    }
+                )
+            if "tax_rate" in line and Decimal(str(line["tax_rate"])) != Decimal(str(invoice_line.tax_rate)):
+                raise serializers.ValidationError(
+                    {
+                        "lines": (
+                            f"نسبة ضريبة بند المرتجع ({line['tax_rate']}%) لا تساوي نسبة ضريبة بند الفاتورة "
+                            f"({invoice_line.tax_rate}%)."
+                        )
+                    }
+                )
         return attrs
 
     def create(self, validated_data):

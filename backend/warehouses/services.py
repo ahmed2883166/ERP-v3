@@ -469,9 +469,14 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         line.save(update_fields=["unit_cost"])
         total_all += total
     if cross_branch and total_all > 0:
-        from accounting.services import get_account, post_journal
+        from accounting.services import get_account, get_or_create_account, post_journal
 
         account = get_account(transfer.company, "1200")
+        # جاري بين الفروع (1900): بلا هذا الحساب كان الفرع المرسل يفقد
+        # أصلًا بلا مقابل (ميزانيته غير متوازنة) والمستلم يكتسب أصلًا
+        # بلا مقابل — نفس قيد تحويل المخزون بين الفرعين (A10).
+        clearing = get_or_create_account(transfer.company, "1900")
+        amount = total_all.quantize(CENT, rounding=ROUND_HALF_UP)
         post_journal(
             company=transfer.company,
             entry_date=transfer.transfer_date,
@@ -483,14 +488,26 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                 {
                     "account": account,
                     "branch": transfer.to_warehouse.branch,
-                    "debit": total_all.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "debit": amount,
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": clearing,
+                    "branch": transfer.to_warehouse.branch,
+                    "debit": Decimal("0"),
+                    "credit": amount,
+                },
+                {
+                    "account": clearing,
+                    "branch": transfer.from_warehouse.branch,
+                    "debit": amount,
                     "credit": Decimal("0"),
                 },
                 {
                     "account": account,
                     "branch": transfer.from_warehouse.branch,
                     "debit": Decimal("0"),
-                    "credit": total_all.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "credit": amount,
                 },
             ],
         )

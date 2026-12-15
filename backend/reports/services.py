@@ -789,7 +789,12 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             )
         else:
             opening_remaining[cust.pk] = Decimal("0")
-        for inv_id, (_owed, remaining_carrying, _orig) in carrying.items():
+        for inv_id, row in carrying.items():
+            # مفاتيح مساعدة تبدأ بشرطة سفلية (_opening_consumed،
+            # _refund_leftover) ليست فواتير ولا تُفكَّك.
+            if isinstance(inv_id, str):
+                continue
+            _owed, remaining_carrying, _orig = row
             balances[inv_id] = remaining_carrying
     for inv in invoices:
         balances.setdefault(inv.id, Decimal("0"))
@@ -1240,7 +1245,12 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             if branch is None
             else Decimal("0")
         )
-        for inv_id, (_owed, remaining_carrying, _orig) in carrying.items():
+        for inv_id, row in carrying.items():
+            # مفاتيح مساعدة تبدأ بشرطة سفلية (_opening_consumed،
+            # _refund_leftover) ليست فواتير ولا تُفكَّك.
+            if isinstance(inv_id, str):
+                continue
+            _owed, remaining_carrying, _orig = row
             balances[inv_id] = remaining_carrying
     for inv in invoices:
         balances.setdefault(inv.id, Decimal("0"))

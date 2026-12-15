@@ -2203,6 +2203,17 @@ class CustomerAdvanceRecognition(models.Model):
     )
     amount = models.DecimalField("المبلغ", **MONEY)
     recognition_date = models.DateField("تاريخ الاعتراف")
+    # الفاتورة التي يستند إليها الاعتراف (بند محتمل من مراجعة 15 ديسمبر):
+    # بلا ربط، يُعترف بإيراد بلا بيع يقابله فيتضاعف الإيراد عند إصدار
+    # الفاتورة لاحقًا. الاعتراف بلا فاتورة يبقى ممكنًا بصلاحية أعلى.
+    sales_invoice = models.ForeignKey(
+        "retail.SalesInvoice",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفاتورة المستند إليها",
+        related_name="advance_recognitions",
+    )
     revenue_account_code = models.CharField("حساب الإيراد", max_length=16, default="4000")
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",

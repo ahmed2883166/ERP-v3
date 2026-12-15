@@ -394,6 +394,13 @@ class LandedCostTests(ProcurementBaseTests):
 
 
 class RefundTests(ProcurementBaseTests):
+    def setUp(self):
+        super().setUp()
+        # مورّد دفعنا له 500 مقدمًا (رصيد افتتاحي مدين): الاسترداد النقدي
+        # منه لا يكون إلا بما دفعناه فعلًا وبقي رصيده مدينًا (A3).
+        self.supplier.opening_balance = Decimal("-500")
+        self.supplier.save(update_fields=["opening_balance"])
+
     def _make_receipt(self, amount="400"):
         return create_customer_receipt(
             company=self.company,

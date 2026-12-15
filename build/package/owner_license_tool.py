@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import getpass
 import json
 import os
 import stat
@@ -46,13 +47,23 @@ sys.path.insert(0, str(HERE))
 import make_license  # noqa: E402  (نفس توقيع التراخيص المستخدم في الحزمة)
 
 
-def _passphrase(required: bool = True) -> str:
+def _passphrase(required: bool = True, *, confirm: bool = False) -> str:
+    """كلمة سر المفتاح الخاص: يدخلها المالك بنفسه (getpass) أو من متغير بيئة.
+
+    المتغير `ADMRAIL_KEY_PASSPHRASE` للاختبار الآلي فقط؛ التشغيل العادي
+    يسأل المالك على الطرفية فلا تظهر الكلمة في سجل الأوامر ولا في ملف.
+    """
     value = (os.environ.get(PASSPHRASE_ENV) or "").strip()
-    if required and not value:
-        raise SystemExit(
-            f"كلمة سر المفتاح الخاص مطلوبة في متغير البيئة {PASSPHRASE_ENV} — لا تُكتب في ملف ولا في الأمر."
-        )
-    return value
+    if value or not required:
+        return value
+    first = getpass.getpass("كلمة سر المفتاح الخاص: ")
+    if not first.strip():
+        raise SystemExit("كلمة السر مطلوبة — بدونها لا يمكن تشفير المفتاح أو إصدار ترخيص.")
+    if confirm:
+        second = getpass.getpass("تأكيد كلمة السر: ")
+        if first != second:
+            raise SystemExit("كلمتا السر غير متطابقتين.")
+    return first
 
 
 def _fernet(passphrase: str, salt: bytes) -> Fernet:
@@ -93,31 +104,47 @@ def load_private(vault_path: Path, passphrase: str):
 
 
 def cmd_init_keys(opts) -> int:
-    key_file = Path(opts.key_file).expanduser().resolve()
+    key_file = Path(opts.key_file).expanduser().resolve() if opts.key_file else None
     vault_path = Path(opts.vault).expanduser().resolve()
     if vault_path.exists() and not opts.force:
         raise SystemExit(f"ملف مفتاح مشفّر موجود بالفعل: {vault_path} — استخدم --force للاستبدال.")
-    key_file.parent.mkdir(parents=True, exist_ok=True)
+    if key_file is not None:
+        key_file.parent.mkdir(parents=True, exist_ok=True)
     private = ec.generate_private_key(ec.SECP256R1())
     pem = private.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    store_private(pem, vault_path, _passphrase())
-    key_file.unlink(missing_ok=True)  # لا يبقى المفتاح في ملف غير مشفّر
+    store_private(pem, vault_path, _passphrase(confirm=True))
+    if key_file is not None:
+        key_file.unlink(missing_ok=True)  # لا يبقى المفتاح في ملف غير مشفّر
     public_pem = private.public_key().public_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     ).decode()
     fingerprint = make_license._fingerprint(private.public_key())
-    KEY_MODULE.write_text(
-        make_license.KEY_MODULE_TEMPLATE.format(fingerprint=fingerprint, created=date.today().isoformat(), pem=public_pem),
-        encoding="utf-8",
-    )
+    key_module = Path(opts.key_module).expanduser().resolve() if opts.key_module else None
+    if key_module is not None:
+        key_module.write_text(
+            make_license.KEY_MODULE_TEMPLATE.format(
+                fingerprint=fingerprint, created=date.today().isoformat(), pem=public_pem
+            ),
+            encoding="utf-8",
+        )
+    public_out = Path(opts.public_out).expanduser().resolve() if opts.public_out else None
+    if public_out is not None:
+        public_out.parent.mkdir(parents=True, exist_ok=True)
+        public_out.write_text(public_pem, encoding="utf-8")
     print(f"المفتاح الخاص محفوظ مشفّرًا في: {vault_path}")
-    print(f"المفتاح العام كُتب في: {KEY_MODULE} (بصمة {fingerprint})")
-    print(f"احتفظ بكلمة السر في مكان آمن — بدونها لا يمكن إصدار ترخيص. متغيرها: {PASSPHRASE_ENV}")
+    print(f"بصمة المفتاح العام: {fingerprint}")
+    if key_module is not None:
+        print(f"المفتاح العام كُتب في: {key_module}")
+    if public_out is not None:
+        print(f"المفتاح العام (يُرسل للمورّد فقط) في: {public_out}")
+    print("المفتاح العام (انسخه وأرسله — هذا ليس سرًّا):")
+    print(public_pem)
+    print("احتفظ بكلمة السر في مكان آمن — بدونها لا يمكن إصدار ترخيص.")
     return 0
 
 
@@ -158,6 +185,19 @@ def cmd_store_key(opts) -> int:
     store_private(pem, vault_path, _passphrase())
     print(f"تم تشفير المفتاح الخاص في: {vault_path}")
     print(f"بصمته العامة: {make_license._fingerprint(key.public_key())}")
+    return 0
+
+
+def cmd_show_public(opts) -> int:
+    """طباعة المفتاح العام المقابل للمفتاح المشفّر (يُرسل للمورّد)."""
+    vault_path = Path(opts.vault).expanduser().resolve()
+    private = load_private(vault_path, _passphrase())
+    public_pem = private.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode()
+    print(f"بصمة المفتاح العام: {make_license._fingerprint(private.public_key())}")
+    print(public_pem)
     return 0
 
 
@@ -207,10 +247,16 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="command", required=True)
 
     p_init = sub.add_parser("init-keys", help="توليد زوج مفاتيح جديد وحفظ الخاص مشفّرًا")
-    p_init.add_argument("--key-file", required=True, help="مسار مؤقت للمفتاح الخاص — يُحذف بعد التشفير")
-    p_init.add_argument("--vault", default=str(DEFAULT_VAULT), help="ملف المفتاح المشفّر (خارج المستودع المُسلَّم)")
+    p_init.add_argument("--key-file", default="", help="مسار مؤقت للمفتاح الخاص (اختياري) — يُحذف بعد التشفير")
+    p_init.add_argument("--vault", default=str(DEFAULT_VAULT), help="ملف المفتاح المشفّر (يبقى عند المالك)")
+    p_init.add_argument("--key-module", default="", help="مسار backend/core/license_key.py إن كنت داخل المستودع")
+    p_init.add_argument("--public-out", default="", help="مسار كتابة المفتاح العام (PEM) لإرساله للمورّد")
     p_init.add_argument("--force", action="store_true")
     p_init.set_defaults(func=cmd_init_keys)
+
+    p_show = sub.add_parser("show-public", help="طباعة المفتاح العام المقابل للمخزن المشفّر")
+    p_show.add_argument("--vault", default=str(DEFAULT_VAULT))
+    p_show.set_defaults(func=cmd_show_public)
 
     p_store = sub.add_parser("store-key", help="تشفير مفتاح خاص موجود في المخزن")
     p_store.add_argument("--key-file", required=True)

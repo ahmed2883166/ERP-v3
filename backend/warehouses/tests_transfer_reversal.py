@@ -129,6 +129,78 @@ class WarehouseTransferReversalTests(TestCase):
         )
         self.assertEqual(reversal.lines.get().unit_cost, Decimal("50.0000"))
 
+    def test_reversal_rejected_when_transfer_layers_partially_consumed(self):
+        """صُرف جزء من الكمية المنقولة في الوجهة: لا سقوط على سعر الشراء."""
+        _receive(self.company, self.branch, self.product, 4, 50, self.wh_a)
+        transfer = self._transfer(4)
+        # طبقة قديمة أخرى في الوجهة: صرف 6 يستهلك طبقة التحويل (4) و2 من القديمة،
+        # فيبقى رصيد المخزن 8 لكن طبقات التحويل صفر.
+        _receive(self.company, self.branch, self.product, 10, 70, self.wh_b)
+        from retail.costing import consume_stock
+
+        consume_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("6"),
+            warehouse=self.wh_b,
+        )
+        with self.assertRaisesMessage(ValueError, "طبقات التحويل"):
+            reverse_warehouse_transfer(transfer, created_by=self.user, reason="خطأ")
+
+    def test_avg_reversal_uses_document_cost_not_current_average(self):
+        """AVG: العكس بتكلفة مستند التحويل لا بمتوسط الوجهة الحالي."""
+        from retail.costing import consume_stock, receive_stock
+
+        product = Product.objects.create(
+            company=self.company,
+            name="صنف متوسط",
+            sku="REV-AVG",
+            purchase_price=Decimal("10"),
+            sale_price=Decimal("20"),
+            tax_rate=Decimal("0"),
+            cost_method="AVG",
+        )
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("10"),
+            source_type="test",
+            source_id="avg-seed",
+            warehouse=self.wh_a,
+        )
+        transfer = WarehouseTransfer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            number="WT-AVG1",
+            from_warehouse=self.wh_a,
+            to_warehouse=self.wh_b,
+            transfer_date=self.today,
+        )
+        WarehouseTransferLine.objects.create(transfer=transfer, product=product, quantity=Decimal("10"))
+        transfer = post_warehouse_transfer(transfer, created_by=self.user)
+        self.assertEqual(transfer.lines.get().unit_cost, Decimal("10.0000"))
+        # الوجهة تستلم كمية أخرى بسعر مختلف فيتغيّر متوسطها إلى 15.
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("20"),
+            source_type="test",
+            source_id="avg-later",
+            warehouse=self.wh_b,
+        )
+        from retail.costing import stock_value
+
+        before = stock_value(self.company, self.branch, product, warehouse=self.wh_b)
+        reversal = reverse_warehouse_transfer(transfer, created_by=self.user, reason="خطأ")
+        after = stock_value(self.company, self.branch, product, warehouse=self.wh_b)
+        self.assertEqual(reversal.lines.get().unit_cost, Decimal("10.0000"))
+        self.assertEqual(before - after, Decimal("100.00"))
+
     def test_reversal_of_same_transfer_twice_is_rejected(self):
         _receive(self.company, self.branch, self.product, 4, 50, self.wh_a)
         transfer = self._transfer(4)

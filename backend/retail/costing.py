@@ -516,6 +516,7 @@ def _consume_detail(
     allow_inactive_warehouse=False,
     batch=None,
     layer_source=None,
+    strict_layers=False,
 ):
     """الاستهلاك الداخلي: يعيد (الإجمالي، قائمة شرائح).
 
@@ -572,6 +573,13 @@ def _consume_detail(
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
             remaining -= take
+        if remaining > 0 and strict_layers:
+            # مسار عكس مستند: لا سقوط على سعر الشراء — طبقات المستند
+            # الأصلي لم تعد تغطي الكمية، فالتكلفة غير معروفة بدقة.
+            raise ValueError(
+                f"طبقات المستند الأصلي من {product.name} لم تعد تكفي (المتاح {quantity - remaining}، المطلوب {quantity}) — "
+                "صُرف جزء منها بعد المستند؛ اعكس الحركات اللاحقة أولًا."
+            )
         if remaining > 0 and batch is not None:
             # طبقات التشغيلة وحدها لا تكفي: لا يُستهلك من طبقات تشغيلة
             # أخرى ولا يُستخدم البديل القديم — الطلب نفسه غير سليم.
@@ -1025,6 +1033,8 @@ def transfer_stock(
     from_source_type=None,
     from_source_id=None,
     detail=False,
+    strict_layers=False,
+    unit_cost_override=None,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
@@ -1040,23 +1050,49 @@ def transfer_stock(
             resolved_from is not None and resolved_from.pk == (resolved_to.pk if resolved_to else None)
         ):
             raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
-    total, chunks = _consume_detail(
-        company=company,
-        branch=from_branch,
-        product=product,
-        quantity=quantity,
-        kind=StockMovement.Kind.TRANSFER_OUT,
-        source_type=source_type,
-        source_id=source_id,
-        created_by=created_by,
-        warehouse=resolved_from,
-        batch=batch,
-        layer_source=((from_source_type, from_source_id) if from_source_type else None),
-    )
+    method = resolve_cost_method(company, product)
+    if unit_cost_override is not None and method != "FIFO":
+        # عكس تحويل لأصناف المتوسط/المعياري: القيمة المحفوظة في مستند
+        # التحويل هي التكلفة، لا متوسط الوجهة الحالي بعد استلامات لاحقة.
+        override_unit = Decimal(str(unit_cost_override))
+        total = consume_stock_at_cost(
+            company=company,
+            branch=from_branch,
+            product=product,
+            quantity=Decimal(str(quantity)),
+            unit_cost=override_unit,
+            kind=StockMovement.Kind.TRANSFER_OUT,
+            source_type=source_type,
+            source_id=source_id,
+            created_by=created_by,
+            warehouse=resolved_from,
+        )
+        chunks = [
+            {
+                "layer_id": None,
+                "warehouse_id": resolved_from.pk if resolved_from else None,
+                "quantity": Decimal(str(quantity)),
+                "unit_cost": override_unit,
+            }
+        ]
+    else:
+        total, chunks = _consume_detail(
+            company=company,
+            branch=from_branch,
+            product=product,
+            quantity=quantity,
+            kind=StockMovement.Kind.TRANSFER_OUT,
+            source_type=source_type,
+            source_id=source_id,
+            created_by=created_by,
+            warehouse=resolved_from,
+            batch=batch,
+            layer_source=((from_source_type, from_source_id) if from_source_type else None),
+            strict_layers=strict_layers,
+        )
     exact_total = sum(
         (Decimal(str(chunk["quantity"])) * Decimal(str(chunk["unit_cost"])) for chunk in chunks), Decimal("0")
     )
-    method = resolve_cost_method(company, product)
     dest_stock = _get_stock(company, to_branch, product, warehouse=resolved_to)
     # طبقة وجهة لكل شريحة دائمًا وبفرع/مخزن الوجهة — أيًا كانت
     # الطريقة، حتى لا يصل المخزون بلا طبقات تكلفة (ملحق 4.2).

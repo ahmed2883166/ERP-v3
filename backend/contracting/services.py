@@ -1527,6 +1527,16 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
         raise ValueError("لا يوجد صرفية مرحّلة لعكسها.")
     if issue.journal_entry is None:
         raise ValueError("الصرفية بلا قيد مرحّل.")
+    # قيود فرق التكلفة (5100) التي أنشأتها الصرفية تُعكس معها.
+    from retail.costing import reverse_cost_variance_journals
+
+    reverse_cost_variance_journals(
+        company=issue.company,
+        source_type="material_issue",
+        source_id=issue.number,
+        created_by=actor,
+        entry_date=issue.issue_date,
+    )
     # مفتاح العكس مختلف عن مفتاح الصرف الأصلي (material_issue): الترحيل
     # في post_material_issue يكتب حركة الصرف بنفس المصدر والنوع، فحارس
     # بمفتاح الصرف الأصلي كان يجد حركة الصرف نفسها ويرفض العكس دائمًا.

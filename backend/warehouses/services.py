@@ -356,6 +356,30 @@ def _add_batch_quantity(batch, quantity, unit_cost):
     batch.save(update_fields=["quantity", "unit_cost"])
 
 
+def _reversal_unit_cost(*, transfer, line, reversal_source, reversal_line_costs, reversal_variance):
+    """تكلفة وحدة بند التحويل العكسي.
+
+    - AVG/STD: القيمة المحفوظة في مستند التحويل الأصلي (لا متوسط الوجهة
+      الحالي بعد استلامات لاحقة).
+    - FIFO: لا تدخّل إلا لو كان التحويل الأصلي رحّل فرق تكلفة على 5100؛
+      حينها تُقيَّم الكمية الراجعة بقيمتها الدفترية (قيمة المستند − الفرق)
+      فيُقيَّد الفرق المعاكس تلقائيًا في 5100، وتعود الطبقات و1200
+      متطابقين كما كانا قبل التحويل.
+    """
+
+    if reversal_source is None:
+        return None
+    saved_cost = reversal_line_costs.get((line.product_id, line.batch_id))
+    if saved_cost is None:
+        return None
+    if resolve_cost_method(transfer.company, line.product) != "FIFO":
+        return saved_cost
+    variance = reversal_variance.get(line.product_id, Decimal("0"))
+    if variance == 0 or not line.quantity:
+        return None
+    return ((Decimal(str(saved_cost)) * line.quantity) - variance) / line.quantity
+
+
 @transaction.atomic
 def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> WarehouseTransfer:
     """ترحيل تحويل مخازن: نقل الكمية والتكلفة بين المخزنين.
@@ -407,6 +431,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
     total_all = Decimal("0")
     reversal_source = None
     reversal_line_costs = {}
+    reversal_variance = {}
     if transfer.reverses_id:
         # تحويل عكسي: الكمية تعود من طبقات التحويل الأصلي نفسها
         # (source_type/source_id) لا من أقدم طبقة في مخزن الوجهة —
@@ -414,8 +439,31 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         # لا يُحمَّل على غير مستنده.
         reversal_source = ("warehouse_transfer", transfer.reverses.number)
         # تكلفة كل بند كما حُفظت في مستند التحويل الأصلي — أساس عكس
-        # أصناف المتوسط/المعياري بدل متوسط الوجهة الحالي.
-        reversal_line_costs = {row.product_id: row.unit_cost for row in transfer.reverses.lines.all()}
+        # أصناف المتوسط/المعياري بدل متوسط الوجهة الحالي. المفتاح
+        # (الصنف، التشغيلة) لا الصنف وحده: بندان لنفس الصنف بتشغيلتين
+        # مختلفتين كانا يأخذان آخر تكلفة.
+        reversal_line_costs = {(row.product_id, row.batch_id): row.unit_cost for row in transfer.reverses.lines.all()}
+    # فروق التكلفة التي رحّلتها حركة التحويل الأصلي على 5100 (لكل صنف):
+    # العكس يقيّم الكمية الراجعة بقيمتها الدفترية الأصلية = قيمة المستند
+    # ناقص الفرق، فيُقيَّد الفرق المعاكس تلقائيًا في 5100 ويطابق 1200
+    # قيمة الطبقات بدل أن يبقى المخزون أعلى من الأصل بفرق غير معكوس.
+    if transfer.reverses_id:
+        from accounting.models import JournalEntry
+
+        prefix = f"warehouse_transfer:{transfer.reverses.number}:"
+        for entry in JournalEntry.objects.filter(
+            company=transfer.company, source_type="stock_cost_variance", source_id__startswith=prefix
+        ):
+            try:
+                product_id = int(entry.source_id.rsplit(":", 1)[-1])
+            except (TypeError, ValueError):
+                continue
+            net = sum(
+                (line.credit - line.debit for line in entry.lines.filter(account__code="5100")),
+                Decimal("0"),
+            )
+            reversal_variance[product_id] = reversal_variance.get(product_id, Decimal("0")) + net
+
     for line in lines:
         # تشغيلة البند: طبقات التحويل تُستهلك من طبقات التشغيلة نفسها
         # (تكلفتها لا أقدم طبقة في المخزن) وتُوسم طبقات الوجهة بها.
@@ -449,11 +497,14 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             from_source_type=(reversal_source[0] if reversal_source else None),
             from_source_id=(reversal_source[1] if reversal_source else None),
             strict_layers=reversal_source is not None,
-            unit_cost_override=(
-                reversal_line_costs.get(line.product_id)
-                if reversal_source is not None and resolve_cost_method(transfer.company, line.product) != "FIFO"
-                else None
+            unit_cost_override=_reversal_unit_cost(
+                transfer=transfer,
+                line=line,
+                reversal_source=reversal_source,
+                reversal_line_costs=reversal_line_costs,
+                reversal_variance=reversal_variance,
             ),
+            entry_date=transfer.transfer_date,
         )
         if cross_branch:
             tracking = line.product.tracking_mode
@@ -628,7 +679,6 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
     # طبقات التحويل الأصلي في مخزن الوجهة يجب أن تغطي كل بند بالكامل:
     # صرف جزء من الكمية المنقولة يجعل العكس بلا تكلفة معروفة، والسقوط
     # على سعر الشراء القديم يفسد تقييم الوجهة والتسوية بين الفرعين.
-    from retail.costing import resolve_cost_method
     from retail.models import StockCostLayer
 
     for line in lines:

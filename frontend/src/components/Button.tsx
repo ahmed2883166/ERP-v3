@@ -1,6 +1,6 @@
 // زرار موحّد بدل <button className="btn ..."> الخام: نفس الكلاسات الموجودة
 // (مفيش تغيير في الشكل)، بس مكان واحد يحدد الأنواع والأحجام.
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 export type ButtonVariant =
   | "primary"
@@ -19,32 +19,30 @@ const VARIANT_CLASS: Record<ButtonVariant, string> = {
   danger: "btn-danger",
 };
 
-export function Button({
-  variant = "primary",
-  size,
-  className = "",
-  plain = false,
-  type = "button",
-  children,
-  ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: ButtonVariant;
-  size?: "sm";
-  /** الشاشات اللي لسه على الكلاسات القديمة (btn-small/btn-ghost/btn-primary):
-   *  plain بيستخدم className زي ما هو من غير ما يضيف btn — صفر تغيير بصري. */
-  plain?: boolean;
-}) {
+export const Button = forwardRef<
+  HTMLButtonElement,
+  ButtonHTMLAttributes<HTMLButtonElement> & {
+    variant?: ButtonVariant;
+    size?: "sm";
+    /** الشاشات اللي لسه على الكلاسات القديمة (btn-small/btn-ghost/btn-primary):
+     *  plain بيستخدم className زي ما هو من غير ما يضيف btn — صفر تغيير بصري. */
+    plain?: boolean;
+  }
+>(function Button(
+  { variant = "primary", size, className = "", plain = false, type = "button", children, ...rest },
+  ref,
+) {
   const classes = plain
     ? className
     : ["btn", VARIANT_CLASS[variant], size === "sm" ? "btn-sm" : "", className]
         .filter(Boolean)
         .join(" ");
   return (
-    <button type={type} className={classes} {...rest}>
+    <button ref={ref} type={type} className={classes} {...rest}>
       {children}
     </button>
   );
-}
+});
 
 /** زرار أيقونة: لازم --label عشان قارئ الشاشة (aria-label + title). */
 export function IconButton({

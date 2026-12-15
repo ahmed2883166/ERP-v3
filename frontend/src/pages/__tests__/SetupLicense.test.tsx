@@ -70,11 +70,13 @@ describe("إعداد شركة — مفتاح الترخيص", () => {
     expect(body.license).toBe(key);
   });
 
-  it("يُرسل مفتاحًا فارغًا حين لا يلصق المستخدم شيئًا (نسخة المالك)", async () => {
+  it("لا يُرسل حقل license إطلاقًا حين لا يلصق المستخدم شيئًا (نسخة المالك)", async () => {
+    // غياب الحقل هو ما يعني «بلا ترخيص»: إرسال "" كان يُقرأ كترخيص فارغ
+    // فيُرفض، فيمنع نسخة المالك من الإعداد بلا مفتاح.
     renderSetup();
     await fillStepsAndSubmit("");
     await waitFor(() => expect(apiPostMock).toHaveBeenCalled());
     const [, body] = apiPostMock.mock.calls[0] as [string, Record<string, unknown>];
-    expect(body.license).toBe("");
+    expect("license" in body).toBe(false);
   });
 });

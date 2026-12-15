@@ -1800,6 +1800,318 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
     }
 
 
+# ---------------------------------------------------------------------------
+# دفتر حركة المخزون (بند ٩): كل حركة بتاريخها ونوعها ومستندها والرصيد بعدها،
+# مع مطابقة الرصيد لمجموع طبقات التكلفة وتقييم مقابل صافي القيمة البيعية.
+# ---------------------------------------------------------------------------
+
+
+def _stock_in_kinds():
+    from retail.models import StockMovement
+
+    return {
+        StockMovement.Kind.PURCHASE_RECEIPT,
+        StockMovement.Kind.SALES_RETURN,
+        StockMovement.Kind.TRANSFER_IN,
+        StockMovement.Kind.ADJUSTMENT_GAIN,
+        StockMovement.Kind.OPENING,
+    }
+
+
+def _local_date(value):
+    """تاريخ الحركة بالتوقيت المحلي — created_at مخزَّن UTC."""
+    return timezone.localtime(value).date() if timezone.is_aware(value) else value.date()
+
+
+def _layers_by_key(company, *, branch=None, product=None, warehouse=None):
+    """مجموع كميات الطبقات القائمة وقيمتها لكل (صنف، مخزن)."""
+    from retail.models import StockCostLayer
+
+    layers = StockCostLayer.objects.filter(company=company, quantity__gt=0)
+    if branch is not None:
+        layers = layers.filter(branch=branch)
+    if product is not None:
+        layers = layers.filter(product=product)
+    if warehouse is not None:
+        layers = layers.filter(warehouse=warehouse)
+    totals = {}
+    for layer in layers.values("product_id", "warehouse_id", "quantity", "unit_cost"):
+        key = (layer["product_id"], layer["warehouse_id"])
+        qty, value = totals.get(key, (Decimal("0"), Decimal("0")))
+        totals[key] = (
+            qty + layer["quantity"],
+            value + layer["quantity"] * layer["unit_cost"],
+        )
+    return totals
+
+
+DEFAULT_LEDGER_PAGE_SIZE = 200
+MAX_LEDGER_PAGE_SIZE = 1000
+
+
+def _movement_value(movement, assessments=None) -> Decimal:
+    """قيمة الحركة. حركة تخفيض NRV بكمية صفر وتكلفتها = NRV، فحاصل
+    الكمية × التكلفة يساوي صفرًا ولا يعبّر عن التخفيض؛ قيمتها مبلغ التخفيض
+    المحفوظ في تقييم المخزون المرتبط (book_value_before − after)، وتُعرض
+    سالبة لأنها تخفيض.
+
+    ``assessments`` خريطة معرّف تقييم ← تقييم تُمرَّر من الدفتر بعد جلبه في
+    استعلام واحد؛ بلا تمريرها تُقرأ واحدة لكل سطر (مسار قديم للاستخدام
+    الفردي فقط)."""
+    if movement.kind != "NRV_WRITE_DOWN":
+        return movement.total_cost
+    from retail.models import InventoryValuationAssessment
+
+    if movement.source_type == "nrv_assessment" and movement.source_id.isdigit():
+        assessment_id = int(movement.source_id)
+        if assessments is not None:
+            assessment = assessments.get(assessment_id)
+        else:
+            assessment = InventoryValuationAssessment.objects.filter(pk=assessment_id).first()
+        if assessment is not None:
+            return -assessment.adjustment_amount
+    return Decimal("0")
+
+
+def stock_ledger(
+    company,
+    *,
+    date_from=None,
+    date_to=None,
+    product=None,
+    warehouse=None,
+    branch=None,
+    page=1,
+    page_size=DEFAULT_LEDGER_PAGE_SIZE,
+) -> dict:
+    """دفتر حركة المخزون لصنف/مخزن/فترة — مجمَّعًا في قاعدة البيانات.
+
+    الرصيد الجاري يُبنى من أول نشاط للصنف (لا من بداية الفترة): رصيد ما قبل
+    الصفحة يُحسب باستعلام تجميع واحد (SUM قبل أول سطر في الصفحة لكل مفتاح
+    ظاهر فيها)، ثم يُضاف تراكميًا داخل الصفحة — فالصفحة الواحدة تُقرأ بـLIMIT
+    في قاعدة البيانات لا بجلب كل الحركات إلى الذاكرة.
+
+    المطابقة: مجموع حركات كل (صنف، مخزن) حتى نهاية الفترة (استعلام تجميع
+    واحد) مقابل مجموع كميات الطبقات لنفس المفتاح (استعلام تجميع واحد).
+    الفرق يُعاد في mismatches ولا يُخفى ولا يُقرَّب إلى صفر.
+
+    التقييم: تكلفة الرصيد من الطبقات مقابل NRV من آخر تقييم مرحّل لكل صنف —
+    تُجلب كل التقييمات في استعلام واحد ثم يُختار الأحدث لكل صنف في الذاكرة،
+    فلا استعلام لكل حساب.
+    """
+    from django.db.models import F, Q, Sum
+    from django.db.models.functions import Coalesce
+
+    from retail.models import InventoryValuationAssessment, StockCostLayer, StockMovement
+    from warehouses.models import Warehouse
+
+    # page_size=None تعني «بلا تقسيم»: مسار التصدير يحتاج كل السطور في ملف
+    # واحد، والشاشة تحتاج صفحة واحدة فقط.
+    paged = page_size is not None
+    if paged:
+        page_size = max(1, min(int(page_size), MAX_LEDGER_PAGE_SIZE))
+        page = max(1, int(page or 1))
+
+    def _scoped(queryset):
+        if branch is not None:
+            queryset = queryset.filter(branch=branch)
+        if product is not None:
+            queryset = queryset.filter(product=product)
+        if warehouse is not None:
+            queryset = queryset.filter(warehouse=warehouse)
+        return queryset
+
+    movements = _scoped(StockMovement.objects.filter(company=company))
+    # كل الحركات حتى نهاية الفترة: منها يُبنى الرصيد الجاري والمطابقة.
+    upto = movements.filter(created_at__date__lte=date_to) if date_to is not None else movements
+    period = upto.filter(created_at__date__gte=date_from) if date_from is not None else upto
+
+    key_fields = ("branch_id", "warehouse_id", "product_id")
+    closing_by_key = {
+        (row["branch_id"], row["warehouse_id"], row["product_id"]): row["total"] or Decimal("0")
+        for row in upto.values(*key_fields).annotate(total=Sum("quantity"))
+    }
+
+    totals = period.aggregate(
+        count=Coalesce(Sum("quantity", filter=Q(quantity__gte=0)), Decimal("0")),
+        out=Coalesce(Sum("quantity", filter=Q(quantity__lt=0)), Decimal("0")),
+    )
+    count = period.count()
+    ordered = period.select_related("product", "warehouse", "branch").order_by("created_at", "id")
+    if paged:
+        pages = max(1, (count + page_size - 1) // page_size)
+        page = min(page, pages)
+        offset = (page - 1) * page_size
+        page_movements = list(ordered[offset : offset + page_size])
+    else:
+        # تصدير: كل السطور في ملف واحد.
+        pages = 1
+        page = 1
+        page_movements = list(ordered)
+
+    # رصيد ما قبل أول سطر في الصفحة لكل مفتاح ظاهر فيها — استعلام واحد.
+    running = {}
+    if page_movements:
+        first = page_movements[0]
+        page_keys = {(m.branch_id, m.warehouse_id, m.product_id) for m in page_movements}
+        before = movements.filter(Q(created_at__lt=first.created_at) | Q(created_at=first.created_at, id__lt=first.id))
+        if len(page_keys) == 1:
+            before = before.filter(
+                branch_id=first.branch_id, warehouse_id=first.warehouse_id, product_id=first.product_id
+            )
+        else:
+            scope = Q(pk__in=[])
+            for branch_id, warehouse_id, product_id in page_keys:
+                scope |= Q(branch_id=branch_id, warehouse_id=warehouse_id, product_id=product_id)
+            before = before.filter(scope)
+        for row in before.values(*key_fields).annotate(total=Sum("quantity")):
+            running[(row["branch_id"], row["warehouse_id"], row["product_id"])] = row["total"] or Decimal("0")
+
+    # تقييمات NRV للسطور الظاهرة في استعلام واحد (لا استعلام لكل سطر).
+    nrv_ids = [
+        int(m.source_id)
+        for m in page_movements
+        if m.kind == "NRV_WRITE_DOWN" and m.source_type == "nrv_assessment" and m.source_id.isdigit()
+    ]
+    assessments = {}
+    if nrv_ids:
+        for assessment in InventoryValuationAssessment.objects.filter(pk__in=nrv_ids):
+            assessments[assessment.pk] = assessment
+
+    rows = []
+    for movement in page_movements:
+        key = (movement.branch_id, movement.warehouse_id, movement.product_id)
+        running[key] = running.get(key, Decimal("0")) + movement.quantity
+        rows.append(
+            {
+                "date": str(_local_date(movement.created_at)),
+                "product_id": movement.product_id,
+                "product_name": movement.product.name,
+                "warehouse_id": movement.warehouse_id,
+                "warehouse_name": movement.warehouse.name if movement.warehouse else "",
+                "branch_name": movement.branch.name,
+                "kind": movement.kind,
+                "kind_label": movement.get_kind_display(),
+                "direction": "in" if movement.quantity >= 0 else "out",
+                "quantity": str(movement.quantity),
+                "unit_cost": str(movement.unit_cost),
+                "value": str(_movement_value(movement, assessments)),
+                "source_type": movement.source_type,
+                "source_id": movement.source_id,
+                "balance_after": str(running[key]),
+            }
+        )
+
+    # الطبقات: مجموع وتكلفة لكل (صنف، مخزن) في استعلام تجميع واحد.
+    layers = StockCostLayer.objects.filter(company=company, quantity__gt=0)
+    if branch is not None:
+        layers = layers.filter(branch=branch)
+    if product is not None:
+        layers = layers.filter(product=product)
+    if warehouse is not None:
+        layers = layers.filter(warehouse=warehouse)
+    # SUM(quantity * unit_cost) مباشرة: Django يترجم التعبير المركّب إلى SQL.
+    # بلا Coalesce حول التعبير المركّب (Coalesce فوقه يرفع "is an aggregate")،
+    # والقيمة الفارغة تُعالج في Python.
+    layer_value = Sum(F("quantity") * F("unit_cost"))
+    layer_totals = {}
+    # الأسماء المستعارة ليست "quantity" حتى لا يحلّ F("quantity") إلى التجميع
+    # نفسه فيصير SUM داخل SUM.
+    for row in layers.values("product_id", "warehouse_id").annotate(
+        layer_quantity=Sum("quantity"), layer_value=layer_value
+    ):
+        layer_totals[(row["product_id"], row["warehouse_id"])] = (
+            row["layer_quantity"] or Decimal("0"),
+            row["layer_value"] or Decimal("0"),
+        )
+
+    # المطابقة: مجموع الحركات لكل (صنف، مخزن) من الخريطة المجمَّعة نفسها.
+    ledger_by_product_warehouse = {}
+    for (_branch_id, warehouse_id, product_id), quantity in closing_by_key.items():
+        key = (product_id, warehouse_id)
+        ledger_by_product_warehouse[key] = ledger_by_product_warehouse.get(key, Decimal("0")) + quantity
+    keys = set(ledger_by_product_warehouse) | set(layer_totals)
+    product_ids = {key[0] for key in keys}
+    product_names = dict(Product.objects.filter(company=company, pk__in=product_ids).values_list("id", "name"))
+    warehouse_names = dict(Warehouse.objects.values_list("id", "name"))
+    mismatches = []
+    for key in sorted(keys, key=lambda k: (k[0], k[1] or 0)):
+        ledger_quantity = ledger_by_product_warehouse.get(key, Decimal("0"))
+        layer_quantity = layer_totals.get(key, (Decimal("0"), Decimal("0")))[0]
+        difference = ledger_quantity - layer_quantity
+        if difference != 0:
+            mismatches.append(
+                {
+                    "product_id": key[0],
+                    "product_name": product_names.get(key[0], ""),
+                    "warehouse_id": key[1],
+                    "warehouse_name": warehouse_names.get(key[1], ""),
+                    "ledger_quantity": str(ledger_quantity),
+                    "layers_quantity": str(layer_quantity),
+                    "difference": str(difference),
+                }
+            )
+
+    valuation = []
+    per_product = {}
+    for (product_id, _warehouse_id), (quantity, value) in layer_totals.items():
+        qty, cost = per_product.get(product_id, (Decimal("0"), Decimal("0")))
+        per_product[product_id] = (qty + quantity, cost + value)
+    # أحدث تقييم مرحّل لكل صنف — استعلام واحد ثم اختيار الأحدث في الذاكرة.
+    assessment_scope = InventoryValuationAssessment.objects.filter(
+        company=company,
+        product_id__in=list(per_product),
+        status=InventoryValuationAssessment.Status.POSTED,
+    )
+    if warehouse is not None:
+        assessment_scope = assessment_scope.filter(warehouse=warehouse)
+    latest_assessments = {}
+    for row in assessment_scope.order_by("product_id", "-assessment_date", "-pk").values(
+        "product_id", "nrv_per_unit", "assessment_date"
+    ):
+        latest_assessments.setdefault(row["product_id"], row)
+    for product_id, (quantity, cost_value) in sorted(per_product.items()):
+        assessment = latest_assessments.get(product_id)
+        nrv_per_unit = assessment["nrv_per_unit"] if assessment else None
+        nrv_value = (quantity * nrv_per_unit).quantize(Decimal("0.01")) if nrv_per_unit is not None else None
+        valuation.append(
+            {
+                "product_id": product_id,
+                "product_name": product_names.get(product_id, ""),
+                "quantity": str(quantity),
+                "cost_value": str(cost_value.quantize(Decimal("0.01"))),
+                "nrv_per_unit": str(nrv_per_unit) if nrv_per_unit is not None else None,
+                "nrv_value": str(nrv_value) if nrv_value is not None else None,
+                "assessment_date": str(assessment["assessment_date"]) if assessment else None,
+                "at_risk": bool(nrv_value is not None and cost_value > nrv_value),
+            }
+        )
+
+    return {
+        "date_from": str(date_from) if date_from else None,
+        "date_to": str(date_to) if date_to else None,
+        "product_id": product.pk if product is not None else None,
+        "warehouse_id": warehouse.pk if warehouse is not None else None,
+        "count": count,
+        "page": page,
+        "page_size": page_size if paged else count,
+        "pages": pages,
+        "rows": rows,
+        "totals": {
+            "in_quantity": str(totals["count"]),
+            "out_quantity": str(-(totals["out"] or Decimal("0"))),
+            "closing_quantity": str(sum(closing_by_key.values(), Decimal("0"))),
+        },
+        "reconciliation": {
+            "keys_checked": len(keys),
+            "ok": not mismatches,
+            "mismatches": mismatches,
+        },
+        "valuation": valuation,
+        "at_risk_count": sum(1 for row in valuation if row["at_risk"]),
+    }
+
+
 def stock_report(company, branch_id=None) -> dict:
     """تقرير المخزون: الكمية + قيمة التكلفة (بطريقة التكلفة المختارة لكل منتج)."""
     stocks = (
@@ -4482,4 +4794,157 @@ def top_suppliers(company, date_from, date_to, limit=10, branch=None) -> dict:
         "date_to": str(date_to),
         "rows": data["rows"][:limit],
         "grand_total": data["grand_total"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# التدفقات النقدية — الطريقة غير المباشرة
+# ---------------------------------------------------------------------------
+#
+# تبدأ بصافي ربح الفترة، ثم:
+#   1) تسويات غير نقدية تُضاف/تُخصم من الربح (إهلاك، فروق عملة، تخفيض NRV،
+#      أرباح/خسائر استبعاد أصول).
+#   2) التغير في رأس المال العامل (زيادة أصل تشغيلي تستهلك نقدًا، زيادة التزام
+#      تُوفّر نقدًا).
+#   3) الاستثمارية والتمويلية: من القائمة المباشرة نفسها (تدفقات نقدية فعلية
+#      لا تُستنتج من الربح).
+# ثم يُقارن المجموع بصافي التغير في النقد من القائمة المباشرة على نفس الفترة،
+# وأي فرق يظهر في سطر «فروق غير مصنفة» بقيمته كما هي — لا يُقرَّب إلى صفر
+# ولا يُوزَّع على البنود.
+#
+# ملاحظتان محاسبيتان مقصودتان:
+# - تخفيض NRV يُضاف كتسوية غير نقدية، ويُستبعد أثره من تغير المخزون (وإلا
+#   عُدّ مرتين: مرة كخسارة غير نقدية ومرة كنقص مخزون يبدو تحصيلًا).
+# - أثر فروق العملة على النقدية يأتي عبر تسوية فروق العملة في الربح، فلا
+#   يُضاف سطر fx_effect المباشر مرة ثانية في الطريقة غير المباشرة.
+
+# مجموعات التسويات غير النقدية: (المفتاح، الاسم، أكواد مصروفات، أكواد إيرادات)
+_CFI_NON_CASH_GROUPS = (
+    ("depreciation", "إهلاك الأصول الثابتة", ("6400",), ()),
+    ("fx_differences", "فروق إعادة تقييم العملة", ("5710", "5720"), ("4710", "4720")),
+    ("nrv_write_down", "تخفيض المخزون إلى صافي القيمة البيعية", ("5200",), ()),
+    ("asset_disposal", "أرباح/خسائر بيع واستبعاد الأصول", ("6401",), ("4210",)),
+)
+
+# التغير في رأس المال العامل: (المفتاح، الاسم، أكواد أصول، أكواد خصوم)
+_CFI_WORKING_CAPITAL_GROUPS = (
+    ("receivables", "العملاء وأوراق القبض", ("1100", "1120", "1140", "1230"), ()),
+    ("inventory", "المخزون", ("1200", "1210", "1220"), ()),
+    ("prepaid", "مصروفات مقدمة وأصول تشغيلية", ("1150", "1160", "1170", "1180", "1190", "1300", "1310", "1990"), ()),
+    ("payables", "الموردون", (), ("2000", "2020")),
+    ("accruals", "مصروفات وضرائب مستحقة", (), ("2100", "2110", "2120", "2130", "2200", "2210", "2300", "2320")),
+    ("advances", "إيرادات مقدمة من العملاء", (), ("2140",)),
+)
+
+
+def _cfi_rows(company, date_to, branch=None):
+    """أرصدة الحسابات حتى تاريخ — خريطة كود ← سطر ميزان المراجعة."""
+    from accounting.services import trial_balance as _trial_balance
+
+    rows = _trial_balance(company, date_to=date_to, branch=branch)["rows"]
+    return {row["code"]: row for row in rows}
+
+
+def _cfi_signed(row):
+    """رصيد الحساب في اتجاهه الطبيعي: مدين للأصول/المصروفات، دائن لغيرها."""
+    if row is None:
+        return ZERO
+    debit = Decimal(str(row["debit"] or "0"))
+    credit = Decimal(str(row["credit"] or "0"))
+    if row["kind"] in ("liability", "equity", "revenue"):
+        return credit - debit
+    return debit - credit
+
+
+def _cfi_sum(index, codes):
+    total = ZERO
+    for code in codes:
+        total += _cfi_signed(index.get(code))
+    return total
+
+
+def cash_flow_indirect(company, date_from, date_to, branch=None):
+    """قائمة التدفقات النقدية بالطريقة غير المباشرة لنفس الفترة.
+
+    النتيجة تحمل الطريقتين معًا: صافي الطريقة غير المباشرة، وصافي القائمة
+    المباشرة (`direct_net_cash_flow`)، والفرق بينهما في `difference` ويظهر
+    أيضًا كسطر `unclassified` داخل القائمة حتى يتساوى المجموعان ولا يضيع فرق.
+    """
+    direct = cash_flow(company, date_from, date_to, branch=branch)
+    statement = income_statement(company, date_from, date_to, branch=branch)
+    net_income = Decimal(str(statement["net_income"]))
+
+    opening_index = _cfi_rows(company, date_from - datetime.timedelta(days=1), branch=branch)
+    closing_index = _cfi_rows(company, date_to, branch=branch)
+
+    adjustments = []
+    adjustments_total = ZERO
+    for key, label, expense_codes, revenue_codes in _CFI_NON_CASH_GROUPS:
+        expense_part = _cfi_sum(closing_index, expense_codes) - _cfi_sum(opening_index, expense_codes)
+        revenue_part = _cfi_sum(closing_index, revenue_codes) - _cfi_sum(opening_index, revenue_codes)
+        # مصروف غير نقدي يُضاف للربح، وإيراد غير نقدي يُخصم منه.
+        amount = (expense_part - revenue_part).quantize(CENT, rounding=ROUND_HALF_UP)
+        adjustments.append({"key": key, "label": label, "amount": _money(amount)})
+        adjustments_total += amount
+
+    nrv_amount = Decimal(next(a["amount"] for a in adjustments if a["key"] == "nrv_write_down"))
+
+    working_capital = []
+    working_capital_total = ZERO
+    for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+        asset_change = _cfi_sum(closing_index, asset_codes) - _cfi_sum(opening_index, asset_codes)
+        liability_change = _cfi_sum(closing_index, liability_codes) - _cfi_sum(opening_index, liability_codes)
+        if key == "inventory":
+            # تخفيض NRV أنقص المخزون بلا نقد: يُستبعد من التغير النقدي.
+            asset_change += nrv_amount
+        amount = (liability_change - asset_change).quantize(CENT, rounding=ROUND_HALF_UP)
+        working_capital.append(
+            {
+                "key": key,
+                "label": label,
+                "change": _money(liability_change - asset_change),
+                "amount": _money(amount),
+            }
+        )
+        working_capital_total += amount
+
+    operating_net = (net_income + adjustments_total + working_capital_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    investing_net = Decimal(str(direct["investing"]["net"]))
+    financing_net = Decimal(str(direct["financing"]["net"]))
+    transfers_net = Decimal(str(direct["transfers"]["net"]))
+    direct_net = Decimal(str(direct["net_cash_flow"]))
+
+    subtotal = operating_net + investing_net + financing_net + transfers_net
+    unclassified = (direct_net - subtotal).quantize(CENT, rounding=ROUND_HALF_UP)
+    total_net = (subtotal + unclassified).quantize(CENT, rounding=ROUND_HALF_UP)
+    return {
+        "company": company.id,
+        "branch_id": branch.pk if branch else None,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "method": "غير المباشرة — من صافي الربح وتسوياته وتغير رأس المال العامل",
+        "net_income": _money(net_income),
+        "adjustments": adjustments,
+        "adjustments_total": _money(adjustments_total),
+        "working_capital": working_capital,
+        "working_capital_total": _money(working_capital_total),
+        "operating": {"net": _money(operating_net)},
+        "investing": {
+            "inflows": direct["investing"]["inflows"],
+            "outflows": direct["investing"]["outflows"],
+            "net": _money(investing_net),
+        },
+        "financing": {
+            "inflows": direct["financing"]["inflows"],
+            "outflows": direct["financing"]["outflows"],
+            "net": _money(financing_net),
+        },
+        "transfers": {"net": _money(transfers_net)},
+        "unclassified": _money(unclassified),
+        "difference": _money(unclassified),
+        "reconciles": unclassified == ZERO,
+        "net_cash_flow": _money(total_net),
+        "direct_net_cash_flow": _money(direct_net),
+        "opening_cash": direct["opening_cash"],
+        "closing_cash": direct["closing_cash"],
     }

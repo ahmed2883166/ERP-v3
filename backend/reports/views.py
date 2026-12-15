@@ -11,6 +11,9 @@ from core.permissions import company_from_request, report_branch_from_request
 # ملاحظة: ModulePermission كلاس افتراضي في REST_FRAMEWORK — يكفي تعريف
 # permission_map على كل View لفرض (الموديول:الإجراء).
 
+from retail.models import Product
+from warehouses.models import Warehouse
+
 from . import services
 from .exporting import export_response, requested_format
 from django.utils import timezone
@@ -125,6 +128,45 @@ class FxReclassReviewView(_ReportView):
         return Response(payload)
 
 
+class StockLedgerView(_ReportView):
+    """دفتر حركة المخزون: كل حركة برصيدها بعدها، مطابقة الطبقات، وتقييم NRV."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        product = None
+        product_id = (request.query_params.get("product") or "").strip()
+        if product_id:
+            product = Product.objects.filter(company=company, pk=product_id).first()
+            if product is None:
+                return Response({"detail": "الصنف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        warehouse = None
+        warehouse_id = (request.query_params.get("warehouse") or "").strip()
+        if warehouse_id:
+            warehouse = Warehouse.objects.filter(pk=warehouse_id).first()
+            if warehouse is None:
+                return Response({"detail": "المخزن غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        # التصدير يحتاج كل السطور؛ الشاشة تحتاج صفحة واحدة.
+        exporting = (request.query_params.get("export") or "").strip().lower() in {"xlsx", "csv"}
+        payload = services.stock_ledger(
+            company,
+            date_from=date_from,
+            date_to=date_to,
+            product=product,
+            warehouse=warehouse,
+            branch=self._branch(request),
+            page=request.query_params.get("page") or 1,
+            page_size=None
+            if exporting
+            else (request.query_params.get("page_size") or services.DEFAULT_LEDGER_PAGE_SIZE),
+        )
+        return self._respond(request, "stock-ledger", payload)
+
+
 class IncomeStatementView(_ReportView):
     def get(self, request):
         company, err = _get_company(request)
@@ -221,6 +263,20 @@ class CashFlowView(_ReportView):
         else:
             payload = services.cash_flow(company, date_from, date_to, branch=self._branch(request))
         return self._respond(request, "cash-flow", payload)
+
+
+class CashFlowIndirectView(_ReportView):
+    """قائمة التدفقات النقدية بالطريقة غير المباشرة — ومطابقتها مع المباشرة."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.cash_flow_indirect(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "cash-flow-indirect", payload)
 
 
 class RatiosView(_ReportView):

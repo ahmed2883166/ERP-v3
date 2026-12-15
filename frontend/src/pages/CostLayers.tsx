@@ -35,8 +35,37 @@ interface WarehouseOption {
   branch?: number | null;
 }
 
-function layerValue(layer: CostLayer): number {
-  return Number(layer.quantity) * Number(layer.unit_cost);
+/** قيمة الطبقة بالقروش: جمع الأموال بعوامات JS يراكم فرقًا في الإجماليات. */
+/** أنواع مصادر الطبقات بلغة الشاشة — لا تُعرض قيم الخادم الإنجليزية كما هي. */
+const SOURCE_LABELS: Record<string, string> = {
+  purchase_invoice: "فاتورة مشتريات",
+  purchase_return: "مرتجع مشتريات",
+  goods_receipt: "إذن استلام",
+  opening_stock: "رصيد افتتاحي",
+  sales_invoice: "فاتورة بيع",
+  sales_invoice_reverse: "عكس فاتورة بيع",
+  sales_return: "مرتجع بيع",
+  transfer: "تحويل مخزني",
+  adjustment: "تسوية مخزنية",
+  stock_count: "جرد",
+  production: "إنتاج",
+  material_issue: "صرف مواد",
+  material_issue_reverse: "عكس صرف مواد",
+};
+
+function sourceLabel(sourceType: string | null): string {
+  if (!sourceType) return "";
+  return SOURCE_LABELS[sourceType] ?? sourceType;
+}
+
+function layerValueCents(layer: CostLayer): number {
+  return Math.round(Number(layer.quantity) * Number(layer.unit_cost) * 100);
+}
+
+/** تاريخ الإنشاء قد يأتي فارغًا لطبقات قديمة — لا نقطع نصًا على null. */
+function layerDate(layer: CostLayer): string {
+  const raw = (layer.created_at ?? "").slice(0, 10);
+  return raw ? fmtDateDMY(raw) : "—";
 }
 
 export function CostLayersPage() {
@@ -69,7 +98,10 @@ export function CostLayersPage() {
     (sum, layer) => sum + Number(layer.quantity),
     0,
   );
-  const totalValue = layers.reduce((sum, layer) => sum + layerValue(layer), 0);
+  const totalValueCents = layers.reduce(
+    (sum, layer) => sum + layerValueCents(layer),
+    0,
+  );
 
   return (
     <div>
@@ -118,7 +150,8 @@ export function CostLayersPage() {
           </div>
         </div>
         <p className="muted">
-          تُطبَّق الفلترة فورًا عند تغيير المنتج أو المخزن.
+          تُحدَّث القائمة فور تغيير المنتج أو المخزن، وزر «تحديث» يعيد قراءة
+          الطبقات الحالية بنفس الفلتر.
         </p>
       </Card>
       <Card title="طبقات التكلفة القائمة">
@@ -141,7 +174,7 @@ export function CostLayersPage() {
               </div>
               <div className="kpi">
                 <span>إجمالي قيمة التكلفة</span>
-                <strong>{fmtMoney(totalValue.toFixed(2))}</strong>
+                <strong>{fmtMoney((totalValueCents / 100).toFixed(2))}</strong>
               </div>
             </div>
             <div className="table-wrap">
@@ -171,23 +204,23 @@ export function CostLayersPage() {
                         {Number(layer.unit_cost).toFixed(4)}
                       </td>
                       <td className="num">
-                        {fmtMoney(layerValue(layer).toFixed(2))}
+                        {fmtMoney((layerValueCents(layer) / 100).toFixed(2))}
                       </td>
                       <td>
                         {layer.source_id ? (
                           <>
                             <div className="nowrap">{layer.source_id}</div>
                             {layer.source_type && (
-                              <div className="muted">{layer.source_type}</div>
+                              <div className="muted">
+                                {sourceLabel(layer.source_type)}
+                              </div>
                             )}
                           </>
                         ) : (
                           "—"
                         )}
                       </td>
-                      <td className="nowrap">
-                        {fmtDateDMY(layer.created_at.slice(0, 10))}
-                      </td>
+                      <td className="nowrap">{layerDate(layer)}</td>
                     </tr>
                   ))}
                 </tbody>

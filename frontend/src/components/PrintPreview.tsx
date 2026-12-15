@@ -41,6 +41,7 @@ export type PrintDocType =
   | "ar_aging"
   | "ap_aging"
   | "cash_flow"
+  | "cash_flow_indirect"
   | "sales_tax"
   | "payroll_tax"
   | "social_insurance"
@@ -48,7 +49,8 @@ export type PrintDocType =
   | "analytical_expenses"
   | "purchase_analytics"
   | "fx_reclass_review"
-  | "subcontractor_payables";
+  | "subcontractor_payables"
+  | "stock_ledger";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -68,6 +70,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   trial_balance: "ميزان المراجعة",
   vat_return: "إقرار ضريبة القيمة المضافة",
   cash_flow: "قائمة التدفقات النقدية",
+  cash_flow_indirect: "التدفقات النقدية — غير المباشرة",
   sales_tax: "تقرير ضريبة المبيعات والمشتريات",
   payroll_tax: "تقرير ضريبة كسب العمل",
   social_insurance: "تقرير التأمينات الاجتماعية",
@@ -76,6 +79,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   purchase_analytics: "تحليلات المشتريات",
   fx_reclass_review: "مراجعة إعادة تصنيف فروق العملة",
   subcontractor_payables: "التزامات مقاولي الباطن",
+  stock_ledger: "دفتر حركة المخزون",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
   general_ledger: "دفتر الأستاذ العام",
@@ -233,7 +237,7 @@ export function PrintPreview({
       settings: Record<string, string>;
     }>(`/printing/print-templates/templates/?company=${companyId}`)
       .then((data) => {
-        setTemplates(data.templates);
+        setTemplates(data.templates ?? []);
         const saved = data.settings?.[docType];
         if (saved) setTemplate(saved);
       })

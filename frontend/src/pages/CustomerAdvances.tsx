@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { Fragment, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -14,6 +14,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
+import { FloatingMenu } from "../components/FloatingMenu";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
@@ -88,6 +89,8 @@ export default function CustomerAdvancesPage() {
   const [detailsId, setDetailsId] = useState<number | null>(null);
   // قائمة إجراءات الصف: صف واحد مفتوح في كل مرة (نمط شاشة المستخدمين).
   const [menuFor, setMenuFor] = useState<number | null>(null);
+  // أزرار الإجراءات لكل صف — القائمة الطافية تُحسب من موضع زرها.
+  const menuAnchors = useRef<Record<number, HTMLButtonElement | null>>({});
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -510,12 +513,18 @@ export default function CustomerAdvancesPage() {
                             aria-haspopup="menu"
                             aria-expanded={menuFor === adv.id}
                             disabled={busy}
+                            ref={(element: HTMLButtonElement | null) => {
+                              menuAnchors.current[adv.id] = element;
+                            }}
                             onClick={() => setMenuFor(menuFor === adv.id ? null : adv.id)}
                           >
                             ⋯
                           </Button>
                           {menuFor === adv.id && (
-                            <div className="row-menu" role="menu">
+                            <FloatingMenu
+                              anchor={menuAnchors.current[adv.id]}
+                              onClose={() => setMenuFor(null)}
+                            >
                               {canConsume && (
                                 <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); void openAllocate(adv); }}>
                                   تخصيص يدوي
@@ -546,7 +555,7 @@ export default function CustomerAdvancesPage() {
                                   عكس الدفعة
                                 </Button>
                               )}
-                            </div>
+                            </FloatingMenu>
                           )}
                         </div>
                       </td>

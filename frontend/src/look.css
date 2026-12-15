@@ -691,6 +691,14 @@ textarea:focus,
   flex-direction: column;
   gap: 1px;
 }
+/* القائمة الطافية (portal): الموضع يُحسب في JS من موضع زر الإجراءات،
+   فلا تُقصّ عند حدود الجدول. */
+.row-menu-floating {
+  position: fixed;
+  inset-inline-end: auto;
+  top: 0;
+  left: 0;
+}
 .menu-item {
   border: 0;
   background: transparent;

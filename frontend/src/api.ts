@@ -2564,7 +2564,30 @@ export interface MaterialIssue {
   quantity: number;
   unit_cost?: number;
   total_cost?: number;
+  /** المرتجع التراكمي والمتبقي من الصرفية — من الخادم لا محسوبين في الواجهة. */
+  returned_quantity?: number;
+  remaining_quantity?: number;
   issue_date: string;
+  number?: string;
+  notes?: string;
+  status?: string;
+}
+
+export interface MaterialIssueReturn {
+  id: number;
+  company?: number;
+  branch: number;
+  material_issue: number;
+  material_issue_number?: string;
+  project_name?: string;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  warehouse: number;
+  warehouse_name?: string;
+  total_cost?: number;
+  return_date: string;
+  journal_entry?: number | null;
   number?: string;
   notes?: string;
   status?: string;
@@ -2772,6 +2795,19 @@ export const contractingApi = {
       apiPostNoBody<MaterialIssue>(`/contracting/material-issues/${id}/post/`),
     reverse: (id: number) =>
       apiPostNoBody<MaterialIssue>(`/contracting/material-issues/${id}/reverse/`),
+    partialReturn: (id: number, body: unknown) =>
+      apiPost<MaterialIssueReturn & { remaining_quantity: string; returned_quantity: string }>(
+        `/contracting/material-issues/${id}/partial-return/`,
+        body,
+      ),
+  },
+  materialIssueReturns: {
+    list: (company: number, opts?: { material_issue?: number }) =>
+      apiGet<MaterialIssueReturn[]>(
+        `/contracting/material-issue-returns/${qs({ company, material_issue: opts?.material_issue })}`,
+      ),
+    reverse: (id: number) =>
+      apiPostNoBody<MaterialIssueReturn>(`/contracting/material-issue-returns/${id}/reverse/`),
   },
   directExpenses: {
     list: (company: number, opts?: { project?: number }) =>

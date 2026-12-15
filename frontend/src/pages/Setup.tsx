@@ -73,7 +73,8 @@ export default function SetupPage() {
               first_name: adminFirstName,
             },
         activities: selected,
-        license: licenseKey.trim(),
+        // لا يُرسل الحقل فارغًا: غيابه هو ما يعني «بلا ترخيص» في الخادم.
+        ...(licenseKey.trim() ? { license: licenseKey.trim() } : {}),
       });
       applyAuth({ user: res.user, token: res.token, auth_mode: res.auth_mode });
       navigate("/", { replace: true });

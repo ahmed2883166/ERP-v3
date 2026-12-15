@@ -65,6 +65,7 @@ const SalesByProductPage = lazy(() => import("./pages/Reports").then((m) => ({ d
 const StockReportPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.StockReportPage })));
 const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
 const FxReclassReviewPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.FxReclassReviewPage })));
+const StockLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.StockLedgerPage })));
 const SubcontractorPayablesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SubcontractorPayablesPage })));
 const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
 const MedicalReceivablesAgingPage = lazy(() =>
@@ -72,6 +73,7 @@ const MedicalReceivablesAgingPage = lazy(() =>
 );
 const BalanceSheetComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.BalanceSheetComparisonPage })));
 const CashFlowPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowPage })));
+const CashFlowIndirectPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowIndirectPage })));
 const EquityStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.EquityStatementPage })));
 const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.GeneralLedgerPage })));
 const IncomeStatementComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.IncomeStatementComparisonPage })));
@@ -126,6 +128,7 @@ const ContractingContractsPage = lazy(() => import("./pages/contracting").then((
 const CostReportPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CostReportPage })));
 const ExpensesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ExpensesPage })));
 const MaterialIssuesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssuesPage })));
+const MaterialIssueReturnsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssueReturnsPage })));
 const ContractingProjectsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ProjectsPage })));
 const SubContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubContractsPage })));
 const SubcontractorsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubcontractorsPage })));
@@ -778,6 +781,7 @@ export default function App() {
                   <Route path="/reports/balance-sheet-comparison" element={<BalanceSheetComparisonPage />} />
                   <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
                   <Route path="/reports/cash-flow" element={<CashFlowPage />} />
+                  <Route path="/reports/cash-flow-indirect" element={<CashFlowIndirectPage />} />
                   <Route path="/reports/equity-statement" element={<EquityStatementPage />} />
                   <Route path="/reports/ratios" element={<RatiosPage />} />
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
@@ -787,6 +791,7 @@ export default function App() {
                   <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/reports/fx-reclass-review" element={<FxReclassReviewPage />} />
+                  <Route path="/reports/stock-ledger" element={<StockLedgerPage />} />
                   <Route path="/reports/subcontractor-payables" element={<SubcontractorPayablesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />
                   <Route path="/cost-centers/new" element={<CostCentersPage />} />
@@ -959,6 +964,10 @@ export default function App() {
                   <Route path="/contracting/billings/new" element={<BillingsPage />} />
                   <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
                   <Route path="/contracting/material-issues/new" element={<MaterialIssuesPage />} />
+                  <Route
+                    path="/contracting/material-issue-returns"
+                    element={<MaterialIssueReturnsPage />}
+                  />
                   <Route path="/contracting/expenses" element={<ExpensesPage />} />
                   <Route path="/contracting/expenses/new" element={<ExpensesPage />} />
                   <Route path="/contracting/cost-report" element={<CostReportPage />} />

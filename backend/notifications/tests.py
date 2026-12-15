@@ -6,6 +6,7 @@ from rest_framework.test import APIClient
 
 from core.models import User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.services import activate_core_modules
 from notifications.models import EmailLog
 from notifications.services import send_notification_email
@@ -13,7 +14,7 @@ from permissions.services import assign_role, seed_default_roles
 
 
 def make_company():
-    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     activate_core_modules(company)
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()

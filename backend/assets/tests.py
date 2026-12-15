@@ -18,6 +18,7 @@ from accounting.services import (
 )
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
+from core.testing import unique_company_name
 from modules.services import activate_core_modules, activate_module
 from partners.models import Supplier
 from permissions.services import assign_role, seed_default_roles
@@ -35,7 +36,7 @@ from assets.services import seed_asset_categories
 
 
 def make_company(username="admin"):
-    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     # عكس فاتورة اقتناء الأصل يمر بمسار purchasing، وبوابة الوحدة

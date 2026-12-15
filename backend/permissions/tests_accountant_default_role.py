@@ -12,6 +12,7 @@ from django.test import TestCase
 
 from core.models import User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.services import activate_core_modules
 from permissions.models import Permission, Role, RolePermission
 from permissions.services import get_user_permissions, seed_default_roles
@@ -63,7 +64,7 @@ KEPT = [
 
 
 def make_company():
-    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     activate_core_modules(company)
     roles = seed_default_roles(company)
     return company, roles

@@ -9,6 +9,7 @@ from rest_framework.test import APIClient
 from accounting.services import seed_default_chart
 from core.models import Branch, User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.services import activate_activity, activate_core_modules
 from permissions.models import Permission, Role, RolePermission
 from permissions.services import PER_MODULE_ACTIONS, assign_role, seed_default_roles
@@ -19,7 +20,7 @@ from warehouses.views import WarehouseTransferViewSet
 
 class Fixes22eTests(TestCase):
     def setUp(self):
-        self.company = create_company_with_setup(name="شركة الاختبار")
+        self.company = create_company_with_setup(name=unique_company_name())
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "retail")

@@ -16,6 +16,7 @@ from accounting.services import (
 )
 from core.models import User
 from core.services import create_company_with_setup, get_or_create_currency
+from core.testing import unique_company_name
 from currency.models import ExchangeRate
 from currency.services import (
     get_rate_for_date,
@@ -33,7 +34,7 @@ from retail.models import Product, SalesInvoice
 
 
 def make_company():
-    company = create_company_with_setup(name="شركة الاختبار")
+    company = create_company_with_setup(name=unique_company_name())
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")

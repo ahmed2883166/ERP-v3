@@ -13,6 +13,7 @@ from audit.models import AuditLog
 from budgets.models import BudgetLine
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
+from core.testing import unique_company_name
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 
@@ -20,7 +21,7 @@ from permissions.services import assign_role, seed_default_roles
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
 class BudgetOverrunConfirmTests(TestCase):
     def setUp(self):
-        self.company = create_company_with_setup(name="شركة الاختبار")
+        self.company = create_company_with_setup(name=unique_company_name())
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         roles = seed_default_roles(self.company)

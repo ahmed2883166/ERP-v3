@@ -45,7 +45,12 @@ AUDITED_MODULES = (
 
 # استثناءات مكتوبة بسبتها — كل سبب يشرح أين يُسجَّل الحدث فعلًا.
 EXEMPT = {
-    "contracting.services": {},
+    "contracting.services": {
+        "create_material_issue_return": (
+            "ينشئ مسودة مرتجع صرفية فقط (بلا قيد ولا حركة مخزون)؛ حدث التدقيق يُكتب عند الترحيل "
+            "عبر post_material_issue_return المغلّف بـaudited."
+        ),
+    },
     "purchasing.services": {
         "apply_invoice_currency_totals": "حساب إجماليات على كائن غير محفوظ — لا يكتب صفًا؛ الحفظ والتسجيل في create/post فاتورة الشراء.",
     },

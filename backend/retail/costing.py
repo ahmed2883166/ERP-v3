@@ -507,6 +507,7 @@ def _consume_detail(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    layer_source=None,
 ):
     """الاستهلاك الداخلي: يعيد (الإجمالي، قائمة شرائح).
 
@@ -533,18 +534,18 @@ def _consume_detail(
 
     if method == "FIFO":
         remaining = quantity
-        layers = list(
-            _layer_filter(
-                company=company,
-                branch=branch,
-                product=product,
-                warehouse=resolved,
-                **({} if batch is None else {"batch": batch}),
-            )
-            .select_for_update()
-            .filter(quantity__gt=0)
-            .order_by("created_at", "id")
+        layers_qs = _layer_filter(
+            company=company,
+            branch=branch,
+            product=product,
+            warehouse=resolved,
+            **({} if batch is None else {"batch": batch}),
         )
+        if layer_source is not None:
+            # عكس مستند: الطبقات المقصودة هي طبقات المستند الأصلي
+            # (source_type/source_id) لا أقدم طبقة في المخزن.
+            layers_qs = layers_qs.filter(source_type=layer_source[0], source_id=str(layer_source[1]))
+        layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by("created_at", "id"))
         for layer in layers:
             if remaining <= 0:
                 break
@@ -979,6 +980,8 @@ def transfer_stock(
     to_warehouse=None,
     batch=None,
     to_batch=None,
+    from_source_type=None,
+    from_source_id=None,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
@@ -1004,6 +1007,7 @@ def transfer_stock(
         created_by=created_by,
         warehouse=resolved_from,
         batch=batch,
+        layer_source=((from_source_type, from_source_id) if from_source_type else None),
     )
     method = resolve_cost_method(company, product)
     dest_stock = _get_stock(company, to_branch, product, warehouse=resolved_to)
@@ -1197,14 +1201,39 @@ def restore_receipt_layers(
     if removed_layers:
         by_id = {layer.pk: layer for layer in layers}
         restored = []
+        restored_qty = Decimal("0")
+        created_total = Decimal("0")
         for part in removed_layers:
-            layer = by_id.get(part["layer_id"])
             chunk_qty = Decimal(part["quantity"])
             chunk_cost = Decimal(part["unit_cost"])
-            if layer is None or chunk_qty <= 0 or chunk_cost != layer.unit_cost:
-                raise ValueError("تعذّر مطابقة طبقات المرتجع الأصلية وتكلفتها — راجع تسويات المخزون قبل العكس.")
-            restored.append((layer, chunk_qty))
-        if sum((take for _, take in restored), Decimal("0")) != quantity:
+            if chunk_qty <= 0:
+                raise ValueError("كمية غير صحيحة في طبقات المستند المحفوظة — راجع المستند قبل العكس.")
+            layer = by_id.get(part.get("layer_id"))
+            if layer is None:
+                # الطبقة الأصلية اختفت (أو المستند قديم بلا معرّف طبقة):
+                # تعود الكمية كطبقة جديدة بتكلفة المستند المحفوظة، بدل
+                # مطابقة طبقة أخرى بالتكلفة والترتيب — المطابقة بالتكلفة
+                # تختار طبقة قد تكون لمستند آخر بعد أي تعديل قيمة.
+                receive_stock(
+                    company=company,
+                    branch=branch,
+                    product=product,
+                    quantity=chunk_qty,
+                    unit_cost=chunk_cost,
+                    kind=StockMovement.Kind.PURCHASE_RETURN,
+                    source_type=source_type,
+                    source_id=source_id,
+                    created_by=created_by,
+                    warehouse=warehouse,
+                )
+                restored_qty += chunk_qty
+                created_total += chunk_qty * chunk_cost
+                continue
+            # الطبقة تُطابق بهويتها (المعرّف) لا بتكلفتها: تعديل قيمة
+            # المخزون على الطبقة نفسها لا يجعل عكس المستند يتعذّر.
+            restored.append((layer, chunk_qty, chunk_cost))
+            restored_qty += chunk_qty
+        if restored_qty != quantity:
             raise ValueError("كميات طبقات المرتجع المحفوظة لا تطابق كمية بند المرتجع.")
     else:
         if len(layers) > 1:
@@ -1225,12 +1254,21 @@ def restore_receipt_layers(
                 source_id=str(source_id),
             )
         )
-        restored = [(layer, quantity)]
-    total = Decimal("0")
-    for layer, take in restored:
-        layer.quantity += take
-        layer.save(update_fields=["quantity"])
-        total += take * layer.unit_cost
+        restored = [(layer, quantity, unit_cost)]
+    total = created_total
+    for layer, take, take_cost in restored:
+        # الكمية تعود للطبقة نفسها بقيمة المستند المحفوظة، وتُعاد تكلفة
+        # وحدتها كمتوسط داخل الطبقة (قيمتها القائمة + قيمة المستند):
+        # فتزيد قيمة المخزون بمقدار القيد المعكوس بالضبط حتى لو رُفعت
+        # تكلفة الطبقة بتعديل قيمة لاحق.
+        new_quantity = layer.quantity + take
+        if new_quantity > 0:
+            layer.unit_cost = ((layer.quantity * layer.unit_cost + take * take_cost) / new_quantity).quantize(
+                COST4, rounding=ROUND_HALF_UP
+            )
+        layer.quantity = new_quantity
+        layer.save(update_fields=["quantity", "unit_cost"])
+        total += take * take_cost
     stock.quantity += quantity
     stock.save(update_fields=["quantity"])
     movement_unit_cost = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP)
@@ -1677,11 +1715,7 @@ def subtract_breakdowns(breakdown, subtractions):
                 or "warehouse_id" not in sub
                 or chunk["warehouse_id"] == sub.get("warehouse_id")
             )
-            if (
-                chunk["layer_id"] == sub.get("layer_id")
-                and chunk["unit_cost"] == Decimal(str(sub["unit_cost"]))
-                and same_warehouse
-            ):
+            if chunk["layer_id"] == sub.get("layer_id") and same_warehouse:
                 take = min(chunk["quantity"], qty)
                 chunk["quantity"] -= take
                 qty -= take

@@ -24,10 +24,10 @@ from __future__ import annotations
 import argparse
 import base64
 import getpass
+import hashlib
 import json
 import os
 import stat
-import sys
 from datetime import date
 from pathlib import Path
 
@@ -43,8 +43,31 @@ DEFAULT_VAULT = HERE / "owner-license-key.enc"
 PASSPHRASE_ENV = "ADMRAIL_KEY_PASSPHRASE"
 ITERATIONS = 480_000
 
-sys.path.insert(0, str(HERE))
-import make_license  # noqa: E402  (نفس توقيع التراخيص المستخدم في الحزمة)
+# الملف مستقل: لا يعتمد على أي ملف آخر في المستودع — يُنسخ ويُشغَّل على
+# جهاز المالك وحده. المكتبات المطلوبة: Python 3.10+ و`cryptography` فقط.
+
+
+def _fingerprint(public_key) -> str:
+    """بصمة المفتاح العام: SHA-256 لأول 24 حرفًا من DER (للتعريف فقط)."""
+    der = public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(der).hexdigest()[:24]
+
+
+def _non_negative_int(value: str) -> int:
+    """حد عددي للترخيص: صفر أو أكثر (0 = بلا حد) — والسالبة خطأ إدخال."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("أدخل عددًا صحيحًا (0 = بلا حد).") from None
+    if number < 0:
+        raise argparse.ArgumentTypeError("الحد لا يكون سالبًا (0 = بلا حد).")
+    return number
+
+
+KEY_MODULE_TEMPLATE = '''"""المفتاح العام للتحقق من تراخيص العملاء — لا يُحرَّر يدويًا."""
+
+PUBLIC_KEY_PEM = """{pem}"""
+'''
 
 
 def _passphrase(required: bool = True, *, confirm: bool = False) -> str:
@@ -123,13 +146,11 @@ def cmd_init_keys(opts) -> int:
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     ).decode()
-    fingerprint = make_license._fingerprint(private.public_key())
+    fingerprint = _fingerprint(private.public_key())
     key_module = Path(opts.key_module).expanduser().resolve() if opts.key_module else None
     if key_module is not None:
         key_module.write_text(
-            make_license.KEY_MODULE_TEMPLATE.format(
-                fingerprint=fingerprint, created=date.today().isoformat(), pem=public_pem
-            ),
+            KEY_MODULE_TEMPLATE.format(pem=public_pem),
             encoding="utf-8",
         )
     public_out = Path(opts.public_out).expanduser().resolve() if opts.public_out else None
@@ -184,7 +205,7 @@ def cmd_store_key(opts) -> int:
         raise SystemExit("المفتاح ليس ECDSA.")
     store_private(pem, vault_path, _passphrase())
     print(f"تم تشفير المفتاح الخاص في: {vault_path}")
-    print(f"بصمته العامة: {make_license._fingerprint(key.public_key())}")
+    print(f"بصمته العامة: {_fingerprint(key.public_key())}")
     return 0
 
 
@@ -196,7 +217,7 @@ def cmd_show_public(opts) -> int:
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     ).decode()
-    print(f"بصمة المفتاح العام: {make_license._fingerprint(private.public_key())}")
+    print(f"بصمة المفتاح العام: {_fingerprint(private.public_key())}")
     print(public_pem)
     return 0
 
@@ -270,8 +291,8 @@ def main(argv=None) -> int:
     p_issue.add_argument("--expires", default="", help="تاريخ انتهاء مخصص YYYY-MM-DD")
     p_issue.add_argument("--no-expiry", action="store_true", help="ترخيص بلا انتهاء")
     p_issue.add_argument("--machine", default="")
-    p_issue.add_argument("--branches", type=make_license._non_negative_int, default=0)
-    p_issue.add_argument("--users", type=make_license._non_negative_int, default=0)
+    p_issue.add_argument("--branches", type=_non_negative_int, default=0)
+    p_issue.add_argument("--users", type=_non_negative_int, default=0)
     p_issue.add_argument("--activities", default="")
     p_issue.add_argument("--edition", default="client")
     p_issue.add_argument("--notes", default="")

@@ -27,7 +27,9 @@ from reports.invoice_export import invoice_export_response
 from .models import (
     Category,
     CustomerAdvance,
+    CustomerAdvanceAllocation,
     CustomerAdvanceRecognition,
+    CustomerAdvanceRefund,
     CustomerReceipt,
     DeliveryNote,
     InventoryValuationAssessment,
@@ -52,7 +54,9 @@ from .models import (
 )
 from .serializers import (
     CategorySerializer,
+    CustomerAdvanceAllocateSerializer,
     CustomerAdvanceRecognizeSerializer,
+    CustomerAdvanceRefundRequestSerializer,
     CustomerAdvanceSerializer,
     CustomerReceiptSerializer,
     DeliveryNoteSerializer,
@@ -2162,7 +2166,7 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     queryset = (
         CustomerAdvance.objects.select_related("customer", "branch", "treasury_account")
-        .prefetch_related("recognitions")
+        .prefetch_related("recognitions", "allocations", "refunds")
         .all()
     )
     serializer_class = CustomerAdvanceSerializer
@@ -2174,7 +2178,11 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
         "recognize": ("retail", "post"),
+        "allocate": ("retail", "post"),
+        "refund": ("retail", "post"),
         "reverse": ("retail", "reverse"),
+        "reverse_allocation": ("retail", "reverse"),
+        "reverse_refund": ("retail", "reverse"),
         "reverse_recognition": ("retail", "reverse"),
     }
 
@@ -2229,6 +2237,77 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 allow_unlinked=allow_unlinked,
             )
         except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def allocate(self, request, pk=None):
+        """تخصيص جزء/كل الدفعة على فاتورة مرحّلة: مدين 2140 / دائن 1100."""
+        from .services import allocate_customer_advance
+
+        advance = self.get_object()
+        try:
+            payload = _validated(CustomerAdvanceAllocateSerializer, request, context=self.get_serializer_context())
+            invoice = payload["invoice"]
+            if invoice.company_id != advance.company_id:
+                raise ValueError("فاتورة التخصيص لا تنتمي إلى شركة الدفعة المقدمة.")
+            allocate_customer_advance(
+                advance,
+                invoice=invoice,
+                amount=payload["amount"],
+                allocation_date=payload.get("allocation_date") or None,
+                notes=payload.get("notes") or "",
+                created_by=request.user,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def refund(self, request, pk=None):
+        """رد جزئي/كلي من الدفعة المقدمة: مدين 2140 / دائن الخزينة."""
+        from .services import refund_customer_advance
+
+        advance = self.get_object()
+        try:
+            payload = _validated(CustomerAdvanceRefundRequestSerializer, request, context=self.get_serializer_context())
+            refund_customer_advance(
+                advance,
+                amount=payload["amount"],
+                refund_date=payload.get("refund_date") or None,
+                treasury_account=payload.get("treasury_account"),
+                notes=payload.get("notes") or "",
+                created_by=request.user,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="allocations/(?P<allocation_id>[0-9]+)/reverse")
+    def reverse_allocation(self, request, pk=None, allocation_id=None):
+        from .services import reverse_customer_advance_allocation
+
+        advance = self.get_object()
+        allocation = CustomerAdvanceAllocation.objects.filter(pk=allocation_id, advance=advance).first()
+        if allocation is None:
+            return Response({"detail": "التخصيص غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            reverse_customer_advance_allocation(allocation, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="refunds/(?P<refund_id>[0-9]+)/reverse")
+    def reverse_refund(self, request, pk=None, refund_id=None):
+        from .services import reverse_customer_advance_refund
+
+        advance = self.get_object()
+        refund = CustomerAdvanceRefund.objects.filter(pk=refund_id, advance=advance).first()
+        if refund is None:
+            return Response({"detail": "الرد غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            reverse_customer_advance_refund(refund, created_by=request.user)
+        except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 

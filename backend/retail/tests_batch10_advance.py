@@ -1,8 +1,13 @@
-"""دفعة 10 — محتمل: اعتراف بإيراد دفعة مقدمة بلا فاتورة مستند إليها.
+"""دفعة 10 — دفعات العملاء المقدمة: الربط المحاسبي بالفاتورة (محدَّث 15 ديسمبر).
 
-بلا ربط، يُعترف بإيراد بلا بيع يقابله فيتضاعف الإيراد عند إصدار
-الفاتورة. الاعتراف مرتبط بفاتورة: تُفحص شركتها وعميلها، ولا يزيد
-المبلغ على إجماليها. وبلا فاتورة: صلاحية أعلى (allow_unlinked).
+النسخة الأولى من هذه الدفعة أضافت حقلًا مرجعيًا sales_invoice على
+الاعتراف، فكان يُعترف بالإيراد من الدفعة ثم تُرحَّل الفاتورة بالإيراد
+نفسه فيتضاعف الإيراد وتبقى ذمة العميل رغم سداده. أُبطل ذلك المسار:
+الاعتراف مقابل فاتورة مرفوض، والبديل تخصيص حقيقي بمبلغ
+(CustomerAdvanceAllocation): مدين 2140 / دائن 1100، والإيراد يُعترف به
+في قيد الفاتورة وحده. الاعتراف بلا فاتورة يبقى قرارًا محاسبيًا
+بصلاحية أعلى (allow_unlinked) — الاختبارات الكاملة في
+tests_dec15_advance_allocation.
 """
 
 import datetime
@@ -18,7 +23,7 @@ from partners.services import create_customer_with_opening
 from permissions.services import assign_role, seed_default_roles
 from retail.costing import receive_stock
 from retail.models import CustomerAdvance, Product, SalesInvoice
-from retail.services import recognize_customer_advance
+from retail.services import allocate_customer_advance, recognize_customer_advance
 from accounting.services import get_account
 from treasury.models import TreasuryAccount
 
@@ -87,18 +92,19 @@ class AdvanceRecognitionInvoiceTests(TestCase):
             amount=Decimal("500"),
         )
 
-    def test_recognition_above_invoice_total_refused(self):
+    def test_recognition_against_invoice_refused(self):
+        # الربط المرجعي القديم أُبطل: لا إيراد من دفعة مقابل فاتورة.
         with self.assertRaises(ValueError) as ctx:
             recognize_customer_advance(
-                self.advance, amount=Decimal("400"), sales_invoice=self.invoice, created_by=self.user
+                self.advance, amount=Decimal("300"), sales_invoice=self.invoice, created_by=self.user
             )
-        self.assertIn("أكبر من إجمالي الفاتورة", str(ctx.exception))
+        self.assertIn("خصّص الدفعة", str(ctx.exception))
 
-    def test_recognition_within_invoice_total_posts(self):
-        recognition = recognize_customer_advance(
-            self.advance, amount=Decimal("300"), sales_invoice=self.invoice, created_by=self.user
-        )
-        self.assertEqual(recognition.sales_invoice_id, self.invoice.pk)
+    def test_allocation_above_invoice_remaining_refused(self):
+        # الفاتورة مسودة: التخصيص بعد الترحيل فقط.
+        with self.assertRaises(ValueError) as ctx:
+            allocate_customer_advance(self.advance, invoice=self.invoice, amount=Decimal("300"), created_by=self.user)
+        self.assertIn("غير مرحّلة", str(ctx.exception))
 
     def test_unlinked_requires_higher_permission(self):
         with self.assertRaises(ValueError) as ctx:

@@ -46,7 +46,9 @@ from .costing import (
 )
 from .models import (
     CustomerAdvance,
+    CustomerAdvanceAllocation,
     CustomerAdvanceRecognition,
+    CustomerAdvanceRefund,
     CustomerReceipt,
     DeliveryNote,
     InventoryValuationAssessment,
@@ -513,6 +515,18 @@ def _customer_invoice_carrying_remaining(
             stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + (amount * factor).quantize(
                 CENT, rounding=ROUND_HALF_UP
             )
+    # تخصيصات الدفعات المقدمة على فواتير هذا العميل: قيدها مدين 2140 /
+    # دائن 1100، فتخفض المتبقي بالقيمة الدفترية مثل تخصيص الإيصال —
+    # بلاها يزيد مجموع متبقي الفواتير على رصيد 1100.
+    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company, invoice__customer=customer).filter(
+        effective_linked_journal_q("journal_entry")
+    )
+    if as_of_date is not None:
+        advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
+    if branch is not None:
+        advance_qs = advance_qs.filter(invoice__branch=branch)
+    for invoice_id, amount in advance_qs.values_list("invoice_id", "amount"):
+        stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
     pool_qs = CustomerReceipt.objects.filter(company=company, customer=customer).select_related(
         "treasury_transaction__journal_entry"
     )
@@ -623,6 +637,16 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         for invoice_id, amount in netted.items():
             stored[invoice_id] += amount
         refund_leftover[customer_id] += leftover
+    # تخصيصات الدفعات المقدمة (مدين 2140 / دائن 1100) تخفض متبقي فاتورتها.
+    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company).filter(
+        effective_linked_journal_q("journal_entry")
+    )
+    if as_of_date is not None:
+        advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
+    if branch is not None:
+        advance_qs = advance_qs.filter(invoice__branch=branch)
+    for invoice_id, amount in advance_qs.values_list("invoice_id", "amount"):
+        stored[invoice_id] += amount
 
     allocated = defaultdict(set)
     allocated_qs = ReceiptAllocation.objects.filter(receipt__company=company)
@@ -909,6 +933,16 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
         for invoice_id, amount in netted.items():
             stored[invoice_id] += amount
         refund_leftover[customer_id] += leftover
+    # تخصيصات الدفعات المقدمة (مدين 2140 / دائن 1100) تخفض متبقي فاتورتها.
+    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company).filter(
+        effective_linked_journal_q("journal_entry")
+    )
+    if as_of_date is not None:
+        advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
+    if branch is not None:
+        advance_qs = advance_qs.filter(invoice__branch=branch)
+    for invoice_id, amount in advance_qs.values_list("invoice_id", "amount"):
+        stored[invoice_id] += amount
 
     allocated = defaultdict(set)
     allocated_qs = ReceiptAllocation.objects.filter(receipt__company=company, receipt__customer_id__in=customer_ids)
@@ -1089,6 +1123,18 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 refunds,
                 customer_id,
             )
+            # تخصيصات الدفعات المقدمة على هذه الفواتير: سداد حقيقي (مدين
+            # 2140 / دائن 1100) يُحسب مدفوعًا مثل تخصيص الإيصال، وإلا
+            # ظهرت فاتورة مسدَّدة بالمقدم «غير مسددة».
+            advance_qs = CustomerAdvanceAllocation.objects.filter(invoice_id__in=posted_ids).filter(
+                effective_linked_journal_q("journal_entry")
+            )
+            if as_of_date is not None:
+                advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
+            if branch is not None:
+                advance_qs = advance_qs.filter(invoice__branch=branch)
+            for invoice_id, amount in advance_qs.values_list("invoice_id", "amount"):
+                stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
             # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
             # الإيصالات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
             # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
@@ -1886,6 +1932,10 @@ def post_sales_invoice(
         label=display_number(invoice),
         details={"total": str(invoice.total)},
     )
+    # الدفعات المقدمة: الجزء المغطى بها يُسوّى مع 2140 (مدين 2140 /
+    # دائن 1100) فلا تبقى ذمة على العميل سدّدها مقدمًا، ولا إيراد
+    # ثانٍ — الإيراد في قيد الفاتورة وحده. مرآة استهلاك دفعات الموردين.
+    consume_customer_advances_on_invoice(invoice, user=created_by)
     # بوالص النقل: الإيراد غير المفوتر يُعكس هنا (أُثبت عند التسليم)،
     # والتكلفة المؤجلة للبوالص القديمة تُثبت في شهر الفوترة نفسه.
     from logistics.services import (
@@ -2029,6 +2079,38 @@ def _invoice_returns_policy(invoice: SalesInvoice):
     return returns
 
 
+def _invoice_advance_policy(invoice):
+    """سياسة عكس فاتورة عليها تخصيص دفعة مقدمة أو اعتراف مرتبط بها (موثقة).
+
+    التخصيص/الاعتراف قيد مستقل عن قيد الفاتورة: عكس الفاتورة وحده
+    يلغي الإيراد والذمة ويترك الالتزام 2140 منخفضًا (وقد يصبح 1100
+    دائنًا) بلا مستند يفسّره. فيُرفض العكس حتى يُعكس التخصيص أو
+    الاعتراف من مساره، على قاعدة عكس فاتورة عليها تحصيل مخصص. الحارس
+    مطلوب حتى للاعترافات القديمة المربوطة بفاتورة قبل إلغاء ذلك المسار.
+    """
+    allocations = list(
+        CustomerAdvanceAllocation.objects.filter(invoice=invoice).exclude(reversed=True).select_related("advance")
+    )
+    if allocations:
+        numbers = ", ".join(sorted({row.advance.number for row in allocations}))
+        raise ValueError(
+            f"الفاتورة عليها تخصيص دفعة مقدمة ({numbers}) — اعكس التخصيص أولًا من شاشة الدفعة المقدمة، "
+            "ثم اعكس الفاتورة. عكسها الآن يترك التزام 2140 منخفضًا وذمة العميل مقلوبة بلا مستند يفسّرها."
+        )
+    recognitions = list(
+        CustomerAdvanceRecognition.objects.filter(sales_invoice=invoice)
+        .exclude(reversed=True)
+        .select_related("advance")
+    )
+    if recognitions:
+        numbers = ", ".join(sorted({row.advance.number for row in recognitions}))
+        raise ValueError(
+            f"الفاتورة عليها اعتراف إيراد دفعة مقدمة ({numbers}) — اعكس الاعتراف أولًا، ثم اعكس الفاتورة. "
+            "عكسها الآن يترك الإيراد المعترف به قائمًا والتزام 2140 منخفضًا رغم إلغاء الفاتورة."
+        )
+    return allocations
+
+
 @transaction.atomic
 def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") -> SalesInvoice:
     """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد.
@@ -2047,6 +2129,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
         raise ValueError("الفاتورة بلا قيد لعكسه.")
     _invoice_returns_policy(invoice)
     _invoice_receipts_policy(invoice)
+    _invoice_advance_policy(invoice)
     from .tracking import return_serials
 
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
@@ -3540,7 +3623,8 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     """المتبقي على فاتورة مبيعات مرحّلة قبل تخصيص إيصال جديد عليها.
 
     = الإجمالي − خصم المنبع − المرتجعات الآجلة المرحّلة بصافي خصم
-    منبعها − الدفعات المباشرة − التخصيصات المخزَّنة السابقة. مرتجع
+    منبعها − الدفعات المباشرة − التخصيصات المخزَّنة السابقة −
+    تخصيصات الدفعات المقدمة القائمة. مرتجع
     الخزينة على فاتورة آجلة لم يمس 1100 فلا يخفّض المتبقي — بنفس
     شروط الأعمار وكشف العميل وحالة السداد. (تجمع FIFO للإيصالات
     بلا تخصيص لا يُخصم هنا — الخريطة تقطع المدفوع عند المستحق.)
@@ -3566,7 +3650,13 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
         effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    return (owed - returns - direct - stored).quantize(CENT, rounding=ROUND_HALF_UP)
+    # تخصيصات الدفعات المقدمة القائمة على الفاتورة سدّدت جزءًا من 1100
+    # بقيد 2140/1100، فتُحسم من المتبقي وإلا خُصّص إيصال على جزء مسدَّد
+    # أصلًا فتبدو الفاتورة مسددة أكثر من الواقع.
+    advance_allocations = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
+        effective_linked_journal_q("journal_entry")
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    return (owed - returns - direct - stored - advance_allocations).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _validate_allocations(company, branch, customer, allocations, amount, receipt_date=None):
@@ -5936,11 +6026,26 @@ DEFERRED_REVENUE_CODE = "2140"
 
 
 def _advance_status(advance) -> str:
-    if advance.recognized_amount <= 0:
-        return CustomerAdvance.Status.OPEN
-    if advance.recognized_amount >= advance.amount:
-        return CustomerAdvance.Status.RECOGNIZED
-    return CustomerAdvance.Status.PARTIALLY_RECOGNIZED
+    """حالة الدفعة من أرصدتها الثلاثة: اعتراف إيراد / تخصيص على فواتير / رد.
+
+    الاستهلاك الكامل (المتبقي صفر): RECOGNIZED إن كان الاعتراف وحده
+    غطى المبلغ، وإلا ALLOCATED — والعمودان يبيّنان التوزيع بين اعتراف
+    وتخصيص. والمتبقي الموجب يُسمّى بأحدث مسار استُهلك به.
+    """
+    remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    if remaining <= 0:
+        if advance.refunded_amount >= advance.amount:
+            return CustomerAdvance.Status.REFUNDED
+        if advance.recognized_amount >= advance.amount:
+            return CustomerAdvance.Status.RECOGNIZED
+        return CustomerAdvance.Status.ALLOCATED
+    if advance.refunded_amount > 0:
+        return CustomerAdvance.Status.PARTIALLY_REFUNDED
+    if advance.allocated_amount > 0:
+        return CustomerAdvance.Status.PARTIALLY_ALLOCATED
+    if advance.recognized_amount > 0:
+        return CustomerAdvance.Status.PARTIALLY_RECOGNIZED
+    return CustomerAdvance.Status.OPEN
 
 
 @transaction.atomic
@@ -6033,9 +6138,10 @@ def recognize_customer_advance(
 ) -> CustomerAdvanceRecognition:
     """نقل جزء/كل الالتزام إلى الإيراد عند استحقاقه: مدين 2140 / دائن إيراد.
 
-    sales_invoice: الفاتورة المستند إليها — تُفحص شركتها وعميلها، ولا
-    يزيد الاعتراف على إجماليها. الاعتراف بلا فاتورة يبقى ممكنًا (مسار
-    قائم) لكن بصلاحية أعلى: allow_unlinked.
+    هذا مسار الإيراد بلا فاتورة (قرار محاسبي لصلاحية أعلى: allow_unlinked).
+    الاعتراف مقابل فاتورة مرفوض: الربط المحاسبي الصحيح هو
+    allocate_customer_advance (مدين 2140 / دائن 1100) — الاعتراف بالإيراد
+    ثم ترحيل الفاتورة بالإيراد نفسه يضاعف الإيراد ويُبقي الذمة قائمة.
     """
     amount = Decimal(str(amount))
     if amount <= 0:
@@ -6043,24 +6149,24 @@ def recognize_customer_advance(
     advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
     if advance.status == CustomerAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن الاعتراف بإيراد منها.")
-    remaining = advance.amount - advance.recognized_amount
+    remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if amount > remaining:
         raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining}).")
     recognition_date = recognition_date or timezone.localdate()
     if recognition_date < advance.advance_date:
         raise ValueError("تاريخ الاعتراف بالإيراد لا يسبق تاريخ الدفعة المقدمة.")
-    # الاعتراف يستند إلى فاتورة: بلا ربط يُعترف بإيراد بلا بيع يقابله
-    # فيتضاعف الإيراد عند إصدار الفاتورة (بند محتمل من مراجعة 15 ديسمبر).
+    # الاعتراف على فاتورة كان يُثبت إيرادًا بلا ربط محاسبي بالذمة،
+    # فيتضاعف الإيراد عند ترحيل الفاتورة وتبقى ذمة العميل رغم سداده
+    # (مراجعة 15 ديسمبر). البديل: تخصيص الدفعة على الفاتورة.
     if sales_invoice is not None:
-        if sales_invoice.company_id != advance.company_id:
-            raise ValueError("فاتورة الاعتراف لا تنتمي إلى شركة الدفعة المقدمة.")
-        if sales_invoice.customer_id != advance.customer_id:
-            raise ValueError("فاتورة الاعتراف لعميل آخر غير عميل الدفعة المقدمة.")
-        if amount > Decimal(str(sales_invoice.total)):
-            raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من إجمالي الفاتورة المستند إليها ({sales_invoice.total}).")
-    elif not allow_unlinked:
         raise ValueError(
-            "الاعتراف بإيراد دفعة مقدمة يحتاج فاتورة مستندًا إليها — الاعتراف بلا فاتورة صلاحية أعلى (allow_unlinked)."
+            "لا يُعترف بإيراد مقابل فاتورة: خصّص الدفعة على الفاتورة (تخصيص دفعة مقدمة) "
+            "فيُطفأ الالتزام 2140 وتُسدّد ذمة العميل بلا إيراد جديد، والإيراد يُعترف به في قيد الفاتورة."
+        )
+    if not allow_unlinked:
+        raise ValueError(
+            "الاعتراف بإيراد دفعة مقدمة بلا فاتورة صلاحية أعلى (allow_unlinked) — "
+            "الاعتراف على فاتورة يتم بتخصيص الدفعة عليها."
         )
     revenue_account = get_or_create_account(advance.company, revenue_account_code)
     if revenue_account.kind != revenue_account.Kind.REVENUE:
@@ -6200,6 +6306,10 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
         raise ValueError("الدفعة المقدمة معكوسة بالفعل.")
     if advance.recognized_amount > 0:
         raise ValueError("توجد اعترافات إيراد قائمة على الدفعة — اعكسها أولًا ثم اعكس الدفعة.")
+    if advance.allocated_amount > 0:
+        raise ValueError("الدفعة مخصصة على فواتير — اعكس تخصيصاتها أولًا ثم اعكس الدفعة.")
+    if advance.refunded_amount > 0:
+        raise ValueError("الدفعة مردود منها للعميل — اعكس الردود أولًا ثم اعكس الدفعة.")
     txn = advance.treasury_transaction
     if txn is not None and txn.journal_entry_id:
         reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury)
@@ -6216,6 +6326,344 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
         details={"amount": str(advance.amount), "customer_id": advance.customer_id, "branch_id": advance.branch_id},
     )
     return advance
+
+
+def _post_customer_advance_allocation(advance, invoice, amount, *, allocation_date, notes="", created_by=None):
+    """ترحيل تخصيص واحد: مدين 2140 / دائن 1100 + سجل التخصيص + تحديث الدفعة.
+
+    القيد منفصل عن قيد الفاتورة، فله مسار عكس مستقل (reverse_customer_advance_allocation)
+    ومزامنة عند عكسه من دفتر اليومية. القفل على الدفعة مسؤولية المستدعي.
+    """
+    entry = post_journal(
+        company=advance.company,
+        entry_date=allocation_date,
+        description=f"تخصيص دفعة مقدمة {advance.number} على فاتورة {invoice.number}",
+        lines=[
+            {
+                "account": get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
+                "debit": amount,
+                "credit": Decimal("0"),
+            },
+            {"account": get_account(advance.company, "1100"), "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="customer_advance_allocation",
+        source_id=f"{advance.number}:{invoice.number}",
+        created_by=created_by,
+        branch=advance.branch,
+    )
+    allocation = CustomerAdvanceAllocation.objects.create(
+        advance=advance,
+        invoice=invoice,
+        amount=amount,
+        allocation_date=allocation_date,
+        journal_entry=entry,
+        notes=notes,
+        created_by=created_by,
+    )
+    advance.allocated_amount += amount
+    advance.status = _advance_status(advance)
+    advance.save(update_fields=["allocated_amount", "status"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="allocate",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={
+            "invoice": invoice.pk,
+            "invoice_number": invoice.number,
+            "amount": str(amount),
+            "allocated_after": str(advance.allocated_amount),
+            "status": advance.status,
+            "journal_entry": entry.number,
+        },
+    )
+    return allocation
+
+
+@transaction.atomic
+def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None, notes="", created_by=None):
+    """تخصيص دفعة مقدمة على فاتورة مبيعات مرحّلة: مدين 2140 / دائن 1100.
+
+    يُطفئ التزام الإيراد المقدم ويسدّد ذمة العميل بلا إيراد جديد —
+    الإيراد يُعترف به مرة واحدة في قيد الفاتورة. الشروط: نفس الشركة
+    والعميل والفرع، فاتورة آجلة مرحّلة، والمبلغ لا يتجاوز متبقي الدفعة
+    ولا متبقي الفاتورة (بعد المرتجعات والدفعات والإيصالات وتخصيصات
+    الدفعات المقدمة السابقة عليها).
+    """
+    amount = Decimal(str(amount))
+    if amount <= 0:
+        raise ValueError("مبلغ التخصيص يجب أن يكون أكبر من صفر.")
+    # قفل صف الفاتورة: تخصيصان متزامنان على الفاتورة نفسها يتسلسلان،
+    # والثاني يرى متبقيها بعد الأول فلا يتجاوزان إجماليها (مراجعة 15 ديسمبر).
+    invoice = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
+    advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا يمكن التخصيص منها.")
+    if invoice.company_id != advance.company_id:
+        raise ValueError("فاتورة التخصيص لا تنتمي إلى شركة الدفعة المقدمة.")
+    if invoice.customer_id != advance.customer_id:
+        raise ValueError("فاتورة التخصيص لعميل آخر غير عميل الدفعة المقدمة.")
+    if advance.branch_id is not None and invoice.branch_id != advance.branch_id:
+        raise ValueError("فرع الفاتورة لا يطابق فرع الدفعة المقدمة — لا يُخصَّص مقدم فرع على فاتورة فرع آخر.")
+    if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
+        raise ValueError("الدفعة المقدمة تُخصَّص على فاتورة آجلة فقط — فاتورة النقدي/البنك محصّلة أصلًا.")
+    if invoice.status != SalesInvoice.Status.POSTED:
+        raise ValueError("الفاتورة غير مرحّلة — التخصيص بعد ترحيلها.")
+    remaining_advance = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    if amount > remaining_advance:
+        raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining_advance}).")
+    allocation_date = allocation_date or timezone.localdate()
+    if allocation_date < advance.advance_date:
+        raise ValueError("تاريخ التخصيص لا يسبق تاريخ الدفعة المقدمة.")
+    # متبقي الفاتورة يشمل خصم المنبع والمرتجعات والدفعات والإيصالات
+    # وتخصيصات الدفعات المقدمة القائمة — فمجموع التخصيصات لا يتجاوز
+    # إجمالي الفاتورة أبدًا.
+    remaining_invoice = invoice_remaining_for_allocation(advance.company, invoice)
+    if amount > remaining_invoice:
+        raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من المتبقي على الفاتورة ({remaining_invoice}).")
+    return _post_customer_advance_allocation(
+        advance, invoice, amount, allocation_date=allocation_date, notes=notes, created_by=created_by
+    )
+
+
+@transaction.atomic
+def consume_customer_advances_on_invoice(invoice, user=None):
+    """استهلاك أقدم الدفعات المقدمة على فاتورة آجلة عند ترحيلها: مدين 2140 / دائن 1100.
+
+    مرآة consume_supplier_advances: نفس الشركة والعميل والفرع، ودفعة
+    بتاريخ لا يلي تاريخ الفاتورة، وبقدر المستحق الصافي (الإجمالي − خصم
+    المنبع) فقط — فيبقى الفائض مقدمًا مفتوحًا لفاتورة لاحقة. بلا هذا
+    الاستهلاك يبقى الإيراد صحيحًا لكن ذمة العميل قائمة رغم سداده بالدفعة
+    المقدمة، فيُطالب مرتين.
+    """
+    if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
+        return []
+    owed = (Decimal(str(invoice.total)) - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
+    if owed <= 0:
+        return []
+    advances = (
+        CustomerAdvance.objects.select_for_update()
+        .filter(
+            company=invoice.company,
+            branch=invoice.branch,
+            customer=invoice.customer,
+            advance_date__lte=invoice.invoice_date,
+        )
+        .exclude(status=CustomerAdvance.Status.REVERSED)
+        .order_by("advance_date", "id")
+    )
+    allocations = []
+    for advance in advances:
+        if owed <= 0:
+            break
+        remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+        if remaining <= 0:
+            continue
+        take = min(remaining, owed)
+        allocations.append(
+            _post_customer_advance_allocation(
+                advance,
+                invoice,
+                take,
+                allocation_date=invoice.invoice_date,
+                notes="تخصيص تلقائي عند ترحيل الفاتورة",
+                created_by=user,
+            )
+        )
+        owed -= take
+    return allocations
+
+
+@transaction.atomic
+def reverse_customer_advance_allocation(allocation, *, created_by=None) -> CustomerAdvanceAllocation:
+    """عكس تخصيص: يعود المبلغ التزامًا مفتوحًا (2140) وتعود ذمة الفاتورة (1100).
+
+    إن كان القيد قائمًا فعكسُه يزامن التخصيص والدفعة في المعاملة نفسها
+    (reverse_journal)؛ وهذا المسار يعكس القيد ثم يسجّل الحدث.
+    """
+    allocation = CustomerAdvanceAllocation.objects.select_for_update().get(pk=allocation.pk)
+    if allocation.reversed:
+        raise ValueError("تخصيص الدفعة المقدمة معكوس بالفعل.")
+    advance = CustomerAdvance.objects.select_for_update().get(pk=allocation.advance_id)
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس تخصيص منها.")
+    if allocation.journal_entry_id:
+        journal_number = allocation.journal_entry.number
+        reverse_journal(allocation.journal_entry, created_by=created_by)
+        allocation.refresh_from_db()
+        advance.refresh_from_db()
+        log_action(
+            user=created_by,
+            company=advance.company,
+            action="reverse_allocation",
+            resource_type="customer_advance",
+            object_id=advance.pk,
+            branch=getattr(advance, "branch", None),
+            label=advance.number,
+            details={
+                "invoice": allocation.invoice_id,
+                "allocation": allocation.pk,
+                "amount": str(allocation.amount),
+                "allocated_after": str(advance.allocated_amount),
+                "status": advance.status,
+                "journal_entry": journal_number,
+            },
+        )
+        return allocation
+    # تخصيص بلا قيد (لا ينشأ في المسار الحالي) — يُلتئم السجل وحده.
+    allocation.reversed = True
+    allocation.save(update_fields=["reversed"])
+    advance.allocated_amount -= allocation.amount
+    advance.status = _advance_status(advance)
+    advance.save(update_fields=["allocated_amount", "status"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="reverse_allocation",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={
+            "invoice": allocation.invoice_id,
+            "allocation": allocation.pk,
+            "amount": str(allocation.amount),
+            "allocated_after": str(advance.allocated_amount),
+            "status": advance.status,
+        },
+    )
+    return allocation
+
+
+@transaction.atomic
+def refund_customer_advance(
+    advance,
+    *,
+    amount,
+    refund_date=None,
+    treasury_account=None,
+    notes="",
+    created_by=None,
+    confirm_negative_treasury=None,
+) -> CustomerAdvanceRefund:
+    """رد جزئي/كلي من دفعة مقدمة: مدين 2140 / دائن الخزينة.
+
+    يخفض التزام الإيراد المقدم بالجزء المردود ولا يمس 1100 ولا الإيراد،
+    فيبقى الباقي مقدمًا قائمًا (مثال: مقدم 10,000، رد 2,000 ← التزام 8,000).
+    السقف هو الرصيد غير المستهلك (بعد الاعتراف والتخصيص والردود السابقة).
+    """
+    from treasury.services import post_treasury_transaction
+
+    amount = Decimal(str(amount))
+    if amount <= 0:
+        raise ValueError("مبلغ الرد يجب أن يكون أكبر من صفر.")
+    advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا يمكن الرد منها.")
+    remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    if amount > remaining:
+        raise ValueError(f"مبلغ الرد ({amount}) أكبر من الرصيد غير المستهلك من الدفعة ({remaining}).")
+    treasury_account = treasury_account or advance.treasury_account
+    if treasury_account.company_id != advance.company_id:
+        raise ValueError("حساب الخزينة لا ينتمي إلى شركة الدفعة المقدمة.")
+    if treasury_account.branch_id is not None and treasury_account.branch_id != advance.branch_id:
+        raise ValueError("حساب الخزينة لا يطابق فرع الدفعة المقدمة — اختر خزينة من نفس الفرع.")
+    refund_date = refund_date or timezone.localdate()
+    if refund_date < advance.advance_date:
+        raise ValueError("تاريخ الرد لا يسبق تاريخ الدفعة المقدمة.")
+    txn = post_treasury_transaction(
+        company=advance.company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=refund_date,
+        description=f"رد من دفعة مقدمة {advance.number} — {advance.customer.name}",
+        counterpart_account=get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
+        created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=advance.branch,
+    )
+    refund = CustomerAdvanceRefund.objects.create(
+        advance=advance,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        amount=amount,
+        refund_date=refund_date,
+        notes=notes,
+        created_by=created_by,
+    )
+    advance.refunded_amount += amount
+    advance.status = _advance_status(advance)
+    advance.save(update_fields=["refunded_amount", "status"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="refund",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={
+            "amount": str(amount),
+            "refund": refund.pk,
+            "refunded_after": str(advance.refunded_amount),
+            "status": advance.status,
+            "treasury_account": treasury_account.pk,
+            "treasury_transaction": txn.pk,
+        },
+    )
+    return refund
+
+
+@transaction.atomic
+def reverse_customer_advance_refund(
+    refund, *, created_by=None, confirm_negative_treasury=None
+) -> CustomerAdvanceRefund:
+    """عكس رد: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم ويردّ الخزينة."""
+    refund = CustomerAdvanceRefund.objects.select_for_update().get(pk=refund.pk)
+    if refund.reversed:
+        raise ValueError("الرد معكوس بالفعل.")
+    advance = CustomerAdvance.objects.select_for_update().get(pk=refund.advance_id)
+    txn = refund.treasury_transaction
+    if txn is not None and txn.journal_entry_id:
+        reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury)
+        refund.refresh_from_db()
+        advance.refresh_from_db()
+        log_action(
+            user=created_by,
+            company=advance.company,
+            action="reverse_refund",
+            resource_type="customer_advance",
+            object_id=advance.pk,
+            branch=getattr(advance, "branch", None),
+            label=advance.number,
+            details={
+                "refund": refund.pk,
+                "amount": str(refund.amount),
+                "refunded_after": str(advance.refunded_amount),
+                "status": advance.status,
+            },
+        )
+        return refund
+    refund.reversed = True
+    refund.save(update_fields=["reversed"])
+    advance.refunded_amount -= refund.amount
+    advance.status = _advance_status(advance)
+    advance.save(update_fields=["refunded_amount", "status"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="reverse_refund",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={"refund": refund.pk, "amount": str(refund.amount), "status": advance.status},
+    )
+    return refund
 
 
 @transaction.atomic

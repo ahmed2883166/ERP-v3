@@ -60,6 +60,12 @@ class AuditLog(models.Model):
         RECALCULATE = "recalculate", "إعادة احتساب"
         EXPORT = "export", "تصدير ملف"
         IMPORT = "import", "استيراد ملف"
+        # دفعات العملاء المقدمة: كل تخصيص/فك تخصيص/رد له أثره المحاسبي
+        # الخاص (2140 مع 1100 أو الخزينة)، فيُسمّى صراحة في السجل.
+        ALLOCATE = "allocate", "تخصيص دفعة مقدمة"
+        REVERSE_ALLOCATION = "reverse_allocation", "عكس تخصيص دفعة مقدمة"
+        REFUND = "refund", "رد من دفعة مقدمة"
+        REVERSE_REFUND = "reverse_refund", "عكس رد من دفعة مقدمة"
 
     # قابلة للفراغ: تصفير شركة يفصل سجلها التدقيقي عنها ولا يمحوه،
     # فيبقى الدليل بعد حذف الشركة (company=NULL).

@@ -2503,6 +2503,7 @@ class CustomerAdvanceAllocationSerializer(CompanyScopedRelatedFieldsMixin, seria
             "invoice_number",
             "amount",
             "allocation_date",
+            "origin",
             "reversed",
             "notes",
             "created_at",

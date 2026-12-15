@@ -2281,8 +2281,18 @@ class CustomerAdvanceAllocation(models.Model):
         verbose_name="الفاتورة",
         related_name="advance_allocations",
     )
+
+    class Origin(models.TextChoices):
+        # AUTO: استهلاك تلقائي عند ترحيل الفاتورة (الأقدم أولًا).
+        # MANUAL: قرار محاسب صريح على دفعة وفاتورة محددتين. الدفعة التي
+        # خُصّصت يدويًا مرة تخرج من الاستهلاك التلقائي نهائيًا، فيبقى
+        # باقيها تحت تحكم المحاسب لا تلتقطه أول فاتورة تالية.
+        AUTO = "AUTO", "تلقائي عند ترحيل الفاتورة"
+        MANUAL = "MANUAL", "يدوي من المحاسب"
+
     amount = models.DecimalField("المبلغ المخصص", **MONEY)
     allocation_date = models.DateField("تاريخ التخصيص")
+    origin = models.CharField("مصدر التخصيص", max_length=8, choices=Origin.choices, default=Origin.AUTO)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,

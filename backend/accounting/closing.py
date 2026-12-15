@@ -690,10 +690,10 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
     # عند إعادة الفتح التالية.
     end_period = next(
         (p for p in locked_periods if p.start_date <= fiscal_year.end_date <= p.end_date),
-        locked_periods[-1] if locked_periods else None,
+        None,
     )
-    end_period_flag = end_period.closed_by_year_close if end_period is not None else False
-    if rows and end_period is not None and end_period.is_closed and end_period.closed_by_year_close:
+    temporarily_open_end = bool(rows and end_period is not None and end_period.is_closed)
+    if temporarily_open_end:
         fiscal_year.periods.filter(pk=end_period.pk).update(is_closed=False)
     if rows:
         retained = get_or_create_account(company, RETAINED_EARNINGS_CODE)
@@ -728,9 +728,9 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
     fiscal_year.periods.filter(pk__in=[p.pk for p in periods if not p.is_closed]).update(
         is_closed=True, closed_by_year_close=True
     )
-    if rows and end_period is not None and end_period.is_closed and end_period.closed_by_year_close:
+    if temporarily_open_end:
         # فُتحت مؤقتًا لقيد الإقفال فقط — علامتها الأصلية كما كانت.
-        fiscal_year.periods.filter(pk=end_period.pk).update(closed_by_year_close=end_period_flag)
+        fiscal_year.periods.filter(pk=end_period.pk).update(closed_by_year_close=end_period.closed_by_year_close)
     log_action(
         user=user,
         company=company,

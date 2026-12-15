@@ -441,6 +441,7 @@ class PurchaseReturnLine(models.Model):
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
     # التكلفة الفعلية المخصومة من المخزون (من محرك التكلفة).
     removed_cost = models.DecimalField("التكلفة المخصومة", **MONEY, default=Decimal("0"))
+    removed_layers = models.JSONField(default=list, blank=True)
     # التشغيلة المرتجعة (افتراضيًا بأقدم صلاحية أولًا)؛ والسيريالات
     # المرتجعة (إلزامية لمنتج متتبع بالسيريال).
     batch = models.ForeignKey(

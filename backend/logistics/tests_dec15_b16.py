@@ -6,11 +6,16 @@
 """
 
 import datetime
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import patch
 
-from django.test import TestCase
+from django.db import close_old_connections, connections
+from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
 from logistics.models import OwnerAgreement
+from logistics.serializers import OwnerAgreementSerializer
 from logistics.services import assert_no_overlapping_owner_agreement, effective_owner_agreement
 from modules.services import activate_activity
 from modules.tests import make_company
@@ -79,3 +84,63 @@ class OwnerAgreementPeriodTests(TestCase):
                 valid_from=datetime.date(2026, 6, 15),
                 valid_to=None,
             )
+
+
+class OwnerAgreementConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.company, self.user = make_company()
+        activate_activity(self.company, "logistics")
+        seed_default_roles(self.company)
+        self.owner = Supplier.objects.create(company=self.company, name="Concurrency test")
+
+    def _race(self, method, submit):
+        both_validated = Barrier(2)
+        save = getattr(OwnerAgreementSerializer, method)
+
+        def wait_then_save(serializer, *args, **kwargs):
+            both_validated.wait(timeout=15)
+            return save(serializer, *args, **kwargs)
+
+        def request(index):
+            close_old_connections()
+            try:
+                client = APIClient()
+                user = type(self.user).objects.get(pk=self.user.pk)
+                client.force_authenticate(user=user)
+                return submit(client, index)
+            finally:
+                connections.close_all()
+
+        with patch.object(OwnerAgreementSerializer, method, wait_then_save), ThreadPoolExecutor(2) as pool:
+            first, second = (pool.submit(request, index) for index in range(2))
+            return [first.result(timeout=25), second.result(timeout=25)]
+
+    def test_concurrent_creates_leave_one_overlapping_agreement(self):
+        def submit(client, index):
+            return client.post(
+                "/api/logistics/owner-agreements/",
+                {"owner": self.owner.pk, "valid_from": f"2026-06-0{index + 1}"},
+                format="json",
+            )
+
+        responses = self._race("create", submit)
+        self.assertEqual(sorted(response.status_code for response in responses), [201, 400])
+        rejected = next(response for response in responses if response.status_code == 400)
+        self.assertIn("متداخلة", str(rejected.data["owner"]))
+        self.assertEqual(OwnerAgreement.objects.filter(owner=self.owner, is_active=True).count(), 1)
+
+    def test_concurrent_activations_leave_one_overlapping_agreement(self):
+        agreements = [
+            OwnerAgreement.objects.create(company=self.company, owner=self.owner, is_active=False) for _ in range(2)
+        ]
+
+        def submit(client, index):
+            return client.patch(
+                f"/api/logistics/owner-agreements/{agreements[index].pk}/", {"is_active": True}, format="json"
+            )
+
+        responses = self._race("update", submit)
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 400])
+        rejected = next(response for response in responses if response.status_code == 400)
+        self.assertIn("متداخلة", str(rejected.data["owner"]))
+        self.assertEqual(OwnerAgreement.objects.filter(owner=self.owner, is_active=True).count(), 1)

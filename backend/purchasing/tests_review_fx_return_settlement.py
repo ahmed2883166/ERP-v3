@@ -63,6 +63,98 @@ class ForeignPurchaseReturnSettlementTests(TestCase):
         lines = effective_journal_lines(self.company).filter(account=get_account(self.company, code))
         return sum((line.debit - line.credit for line in lines), Decimal("0")).quantize(Decimal("0.01"))
 
+    def test_fifo_return_reversal_restores_each_split_receipt_layer(self):
+        from purchasing.services import reverse_purchase_return
+        from retail.costing import stock_value
+        from retail.models import StockCostLayer
+
+        self.product.cost_method = "FIFO"
+        self.product.save(update_fields=["cost_method"])
+        rate = Decimal("3.799670")
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.day1).update(rate=rate)
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            invoice_date=self.day1,
+            currency=self.usd,
+            exchange_rate=rate,
+        )
+        line = PurchaseInvoiceLine.objects.create(
+            invoice=invoice, product=self.product, quantity=Decimal("3"), unit_cost=Decimal("10"), tax_rate=Decimal("0")
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        self.assertEqual(invoice.total, Decimal("113.99"))
+        self.assertEqual(self._gl("1200"), Decimal("113.99"))
+        self.assertEqual(self._gl("2000"), Decimal("-113.99"))
+        layers = StockCostLayer.objects.filter(
+            company=self.company, product=self.product, source_type="purchase_invoice_line", source_id=str(line.pk)
+        ).order_by("pk")
+        before = list(layers.values_list("pk", "quantity", "unit_cost"))
+        self.assertEqual(
+            [(qty, cost) for _, qty, cost in before],
+            [(Decimal("2"), Decimal("37.9967")), (Decimal("1"), Decimal("37.9966"))],
+        )
+        self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("113.99"))
+        pr = PurchaseReturn.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_invoice=invoice,
+            return_date=self.day2,
+        )
+        item = PurchaseReturnLine.objects.create(
+            purchase_return=pr,
+            product=self.product,
+            invoice_line=line,
+            quantity=Decimal("3"),
+            unit_cost=Decimal("10"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_return(pr, user=self.user)
+        item.refresh_from_db()
+        self.assertEqual(item.removed_cost, Decimal("113.99"))
+        self.assertEqual(len(item.removed_layers), 2)
+        self.assertTrue(all(qty == 0 for qty in layers.values_list("quantity", flat=True)))
+        # A legacy return without allocations must not guess a split.
+        PurchaseReturnLine.objects.filter(pk=item.pk).update(removed_layers=[])
+        with self.assertRaisesMessage(ValueError, "المرتجع القديم لا يحفظ توزيع الكمية"):
+            reverse_purchase_return(pr, user=self.user)
+        self.assertTrue(all(qty == 0 for qty in layers.values_list("quantity", flat=True)))
+        PurchaseReturnLine.objects.filter(pk=item.pk).update(removed_layers=item.removed_layers)
+        reverse_purchase_return(pr, user=self.user)
+        self.assertEqual(list(layers.values_list("pk", "quantity", "unit_cost")), before)
+        self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("113.99"))
+        self.assertEqual(self._gl("1200"), Decimal("113.99"))
+
+    def test_foreign_invoice_allocates_one_rounding_remainder_across_lines(self):
+        from retail.costing import stock_value
+        from retail.models import StockCostLayer
+
+        self.product.cost_method = "FIFO"
+        self.product.save(update_fields=["cost_method"])
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            invoice_date=self.day1,
+            currency=self.usd,
+            exchange_rate=Decimal("3.799670"),
+        )
+        for _ in range(3):
+            PurchaseInvoiceLine.objects.create(
+                invoice=invoice,
+                product=self.product,
+                quantity=1,
+                unit_cost=Decimal("0.01"),
+            )
+        post_purchase_invoice(invoice, user=self.user)
+        self.assertEqual(invoice.total, Decimal("0.11"))
+        self.assertEqual(self._gl("2000"), Decimal("-0.11"))
+        self.assertEqual(self._gl("1200"), Decimal("0.11"))
+        self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("0.11"))
+        self.assertEqual(StockCostLayer.objects.filter(company=self.company, product=self.product).count(), 3)
+
     def test_pay_after_return_and_revaluation_clears_payable(self):
         invoice = PurchaseInvoice.objects.create(
             company=self.company,

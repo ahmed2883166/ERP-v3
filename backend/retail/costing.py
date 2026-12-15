@@ -1118,6 +1118,22 @@ def restore_stock_layers(
                 warehouse=warehouse,
                 batch=(ProductBatch.objects.filter(pk=original_batch_id).first() if original_batch_id else None),
             )
+            # الطبقة أُنشئت في المخزن المستلم — تُحفظ الشريحة بلا معرّف طبقة
+            # أصلي (الطبقة الأصلية في مخزن آخر) وبمخزنها الصحيح، فيخصمها
+            # العكس بتكلفتها من المخزن نفسه.
+            restored.append(
+                {
+                    "layer_id": None,
+                    "quantity": str(quantity),
+                    "unit_cost": str(unit_cost),
+                    "warehouse_id": _restored_warehouse_id(
+                        company=company,
+                        branch=branch,
+                        warehouse=warehouse,
+                        allow_inactive=False,
+                    ),
+                }
+            )
             continue
         if layer_id is None:
             receive_stock(
@@ -2209,11 +2225,17 @@ def consume_stock_layers(
     source_type="",
     source_id="",
     created_by=None,
+    warehouse=None,
 ):
     """خصم شرائح طبقات بعينها (عكس مرتجع أعادها) — لا FIFO عام قد
     يسحب طبقة أخرى أقدم. شريحة بلا layer_id أو طبقتها حُذفت
     تُخصم صرفًا عاديًا من مخزنها المحفوظ warehouse_id بعينه
-    (والتفصيل القديم بلا warehouse_id على السلوك الحالي)."""
+    (والتفصيل القديم بلا warehouse_id على السلوك الحالي).
+
+    `warehouse`: المخزن الذي تخرج منه الكمية فعليًا. يُمرَّر عند عكس مستند
+    أُرجع إلى مخزن غير مخزن الصرف: تُخصم الطبقة الأصلية من مخزنها فقط لو
+    كانت فيه، وإلا تُخصم الكمية بتكلفة الشريحة من المخزن الممرَّر (فالشريحة
+    عادت هناك كطبقة مستقلة، والطبقة الأصلية في مخزن آخر لها رصيده)."""
     total = Decimal("0")
     for chunk in breakdown or []:
         quantity = Decimal(str(chunk["quantity"]))
@@ -2228,6 +2250,10 @@ def consume_stock_layers(
                 .filter(pk=layer_id, company=company, branch=branch, product=product)
                 .first()
             )
+        if layer is not None and warehouse is not None and layer.warehouse_id != warehouse.pk:
+            # الطبقة الأصلية في مخزن آخر: الكمية عادت للمخزن الممرَّر
+            # كطبقة مستقلة، فتُخصم منه بتكلفتها لا من مخزن الطبقة الأصلية.
+            layer = None
         if layer is None:
             # شريحة AVG/STD أو طبقة محذوفة: الخصم بتكلفة الشريحة
             # الأصلية لا بالمتوسط الحالي بعد حركات لاحقة، وإلا نقصت
@@ -2244,7 +2270,7 @@ def consume_stock_layers(
                 source_type=source_type,
                 source_id=source_id,
                 created_by=created_by,
-                warehouse=warehouse_arg,
+                warehouse=warehouse if warehouse is not None else warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
             )
             continue

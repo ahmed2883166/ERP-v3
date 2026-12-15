@@ -1825,19 +1825,38 @@ def reverse_material_issue_return(return_id, *, company, actor=None, branch_scop
         raise ValueError("المرتجع بلا قيد مرحّل.")
     issue = MaterialIssue.objects.select_for_update().get(pk=document.material_issue_id)
     _require_branch_scope(issue.branch, branch_scope, "مرتجع صرفية المواد")
-    # إخراج ما أُعيد بعينه: نفس طبقات المستند لا FIFO عام قد يسحب طبقة
+    # إخراج ما أُعيد بعينه: نفس شرائح المستند لا FIFO عام قد يسحب طبقة
     # أرخص موجودة في المخزن المستلم، فيختلف نقص المخزون عن عكس القيد.
-    consume_stock_layers(
-        company=company,
-        branch=issue.branch,
-        product=issue.product,
-        breakdown=document.layer_breakdown
-        or [{"layer_id": None, "quantity": str(document.quantity), "unit_cost": "0"}],
-        kind="PROJECT_ISSUE",
-        source_type="material_issue_return_reverse",
-        source_id=document.pk,
-        created_by=actor,
-    )
+    # وكل شريحة تخرج من مخزنها المحفوظ في layer_breakdown — المرتجع قد
+    # يكون أُعيد إلى مخزن غير مخزن الصرف، ومخزن المستند ليس بالضرورة
+    # مخزن الشريحة.
+    from warehouses.models import Warehouse
+
+    chunks = document.layer_breakdown or [
+        {
+            "layer_id": None,
+            "quantity": str(document.quantity),
+            "unit_cost": "0",
+            "warehouse_id": document.warehouse_id,
+        }
+    ]
+    for chunk in chunks:
+        warehouse_id = chunk.get("warehouse_id")
+        if "warehouse_id" not in chunk:
+            warehouse_id = document.warehouse_id
+        consume_stock_layers(
+            company=company,
+            branch=issue.branch,
+            product=issue.product,
+            breakdown=[chunk],
+            kind="PROJECT_ISSUE",
+            source_type="material_issue_return_reverse",
+            source_id=document.pk,
+            created_by=actor,
+            warehouse=(
+                Warehouse.objects.filter(pk=warehouse_id, company=company).first() if warehouse_id is not None else None
+            ),
+        )
     reverse_journal(document.journal_entry, created_by=actor)
     document.status = MaterialIssueReturn.Status.REVERSED
     document.save(update_fields=("status",))

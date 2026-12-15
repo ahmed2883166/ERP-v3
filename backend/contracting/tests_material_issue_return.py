@@ -301,6 +301,38 @@ class MaterialIssueReturnTests(TestCase):
         cheap = StockCostLayer.objects.get(product=self.product, source_id="old-cheap")
         self.assertEqual(cheap.quantity, Decimal("5.000"))
 
+    def test_reversing_a_return_to_another_warehouse_consumes_each_chunk_from_its_own_warehouse(self):
+        """مرتجع لمخزن مختلف عن مخزن الصرف: العكس يخصم كل شريحة من مخزنها المحفوظ.
+
+        مسبار #136: المرتجع بيرجّع المخزون لمخزن مستلم مختلف، والشرائح محفوظة
+        بمخزنها الصح في layer_breakdown. العكس لازم يخصم من مخزن كل شريحة لا
+        من مخزن المستند، والطبقة القديمة في المخزن المستلم ما تتلمسش.
+        """
+        self.warehouse.is_default = True
+        self.warehouse.save(update_fields=["is_default"])
+        other = Warehouse.objects.create(company=self.company, branch=self.branch, code="W9", name="مخزن مستلم تاني")
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("5"),
+            unit_cost=Decimal("10"),
+            source_type="test",
+            source_id="w9-old",
+            warehouse=other,
+        )
+        issue = self._posted_issue()
+        document = self._return(issue, "3", warehouse=other)
+        old_layer = StockCostLayer.objects.get(product=self.product, warehouse=other, source_id="w9-old")
+        self.assertEqual(old_layer.quantity, Decimal("5.000"))
+        before = Stock.objects.get(company=self.company, branch=self.branch, product=self.product, warehouse=other)
+        reverse_material_issue_return(document.pk, company=self.company, actor=self.user)
+        after = Stock.objects.get(company=self.company, branch=self.branch, product=self.product, warehouse=other)
+        self.assertEqual(before.quantity - after.quantity, Decimal("3.000"))
+        old_layer.refresh_from_db()
+        self.assertEqual(old_layer.quantity, Decimal("5.000"))
+        self.assertFalse(StockCostLayer.objects.filter(product=self.product, quantity__lt=0).exists())
+
     def test_repeated_returns_do_not_overdraw_a_layer(self):
         """التوزيع على المتبقي: 3 شرائح 1.000 وثلاث مرتجعات لا تتجاوز أي شريحة."""
         issue = self._posted_issue("3")

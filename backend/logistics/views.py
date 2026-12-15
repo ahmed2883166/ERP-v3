@@ -644,9 +644,21 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         treasury = data["treasury_account"]
         if not treasury.is_active:
             raise DRFValidationError({"treasury_account": "حساب الخزينة غير نشط."})
+        # فرع الصرف يُفحص بنفس قاعدة التسوية: فرع الشركة وحده يكفي للربط،
+        # لا للعمل فيه — كان طلب فرع آخر يصرف من خزينة فرع آخر ثم يُرجع
+        # 404 عند إعادة القراءة بنطاق الفرع.
+        branch = data.get("branch") or branch_from_request(request) or getattr(request.user, "branch", None)
+        if branch is not None and branch.company_id != company.pk:
+            raise DRFValidationError({"branch": "الفرع غير موجود."})
+        if (
+            branch is not None
+            and not can_view_all_branches(request.user, company)
+            and branch.pk != getattr(request.user, "branch_id", None)
+        ):
+            raise PermissionDenied("ليس لديك صلاحية العمل في فرع آخر.")
         release = release_insurance(
             company=company,
-            branch=data.get("branch") or branch_from_request(request) or getattr(request.user, "branch", None),
+            branch=branch,
             owner=data["owner"],
             amount=data["amount"],
             release_date=data.get("release_date"),

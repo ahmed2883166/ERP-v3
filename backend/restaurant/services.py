@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from accounting.services import get_account
@@ -38,27 +38,38 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
     amount = Decimal(str(order.total_amount or 0))
     if amount <= 0:
         raise RestaurantPostingError("إجمالي الطلب صفر — لا قيد لطلب بلا مبلغ.")
+    # الخزينة الصالحة: نقدية، نشطة، وبعملة الشركة الأساسية (فارغة = الأساسية).
+    # اختيار أول خزينة بلا فحص كان يقع على خزينة موقوفة أو بعملة أخرى
+    # فيرفضها الترحيل الداخلي بخطأ غير ملتقط (500) بدل رسالة مفهومة.
     treasuries = TreasuryAccount.objects.filter(
         company=order.company,
         kind=TreasuryAccount.Kind.CASH,
-    )
+        is_active=True,
+    ).filter(models.Q(currency__isnull=True) | models.Q(currency=order.company.currency))
     if order.branch_id:
         treasuries = treasuries.filter(branch_id=order.branch_id)
     treasury = treasuries.order_by("pk").first()
     if treasury is None:
-        raise RestaurantPostingError("لا خزينة نقدية لهذا الفرع — أنشئ حساب خزينة أولًا ليُرحَّل الطلب المدفوع.")
+        raise RestaurantPostingError(
+            "لا خزينة نقدية نشطة بعملة الشركة لهذا الفرع — اضبط حساب خزينة أولًا ليُرحَّل الطلب المدفوع."
+        )
     revenue = get_account(order.company, "4000")
-    txn = post_treasury_transaction(
-        company=order.company,
-        treasury_account=treasury,
-        kind=TreasuryTransaction.Kind.RECEIPT,
-        amount=amount,
-        transaction_date=timezone.localdate(),
-        description=f"طلب مطعم — طاولة {order.table_number}",
-        counterpart_account=revenue,
-        created_by=user,
-        branch=order.branch,
-    )
+    try:
+        txn = post_treasury_transaction(
+            company=order.company,
+            treasury_account=treasury,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=amount,
+            transaction_date=timezone.localdate(),
+            description=f"طلب مطعم — طاولة {order.table_number}",
+            counterpart_account=revenue,
+            created_by=user,
+            branch=order.branch,
+        )
+    except ValueError as exc:
+        # أي رفض من طبقة الخزينة (حساب موقوف، مبلغ، فرع…) يصير رسالة
+        # ترحيل مفهومة تُرجع الطلب لحالته، لا خطأ 500.
+        raise RestaurantPostingError(str(exc)) from exc
     order.treasury_transaction = txn
     order.save(update_fields=["treasury_transaction"])
     return order

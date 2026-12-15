@@ -104,6 +104,10 @@ def cancel_contract(contract_id, actor=None) -> ServiceContract:
         raise ValueError("العقد له دورات فوترة مولّدة — لا يمكن إلغاؤه.")
     if contract.orders.filter(status=ServiceOrder.Status.INVOICED).exists():
         raise ValueError("العقد له أوامر مفوترة — لا يمكن إلغاؤه.")
+    # أمر «منفذ» غير مفوتر ليس مفتوحًا ولا مفوترًا، فكان الإلغاء يمرّ
+    # ويتركه بلا مسار فوترة: توليد الدورة يرفض عقدًا ملغى، فلا يُفوتر أبدًا.
+    if contract.orders.filter(status=ServiceOrder.Status.DONE, sales_invoice__isnull=True).exists():
+        raise ValueError("العقد له أوامر منفذة غير مفوترة — فوترها (أو ألغِها) قبل إلغاء العقد.")
     if contract.orders.filter(status__in=OPEN_ORDER_STATUSES).exists():
         raise ValueError("العقد له أوامر شغل مفتوحة — ألغِها أولًا.")
     contract.status = ServiceContract.Status.CANCELLED

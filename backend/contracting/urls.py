@@ -9,6 +9,7 @@ from .views import (
     ContractingInvoiceAdjustmentItemViewSet,
     ContractingInvoiceAdjustmentViewSet,
     DirectExpenseViewSet,
+    MaterialIssueReturnViewSet,
     MaterialIssueViewSet,
     ProgressBillingViewSet,
     ProjectViewSet,
@@ -46,6 +47,7 @@ router.register("billing-lines", BillingLineViewSet, basename="billing-line")
 router.register("billing-collections", BillingCollectionViewSet, basename="billing-collection")
 router.register("retention-releases", RetentionReleaseViewSet, basename="retention-release")
 router.register("material-issues", MaterialIssueViewSet, basename="material-issue")
+router.register("material-issue-returns", MaterialIssueReturnViewSet, basename="material-issue-return")
 router.register("direct-expenses", DirectExpenseViewSet, basename="direct-expense")
 
 urlpatterns = [path("", include(router.urls))]

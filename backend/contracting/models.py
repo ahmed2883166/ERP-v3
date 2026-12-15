@@ -857,6 +857,10 @@ class MaterialIssue(NumberedDocumentMixin, models.Model):
         verbose_name="القيد",
         related_name="material_issue",
     )
+    # المرتجع التراكمي من الصرفية (مجموع المرتجعات المرحّلة). الصرفية
+    # تبقى POSTED بعد الإرجاع الجزئي: المرتجع مستند مستقل بتاريخه، وإلا
+    # محا العكس تاريخ الصرف الأصلي.
+    returned_quantity = models.DecimalField("المرتجع التراكمي", default=Decimal("0"), **QTY)
     number = models.CharField("رقم الصرفية", max_length=64, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
@@ -878,6 +882,93 @@ class MaterialIssue(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uniq_material_issue_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.product.name} × {self.quantity}"
+
+    @property
+    def remaining_quantity(self):
+        return self.quantity - self.returned_quantity
+
+
+class MaterialIssueReturn(NumberedDocumentMixin, models.Model):
+    """مرتجع جزئي من صرفية مواد: يعيد كمية من المصروف للمخزن المستلم
+    بشرائح طبقاتها الأصلية، بقيد عكسي مدين 1200 / دائن 6300."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="material_issue_returns",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
+        related_name="material_issue_returns",
+    )
+    material_issue = models.ForeignKey(
+        MaterialIssue,
+        on_delete=models.PROTECT,
+        verbose_name="صرفية المواد",
+        related_name="returns",
+    )
+    product = models.ForeignKey(
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="الصنف",
+        related_name="material_issue_returns",
+    )
+    quantity = models.DecimalField("الكمية المرتجعة", **QTY)
+    # المخزن المستلم إلزامي: الإرجاع لمخزن الصرف نفسه يفترض أن الصرف كان
+    # منه، والصرفية لا تحمل مخزنًا.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        verbose_name="المخزن المستلم",
+        related_name="material_issue_returns",
+    )
+    # الشرائح المُعادة فعليًا [{layer_id, quantity, unit_cost, warehouse_id}]
+    # — تُحفظ للعكس ولتدقيق التكلفة، لا تُحسب مرة أخرى عند العكس.
+    layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
+    total_cost = models.DecimalField("قيمة المرتجع", max_digits=15, decimal_places=2, default=Decimal("0"))
+    return_date = models.DateField("تاريخ المرتجع")
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="material_issue_return",
+    )
+    number = models.CharField("رقم المرتجع", max_length=64, blank=True, default="")
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مرتجع صرفية مواد"
+        verbose_name_plural = "مرتجعات صرفيات المواد"
+        ordering = ["-return_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_material_issue_return_company_number",
             ),
         ]
 

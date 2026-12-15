@@ -6,6 +6,7 @@ from rest_framework import serializers
 
 from core.numbering import number_on_draft_exit
 from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin, NonNegativeLineMixin
+from warehouses.models import Warehouse
 
 from .models import (
     BillingCollection,
@@ -16,6 +17,7 @@ from .models import (
     ContractingInvoiceAdjustmentItem,
     DirectExpense,
     MaterialIssue,
+    MaterialIssueReturn,
     ProgressBilling,
     Project,
     RetentionRelease,
@@ -896,6 +898,8 @@ class MaterialIssueSerializer(
             "quantity",
             "unit_cost",
             "total_cost",
+            "returned_quantity",
+            "remaining_quantity",
             "issue_date",
             "journal_entry",
             "number",
@@ -906,6 +910,8 @@ class MaterialIssueSerializer(
             "company",
             "unit_cost",
             "total_cost",
+            "returned_quantity",
+            "remaining_quantity",
             "journal_entry",
             "number",
             "status",
@@ -933,6 +939,57 @@ class MaterialIssueSerializer(
                     if getattr(new, "pk", new) != getattr(old, "pk", old):
                         raise serializers.ValidationError({field: f"لا يمكن تغيير {label} لصرفية مرحّلة — اعكسها أولًا."})
         return attrs
+
+
+class MaterialIssueReturnSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """مستند المرتجع كما يعرضه الخادم — بأرقام المستندات لا بمعرّفاتها."""
+
+    material_issue_number = serializers.CharField(source="material_issue.display_number", read_only=True)
+    project_name = serializers.CharField(source="material_issue.project.name", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+
+    class Meta:
+        model = MaterialIssueReturn
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "material_issue",
+            "material_issue_number",
+            "project_name",
+            "product",
+            "product_name",
+            "quantity",
+            "warehouse",
+            "warehouse_name",
+            "layer_breakdown",
+            "total_cost",
+            "return_date",
+            "journal_entry",
+            "number",
+            "notes",
+            "status",
+        ]
+        read_only_fields = [
+            "company",
+            "branch",
+            "product",
+            "layer_breakdown",
+            "total_cost",
+            "journal_entry",
+            "number",
+            "status",
+        ]
+
+
+class MaterialIssueReturnCreateSerializer(serializers.Serializer):
+    """جسم طلب المرتجع الجزئي: كمية ومخزن مستلم إلزاميين."""
+
+    quantity = serializers.DecimalField(max_digits=15, decimal_places=3, min_value=Decimal("0.001"))
+    warehouse = serializers.PrimaryKeyRelatedField(queryset=Warehouse.objects.all())
+    return_date = serializers.DateField(required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
 
 
 class DirectExpenseSerializer(

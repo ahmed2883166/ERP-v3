@@ -1,0 +1,365 @@
+"""بند ١٠ — مرتجع جزئي من صرفية مواد: توزيع الطبقات، الترحيل، والحراس."""
+
+from decimal import Decimal
+from types import SimpleNamespace
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+from django.utils import timezone
+
+from accounting.services import seed_default_chart
+from core.models import Branch, User
+from core.services import create_company_with_setup
+from modules.services import activate_activity, activate_core_modules
+from permissions.services import assign_role, seed_default_roles
+from partners.services import create_customer_with_opening
+from retail.costing import receive_stock
+from retail.models import Product, Stock
+from warehouses.models import Warehouse
+
+from .models import Contract, MaterialIssue, MaterialIssueReturn, Project
+from .services import (
+    create_material_issue_return,
+    material_return_breakdown,
+    post_material_issue,
+    post_material_issue_return,
+    reverse_material_issue_return,
+)
+
+
+class LargestRemainderTests(TestCase):
+    """توزيع أكبر البواقي دالة نقية — تُختبر بلا قاعدة بيانات."""
+
+    def _issue(self, chunks, quantity):
+        return SimpleNamespace(
+            layer_breakdown=chunks,
+            quantity=Decimal(quantity),
+            unit_cost=Decimal("10"),
+        )
+
+    def test_sum_equals_returned_quantity_exactly(self):
+        issue = self._issue(
+            [
+                {"layer_id": 1, "quantity": "1.000", "unit_cost": "10"},
+                {"layer_id": 2, "quantity": "1.000", "unit_cost": "20"},
+                {"layer_id": 3, "quantity": "1.000", "unit_cost": "30"},
+            ],
+            "3.000",
+        )
+        chunks = material_return_breakdown(issue, Decimal("1.000"))
+        self.assertEqual(sum(Decimal(c["quantity"]) for c in chunks), Decimal("1.000"))
+
+    def test_tie_goes_to_the_earlier_chunk(self):
+        issue = self._issue(
+            [
+                {"layer_id": 1, "quantity": "1.000", "unit_cost": "10"},
+                {"layer_id": 2, "quantity": "1.000", "unit_cost": "20"},
+                {"layer_id": 3, "quantity": "1.000", "unit_cost": "30"},
+            ],
+            "3.000",
+        )
+        chunks = material_return_breakdown(issue, Decimal("1.000"))
+        # الكسور الثلاثة متساوية (0.3333…) والباقي 0.001 واحد، فيأخذه الأسبق.
+        self.assertEqual(
+            [c["quantity"] for c in chunks], ["0.334", "0.333", "0.333"]
+        )
+
+    def test_proportional_split_of_two_of_three(self):
+        issue = self._issue(
+            [
+                {"layer_id": 1, "quantity": "1.000", "unit_cost": "10"},
+                {"layer_id": 2, "quantity": "1.000", "unit_cost": "20"},
+                {"layer_id": 3, "quantity": "1.000", "unit_cost": "30"},
+            ],
+            "3.000",
+        )
+        chunks = material_return_breakdown(issue, Decimal("2.000"))
+        self.assertEqual(sum(Decimal(c["quantity"]) for c in chunks), Decimal("2.000"))
+        # 0.6666 × 3 = 1.9998: الباقي 0.002 يذهب للأول ثم الثاني (تساوي الكسور).
+        self.assertEqual(
+            [c["quantity"] for c in chunks],
+            ["0.667", "0.667", "0.666"],
+        )
+
+
+class MaterialIssueReturnTests(TestCase):
+    def setUp(self):
+        company = create_company_with_setup(name="شركة مرتجع المواد")
+        seed_default_chart(company)
+        activate_core_modules(company)
+        activate_activity(company, "contracting")
+        activate_activity(company, "retail")
+        branch = company.branches.filter(is_main=True).first()
+        user = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=company, branch=branch
+        )
+        self.company, self.branch, self.user = company, branch, user
+        customer = create_customer_with_opening(company=company, name="عميل", opening_balance=0)
+        self.project = Project.objects.create(
+            company=company,
+            branch=branch,
+            name="مشروع",
+            client=customer,
+            status=Project.Status.ACTIVE,
+        )
+        Contract.objects.create(
+            company=company,
+            project=self.project,
+            number="C-1",
+            title="عقد",
+            amount=Decimal("100000"),
+            status=Contract.Status.ACTIVE,
+        )
+        self.warehouse = Warehouse.objects.create(
+            company=company, branch=branch, code="W1", name="المخزن المستلم"
+        )
+        other_branch = Branch.objects.create(company=company, name="فرع تاني")
+        self.other_branch = other_branch
+        self.other_warehouse = Warehouse.objects.create(
+            company=company, branch=other_branch, code="W2", name="مخزن فرع تاني"
+        )
+        self.product = Product.objects.create(
+            company=company,
+            name="حديد",
+            sku="RET-1",
+            purchase_price=Decimal("100"),
+            sale_price=Decimal("150"),
+        )
+        # طبقتان بتكلفتين مختلفتين: 6 × 100 ثم 4 × 120.
+        receive_stock(
+            company=company,
+            branch=branch,
+            product=self.product,
+            quantity=Decimal("6"),
+            unit_cost=Decimal("100"),
+            source_type="test",
+            source_id="recv-1",
+        )
+        receive_stock(
+            company=company,
+            branch=branch,
+            product=self.product,
+            quantity=Decimal("4"),
+            unit_cost=Decimal("120"),
+            source_type="test",
+            source_id="recv-2",
+        )
+
+    def _posted_issue(self, quantity="10"):
+        issue = MaterialIssue.objects.create(
+            company=self.company,
+            branch=self.branch,
+            project=self.project,
+            product=self.product,
+            quantity=Decimal(quantity),
+            issue_date=timezone.localdate(),
+        )
+        return post_material_issue(issue.pk, company=self.company, actor=self.user)
+
+    def _return(self, issue, quantity, warehouse=None):
+        document = create_material_issue_return(
+            company=self.company,
+            material_issue=issue,
+            quantity=Decimal(quantity),
+            warehouse=warehouse or self.warehouse,
+            return_date=timezone.localdate(),
+            user=self.user,
+        )
+        return post_material_issue_return(document.pk, company=self.company, actor=self.user)
+
+    def test_return_three_of_ten(self):
+        issue = self._posted_issue()
+        document = self._return(issue, "3")
+        issue.refresh_from_db()
+        self.assertEqual(issue.returned_quantity, Decimal("3.000"))
+        self.assertEqual(issue.remaining_quantity, Decimal("7.000"))
+        self.assertEqual(document.status, MaterialIssueReturn.Status.POSTED)
+        self.assertTrue(document.number.startswith("MIR-"))
+        chunks = document.layer_breakdown
+        self.assertEqual(sum(Decimal(c["quantity"]) for c in chunks), Decimal("3.000"))
+        expected = sum(
+            Decimal(c["quantity"]) * Decimal(c["unit_cost"]) for c in chunks
+        )
+        self.assertEqual(document.total_cost, expected.quantize(Decimal("0.01")))
+        debit = document.journal_entry.lines.get(account__code="1200")
+        credit = document.journal_entry.lines.get(account__code="6300")
+        self.assertEqual(debit.debit, document.total_cost)
+        self.assertEqual(credit.credit, document.total_cost)
+
+    def test_over_return_is_rejected_and_changes_nothing(self):
+        issue = self._posted_issue()
+        with self.assertRaises(ValueError):
+            self._return(issue, "11")
+        issue.refresh_from_db()
+        self.assertEqual(issue.returned_quantity, Decimal("0"))
+        self.assertFalse(MaterialIssueReturn.objects.filter(status="POSTED").exists())
+
+    def test_two_returns_accumulate(self):
+        issue = self._posted_issue()
+        first = self._return(issue, "3")
+        second = self._return(issue, "4")
+        issue.refresh_from_db()
+        self.assertEqual(issue.remaining_quantity, Decimal("3.000"))
+        total = sum(
+            Decimal(c["quantity"])
+            for document in (first, second)
+            for c in document.layer_breakdown
+        )
+        self.assertEqual(total, Decimal("7.000"))
+
+    def test_warehouse_from_another_branch_is_rejected(self):
+        issue = self._posted_issue()
+        with self.assertRaises(ValueError):
+            create_material_issue_return(
+                company=self.company,
+                material_issue=issue,
+                quantity=Decimal("1"),
+                warehouse=self.other_warehouse,
+                return_date=timezone.localdate(),
+                user=self.user,
+            )
+
+    def test_draft_issue_is_rejected(self):
+        issue = MaterialIssue.objects.create(
+            company=self.company,
+            branch=self.branch,
+            project=self.project,
+            product=self.product,
+            quantity=Decimal("2"),
+            issue_date=timezone.localdate(),
+        )
+        with self.assertRaises(ValueError):
+            create_material_issue_return(
+                company=self.company,
+                material_issue=issue,
+                quantity=Decimal("1"),
+                warehouse=self.warehouse,
+                return_date=timezone.localdate(),
+                user=self.user,
+            )
+
+    def test_return_lands_in_the_receiving_warehouse(self):
+        issue = self._posted_issue()
+        before = Stock.objects.filter(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            warehouse=self.warehouse,
+        ).first()
+        self.assertIn(before.quantity if before else Decimal("0"), (Decimal("0"), Decimal("0.000")))
+        self._return(issue, "3")
+        stock = Stock.objects.get(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            warehouse=self.warehouse,
+        )
+        self.assertEqual(stock.quantity, Decimal("3.000"))
+
+    def test_reversing_a_return_restores_the_issue(self):
+        issue = self._posted_issue()
+        document = self._return(issue, "3")
+        reverse_material_issue_return(document.pk, company=self.company, actor=self.user)
+        issue.refresh_from_db()
+        document.refresh_from_db()
+        self.assertEqual(issue.returned_quantity, Decimal("0"))
+        self.assertEqual(document.status, MaterialIssueReturn.Status.REVERSED)
+
+
+class MaterialIssueReturnApiTests(TestCase):
+    """عقد الـAPI: POST partial-return وGET قائمة المرتجعات."""
+
+    def setUp(self):
+        company = create_company_with_setup(name="شركة API مرتجع")
+        seed_default_chart(company)
+        activate_core_modules(company)
+        activate_activity(company, "contracting")
+        activate_activity(company, "retail")
+        branch = company.branches.filter(is_main=True).first()
+        roles = seed_default_roles(company)
+        user = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=company, branch=branch
+        )
+        assign_role(user, roles["admin"], company, branch)
+        self.company, self.branch, self.user = company, branch, user
+        self.client = APIClient()
+        self.client.force_authenticate(user=user)
+        customer = create_customer_with_opening(company=company, name="عميل", opening_balance=0)
+        self.project = Project.objects.create(
+            company=company,
+            branch=branch,
+            name="مشروع",
+            client=customer,
+            status=Project.Status.ACTIVE,
+        )
+        Contract.objects.create(
+            company=company,
+            project=self.project,
+            number="C-1",
+            title="عقد",
+            amount=Decimal("100000"),
+            status=Contract.Status.ACTIVE,
+        )
+        self.warehouse = Warehouse.objects.create(
+            company=company, branch=branch, code="W1", name="المخزن المستلم"
+        )
+        self.product = Product.objects.create(
+            company=company, name="حديد", sku="API-1", purchase_price=Decimal("100"), sale_price=Decimal("150")
+        )
+        receive_stock(
+            company=company,
+            branch=branch,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("100"),
+            source_type="test",
+            source_id="api-recv",
+        )
+        issue = MaterialIssue.objects.create(
+            company=company,
+            branch=branch,
+            project=self.project,
+            product=self.product,
+            quantity=Decimal("10"),
+            issue_date=timezone.localdate(),
+        )
+        self.issue = post_material_issue(issue.pk, company=company, actor=user)
+
+    def test_partial_return_endpoint_posts_and_reports_remaining(self):
+        response = self.client.post(
+            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
+            {"quantity": "3.000", "warehouse": self.warehouse.pk, "notes": "مرتجع موقع"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(str(response.data["number"]).startswith("MIR-"))
+        self.assertEqual(Decimal(response.data["remaining_quantity"]), Decimal("7.000"))
+        self.assertEqual(response.data["warehouse"], self.warehouse.pk)
+
+    def test_over_return_is_400(self):
+        response = self.client.post(
+            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
+            {"quantity": "11.000", "warehouse": self.warehouse.pk},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_issue_serializer_exposes_remaining(self):
+        response = self.client.get(f"/api/contracting/material-issues/{self.issue.pk}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.data["returned_quantity"]), Decimal("0"))
+        self.assertEqual(Decimal(response.data["remaining_quantity"]), Decimal("10.000"))
+
+    def test_returns_list_filters_by_issue(self):
+        self.client.post(
+            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
+            {"quantity": "2.000", "warehouse": self.warehouse.pk},
+            format="json",
+        )
+        response = self.client.get(
+            f"/api/contracting/material-issue-returns/?company={self.company.pk}&material_issue={self.issue.pk}"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        rows = response.data["results"] if isinstance(response.data, dict) else response.data
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(Decimal(rows[0]["quantity"]), Decimal("2.000"))

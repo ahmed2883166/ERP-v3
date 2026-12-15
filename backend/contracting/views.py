@@ -24,6 +24,8 @@ from core.permissions import (
     write_branch_from_request,
 )
 
+from django.utils import timezone
+
 from .audit_trail import (
     ADJUSTMENT_AUDIT_FIELDS,
     ADJUSTMENT_ITEM_AUDIT_FIELDS,
@@ -46,6 +48,7 @@ from .models import (
     ContractingInvoiceAdjustmentItem,
     DirectExpense,
     MaterialIssue,
+    MaterialIssueReturn,
     ProgressBilling,
     Project,
     RetentionRelease,
@@ -64,6 +67,8 @@ from .serializers import (
     ContractingInvoiceAdjustmentItemSerializer,
     ContractingInvoiceAdjustmentSerializer,
     DirectExpenseSerializer,
+    MaterialIssueReturnCreateSerializer,
+    MaterialIssueReturnSerializer,
     MaterialIssueSerializer,
     ProgressBillingSerializer,
     ProjectSerializer,
@@ -76,7 +81,11 @@ from .serializers import (
     SubcontractorSerializer,
 )
 from .services import (
+    MATERIAL_ISSUE_RETURN_AUDIT_FIELDS,
     approve_billing,
+    create_material_issue_return,
+    post_material_issue_return,
+    reverse_material_issue_return,
     approve_subcontractor_certificate,
     collect_billing,
     create_direct_expense,
@@ -860,6 +869,7 @@ class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin,
         "destroy": ("contracting", "delete"),
         "post": ("contracting", "post"),
         "reverse": ("contracting", "reverse"),
+        "partial_return": ("contracting", "reverse"),
     }
 
     def get_queryset(self):
@@ -919,6 +929,78 @@ class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin,
             branch_scope=write_branch_from_request(request),
         )
         return Response(self.get_serializer(issue).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="partial-return")
+    def partial_return(self, request, pk=None):
+        """مرتجع جزئي من صرفية مرحّلة: يُنشأ ويُرحَّل في خطوة واحدة."""
+        issue = self.get_object()
+        payload = MaterialIssueReturnCreateSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        document = create_material_issue_return(
+            company=self.get_company(),
+            material_issue=issue,
+            quantity=data["quantity"],
+            warehouse=data["warehouse"],
+            return_date=data.get("return_date") or timezone.localdate(),
+            notes=data.get("notes", ""),
+            user=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        document = post_material_issue_return(
+            document.pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        issue.refresh_from_db()
+        body = MaterialIssueReturnSerializer(document).data
+        body["remaining_quantity"] = str(issue.remaining_quantity)
+        body["returned_quantity"] = str(issue.returned_quantity)
+        return Response(body, status=status.HTTP_201_CREATED)
+
+
+class MaterialIssueReturnViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """قائمة مرتجعات صرفيات المواد — للقراءة، مع عكس المستند."""
+
+    audit_resource_type = "material_issue_return"
+    audit_fields = MATERIAL_ISSUE_RETURN_AUDIT_FIELDS
+    audit_label_field = "number"
+    queryset = MaterialIssueReturn.objects.select_related(
+        "company",
+        "branch",
+        "material_issue",
+        "material_issue__project",
+        "product",
+        "warehouse",
+        "journal_entry",
+    ).all()
+    serializer_class = MaterialIssueReturnSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "reverse": ("contracting", "reverse"),
+    }
+
+    def get_queryset(self):
+        queryset = self.apply_branch_filter(super().get_queryset())
+        issue_id = self.request.query_params.get("material_issue")
+        if issue_id:
+            queryset = queryset.filter(material_issue_id=issue_id)
+        return queryset
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        document = reverse_material_issue_return(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
+        return Response(self.get_serializer(document).data)
 
 
 class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

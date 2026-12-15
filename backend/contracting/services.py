@@ -5,21 +5,28 @@
 عبر post_journal نفسه.
 """
 
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, post_journal, reverse_journal
+from accounting.services import (
+    _check_period_open,
+    get_or_create_account,
+    post_journal,
+    reverse_journal,
+)
 from audit.decorators import audited
 from audit.services import log_action
 from core.services import assert_not_self_approval, next_number
 from core.numbering import assert_posting_date_order, document_label
 from core.numbering import assign_number as _assign_number_shared
+from tax.services import assert_period_not_filed
 from retail.tracking import consume_tracked_stock
 from retail.costing import (
     assert_stock_not_restored,
+    consume_stock,
     consume_stock_detail,
     restore_stock,
     restore_stock_layers,
@@ -63,6 +70,7 @@ from .models import (
     ContractingInvoiceAdjustmentItem,
     DirectExpense,
     MaterialIssue,
+    MaterialIssueReturn,
     ProgressBilling,
     RetentionRelease,
     SubcontractorCertificate,
@@ -1556,6 +1564,248 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
     issue.status = MaterialIssue.Status.REVERSED
     issue.save(update_fields=("status",))
     return issue
+
+
+# ---------------------------------------------------------------------------
+# مرتجع جزئي من صرفية مواد
+# ---------------------------------------------------------------------------
+
+MATERIAL_ISSUE_RETURN_AUDIT_FIELDS = (
+    "number",
+    "quantity",
+    "total_cost",
+    "warehouse",
+    "return_date",
+    "status",
+)
+
+_STEP = Decimal("0.001")
+
+
+def material_return_breakdown(issue, quantity):
+    """توزيع الكمية المرتجعة على شرائح طبقات الصرفية بأكبر البواقي.
+
+    exact_i = qty_i × R / Q، ثم floor لثلاث خانات، والباقي (بمقدار 0.001)
+    يُوزَّع وحدةً وحدة على أكبر الكسور، وعند التساوي تُقدَّم الشريحة الأسبق —
+    فالمجموع يساوي الكمية المرتجعة بالضبط والنتيجة حتمية. صرفية قديمة بلا
+    تفصيل طبقات تُعاد كشريحة واحدة بتكلفة الوحدة المحفوظة.
+    """
+    quantity = Decimal(quantity)
+    chunks = [dict(chunk) for chunk in (issue.layer_breakdown or [])]
+    if not chunks:
+        if quantity <= 0:
+            return []
+        return [
+            {
+                "layer_id": None,
+                "quantity": str(quantity),
+                "unit_cost": str(issue.unit_cost),
+                "warehouse_id": None,
+            }
+        ]
+    total = Decimal(issue.quantity)
+    if total <= 0:
+        raise ValueError("صرفية بكمية صفر لا يمكن الإرجاع منها.")
+    exact = []
+    bases = []
+    for index, chunk in enumerate(chunks):
+        chunk_qty = Decimal(str(chunk["quantity"]))
+        value = chunk_qty * quantity / total
+        base = value.quantize(_STEP, rounding=ROUND_DOWN)
+        exact.append((value - base, index))
+        bases.append(base)
+    leftover = quantity - sum(bases)
+    for _, index in sorted(exact, key=lambda pair: (-pair[0], pair[1])):
+        if leftover < _STEP:
+            break
+        bases[index] += _STEP
+        leftover -= _STEP
+    result = []
+    for chunk, base in zip(chunks, bases):
+        if base <= 0:
+            continue
+        result.append(
+            {
+                "layer_id": chunk.get("layer_id"),
+                "quantity": str(base),
+                "unit_cost": str(chunk.get("unit_cost") or issue.unit_cost),
+                "warehouse_id": chunk.get("warehouse_id"),
+            }
+        )
+    if leftover >= _STEP:
+        raise ValueError("تعذّر توزيع الكمية المرتجعة على طبقات الصرفية.")
+    return result
+
+
+def material_return_cost(breakdown):
+    """قيمة المرتجع من شرائحه لا من متوسط مخلوط."""
+    total = Decimal("0")
+    for chunk in breakdown:
+        total += Decimal(str(chunk["quantity"])) * Decimal(str(chunk["unit_cost"]))
+    return _money(total)
+
+
+def _assert_returnable(issue, quantity, warehouse):
+    if issue.status != MaterialIssue.Status.POSTED:
+        raise ValueError("لا يمكن الإرجاع من صرفية غير مرحّلة.")
+    if quantity <= 0:
+        raise ValueError("الكمية المرتجعة يجب أن تكون أكبر من صفر.")
+    remaining = issue.quantity - issue.returned_quantity
+    if quantity > remaining:
+        raise ValueError(
+            f"الكمية المرتجعة {quantity} أكبر من المتبقي {remaining} "
+            f"(المصروف {issue.quantity}، المرتجع سابقًا {issue.returned_quantity})."
+        )
+    if warehouse is None:
+        raise ValueError("المخزن المستلم إلزامي.")
+    if warehouse.company_id != issue.company_id or warehouse.branch_id != issue.branch_id:
+        raise ValueError("المخزن المستلم من فرع آخر.")
+
+
+def create_material_issue_return(
+    *,
+    company,
+    material_issue,
+    quantity,
+    warehouse,
+    return_date,
+    notes="",
+    user=None,
+    branch_scope=None,
+):
+    """إنشاء مسودة مرتجع — تحقق مبدئي فقط، والقرار النهائي عند الترحيل."""
+    quantity = Decimal(quantity)
+    _require_branch_scope(material_issue.branch, branch_scope, "مرتجع صرفية المواد")
+    _assert_returnable(material_issue, quantity, warehouse)
+    return MaterialIssueReturn.objects.create(
+        company=company,
+        branch=material_issue.branch,
+        material_issue=material_issue,
+        product=material_issue.product,
+        quantity=quantity,
+        warehouse=warehouse,
+        return_date=return_date,
+        notes=notes,
+        created_by=user,
+    )
+
+
+@transaction.atomic
+@audited(
+    action="post",
+    resource_type="material_issue_return",
+    document=MaterialIssueReturn,
+    source="return_id",
+    fields=MATERIAL_ISSUE_RETURN_AUDIT_FIELDS,
+    label_field="number",
+)
+def post_material_issue_return(return_id, *, company, actor=None, branch_scope=None) -> MaterialIssueReturn:
+    """ترحيل مرتجع: إعادة الشرائح للمخزن + قيد مدين 1200 / دائن 6300."""
+    document = (
+        MaterialIssueReturn.objects.select_for_update()
+        .select_related("company", "branch", "material_issue", "product", "warehouse")
+        .get(pk=return_id, company=company)
+    )
+    if document.status != MaterialIssueReturn.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل مرتجع ليس مسودة.")
+    issue = (
+        MaterialIssue.objects.select_for_update()
+        .select_related("company", "branch", "project", "product")
+        .get(pk=document.material_issue_id)
+    )
+    _require_branch_scope(issue.branch, branch_scope, "مرتجع صرفية المواد")
+    _assert_returnable(issue, document.quantity, document.warehouse)
+    # الفترة الضريبية للصرفية: قيد عكسي بتاريخ داخلها يغيّر أرقام إقرار مقدَّم.
+    assert_period_not_filed(company, issue.issue_date)
+    _check_period_open(company, issue.issue_date)
+    _check_period_open(company, document.return_date)
+    assert_stock_not_restored(
+        company=company,
+        source_type="material_issue_return",
+        source_id=document.pk,
+        kind="PROJECT_ISSUE",
+    )
+    breakdown = material_return_breakdown(issue, document.quantity)
+    total_cost = material_return_cost(breakdown)
+    restore_stock_layers(
+        company=company,
+        branch=issue.branch,
+        product=issue.product,
+        breakdown=breakdown,
+        kind="PROJECT_ISSUE",
+        source_type="material_issue_return",
+        source_id=document.pk,
+        created_by=actor,
+        # المخزن المستلم: الإرجاع لمخزن الصرف نفسه يفترض أن الصرف كان منه،
+        # والصرفية لا تحمل مخزنًا.
+        warehouse=document.warehouse,
+    )
+    accounts = _accounts(company)
+    entry = post_journal(
+        company=company,
+        entry_date=document.return_date,
+        description=f"مرتجع مواد من صرفية {issue.display_number} — {issue.product.name}",
+        lines=[
+            {"account": accounts["inventory"], "debit": total_cost, "credit": Decimal("0")},
+            {"account": accounts["project_cost"], "debit": Decimal("0"), "credit": total_cost},
+        ],
+        source_type="material_issue_return",
+        source_id=document.pk,
+        created_by=actor,
+        branch=issue.branch,
+    )
+    _assign_number_shared(document, "material_issue_return_counter", "MIR")
+    document.layer_breakdown = breakdown
+    document.total_cost = total_cost
+    document.journal_entry = entry
+    document.status = MaterialIssueReturn.Status.POSTED
+    document.save(update_fields=("number", "layer_breakdown", "total_cost", "journal_entry", "status"))
+    issue.returned_quantity = issue.returned_quantity + document.quantity
+    issue.save(update_fields=("returned_quantity",))
+    return document
+
+
+@transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="material_issue_return",
+    document=MaterialIssueReturn,
+    source="return_id",
+    fields=MATERIAL_ISSUE_RETURN_AUDIT_FIELDS,
+    label_field="number",
+)
+def reverse_material_issue_return(return_id, *, company, actor=None, branch_scope=None) -> MaterialIssueReturn:
+    """عكس مرتجع: إخراج الكمية المُعادة من المخزون وعكس القيد."""
+    document = (
+        MaterialIssueReturn.objects.select_for_update()
+        .select_related("company", "branch", "material_issue", "product", "warehouse")
+        .get(pk=return_id, company=company)
+    )
+    if document.status != MaterialIssueReturn.Status.POSTED:
+        raise ValueError("لا يوجد مرتجع مرحّل لعكسه.")
+    if document.journal_entry is None:
+        raise ValueError("المرتجع بلا قيد مرحّل.")
+    issue = MaterialIssue.objects.select_for_update().get(pk=document.material_issue_id)
+    _require_branch_scope(issue.branch, branch_scope, "مرتجع صرفية المواد")
+    # إخراج الكمية المُعادة من المخزن المستلم نفسه: الكمية تعود لحال ما قبل
+    # المرتجع، والقيد يُعكس بقيمته الأصلية.
+    consume_stock(
+        company=company,
+        branch=issue.branch,
+        product=issue.product,
+        quantity=document.quantity,
+        kind="PROJECT_ISSUE",
+        source_type="material_issue_return_reverse",
+        source_id=document.pk,
+        created_by=actor,
+        warehouse=document.warehouse,
+    )
+    reverse_journal(document.journal_entry, created_by=actor)
+    document.status = MaterialIssueReturn.Status.REVERSED
+    document.save(update_fields=("status",))
+    issue.returned_quantity = issue.returned_quantity - document.quantity
+    issue.save(update_fields=("returned_quantity",))
+    return document
 
 
 @transaction.atomic

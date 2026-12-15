@@ -982,6 +982,7 @@ def transfer_stock(
     to_batch=None,
     from_source_type=None,
     from_source_id=None,
+    detail=False,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
@@ -1009,6 +1010,7 @@ def transfer_stock(
         batch=batch,
         layer_source=((from_source_type, from_source_id) if from_source_type else None),
     )
+    exact_total = sum((Decimal(str(chunk["quantity"])) * Decimal(str(chunk["unit_cost"])) for chunk in chunks), Decimal("0"))
     method = resolve_cost_method(company, product)
     dest_stock = _get_stock(company, to_branch, product, warehouse=resolved_to)
     # طبقة وجهة لكل شريحة دائمًا وبفرع/مخزن الوجهة — أيًا كانت
@@ -1025,6 +1027,21 @@ def transfer_stock(
             source_id=str(source_id),
             batch=to_batch,
         )
+    # تكلفة تحويل واحدة دقيقة للطرفين: مجموع طبقات الوجهة يساوي
+    # القيمة المصروفة من المصدر تمامًا (بكسر القرش أيضًا)، وفرق
+    # التقريب عن القيمة المرحّلة بالقرش يُرجَع للمستدعي ليُرحَّل على
+    # 5100 فروق تكلفة عند بلوغه قرشًا — لا أن يضيع صامتًا في الأرصدة.
+    _align_layer_values(
+        StockCostLayer.objects.filter(
+            company=company,
+            branch=to_branch,
+            warehouse=resolved_to,
+            product=product,
+            source_type=source_type,
+            source_id=str(source_id),
+        ).order_by("created_at", "id"),
+        exact_total,
+    )
     if method == "AVG":
         avg_unit = (total / Decimal(str(quantity))).quantize(COST4, rounding=ROUND_HALF_UP)
         old_qty = dest_stock.quantity
@@ -1049,7 +1066,47 @@ def transfer_stock(
         created_by=created_by,
         warehouse=resolved_to,
     )
+    if detail:
+        return {
+            "total": total,
+            "exact_total": exact_total,
+            "rounding_difference": exact_total - total,
+        }
     return total
+
+
+def _align_layer_values(layers, target_total):
+    """ضبط مجموع قيمة طبقات الوجهة على القيمة المرحّلة بالقرش.
+
+    الفرق (كسر قرش من تكلفة الوحدة بأربع منازل) يُحمَّل على وحدة
+    واحدة تُفصل من أكبر طبقة — نفس أسلوب فصل الوحدة الأخيرة عند
+    الاستلام — فيساوي مجموع الطبقات الهدف بالقرش تمامًا.
+    """
+    rows = list(layers)
+    if not rows:
+        return
+    current = sum((row.quantity * row.unit_cost for row in rows), Decimal("0"))
+    difference = (Decimal(str(target_total)) - current).quantize(CENT, rounding=ROUND_HALF_UP)
+    if difference == 0:
+        return
+    largest = max(rows, key=lambda row: (row.quantity, -row.pk))
+    if largest.quantity > 1:
+        largest.quantity -= 1
+        largest.save(update_fields=["quantity"])
+        StockCostLayer.objects.create(
+            company=largest.company,
+            branch=largest.branch,
+            warehouse=largest.warehouse,
+            product=largest.product,
+            quantity=Decimal("1"),
+            unit_cost=(largest.unit_cost + difference).quantize(COST4, rounding=ROUND_HALF_UP),
+            source_type=largest.source_type,
+            source_id=largest.source_id,
+            batch=largest.batch,
+        )
+    else:
+        largest.unit_cost = (largest.unit_cost + difference).quantize(COST4, rounding=ROUND_HALF_UP)
+        largest.save(update_fields=["unit_cost"])
 
 
 @transaction.atomic

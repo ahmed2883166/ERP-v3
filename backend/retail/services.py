@@ -3163,12 +3163,22 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     created_by=created_by,
                 )
         if exact_cogs is None:
+            # تكلفة المرتجع من التكلفة الأصلية الدقيقة لبند الفاتورة
+            # (cogs_amount) بنسبة الكمية المرتجعة — لا من متوسط الوحدة
+            # المقرّب لأربع منازل: 1000 وحدة بتكلفة 100.03 تُخزَّن
+            # وحدتها 0.1000 فيضيع 3 قروش عند الرد.
+            fallback_unit = line.unit_cost
+            if line.invoice_line_id and line.invoice_line.quantity:
+                invoice_cogs = line.invoice_line.cogs_amount or Decimal("0")
+                if invoice_cogs > 0:
+                    fallback_unit = invoice_cogs * line.quantity / line.invoice_line.quantity / line.quantity
+                    line.unit_cost = fallback_unit
             restore_stock(
                 company=sales_return.company,
                 branch=sales_return.branch,
                 product=line.product,
                 quantity=line.quantity,
-                unit_cost=line.unit_cost,
+                unit_cost=fallback_unit,
                 kind=StockMovement.Kind.SALES_RETURN,
                 source_type="sales_return",
                 source_id=sales_return.number,
@@ -3932,7 +3942,7 @@ def create_customer_receipt(
 # ---------------------------------------------------------------------------
 
 
-def _post_transfer_journal(transfer, total, entry_date, created_by=None):
+def _post_transfer_journal(transfer, total, entry_date, created_by=None, rounding_difference=Decimal("0")):
     """قيد نقل رصيد 1200 بين الفرعين بقيمة بند التحويل.
 
     محرك التكلفة ينقل الكمية والطبقات فعليًا، لكن شراء الفرع
@@ -3957,14 +3967,50 @@ def _post_transfer_journal(transfer, total, entry_date, created_by=None):
         description=f"تحويل مخزون {transfer.number} من {transfer.from_branch.name} إلى {transfer.to_branch.name}",
         source_type="stock_transfer",
         source_id=transfer.number,
-        lines=[
-            {"account": account, "branch": transfer.to_branch, "debit": total, "credit": Decimal("0")},
-            {"account": clearing, "branch": transfer.to_branch, "debit": Decimal("0"), "credit": total},
-            {"account": clearing, "branch": transfer.from_branch, "debit": total, "credit": Decimal("0")},
-            {"account": account, "branch": transfer.from_branch, "debit": Decimal("0"), "credit": total},
-        ],
+        lines=_transfer_journal_lines(
+            transfer, account, clearing, total, Decimal(str(rounding_difference)).quantize(CENT, rounding=ROUND_HALF_UP)
+        ),
         created_by=created_by,
     )
+
+
+def _transfer_journal_lines(transfer, account, clearing, total, rounding_difference):
+    """بنود قيد التحويل — مع سطر صريح لفرق تقريب التكلفة إن وُجد.
+
+    فرق التقريب (كسر قرش بين قيمة الطبقات المصروفة والقيمة المرحّلة
+    بالقرش) يُرحَّل على 5100 فروق تكلفة في فرع المصدر، فيطابق حساب
+    1200 قيمة المخزون الفعلية بدل أن يبقى الفرق معلّقًا بلا حساب.
+    """
+    lines = [
+        {"account": account, "branch": transfer.to_branch, "debit": total, "credit": Decimal("0")},
+        {"account": clearing, "branch": transfer.to_branch, "debit": Decimal("0"), "credit": total},
+        {"account": clearing, "branch": transfer.from_branch, "debit": total, "credit": Decimal("0")},
+        {"account": account, "branch": transfer.from_branch, "debit": Decimal("0"), "credit": total},
+    ]
+    if rounding_difference != 0:
+        variance = get_or_create_account(transfer.company, "5100")
+        if rounding_difference > 0:
+            lines.append(
+                {
+                    "account": variance,
+                    "branch": transfer.from_branch,
+                    "debit": rounding_difference,
+                    "credit": Decimal("0"),
+                }
+            )
+            lines.append(
+                {
+                    "account": account,
+                    "branch": transfer.from_branch,
+                    "debit": Decimal("0"),
+                    "credit": rounding_difference,
+                }
+            )
+        else:
+            amount = -rounding_difference
+            lines.append({"account": variance, "branch": transfer.from_branch, "debit": Decimal("0"), "credit": amount})
+            lines.append({"account": account, "branch": transfer.from_branch, "debit": amount, "credit": Decimal("0")})
+    return lines
 
 
 @transaction.atomic
@@ -4024,6 +4070,7 @@ def post_stock_transfer(
     # source_id كان يولّد عدة قيود لنفس المستند (و.get() بيرمي
     # MultipleObjectsReturned، والعكس لازم يلمّها كلها).
     total_all = Decimal("0")
+    rounding_total = Decimal("0")
     for line in lines:
         # تشغيلة البند: تُستهلك طبقاتها بتكلفتها وتُوسم طبقات الوجهة بها.
         transfer_batch = None
@@ -4042,7 +4089,7 @@ def post_stock_transfer(
                     batch_number=line.batch.batch_number,
                     expiry_date=line.batch.expiry_date,
                 )
-        total = transfer_stock(
+        transfer_detail = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_branch,
             to_branch=transfer.to_branch,
@@ -4055,7 +4102,10 @@ def post_stock_transfer(
             to_warehouse=to_warehouse,
             batch=transfer_batch,
             to_batch=dest_batch,
+            detail=True,
         )
+        total = transfer_detail["total"]
+        rounding_total += transfer_detail["rounding_difference"]
         total_all += total
         # نقل التشغيلة/السيريال مع الكمية — التشغيلة المحددة أو
         # بأقدم صلاحية أولًا؛ والسيريال إلزامي لمنتج متتبع به.
@@ -4117,7 +4167,9 @@ def post_stock_transfer(
         line.shipped_quantity = line.quantity
         line.received_quantity = line.quantity
         line.save(update_fields=["unit_cost", "shipped_quantity", "received_quantity"])
-    _post_transfer_journal(transfer, total_all, transfer.transfer_date, created_by)
+    _post_transfer_journal(
+        transfer, total_all, transfer.transfer_date, created_by, rounding_difference=rounding_total
+    )
     transfer.status = StockTransfer.Status.POSTED
     transfer.save(update_fields=["number", "status"])
     # مسار الخطوة الواحدة كان يمرّ بلا أثر (الشحن والاستلام فقط كان

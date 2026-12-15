@@ -19,7 +19,8 @@ class Migration(migrations.Migration):
                 condition=models.Q(
                     ("reversal_of__isnull", True), ("source_type", "fx_revaluation"), ("status", "POSTED")
                 ),
-                fields=("company", "source_type", "entry_date"),
+                fields=("company", "branch", "source_type", "entry_date"),
+                nulls_distinct=False,
                 name="uniq_posted_fx_revaluation_per_date",
             ),
         ),

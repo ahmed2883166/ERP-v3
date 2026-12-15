@@ -193,13 +193,17 @@ class JournalEntry(NumberedDocumentMixin, models.Model):
             # الخدمة قراءة فقط، ونداءان متزامنان كانا يمرّان معًا فيتضاعف
             # الفرق في 4720/5720. قيد العكس مستثنى (reversal_of غير فارغ)
             # فإعادة الترحيل بعد العكس تبقى ممكنة.
+            # الفرع جزء من التفرّد: إعادة التقييم تُوجَّه لفرع واحد بالفرع
+            # النشط، فتشغيل فرع ثانٍ لنفس التاريخ ليس تكرارًا. NULLS NOT
+            # DISTINCT يحمي أيضًا تشغيل «كل الفروع» (branch=NULL).
             models.UniqueConstraint(
-                fields=["company", "source_type", "entry_date"],
+                fields=["company", "branch", "source_type", "entry_date"],
                 condition=models.Q(
                     source_type="fx_revaluation",
                     status="POSTED",
                     reversal_of__isnull=True,
                 ),
+                nulls_distinct=False,
                 name="uniq_posted_fx_revaluation_per_date",
             ),
         ]

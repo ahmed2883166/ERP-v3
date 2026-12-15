@@ -5,10 +5,12 @@ import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
 import { ReportToolbar } from "../../components/ReportToolbar";
+import { ReportPrint } from "../../components/ReportPrint";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtDateDMY } from "../../dates";
+import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today, useLookups } from "../commercial";
 
 interface LedgerRow {
@@ -73,6 +75,7 @@ export function StockLedgerPage() {
   const [warehouse, setWarehouse] = useState("");
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
+  const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState({
     from: monthStart(),
     to: today(),
@@ -161,7 +164,12 @@ export function StockLedgerPage() {
           <EmptyState title="لا توجد بيانات." />
         ) : (
           <>
-            <ReportToolbar path="/reports/stock-ledger/" query={exportQuery} disabled={ledger.loading} />
+            <ReportToolbar
+              path="/reports/stock-ledger/"
+              query={exportQuery}
+              disabled={ledger.loading}
+              onPrint={() => setShowPrint(true)}
+            />
             {!report.reconciliation.ok && (
               <div className="notice-box">
                 تحذير مطابقة: {mismatches.length} مفتاح (صنف/مخزن) رصيد حركاته لا
@@ -302,6 +310,101 @@ export function StockLedgerPage() {
             </table>
           </div>
         </Card>
+      )}
+      {showPrint && report && (
+        <ReportPrint
+          docType="stock_ledger"
+          title="دفتر حركة المخزون"
+          period={fmtPeriodArLong(report.date_from, report.date_to)}
+          note={
+            report.reconciliation.ok
+              ? "رصيد الحركات مطابق لمجموع طبقات التكلفة لكل مفتاح (صنف/مخزن)."
+              : `تحذير مطابقة: ${mismatches.length} مفتاح (صنف/مخزن) رصيد حركاته لا يطابق مجموع طبقات التكلفة. الفرق معروض كما هو ولا يُقرَّب إلى صفر.`
+          }
+          sections={[
+            {
+              title: "الحركة",
+              columns: [
+                "التاريخ",
+                "الصنف",
+                "المخزن",
+                "نوع الحركة",
+                "المستند",
+                "وارد",
+                "صادر",
+                "الرصيد بعد الحركة",
+              ],
+              rows: rows.map((row) => [
+                fmtDateDMY(row.date),
+                row.product_name,
+                row.warehouse_name || "—",
+                row.kind_label,
+                row.source_id || "—",
+                row.direction === "in" ? Number(row.quantity).toFixed(3) : "—",
+                row.direction === "out" ? Number(row.quantity).toFixed(3) : "—",
+                Number(row.balance_after).toFixed(3),
+              ]),
+              totalRow: [
+                "الإجمالي",
+                "",
+                "",
+                "",
+                "",
+                Number(report.totals.in_quantity).toFixed(3),
+                Number(report.totals.out_quantity).toFixed(3),
+                Number(report.totals.closing_quantity).toFixed(3),
+              ],
+              numericFrom: 5,
+            },
+            ...(mismatches.length > 0
+              ? [
+                  {
+                    title: "فروق المطابقة مع طبقات التكلفة",
+                    columns: ["الصنف", "المخزن", "رصيد الحركات", "مجموع الطبقات", "الفرق"],
+                    rows: mismatches.map((row) => [
+                      row.product_name,
+                      row.warehouse_name || "—",
+                      Number(row.ledger_quantity).toFixed(3),
+                      Number(row.layers_quantity).toFixed(3),
+                      Number(row.difference).toFixed(3),
+                    ]),
+                    numericFrom: 2,
+                  },
+                ]
+              : []),
+            ...(valuation.length > 0
+              ? [
+                  {
+                    title: "التقييم: تكلفة الرصيد مقابل صافي القيمة البيعية",
+                    columns: [
+                      "الصنف",
+                      "الكمية",
+                      "تكلفة الرصيد",
+                      "NRV للوحدة",
+                      "قيمة NRV",
+                      "تاريخ التقييم",
+                      "الحالة",
+                    ],
+                    rows: valuation.map((row) => [
+                      row.product_name,
+                      Number(row.quantity).toFixed(3),
+                      fmtMoney(row.cost_value),
+                      row.nrv_per_unit ? fmtMoney(row.nrv_per_unit) : "—",
+                      row.nrv_value ? fmtMoney(row.nrv_value) : "—",
+                      row.assessment_date ? fmtDateDMY(row.assessment_date) : "—",
+                      row.nrv_value === null
+                        ? "بلا تقييم"
+                        : row.at_risk
+                          ? "التكلفة أعلى من NRV"
+                          : "مطابق أو أقل",
+                    ]),
+                    numericFrom: 1,
+                  },
+                ]
+              : []),
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

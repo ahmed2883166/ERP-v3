@@ -48,7 +48,8 @@ export type PrintDocType =
   | "analytical_expenses"
   | "purchase_analytics"
   | "fx_reclass_review"
-  | "subcontractor_payables";
+  | "subcontractor_payables"
+  | "stock_ledger";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -76,6 +77,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   purchase_analytics: "تحليلات المشتريات",
   fx_reclass_review: "مراجعة إعادة تصنيف فروق العملة",
   subcontractor_payables: "التزامات مقاولي الباطن",
+  stock_ledger: "دفتر حركة المخزون",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
   general_ledger: "دفتر الأستاذ العام",
@@ -233,7 +235,7 @@ export function PrintPreview({
       settings: Record<string, string>;
     }>(`/printing/print-templates/templates/?company=${companyId}`)
       .then((data) => {
-        setTemplates(data.templates);
+        setTemplates(data.templates ?? []);
         const saved = data.settings?.[docType];
         if (saved) setTemplate(saved);
       })

@@ -396,8 +396,39 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
     assign_number(transfer, "warehouse_transfer_counter", "WT")
     transfer.save(update_fields=["number"])
     cross_branch = transfer.to_warehouse.branch_id != transfer.from_warehouse.branch_id
+    from retail.models import Product
+    from retail.tracking import (
+        consume_batch,
+        consume_batch_fifo,
+        get_or_create_batch,
+        move_serials,
+    )
+
     total_all = Decimal("0")
+    reversal_source = None
+    if transfer.reverses_id:
+        # تحويل عكسي: الكمية تعود من طبقات التحويل الأصلي نفسها
+        # (source_type/source_id) لا من أقدم طبقة في مخزن الوجهة —
+        # فرق التكلفة بين 700 (طبقة قديمة في الوجهة) و400 (المنقول)
+        # لا يُحمَّل على غير مستنده.
+        reversal_source = ("warehouse_transfer", transfer.reverses.number)
     for line in lines:
+        # تشغيلة البند: طبقات التحويل تُستهلك من طبقات التشغيلة نفسها
+        # (تكلفتها لا أقدم طبقة في المخزن) وتُوسم طبقات الوجهة بها.
+        batch_arg = None
+        dest_batch = None
+        if line.product.tracking_mode == Product.TrackingMode.BATCH and line.batch_id:
+            batch_arg = line.batch
+            if cross_branch:
+                dest_batch = get_or_create_batch(
+                    company=transfer.company,
+                    branch=transfer.to_warehouse.branch,
+                    product=line.product,
+                    batch_number=line.batch.batch_number,
+                    expiry_date=line.batch.expiry_date,
+                )
+            else:
+                dest_batch = line.batch
         total = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_warehouse.branch,
@@ -409,16 +440,12 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             source_type="warehouse_transfer",
             source_id=transfer.number,
             created_by=created_by,
+            batch=batch_arg,
+            to_batch=dest_batch,
+            from_source_type=(reversal_source[0] if reversal_source else None),
+            from_source_id=(reversal_source[1] if reversal_source else None),
         )
         if cross_branch:
-            from retail.models import Product
-            from retail.tracking import (
-                consume_batch,
-                consume_batch_fifo,
-                get_or_create_batch,
-                move_serials,
-            )
-
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
                 if line.batch_id:
@@ -429,14 +456,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                         branch=transfer.from_warehouse.branch,
                         company=transfer.company,
                     )
-                    dest = get_or_create_batch(
-                        company=transfer.company,
-                        branch=transfer.to_warehouse.branch,
-                        product=line.product,
-                        batch_number=line.batch.batch_number,
-                        expiry_date=line.batch.expiry_date,
-                    )
-                    _add_batch_quantity(dest, line.quantity, line.batch.unit_cost)
+                    _add_batch_quantity(dest_batch, line.quantity, line.batch.unit_cost)
                 else:
                     consumed = consume_batch_fifo(
                         company=transfer.company,
@@ -567,3 +587,67 @@ def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -
         details={"from_status": WarehouseTransfer.Status.DRAFT},
     )
     return transfer
+
+
+@transaction.atomic
+def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, reason="") -> WarehouseTransfer:
+    """عكس تحويل مخازن مرحّل بمستند عكسي مربوط بالأصل.
+
+    المستند العكسي بنودُه معكوسة الاتجاه (من مخزن الوجهة إلى مخزن
+    المصدر)، ويرتبط بالأصل بحقل `reverses`. ترحيله يخصم من طبقات
+    التحويل الأصلي بعينها (source_type/source_id) لا من أقدم طبقة
+    في الوجهة، فتعود الكمية بتكلفتها المنقولة نفسها.
+
+    يُرفض: تحويل غير مرحّل، تحويل معكوس من قبل، عكس بلا سبب، أو
+    تحويل صُرف جزء من كميته في الوجهة (الطبقات الأصلية لم تعد كافية).
+    """
+    locked = WarehouseTransfer.objects.select_for_update().get(pk=transfer.pk)
+    transfer.__dict__.update(locked.__dict__)
+    transfer._state.fields_cache.clear()
+    if locked.status == WarehouseTransfer.Status.CANCELLED:
+        raise ValueError("التحويل ملغي — لا شيء يُعكس.")
+    if locked.status != WarehouseTransfer.Status.POSTED:
+        raise ValueError("لا يُعكس إلا تحويل مرحّل.")
+    if WarehouseTransfer.objects.filter(reverses=locked).exists():
+        raise ValueError("هذا التحويل معكوس بالفعل — لا يُعكس مرتين.")
+    if not (reason or "").strip():
+        raise ValueError("سبب عكس التحويل مطلوب.")
+    lines = list(locked.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("التحويل بلا بنود.")
+    from django.utils import timezone
+
+    from .models import WarehouseTransferLine
+
+    reversal = WarehouseTransfer.objects.create(
+        company=locked.company,
+        # فرع التحويل العكسي هو فرع مخزن مصدره (مخزن وجهة الأصل) — لا
+        # فرع الأصل: التحويل العكسي يخرج من مخزن الوجهة، وفرع التحويل
+        # يجب أن يطابق فرع مخزن مصدره وإلا رُفض الترحيل.
+        branch=locked.to_warehouse.branch,
+        from_warehouse=locked.to_warehouse,
+        to_warehouse=locked.from_warehouse,
+        transfer_date=timezone.localdate(),
+        notes=reason.strip(),
+        reverses=locked,
+        created_by=created_by,
+    )
+    for line in lines:
+        WarehouseTransferLine.objects.create(
+            transfer=reversal,
+            product=line.product,
+            quantity=line.quantity,
+            batch=line.batch,
+            serial_numbers=list(line.serial_numbers or []),
+        )
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="reverse",
+        resource_type="warehouse_transfer",
+        object_id=locked.pk,
+        branch=getattr(locked, "branch", None),
+        label=display_number(locked),
+        details={"reason": reason.strip(), "reversal_id": reversal.pk},
+    )
+    return post_warehouse_transfer(reversal, created_by=created_by)

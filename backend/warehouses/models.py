@@ -185,6 +185,17 @@ class WarehouseTransfer(NumberedDocumentMixin, models.Model):
         default=Status.DRAFT,
     )
     notes = models.TextField("ملاحظات", blank=True)
+    # التحويل الأصلي الذي يعكس هذا المستند (تحويل عكسي). العكس يخصم
+    # من طبقات التحويل الأصلي نفسها (source_type/source_id) لا من
+    # أقدم طبقة في مخزن الوجهة — فالكمية تعود بعينها بتكلفتها.
+    reverses = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="يعكس التحويل",
+        related_name="reversals",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

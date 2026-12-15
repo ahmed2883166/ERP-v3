@@ -251,6 +251,18 @@ class StockCostLayer(models.Model):
         verbose_name="المنتج",
         related_name="cost_layers",
     )
+    # التشغيلة التي جاءت منها الطبقة (للمنتجات المتتبعة بالتشغيلة).
+    # تُوسم طبقات الاستلام برقم التشغيلة فيصرف الجرد/التحويل من تكلفة
+    # التشغيلة نفسها لا من أقدم طبقة في المخزن. NULL = طبقة غير موسومة
+    # (منتج غير متتبع بالتشغيلة، أو حركة سبقت ربط الطبقة بالتشغيلة).
+    batch = models.ForeignKey(
+        "retail.ProductBatch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="التشغيلة",
+        related_name="cost_layers",
+    )
     quantity = models.DecimalField("الكمية المتبقية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
     source_type = models.CharField("نوع المصدر", max_length=64, blank=True)

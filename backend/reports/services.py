@@ -1800,6 +1800,208 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
     }
 
 
+# ---------------------------------------------------------------------------
+# دفتر حركة المخزون (بند ٩): كل حركة بتاريخها ونوعها ومستندها والرصيد بعدها،
+# مع مطابقة الرصيد لمجموع طبقات التكلفة وتقييم مقابل صافي القيمة البيعية.
+# ---------------------------------------------------------------------------
+
+
+def _stock_in_kinds():
+    from retail.models import StockMovement
+
+    return {
+        StockMovement.Kind.PURCHASE_RECEIPT,
+        StockMovement.Kind.SALES_RETURN,
+        StockMovement.Kind.TRANSFER_IN,
+        StockMovement.Kind.ADJUSTMENT_GAIN,
+        StockMovement.Kind.OPENING,
+    }
+
+
+def _local_date(value):
+    """تاريخ الحركة بالتوقيت المحلي — created_at مخزَّن UTC."""
+    return timezone.localtime(value).date() if timezone.is_aware(value) else value.date()
+
+
+def _layers_by_key(company, *, branch=None, product=None, warehouse=None):
+    """مجموع كميات الطبقات القائمة وقيمتها لكل (صنف، مخزن)."""
+    from retail.models import StockCostLayer
+
+    layers = StockCostLayer.objects.filter(company=company, quantity__gt=0)
+    if branch is not None:
+        layers = layers.filter(branch=branch)
+    if product is not None:
+        layers = layers.filter(product=product)
+    if warehouse is not None:
+        layers = layers.filter(warehouse=warehouse)
+    totals = {}
+    for layer in layers.values("product_id", "warehouse_id", "quantity", "unit_cost"):
+        key = (layer["product_id"], layer["warehouse_id"])
+        qty, value = totals.get(key, (Decimal("0"), Decimal("0")))
+        totals[key] = (
+            qty + layer["quantity"],
+            value + layer["quantity"] * layer["unit_cost"],
+        )
+    return totals
+
+
+def _movement_value(movement) -> Decimal:
+    """قيمة الحركة. حركة تخفيض NRV بكمية صفر وتكلفتها = NRV، فحاصل
+    الكمية × التكلفة يساوي صفرًا ولا يعبّر عن التخفيض؛ قيمتها مبلغ التخفيض
+    المحفوظ في تقييم المخزون المرتبط (book_value_before − after)، وتُعرض
+    سالبة لأنها تخفيض."""
+    if movement.kind != "NRV_WRITE_DOWN":
+        return movement.total_cost
+    from retail.models import InventoryValuationAssessment
+
+    if movement.source_type == "nrv_assessment" and movement.source_id.isdigit():
+        assessment = InventoryValuationAssessment.objects.filter(pk=int(movement.source_id)).first()
+        if assessment is not None:
+            return -assessment.adjustment_amount
+    return Decimal("0")
+
+
+def stock_ledger(company, *, date_from=None, date_to=None, product=None, warehouse=None, branch=None) -> dict:
+    """دفتر حركة المخزون لصنف/مخزن/فترة.
+
+    الرصيد الجاري يُبنى من أول نشاط للصنف (لا من بداية الفترة): تُقرأ كل
+    الحركات حتى نهاية الفترة، ثم تُعرض حركات الفترة وحدها برصيدها بعد كل
+    حركة — وإلا بدأ الدفتر من صفر وكذب على من يقرأه.
+
+    المطابقة: رصيد آخر حركة لكل (صنف، مخزن) يُقارن بمجموع كميات طبقات
+    التكلفة لنفس المفتاح. الفرق يُعاد في mismatches ولا يُخفى ولا يُقرَّب
+    إلى صفر.
+
+    التقييم: تكلفة الرصيد من الطبقات مقابل صافي القيمة البيعية من آخر تقييم
+    مرحّل للصنف (أو للمخزن إن حُدِّد)، والتنبيه عندما التكلفة أعلى.
+    """
+    from retail.models import InventoryValuationAssessment, StockMovement
+    from warehouses.models import Warehouse
+
+    movements = StockMovement.objects.filter(company=company)
+    if branch is not None:
+        movements = movements.filter(branch=branch)
+    if product is not None:
+        movements = movements.filter(product=product)
+    if warehouse is not None:
+        movements = movements.filter(warehouse=warehouse)
+    if date_to is not None:
+        movements = movements.filter(created_at__date__lte=date_to)
+    movements = movements.select_related("product", "warehouse", "branch").order_by("created_at", "id")
+
+    running = {}
+    rows = []
+    total_in = Decimal("0")
+    total_out = Decimal("0")
+    for movement in movements:
+        key = (movement.branch_id, movement.warehouse_id, movement.product_id)
+        running[key] = running.get(key, Decimal("0")) + movement.quantity
+        day = _local_date(movement.created_at)
+        if date_from is not None and day < date_from:
+            continue
+        if movement.quantity >= 0:
+            total_in += movement.quantity
+        else:
+            total_out += -movement.quantity
+        rows.append(
+            {
+                "date": str(day),
+                "product_id": movement.product_id,
+                "product_name": movement.product.name,
+                "warehouse_id": movement.warehouse_id,
+                "warehouse_name": movement.warehouse.name if movement.warehouse else "",
+                "branch_name": movement.branch.name,
+                "kind": movement.kind,
+                "kind_label": movement.get_kind_display(),
+                "direction": "in" if movement.quantity >= 0 else "out",
+                "quantity": str(movement.quantity),
+                "unit_cost": str(movement.unit_cost),
+                "value": str(_movement_value(movement)),
+                "source_type": movement.source_type,
+                "source_id": movement.source_id,
+                "balance_after": str(running[key]),
+            }
+        )
+
+    layers = _layers_by_key(company, branch=branch, product=product, warehouse=warehouse)
+    # الرصيد الجاري بمفتاح ثلاثي (فرع، مخزن، صنف)، والطبقات بمفتاح (صنف، مخزن)
+    # لأن المخزن يتبع فرعًا واحدًا. نُجمِّع الحركات على مفتاح الطبقات للمقارنة.
+    ledger_by_product_warehouse = {}
+    for (branch_id, warehouse_id, product_id), quantity in running.items():
+        key = (product_id, warehouse_id)
+        ledger_by_product_warehouse[key] = ledger_by_product_warehouse.get(key, Decimal("0")) + quantity
+    keys = set(ledger_by_product_warehouse) | set(layers)
+    product_names = dict(Product.objects.filter(company=company).values_list("id", "name"))
+    warehouse_names = dict(Warehouse.objects.values_list("id", "name"))
+    mismatches = []
+    for key in sorted(keys, key=lambda k: (k[0], k[1] or 0)):
+        ledger_quantity = ledger_by_product_warehouse.get(key, Decimal("0"))
+        layer_quantity = layers.get(key, (Decimal("0"), Decimal("0")))[0]
+        difference = ledger_quantity - layer_quantity
+        if difference != 0:
+            mismatches.append(
+                {
+                    "product_id": key[0],
+                    "product_name": product_names.get(key[0], ""),
+                    "warehouse_id": key[1],
+                    "warehouse_name": warehouse_names.get(key[1], ""),
+                    "ledger_quantity": str(ledger_quantity),
+                    "layers_quantity": str(layer_quantity),
+                    "difference": str(difference),
+                }
+            )
+
+    valuation = []
+    per_product = {}
+    for (product_id, _warehouse_id), (quantity, value) in layers.items():
+        qty, cost = per_product.get(product_id, (Decimal("0"), Decimal("0")))
+        per_product[product_id] = (qty + quantity, cost + value)
+    for product_id, (quantity, cost_value) in sorted(per_product.items()):
+        assessments = InventoryValuationAssessment.objects.filter(
+            company=company,
+            product_id=product_id,
+            status=InventoryValuationAssessment.Status.POSTED,
+        )
+        if warehouse is not None:
+            assessments = assessments.filter(warehouse=warehouse)
+        assessment = assessments.order_by("-assessment_date", "-pk").first()
+        nrv_per_unit = assessment.nrv_per_unit if assessment else None
+        nrv_value = (quantity * nrv_per_unit).quantize(Decimal("0.01")) if nrv_per_unit is not None else None
+        valuation.append(
+            {
+                "product_id": product_id,
+                "product_name": product_names.get(product_id, ""),
+                "quantity": str(quantity),
+                "cost_value": str(cost_value.quantize(Decimal("0.01"))),
+                "nrv_per_unit": str(nrv_per_unit) if nrv_per_unit is not None else None,
+                "nrv_value": str(nrv_value) if nrv_value is not None else None,
+                "assessment_date": str(assessment.assessment_date) if assessment else None,
+                "at_risk": bool(nrv_value is not None and cost_value > nrv_value),
+            }
+        )
+
+    return {
+        "date_from": str(date_from) if date_from else None,
+        "date_to": str(date_to) if date_to else None,
+        "product_id": product.pk if product is not None else None,
+        "warehouse_id": warehouse.pk if warehouse is not None else None,
+        "count": len(rows),
+        "rows": rows,
+        "totals": {
+            "in_quantity": str(total_in),
+            "out_quantity": str(total_out),
+            "closing_quantity": str(sum(running.values(), Decimal("0"))),
+        },
+        "reconciliation": {
+            "keys_checked": len(keys),
+            "ok": not mismatches,
+            "mismatches": mismatches,
+        },
+        "valuation": valuation,
+        "at_risk_count": sum(1 for row in valuation if row["at_risk"]),
+    }
+
+
 def stock_report(company, branch_id=None) -> dict:
     """تقرير المخزون: الكمية + قيمة التكلفة (بطريقة التكلفة المختارة لكل منتج)."""
     stocks = (

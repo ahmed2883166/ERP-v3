@@ -1505,6 +1505,8 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             invoice_line is not None
             and attrs.get("tax_rate") is not None
             and Decimal(str(attrs["tax_rate"])) != Decimal(str(invoice_line.tax_rate))
+            # صفر = غير محدد: يُورَّث من الفاتورة في الخدمة لا يُرفض.
+            and not (Decimal(str(attrs["tax_rate"])) == 0 and Decimal(str(invoice_line.tax_rate)) > 0)
         ):
             raise serializers.ValidationError(
                 {

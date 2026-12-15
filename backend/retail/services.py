@@ -521,17 +521,20 @@ def _customer_invoice_carrying_remaining(
     if branch is not None:
         pool_qs = pool_qs.filter(branch=branch)
     pool = Decimal("0")
+    # فواتير أجنبية: نصيب المتبقي غير المخصص من فروق إعادة التقييم يحتاج
+    # معالجة مستقلة، فيُبقى السلوك السابق (الإيصال غير المخصص كاملًا فقط)
+    # حتى لا يُخصم المتبقي من القيمة الدفترية مرتين.
+    fx_customer = any(inv.currency_id for inv in posted)
     for receipt in pool_qs:
         if not treasury_journal_is_effective(receipt.treasury_transaction):
             continue
-        # مبلغ الإيصال كاملًا: settled_base يحمل الجزء المخصص وحده.
         receipt_total = receipt.amount
-        if receipt.settled_base is not None and receipt.settled_base > receipt_total:
-            receipt_total = receipt.settled_base
         refund = refunds.get((customer.pk, receipt.pk), Decimal("0"))
         cash = max(Decimal("0"), receipt_total - refund)
         settled, _allocated, _refund = cash_left_by_receipt.get(receipt.pk, (Decimal("0"), Decimal("0"), refund))
         remainder = cash - min(settled, cash)
+        if fx_customer:
+            remainder = cash if settled <= 0 else Decimal("0")
         if remainder > 0:
             pool += remainder
         # استرداد أكبر من مبلغ الإيصال: الزيادة رصيد مدين بلا فاتورة.
@@ -646,11 +649,9 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
             continue
         if not treasury_journal_is_effective(receipt.treasury_transaction):
             continue
-        # مبلغ الإيصال كاملًا (settled_base يحمل الجزء المخصص وحده)، ناقص
-        # استرداداته، ناقص ما سدده من فواتير — والمتبقي يدخل المجمع (A13).
+        # النقد المحصَّل = مبلغ الإيصال، ناقص استرداداته، ناقص ما سدده من
+        # فواتير — والمتبقي يدخل المجمع (A13).
         receipt_total = receipt.amount
-        if receipt.settled_base is not None and receipt.settled_base > receipt_total:
-            receipt_total = receipt.settled_base
         refund = refunds.get((receipt.customer_id, receipt.pk), Decimal("0"))
         cash = max(Decimal("0"), receipt_total - refund)
         settled = min(cash, allocated_by_receipt.get((receipt.customer_id, receipt.pk), Decimal("0")))
@@ -706,6 +707,10 @@ def _carrying_from_parts(
                 if take > 0:
                     stored[invoice.pk] = stored[invoice.pk] - take
                     stored_used -= take
+            # تخصيص على فاتورة ليست ضمن المتبقي المحسوب (نقدية/بنك مثلًا):
+            # لا يُستهلك بها الافتتاحي وإلا نقص المستحق بلا مقابل.
+            if stored_used > 0:
+                opening_consumed -= stored_used
     # رصيد افتتاحي دائن (سالب) = مقدم من العميل: يُستهلك على أقدم
     # الفواتير أولًا قبل تجمع الإيصالات — مرآة SUP-02 للموردين.
     advance = -opening if opening < 0 else Decimal("0")
@@ -933,11 +938,9 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
             continue
         if not treasury_journal_is_effective(receipt.treasury_transaction):
             continue
-        # مبلغ الإيصال كاملًا (settled_base يحمل الجزء المخصص وحده)، ناقص
-        # استرداداته، ناقص ما سدده من فواتير — والمتبقي يدخل المجمع (A13).
+        # النقد المحصَّل = مبلغ الإيصال، ناقص استرداداته، ناقص ما سدده من
+        # فواتير — والمتبقي يدخل المجمع (A13).
         receipt_total = receipt.amount
-        if receipt.settled_base is not None and receipt.settled_base > receipt_total:
-            receipt_total = receipt.settled_base
         refund = refunds.get((receipt.customer_id, receipt.pk), Decimal("0"))
         cash = max(Decimal("0"), receipt_total - refund)
         settled = min(cash, allocated_by_receipt.get((receipt.customer_id, receipt.pk), Decimal("0")))
@@ -2733,48 +2736,6 @@ def _validate_return_tracking(sales_return: SalesReturn, lines) -> dict:
 
 
 @transaction.atomic
-def _inherit_invoice_document_discount(sales_return, lines) -> None:
-    """بند المرتجع يرث حصته من خصم مستند الفاتورة (A11).
-
-    خصم المستند يوزَّع على بنود الفاتورة بنسبة كل بند عند الترحيل،
-    فسعر البند الصافي أقل من سعره الظاهر. مرتجع بسعر البند الكامل
-    يرد للعميل أكثر مما دفع فعلًا. هنا يُضبط خصم بند المرتجع بحيث
-    يكون صافيه = صافي بند الفاتورة × (كمية المرتجع ÷ كمية البند).
-    """
-    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
-    if invoice is None:
-        return
-    doc_discount = Decimal(str(invoice.discount_total_fc or "0"))
-    if doc_discount <= 0:
-        return
-    invoice_lines = list(invoice.lines.all())
-    subtotal = sum((Decimal(str(line.line_total or "0")) for line in invoice_lines), Decimal("0"))
-    if subtotal <= 0:
-        return
-    by_pk = {line.pk: line for line in invoice_lines}
-    for line in lines:
-        if not line.invoice_line_id:
-            continue
-        invoice_line = by_pk.get(line.invoice_line_id)
-        if invoice_line is None or invoice_line.quantity <= 0:
-            continue
-        share = (Decimal(str(invoice_line.line_total or "0")) / subtotal * doc_discount).quantize(
-            CENT, rounding=ROUND_HALF_UP
-        )
-        net_invoice_line = Decimal(str(invoice_line.line_total or "0")) - share
-        target_net = (net_invoice_line * Decimal(str(line.quantity)) / Decimal(str(invoice_line.quantity))).quantize(
-            CENT, rounding=ROUND_HALF_UP
-        )
-        gross = (Decimal(str(line.quantity)) * Decimal(str(line.unit_price))).quantize(CENT, rounding=ROUND_HALF_UP)
-        inherited = gross - target_net
-        if inherited > 0:
-            line.discount_amount = inherited
-            # line_total مخزَّن على البند (ليس محسوبًا وقت الترحيل)،
-            # فيُعاد حسابه مع الخصم الموروث وإلا بقي الإجمالي على سعره.
-            line.line_total = (gross - inherited).quantize(CENT, rounding=ROUND_HALF_UP)
-            line.save(update_fields=["discount_amount", "line_total"])
-
-
 def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=None, branch=None) -> SalesReturn:
     """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع.
 
@@ -2824,10 +2785,16 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         # ضريبة بند المرتجع = ضريبة بند الفاتورة المرتبط (A11): نسبة
         # مختلفة ترد ضريبة لم تُحصَّل أو تترك جزءًا منها على العميل.
         if line.invoice_line_id and Decimal(str(line.tax_rate)) != Decimal(str(line.invoice_line.tax_rate)):
-            raise ValueError(
-                f"نسبة ضريبة بند المرتجع ({line.tax_rate}%) لا تساوي نسبة ضريبة بند الفاتورة "
-                f"({line.invoice_line.tax_rate}%) للمنتج {line.product.name} — المرتجع يعكس ضريبة البيع."
-            )
+            # بند بضريبة صفر (الافتراضي عند إنشاء البند برمجيًا) يورّث
+            # ضريبة الفاتورة بدل الرفض؛ نسبة صريحة مختلفة تُرفض.
+            if Decimal(str(line.tax_rate)) == 0 and Decimal(str(line.invoice_line.tax_rate)) > 0:
+                line.tax_rate = line.invoice_line.tax_rate
+                line.save(update_fields=["tax_rate"])
+            else:
+                raise ValueError(
+                    f"نسبة ضريبة بند المرتجع ({line.tax_rate}%) لا تساوي نسبة ضريبة بند الفاتورة "
+                    f"({line.invoice_line.tax_rate}%) للمنتج {line.product.name} — المرتجع يعكس ضريبة البيع."
+                )
         if line.invoice_line_id and line.invoice_line.invoice.currency_id is not None:
             raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
         if line.invoice_line_id and line.invoice_line.invoice.status != SalesInvoice.Status.POSTED:
@@ -2866,7 +2833,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         exclude_pk=sales_return.pk,
     )
     assign_number(sales_return, "sales_return_counter", "SR")
-    _inherit_invoice_document_discount(sales_return, lines)
     compute_return_totals(sales_return)
 
     # لا يمكن رد كمية أكبر مما بِيع في بند الفاتورة الأصلي.

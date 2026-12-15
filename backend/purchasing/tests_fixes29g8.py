@@ -36,6 +36,8 @@ class PurchaseReturnInvoiceMatchTests(TestCase):
             number="PI-G8",
             invoice_date=datetime.date.today(),
             total=Decimal("10000"),
+            # فاتورة مرحّلة: مرتجع الشراء لا يكون على مسودة (دفعة 10: A2).
+            status=PurchaseInvoice.Status.POSTED,
         )
         self.invoice_line = PurchaseInvoiceLine.objects.create(
             invoice=self.invoice, product=self.product, quantity=Decimal("100"), unit_cost=Decimal("100")

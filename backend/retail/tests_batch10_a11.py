@@ -105,11 +105,30 @@ class SalesReturnTaxRateTests(TestCase):
             invoice_line=self.invoice.lines.first(),
             quantity=Decimal("1"),
             unit_price=Decimal("1000"),
-            tax_rate=Decimal("0"),
+            tax_rate=Decimal("5"),
         )
         with self.assertRaises(ValueError) as ctx:
             post_sales_return(ret, created_by=self.user)
         self.assertIn("نسبة ضريبة", str(ctx.exception))
+
+    def test_zero_tax_rate_inherits_invoice_line(self):
+        # صفر = غير محدد: يورّث ضريبة بند الفاتورة بدل الرفض.
+        ret = SalesReturn.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_invoice=self.invoice,
+            return_date=self.today,
+        )
+        ret.lines.create(
+            product=self.product,
+            invoice_line=self.invoice.lines.first(),
+            quantity=Decimal("1"),
+            unit_price=Decimal("1000"),
+            tax_rate=Decimal("0"),
+        )
+        post_sales_return(ret, created_by=self.user)
+        self.assertEqual(ret.lines.get().tax_rate, Decimal("14"))
 
     def test_return_with_invoice_tax_rate_posts(self):
         ret = SalesReturn.objects.create(

@@ -46,6 +46,8 @@ const advance = {
   advance_date: "2026-12-01",
   amount: 5000,
   recognized_amount: 2000,
+  allocated_amount: 0,
+  refunded_amount: 0,
   remaining_amount: 3000,
   status: "PARTIALLY_RECOGNIZED",
   notes: "",
@@ -59,13 +61,68 @@ const advance = {
       notes: "",
     },
   ],
+  allocations: [],
+  refunds: [],
 };
 
+/** دفعة عليها تخصيص ورد قائمان — لاختبار العكس من قسم التفاصيل. */
+const advanceWithLinks = {
+  ...advance,
+  id: 8,
+  number: "ADV-0008",
+  amount: 10000,
+  recognized_amount: 0,
+  allocated_amount: 4000,
+  refunded_amount: 1000,
+  remaining_amount: 5000,
+  status: "PARTIALLY_REFUNDED",
+  recognitions: [],
+  allocations: [
+    {
+      id: 21,
+      invoice: 9,
+      invoice_number: "INV-0009",
+      amount: 4000,
+      allocation_date: "2026-12-06",
+      reversed: false,
+      notes: "",
+    },
+  ],
+  refunds: [
+    {
+      id: 31,
+      treasury_account: 1,
+      treasury_account_name: "الخزينة",
+      amount: 1000,
+      refund_date: "2026-12-07",
+      reversed: false,
+      notes: "",
+    },
+  ],
+};
+
+const openInvoices = [
+  {
+    id: 9,
+    number: "INV-0009",
+    invoice_date: "2026-12-03",
+    status: "POSTED",
+    payment_method: "CREDIT",
+    total: 9000,
+    remaining_amount: 4200,
+    lines: [],
+  },
+];
+
 describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60000 }, () => {
+  let list: unknown[] = [advance];
+
   beforeEach(() => {
     vi.clearAllMocks();
+    list = [advance];
     vi.mocked(apiGet).mockImplementation((path: string) => {
-      if (path.includes("/retail/customer-advances/")) return Promise.resolve([advance]);
+      if (path.includes("/retail/invoices/")) return Promise.resolve(openInvoices);
+      if (path.includes("/retail/customer-advances/")) return Promise.resolve(list);
       if (path.includes("/retail/products/")) return Promise.resolve([]);
       if (path.includes("/core/branches/")) return Promise.resolve([{ id: 1, name: "الرئيسي" }]);
       if (path.includes("/partners/customers/"))
@@ -81,7 +138,7 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
   });
 
   // شاشتان: القائمة فيها الجدول والإجراءات، و/new فيها الفورم.
-  async function renderPage(route = "/retail/customer-advances") {
+  async function renderPage(route = "/retail/customer-advances", expected = "ADV-0007") {
     render(
       <MemoryRouter initialEntries={[route]}>
         <CustomerAdvancesPage />
@@ -93,8 +150,14 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
         expect(screen.getByRole("button", { name: "حفظ الدفعة المقدمة" })).toBeInTheDocument(),
       );
     } else {
-      await waitFor(() => expect(screen.getByText("ADV-0007")).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText(expected)).toBeInTheDocument());
     }
+  }
+
+  /** إجراءات الصف في قائمة «⋯» — تُفتح ثم يُنقر البند المطلوب. */
+  function openRowAction(item: string) {
+    fireEvent.click(screen.getByRole("button", { name: "إجراءات" }));
+    fireEvent.click(screen.getByRole("button", { name: item }));
   }
 
   it("إنشاء دفعة مقدمة ينادي API بالجسم الصحيح", async () => {
@@ -118,7 +181,7 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
 
   it("الاعتراف بالإيراد ينادي إجراء recognize بالمتبقي افتراضيًا", async () => {
     await renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "اعتراف بالإيراد" }));
+    openRowAction("اعتراف بالإيراد");
     const amountInput = screen.getByLabelText(/مبلغ الاعتراف/) as HTMLInputElement;
     expect(amountInput.value).toBe("3000");
     fireEvent.change(amountInput, { target: { value: "1200" } });
@@ -137,9 +200,86 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
         "/retail/customer-advances/7/recognitions/11/reverse/",
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "عكس الدفعة" }));
+    openRowAction("عكس الدفعة");
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith("/retail/customer-advances/7/reverse/"),
+    );
+  });
+
+  it("التخصيص على فاتورة: يجلب فواتير العميل ويقترح الأقل من متبقي الدفعة والفاتورة", async () => {
+    await renderPage();
+    openRowAction("تخصيص على فاتورة");
+    await waitFor(() =>
+      expect(apiGet).toHaveBeenCalledWith(
+        expect.stringContaining("/retail/invoices/?company=1&customer=1&status=POSTED"),
+      ),
+    );
+    const invoiceSelect = screen.getByLabelText(/الفاتورة/) as HTMLSelectElement;
+    await waitFor(() => expect(invoiceSelect.options.length).toBeGreaterThan(1));
+    fireEvent.change(invoiceSelect, { target: { value: "9" } });
+    const amountInput = screen.getByLabelText(/مبلغ التخصيص/) as HTMLInputElement;
+    // متبقي الدفعة 3000 أقل من متبقي الفاتورة 4200.
+    expect(amountInput.value).toBe("3000");
+    fireEvent.click(screen.getByRole("button", { name: "تأكيد التخصيص" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalled());
+    const [path, payload] = vi.mocked(apiPost).mock.calls[0] as [string, Record<string, unknown>];
+    expect(path).toBe("/retail/customer-advances/7/allocate/");
+    expect(payload).toMatchObject({ invoice: 9, amount: 3000 });
+  });
+
+  it("التخصيص يرفض مبلغًا أكبر من متبقي الدفعة قبل الإرسال", async () => {
+    await renderPage();
+    openRowAction("تخصيص على فاتورة");
+    const invoiceSelect = screen.getByLabelText(/الفاتورة/) as HTMLSelectElement;
+    await waitFor(() => expect(invoiceSelect.options.length).toBeGreaterThan(1));
+    fireEvent.change(invoiceSelect, { target: { value: "9" } });
+    fireEvent.change(screen.getByLabelText(/مبلغ التخصيص/), { target: { value: "5000" } });
+    fireEvent.click(screen.getByRole("button", { name: "تأكيد التخصيص" }));
+    expect(
+      await screen.findByText("مبلغ التخصيص أكبر من المتبقي من الدفعة المقدمة."),
+    ).toBeInTheDocument();
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it("الرد للعميل ينادي refund بسقف الرصيد غير المستهلك", async () => {
+    await renderPage();
+    openRowAction("رد للعميل");
+    const amountInput = screen.getByLabelText(/مبلغ الرد/) as HTMLInputElement;
+    expect(amountInput.value).toBe("3000");
+    fireEvent.change(amountInput, { target: { value: "1200" } });
+    fireEvent.click(screen.getByRole("button", { name: "تأكيد الرد" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalled());
+    const [path, payload] = vi.mocked(apiPost).mock.calls[0] as [string, Record<string, unknown>];
+    expect(path).toBe("/retail/customer-advances/7/refund/");
+    expect(payload).toMatchObject({ amount: 1200, treasury_account: 1 });
+  });
+
+  it("الرد يرفض مبلغًا أكبر من الرصيد غير المستهلك قبل الإرسال", async () => {
+    await renderPage();
+    openRowAction("رد للعميل");
+    fireEvent.change(screen.getByLabelText(/مبلغ الرد/), { target: { value: "9000" } });
+    fireEvent.click(screen.getByRole("button", { name: "تأكيد الرد" }));
+    expect(
+      await screen.findByText("مبلغ الرد أكبر من الرصيد غير المستهلك من الدفعة المقدمة."),
+    ).toBeInTheDocument();
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it("عكس التخصيص وعكس الرد من قسم التفاصيل يناديان مساريهما", async () => {
+    list = [advanceWithLinks];
+    await renderPage("/retail/customer-advances", "ADV-0008");
+    openRowAction("التخصيصات والردود");
+    const reverseButtons = screen.getAllByRole("button", { name: "عكس" });
+    expect(reverseButtons).toHaveLength(2);
+    fireEvent.click(reverseButtons[0]);
+    await waitFor(() =>
+      expect(apiPostNoBody).toHaveBeenCalledWith(
+        "/retail/customer-advances/8/allocations/21/reverse/",
+      ),
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "عكس" })[1]);
+    await waitFor(() =>
+      expect(apiPostNoBody).toHaveBeenCalledWith("/retail/customer-advances/8/refunds/31/reverse/"),
     );
   });
 });

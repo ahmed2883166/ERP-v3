@@ -7,6 +7,10 @@ import {
   companyIdOf,
   fmtMoney,
   type CustomerAdvance,
+  type CustomerAdvanceAllocation,
+  type CustomerAdvanceRefund,
+  type SalesInvoice,
+  type TreasuryAccount,
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
@@ -18,10 +22,19 @@ import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
-const STATUS_BADGE: Record<CustomerAdvance["status"], { label: string; tone: BadgeTone }> = {
+type AdvanceStatus = CustomerAdvance["status"];
+
+/** فاتورة مرشحة للتخصيص: نطلب فقط الحقول التي تعرضها الشاشة. */
+type InvoiceOption = SalesInvoice;
+
+const STATUS_BADGE: Record<AdvanceStatus, { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
   PARTIALLY_RECOGNIZED: { label: "معترف بها جزئيًا", tone: "amber" },
   RECOGNIZED: { label: "معترف بها بالكامل", tone: "green" },
+  PARTIALLY_ALLOCATED: { label: "مخصصة جزئيًا", tone: "amber" },
+  ALLOCATED: { label: "مخصصة بالكامل", tone: "green" },
+  PARTIALLY_REFUNDED: { label: "مردود جزئيًا", tone: "amber" },
+  REFUNDED: { label: "مردودة بالكامل", tone: "grey" },
   REVERSED: { label: "معكوسة", tone: "red" },
 };
 
@@ -30,6 +43,7 @@ export default function CustomerAdvancesPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
+  const canReverse = hasPerm("retail:reverse");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/customer-advances/new"));
@@ -53,6 +67,27 @@ export default function CustomerAdvancesPage() {
   const [recDate, setRecDate] = useState(today());
   const [recRevenueCode, setRecRevenueCode] = useState("4000");
   const [recNotes, setRecNotes] = useState("");
+
+  // تخصيص على فاتورة (نموذج مضمّن أسفل الصف).
+  const [allocatingId, setAllocatingId] = useState<number | null>(null);
+  const [allocInvoices, setAllocInvoices] = useState<InvoiceOption[]>([]);
+  const [allocInvoicesLoading, setAllocInvoicesLoading] = useState(false);
+  const [allocInvoice, setAllocInvoice] = useState("");
+  const [allocAmount, setAllocAmount] = useState("");
+  const [allocDate, setAllocDate] = useState(today());
+  const [allocNotes, setAllocNotes] = useState("");
+
+  // رد للعميل (نموذج مضمّن أسفل الصف).
+  const [refundingId, setRefundingId] = useState<number | null>(null);
+  const [refundAmount, setRefundAmount] = useState("");
+  const [refundDate, setRefundDate] = useState(today());
+  const [refundTreasury, setRefundTreasury] = useState("");
+  const [refundNotes, setRefundNotes] = useState("");
+
+  // تفاصيل التخصيصات والردود لكل دفعة.
+  const [detailsId, setDetailsId] = useState<number | null>(null);
+  // قائمة إجراءات الصف: صف واحد مفتوح في كل مرة (نمط شاشة المستخدمين).
+  const [menuFor, setMenuFor] = useState<number | null>(null);
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -118,7 +153,14 @@ export default function CustomerAdvancesPage() {
     }
   };
 
+  const closeForms = () => {
+    setRecognizingId(null);
+    setAllocatingId(null);
+    setRefundingId(null);
+  };
+
   const openRecognize = (adv: CustomerAdvance) => {
+    closeForms();
     setRecognizingId(adv.id);
     setRecAmount(String(Number(adv.remaining_amount)));
     setRecDate(today());
@@ -142,6 +184,121 @@ export default function CustomerAdvancesPage() {
     });
   };
 
+  const openAllocate = async (adv: CustomerAdvance) => {
+    closeForms();
+    setActionError(null);
+    setAllocatingId(adv.id);
+    setAllocInvoices([]);
+    setAllocInvoice("");
+    setAllocAmount("");
+    setAllocDate(today());
+    setAllocNotes("");
+    if (!companyId || !adv.customer) {
+      setActionError("تعذّر تحديد عميل الدفعة لجلب فواتيره.");
+      return;
+    }
+    setAllocInvoicesLoading(true);
+    try {
+      const q = new URLSearchParams({
+        company: String(companyId),
+        customer: String(adv.customer),
+        status: "POSTED",
+      });
+      const invoices = await apiGet<InvoiceOption[]>(`/retail/invoices/?${q.toString()}`);
+      setAllocInvoices(
+        (invoices ?? []).filter(
+          (inv) =>
+            Number(inv.remaining_amount) > 0 &&
+            (adv.branch == null || inv.branch == null || inv.branch === adv.branch),
+        ),
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر جلب فواتير العميل");
+    } finally {
+      setAllocInvoicesLoading(false);
+    }
+  };
+
+  const selectedAllocInvoice = allocInvoices.find((inv) => String(inv.id) === allocInvoice);
+
+  const allocMax = (adv: CustomerAdvance): number => {
+    const advanceRemaining = Number(adv.remaining_amount);
+    if (!selectedAllocInvoice) return advanceRemaining;
+    return Math.min(advanceRemaining, Number(selectedAllocInvoice.remaining_amount));
+  };
+
+  const onAllocInvoiceChange = (adv: CustomerAdvance, value: string) => {
+    setAllocInvoice(value);
+    const inv = allocInvoices.find((item) => String(item.id) === value);
+    if (inv) {
+      setAllocAmount(String(Math.min(Number(adv.remaining_amount), Number(inv.remaining_amount))));
+    } else {
+      setAllocAmount("");
+    }
+  };
+
+  const submitAllocate = async (adv: CustomerAdvance) => {
+    if (!allocInvoice) return setActionError("اختر الفاتورة المراد التخصيص عليها.");
+    if (!(Number(allocAmount) > 0)) return setActionError("أدخل مبلغ تخصيص صحيحًا أكبر من صفر.");
+    if (Number(allocAmount) > Number(adv.remaining_amount)) {
+      return setActionError("مبلغ التخصيص أكبر من المتبقي من الدفعة المقدمة.");
+    }
+    if (selectedAllocInvoice && Number(allocAmount) > Number(selectedAllocInvoice.remaining_amount)) {
+      return setActionError("مبلغ التخصيص أكبر من المتبقي من الفاتورة المختارة.");
+    }
+    if (allocDate && allocDate < adv.advance_date) {
+      return setActionError("تاريخ التخصيص لا يسبق تاريخ الدفعة المقدمة.");
+    }
+    await runAction(adv.id, async () => {
+      await apiPost<CustomerAdvance>(`/retail/customer-advances/${adv.id}/allocate/`, {
+        invoice: Number(allocInvoice),
+        amount: Number(allocAmount),
+        allocation_date: allocDate || undefined,
+        notes: allocNotes || undefined,
+      });
+      setAllocatingId(null);
+    });
+  };
+
+  const openRefund = (adv: CustomerAdvance) => {
+    closeForms();
+    setActionError(null);
+    setRefundingId(adv.id);
+    setRefundAmount(String(Number(adv.remaining_amount)));
+    setRefundDate(today());
+    setRefundTreasury(adv.treasury_account ? String(adv.treasury_account) : "");
+    setRefundNotes("");
+  };
+
+  const refundTreasuryOptions = (adv: CustomerAdvance): TreasuryAccount[] => {
+    const options = lookups.treasury.data ?? [];
+    if (adv.branch == null) return options;
+    return [...options].sort((a, b) => {
+      const aSame = a.branch === adv.branch ? 0 : 1;
+      const bSame = b.branch === adv.branch ? 0 : 1;
+      return aSame - bSame;
+    });
+  };
+
+  const submitRefund = async (adv: CustomerAdvance) => {
+    if (!(Number(refundAmount) > 0)) return setActionError("أدخل مبلغ رد صحيحًا أكبر من صفر.");
+    if (Number(refundAmount) > Number(adv.remaining_amount)) {
+      return setActionError("مبلغ الرد أكبر من الرصيد غير المستهلك من الدفعة المقدمة.");
+    }
+    if (refundDate && refundDate < adv.advance_date) {
+      return setActionError("تاريخ الرد لا يسبق تاريخ الدفعة المقدمة.");
+    }
+    await runAction(adv.id, async () => {
+      await apiPost<CustomerAdvance>(`/retail/customer-advances/${adv.id}/refund/`, {
+        amount: Number(refundAmount),
+        refund_date: refundDate || undefined,
+        treasury_account: refundTreasury ? Number(refundTreasury) : undefined,
+        notes: refundNotes || undefined,
+      });
+      setRefundingId(null);
+    });
+  };
+
   const reverseAdvance = async (adv: CustomerAdvance) => {
     if (!window.confirm(`عكس الدفعة المقدمة ${adv.number ?? adv.id}؟ سيُردّ المبلغ من الخزينة ويُلغى الالتزام.`)) return;
     await runAction(adv.id, () =>
@@ -154,6 +311,36 @@ export default function CustomerAdvancesPage() {
     await runAction(adv.id, () =>
       apiPostNoBody<CustomerAdvance>(
         `/retail/customer-advances/${adv.id}/recognitions/${recognitionId}/reverse/`,
+      ),
+    );
+  };
+
+  const reverseAllocation = async (adv: CustomerAdvance, allocation: CustomerAdvanceAllocation) => {
+    if (
+      !window.confirm(
+        `عكس تخصيص ${fmtMoney(allocation.amount)} على الفاتورة ${allocation.invoice_number ?? allocation.invoice}؟ سيعود المبلغ إلى متبقي الدفعة ومتبقي الفاتورة.`,
+      )
+    ) {
+      return;
+    }
+    await runAction(adv.id, () =>
+      apiPostNoBody<CustomerAdvance>(
+        `/retail/customer-advances/${adv.id}/allocations/${allocation.id}/reverse/`,
+      ),
+    );
+  };
+
+  const reverseRefund = async (adv: CustomerAdvance, refund: CustomerAdvanceRefund) => {
+    if (
+      !window.confirm(
+        `عكس رد ${fmtMoney(refund.amount)} للعميل؟ سيعود المبلغ إلى متبقي الدفعة المقدمة.`,
+      )
+    ) {
+      return;
+    }
+    await runAction(adv.id, () =>
+      apiPostNoBody<CustomerAdvance>(
+        `/retail/customer-advances/${adv.id}/refunds/${refund.id}/reverse/`,
       ),
     );
   };
@@ -263,38 +450,75 @@ export default function CustomerAdvancesPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th>
-                  <th>المبلغ</th><th>المعترف به</th><th>المتبقي</th><th>الحالة</th><th>إجراءات</th>
+                  <th>الدفعة</th><th>العميل</th><th>المبلغ</th><th>المعترف به</th>
+                  <th>المخصص</th><th>المردود</th><th>المتبقي</th><th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
                 {(advances.data ?? []).map((adv) => {
-                  const badge = STATUS_BADGE[adv.status] ?? { label: adv.status, tone: "grey" as BadgeTone };
+                  const badge =
+                    STATUS_BADGE[adv.status] ??
+                    { label: adv.status, tone: "grey" as BadgeTone };
                   const remaining = Number(adv.remaining_amount);
                   const busy = busyId === adv.id;
+                  const canConsume = canPost && adv.status !== "REVERSED" && remaining > 0;
                   return (
                     <Fragment key={adv.id}>
                       <tr>
-                        <td>{adv.number ?? adv.id}</td>
-                        <td className="nowrap">{fmtDateDMY(adv.advance_date)}</td>
+                        <td>
+                          <div className="nowrap">{adv.number ?? adv.id}</div>
+                          <div className="muted small">{fmtDateDMY(adv.advance_date)}</div>
+                        </td>
                         <td>{adv.customer_name ?? "—"}</td>
-                        <td>{adv.treasury_account_name ?? "—"}</td>
                         <td>{fmtMoney(adv.amount)}</td>
                         <td>{fmtMoney(adv.recognized_amount)}</td>
+                        <td>{fmtMoney(adv.allocated_amount ?? 0)}</td>
+                        <td>{fmtMoney(adv.refunded_amount ?? 0)}</td>
                         <td>{fmtMoney(remaining)}</td>
                         <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
-                        <td>
-                          {canPost && adv.status !== "REVERSED" && remaining > 0 && (
-                            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => (recognizingId === adv.id ? setRecognizingId(null) : openRecognize(adv))}>
-                              اعتراف بالإيراد
-                            </Button>
-                          )}{" "}
-                          {canPost && adv.status !== "REVERSED" && (
-                            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => reverseAdvance(adv)}>
-                              عكس الدفعة
-                            </Button>
+                        <td className="actions-cell">
+                        <div className="row-menu-wrap">
+                          <Button
+                            plain
+                            className="icon-btn"
+                            type="button"
+                            aria-label="إجراءات"
+                            aria-haspopup="menu"
+                            aria-expanded={menuFor === adv.id}
+                            disabled={busy}
+                            onClick={() => setMenuFor(menuFor === adv.id ? null : adv.id)}
+                          >
+                            ⋯
+                          </Button>
+                          {menuFor === adv.id && (
+                            <div className="row-menu" role="menu">
+                              {canConsume && (
+                                <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); void openAllocate(adv); }}>
+                                  تخصيص على فاتورة
+                                </Button>
+                              )}
+                              {canConsume && (
+                                <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); openRefund(adv); }}>
+                                  رد للعميل
+                                </Button>
+                              )}
+                              {canConsume && (
+                                <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); openRecognize(adv); }}>
+                                  اعتراف بالإيراد
+                                </Button>
+                              )}
+                              <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); setDetailsId(detailsId === adv.id ? null : adv.id); }}>
+                                {detailsId === adv.id ? "إخفاء التخصيصات والردود" : "التخصيصات والردود"}
+                              </Button>
+                              {canPost && adv.status !== "REVERSED" && (
+                                <Button plain className="menu-item danger" type="button" disabled={busy} onClick={() => { setMenuFor(null); void reverseAdvance(adv); }}>
+                                  عكس الدفعة
+                                </Button>
+                              )}
+                            </div>
                           )}
-                        </td>
+                        </div>
+                      </td>
                       </tr>
                       {recognizingId === adv.id && (
                         <tr key={`${adv.id}-recognize`}>
@@ -322,7 +546,109 @@ export default function CustomerAdvancesPage() {
                               <Button variant="primary" type="button" disabled={busy} onClick={() => submitRecognize(adv)}>
                                 {busy ? "جارٍ الاعتراف…" : "تأكيد الاعتراف"}
                               </Button>
-                              <Button variant="primary" type="button" disabled={busy} onClick={() => setRecognizingId(null)}>
+                              <Button variant="outline-secondary" type="button" disabled={busy} onClick={() => setRecognizingId(null)}>
+                                إلغاء
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      {allocatingId === adv.id && (
+                        <tr key={`${adv.id}-allocate`}>
+                          <td colSpan={9}>
+                            <div className="form-grid">
+                              <label className="field">
+                                <span>الفاتورة *</span>
+                                <select
+                                  value={allocInvoice}
+                                  onChange={(e) => onAllocInvoiceChange(adv, e.target.value)}
+                                  disabled={allocInvoicesLoading}
+                                >
+                                  <option value="">
+                                    {allocInvoicesLoading
+                                      ? "جارٍ جلب فواتير العميل…"
+                                      : allocInvoices.length === 0
+                                        ? "لا توجد فواتير مرحّلة بمتبقٍ لهذا العميل"
+                                        : "— اختر الفاتورة —"}
+                                  </option>
+                                  {allocInvoices.map((inv) => (
+                                    <option key={inv.id} value={String(inv.id)}>
+                                      {inv.number ?? inv.id}
+                                      {inv.invoice_date ? ` — ${fmtDateDMY(inv.invoice_date)}` : ""}
+                                      {` — المتبقي ${fmtMoney(inv.remaining_amount ?? 0)}`}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="field">
+                                <span>مبلغ التخصيص *</span>
+                                <input type="number" step="0.01" min="0" max={allocMax(adv)}
+                                  value={allocAmount} onChange={(e) => setAllocAmount(e.target.value)} />
+                              </label>
+                              <label className="field">
+                                <span>تاريخ التخصيص</span>
+                                <DateInput value={allocDate} onChange={(v) => setAllocDate(v)} />
+                              </label>
+                              <label className="field">
+                                <span>ملاحظات التخصيص</span>
+                                <input value={allocNotes} onChange={(e) => setAllocNotes(e.target.value)} />
+                              </label>
+                            </div>
+                            <p className="muted small">
+                              الحد الأقصى للتخصيص هو الأقل من متبقي الدفعة ({fmtMoney(remaining)})
+                              {selectedAllocInvoice
+                                ? ` ومتبقي الفاتورة المختارة (${fmtMoney(selectedAllocInvoice.remaining_amount)})`
+                                : ""}
+                              .
+                            </p>
+                            <div className="form-actions">
+                              <Button variant="primary" type="button" disabled={busy || allocInvoicesLoading} onClick={() => submitAllocate(adv)}>
+                                {busy ? "جارٍ التخصيص…" : "تأكيد التخصيص"}
+                              </Button>
+                              <Button variant="outline-secondary" type="button" disabled={busy} onClick={() => setAllocatingId(null)}>
+                                إلغاء
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      {refundingId === adv.id && (
+                        <tr key={`${adv.id}-refund`}>
+                          <td colSpan={9}>
+                            <div className="form-grid">
+                              <label className="field">
+                                <span>مبلغ الرد *</span>
+                                <input type="number" step="0.01" min="0" max={remaining}
+                                  value={refundAmount} onChange={(e) => setRefundAmount(e.target.value)} />
+                              </label>
+                              <label className="field">
+                                <span>تاريخ الرد</span>
+                                <DateInput value={refundDate} onChange={(v) => setRefundDate(v)} />
+                              </label>
+                              <label className="field">
+                                <span>حساب الخزينة / البنك</span>
+                                <select value={refundTreasury} onChange={(e) => setRefundTreasury(e.target.value)}>
+                                  <option value="">خزينة الدفعة (الافتراضي)</option>
+                                  {refundTreasuryOptions(adv).map((t) => (
+                                    <option key={t.id} value={String(t.id)}>
+                                      {t.name} ({t.kind})
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="field">
+                                <span>ملاحظات الرد</span>
+                                <input value={refundNotes} onChange={(e) => setRefundNotes(e.target.value)} />
+                              </label>
+                            </div>
+                            <p className="muted small">
+                              الحد الأقصى للرد هو الرصيد غير المستهلك ({fmtMoney(remaining)})، والخزينة لازم تكون من نفس فرع الدفعة.
+                            </p>
+                            <div className="form-actions">
+                              <Button variant="primary" type="button" disabled={busy} onClick={() => submitRefund(adv)}>
+                                {busy ? "جارٍ الرد…" : "تأكيد الرد"}
+                              </Button>
+                              <Button variant="outline-secondary" type="button" disabled={busy} onClick={() => setRefundingId(null)}>
                                 إلغاء
                               </Button>
                             </div>
@@ -340,7 +666,7 @@ export default function CustomerAdvancesPage() {
                                 {canPost && !rec.reversed && adv.status !== "REVERSED" && (
                                   <>
                                     {" "}
-                                    <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => reverseRecognition(adv, rec.id)}>
+                                    <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => reverseRecognition(adv, rec.id)}>
                                       عكس الاعتراف
                                     </Button>
                                   </>
@@ -348,6 +674,86 @@ export default function CustomerAdvancesPage() {
                                 {"؛ "}
                               </span>
                             ))}
+                          </td>
+                        </tr>
+                      )}
+                      {detailsId === adv.id && (
+                        <tr key={`${adv.id}-details`}>
+                          <td colSpan={9}>
+                            <p className="small"><strong>التخصيصات على الفواتير</strong></p>
+                            {(adv.allocations ?? []).length === 0 ? (
+                              <p className="muted small">لا توجد تخصيصات على فواتير لهذه الدفعة.</p>
+                            ) : (
+                              <div className="table-wrap">
+                                <table className="table">
+                                  <thead>
+                                    <tr>
+                                      <th>رقم الفاتورة</th><th>المبلغ</th><th>التاريخ</th>
+                                      <th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {(adv.allocations ?? []).map((allocation) => (
+                                      <tr key={allocation.id}>
+                                        <td>{allocation.invoice_number ?? allocation.invoice}</td>
+                                        <td>{fmtMoney(allocation.amount)}</td>
+                                        <td className="nowrap">{fmtDateDMY(allocation.allocation_date)}</td>
+                                        <td>{allocation.notes || "—"}</td>
+                                        <td>
+                                          <StatusBadge tone={allocation.reversed ? "red" : "green"}>
+                                            {allocation.reversed ? "معكوس" : "قائم"}
+                                          </StatusBadge>
+                                        </td>
+                                        <td>
+                                          {canReverse && !allocation.reversed && adv.status !== "REVERSED" && (
+                                            <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => reverseAllocation(adv, allocation)}>
+                                              عكس
+                                            </Button>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                            <p className="small"><strong>الردود للعميل</strong></p>
+                            {(adv.refunds ?? []).length === 0 ? (
+                              <p className="muted small">لا توجد ردود للعميل من هذه الدفعة.</p>
+                            ) : (
+                              <div className="table-wrap">
+                                <table className="table">
+                                  <thead>
+                                    <tr>
+                                      <th>المبلغ</th><th>التاريخ</th><th>الخزينة</th>
+                                      <th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {(adv.refunds ?? []).map((refund) => (
+                                      <tr key={refund.id}>
+                                        <td>{fmtMoney(refund.amount)}</td>
+                                        <td className="nowrap">{fmtDateDMY(refund.refund_date)}</td>
+                                        <td>{refund.treasury_account_name ?? "—"}</td>
+                                        <td>{refund.notes || "—"}</td>
+                                        <td>
+                                          <StatusBadge tone={refund.reversed ? "red" : "green"}>
+                                            {refund.reversed ? "معكوس" : "قائم"}
+                                          </StatusBadge>
+                                        </td>
+                                        <td>
+                                          {canReverse && !refund.reversed && adv.status !== "REVERSED" && (
+                                            <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => reverseRefund(adv, refund)}>
+                                              عكس
+                                            </Button>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       )}

@@ -1455,6 +1455,30 @@ export interface CustomerAdvanceRecognition {
   created_at?: string;
 }
 
+/** تخصيص دفعة مقدمة على فاتورة بيع: مدين 2140 / دائن 1100. */
+export interface CustomerAdvanceAllocation {
+  id: number;
+  invoice: number;
+  invoice_number?: string | null;
+  amount: string | number;
+  allocation_date: string;
+  reversed: boolean;
+  notes?: string | null;
+  created_at?: string;
+}
+
+/** رد جزئي/كلي من دفعة مقدمة: مدين 2140 / دائن الخزينة. */
+export interface CustomerAdvanceRefund {
+  id: number;
+  treasury_account?: number | null;
+  treasury_account_name?: string | null;
+  amount: string | number;
+  refund_date: string;
+  reversed: boolean;
+  notes?: string | null;
+  created_at?: string;
+}
+
 export interface CustomerAdvance {
   id: number;
   number?: string;
@@ -1467,10 +1491,23 @@ export interface CustomerAdvance {
   advance_date: string;
   amount: number;
   recognized_amount: number;
+  /** المخصص على فواتير والمردود للعميل — يُستقطعان من المتبقي. */
+  allocated_amount?: string | number;
+  refunded_amount?: string | number;
   remaining_amount: number;
-  status: "OPEN" | "PARTIALLY_RECOGNIZED" | "RECOGNIZED" | "REVERSED";
+  status:
+    | "OPEN"
+    | "PARTIALLY_RECOGNIZED"
+    | "RECOGNIZED"
+    | "PARTIALLY_ALLOCATED"
+    | "ALLOCATED"
+    | "PARTIALLY_REFUNDED"
+    | "REFUNDED"
+    | "REVERSED";
   notes?: string;
   recognitions?: CustomerAdvanceRecognition[];
+  allocations?: CustomerAdvanceAllocation[];
+  refunds?: CustomerAdvanceRefund[];
 }
 
 export interface SupplierAdvanceConsumption {

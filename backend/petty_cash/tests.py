@@ -19,6 +19,7 @@ from accounting.services import (
 )
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
+from core.testing import unique_company_name
 from hr.models import Employee
 from hr.services import assign_default_components, seed_company_hr_defaults
 from modules.services import activate_core_modules
@@ -32,7 +33,7 @@ from petty_cash.models import PettyCashFund
 def make_company(username="admin"):
     # اسم الشركة فريد (قيد وحدة على الاسم): مساعد الاختبار يُنادى أكثر من
     # مرة في الاختبار نفسه لشركتين، فيحمل الاسم معرّف المستخدم.
-    company = create_company_with_setup(name=f"شركة الاختبار {username}", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

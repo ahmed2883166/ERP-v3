@@ -16,6 +16,7 @@ from rest_framework.test import APIClient
 
 from core.models import User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from hr.models import Department, Employee, JobPosition
 from import_export.services import ENTITY_DEFS
 from modules.services import activate_core_modules
@@ -28,7 +29,7 @@ from hr.services import seed_company_hr_defaults
 
 
 def make_company(username="admin"):
-    company = create_company_with_setup(name=f"شركة الاختبار {username}", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

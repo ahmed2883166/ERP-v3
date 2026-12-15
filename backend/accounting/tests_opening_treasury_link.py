@@ -13,6 +13,7 @@ from accounting.opening import opening_entry_status, post_opening_entry
 from accounting.services import seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
@@ -27,7 +28,7 @@ def _balance(company, code):
 
 class TreasuryLinkedAccountOpeningTests(TestCase):
     def setUp(self):
-        self.company = create_company_with_setup(name="شركة الاختبار")
+        self.company = create_company_with_setup(name=unique_company_name())
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()

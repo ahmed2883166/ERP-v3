@@ -11,6 +11,7 @@ from accounting.models import JournalEntry
 from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
+from core.testing import unique_company_name
 from hr.models import (
     Employee,
     EmployeeComponent,
@@ -29,7 +30,7 @@ JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
 
 def make_company(country="EG", currency="EGP", username="admin"):
     company = create_company_with_setup(
-        name=f"شركة الاختبار {username}",
+        name=unique_company_name(),
         currency_code=currency,
         country=country,
     )

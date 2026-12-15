@@ -151,8 +151,9 @@ class CompanyCreateWithSetupTests(TestCase):
     def test_duplicate_name_is_rejected(self):
         from retail.tests import make_company
 
-        make_company()
-        resp = self.client.post(URL, _payload(name="شركة الاختبار"), format="json")
+        company, _, _ = make_company()
+        # نفس اسم الشركة القائمة (بعد trim/lower) يُرفض بقيد الوحدة.
+        resp = self.client.post(URL, _payload(name=company.name), format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("name", resp.data)
         self.assertEqual(Company.objects.count(), 1)

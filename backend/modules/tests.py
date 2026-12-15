@@ -6,6 +6,7 @@ from rest_framework.test import APIClient
 from accounting.services import seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
+from core.testing import unique_company_name
 from modules.models import CompanyModule, Module
 from modules.registry import ACTIVITIES, MODULE_APPS, REGISTRY, REGISTRY_BY_CODE
 from modules.services import (
@@ -19,7 +20,7 @@ from permissions.services import assign_role, seed_default_roles
 
 
 def make_company():
-    company = create_company_with_setup(name="شركة الاختبار")
+    company = create_company_with_setup(name=unique_company_name())
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

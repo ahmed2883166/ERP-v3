@@ -15,6 +15,7 @@ from accounting.models import JournalEntry
 from accounting.services import effective_journal_lines, get_account, seed_default_chart
 from core.models import Period
 from core.services import create_company_with_setup, create_fiscal_year
+from core.testing import unique_company_name
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -42,7 +43,7 @@ def gl_balance(company, code, *, through=None):
 
 class ClosedPeriodReversalTests(TestCase):
     def setUp(self):
-        self.company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
+        self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
         seed_default_chart(self.company)
         create_fiscal_year(self.company, 2026)
         create_fiscal_year(self.company, 2027)

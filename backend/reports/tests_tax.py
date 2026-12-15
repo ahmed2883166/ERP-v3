@@ -14,6 +14,7 @@ from rest_framework.test import APIClient
 from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
+from core.testing import unique_company_name
 from hr.models import Employee, PayrollCycle, PayrollRuleSet
 from hr.services import (
     approve_cycle,
@@ -60,7 +61,7 @@ FEB_2027 = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
 
 def make_tax_company(country="EG", currency="EGP", username="admin"):
     company = create_company_with_setup(
-        name="شركة الاختبار",
+        name=unique_company_name(),
         currency_code=currency,
         country=country,
     )

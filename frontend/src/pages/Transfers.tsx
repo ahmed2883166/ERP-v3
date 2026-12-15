@@ -60,6 +60,24 @@ const TRANSFER_STATUS_AR: Record<string, string> = {
 
 const RECEIVABLE = ["IN_TRANSIT", "PARTIALLY_RECEIVED", "RECEIVED_WITH_DISCREPANCY"];
 
+/** استلام تحويل: كل تأكيد استلام يُسجَّل مستندًا مستقلًا (GET transfers/{id}/receipts/). */
+interface TransferReceiptLine {
+  id: number;
+  product_name?: string | null;
+  quantity_received: string;
+  shortage_quantity?: string | null;
+}
+
+interface TransferReceipt {
+  id: number;
+  number: string;
+  receipt_date: string;
+  received_by_name?: string | null;
+  close_transfer: boolean;
+  notes?: string;
+  lines?: TransferReceiptLine[];
+}
+
 export default function TransfersPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -90,6 +108,29 @@ export default function TransfersPage() {
   const [receiverName, setReceiverName] = useState("");
   const [receiveError, setReceiveError] = useState<string | null>(null);
   const [receiving, setReceiving] = useState(false);
+  // سجل استلامات التحويل: البيانات موجودة في الـAPI وكانت الشاشة لا تعرضها.
+  const [receiptsFor, setReceiptsFor] = useState<number | null>(null);
+  const [receiptsData, setReceiptsData] = useState<TransferReceipt[]>([]);
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
+  const [receiptsError, setReceiptsError] = useState<string | null>(null);
+
+  const toggleReceipts = async (transferId: number) => {
+    if (receiptsFor === transferId) {
+      setReceiptsFor(null);
+      return;
+    }
+    setReceiptsFor(transferId);
+    setReceiptsError(null);
+    setReceiptsLoading(true);
+    try {
+      setReceiptsData(await apiGet<TransferReceipt[]>(`/retail/transfers/${transferId}/receipts/`));
+    } catch (err) {
+      setReceiptsData([]);
+      setReceiptsError(err instanceof Error ? err.message : "تعذّر جلب استلامات التحويل");
+    } finally {
+      setReceiptsLoading(false);
+    }
+  };
 
   const fromWarehouses = useLoad<WarehouseOption[]>(
     () =>
@@ -309,7 +350,7 @@ export default function TransfersPage() {
               <thead>
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>من</th><th>إلى</th><th>الحالة</th><th>البنود</th>
-                  {canPost && <th>إجراءات</th>}
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -325,8 +366,13 @@ export default function TransfersPage() {
                         {t.has_discrepancy ? " ⚠ فرق" : ""}
                       </td>
                       <td>{linesSummary(t)}</td>
-                      {canPost && (
-                        <td className="row-actions">
+                      <td className="row-actions">
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleReceipts(t.id)}
+                        >
+                          {receiptsFor === t.id ? "إخفاء الاستلامات" : "الاستلامات"}
+                        </Button>
+                        {canPost && (
+                          <>
                           {t.status === "DRAFT" && (
                             <>
                               <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "post", docNumber(t))}
@@ -345,9 +391,52 @@ export default function TransfersPage() {
                               تأكيد الاستلام
                             </Button>
                           )}
-                        </td>
-                      )}
+                          </>
+                        )}
+                      </td>
                     </tr>
+                    {receiptsFor === t.id && (
+                      <tr key={`${t.id}-receipts`}>
+                        <td colSpan={7}>
+                          <h3 className="sub-title">استلامات التحويل {docNumber(t)}</h3>
+                          <ErrorBox message={receiptsError} />
+                          {receiptsLoading ? (
+                            <Loading />
+                          ) : receiptsData.length === 0 ? (
+                            <p className="muted small">لا استلامات مسجلة لهذا التحويل بعد.</p>
+                          ) : (
+                            <div className="table-wrap">
+                              <table className="table">
+                                <thead>
+                                  <tr>
+                                    <th>رقم الاستلام</th><th>التاريخ</th><th>المستلِم</th>
+                                    <th>أغلق التحويل</th><th>الكميات المستلمة</th><th>ملاحظات</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {receiptsData.map((r) => (
+                                    <tr key={r.id}>
+                                      <td>{r.number}</td>
+                                      <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>
+                                      <td>{r.received_by_name ?? "—"}</td>
+                                      <td>{r.close_transfer ? "نعم" : "لا"}</td>
+                                      <td>
+                                        {(r.lines ?? []).length === 0
+                                          ? "—"
+                                          : (r.lines ?? [])
+                                              .map((l) => `${l.product_name ?? "?"}: ${l.quantity_received}`)
+                                              .join("، ")}
+                                      </td>
+                                      <td>{r.notes || "—"}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )}
                     {receivingId === t.id && (
                       <tr key={`${t.id}-receive`}>
                         <td colSpan={canPost ? 7 : 6}>

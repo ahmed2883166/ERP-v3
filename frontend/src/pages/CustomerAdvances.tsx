@@ -68,7 +68,7 @@ export default function CustomerAdvancesPage() {
   const [recRevenueCode, setRecRevenueCode] = useState("4000");
   const [recNotes, setRecNotes] = useState("");
 
-  // تخصيص على فاتورة (نموذج مضمّن أسفل الصف).
+  // تخصيص يدوي (نموذج مضمّن أسفل الصف).
   const [allocatingId, setAllocatingId] = useState<number | null>(null);
   const [allocInvoices, setAllocInvoices] = useState<InvoiceOption[]>([]);
   const [allocInvoicesLoading, setAllocInvoicesLoading] = useState(false);
@@ -306,6 +306,19 @@ export default function CustomerAdvancesPage() {
     );
   };
 
+  const toggleAutoAllocationLock = async (adv: CustomerAdvance) => {
+    const next = !adv.lock_auto_allocation;
+    const message = next
+      ? `قفل الدفعة ${adv.number ?? adv.id} من التخصيص التلقائي؟ لن تستهلكها الفواتير الآجلة القادمة حتى يُفتح القفل، ويظل متبقيها ${fmtMoney(Number(adv.remaining_amount))} كما هو.`
+      : `فتح الدفعة ${adv.number ?? adv.id} للتخصيص التلقائي؟ ستعود مؤهلة لاستهلاك الفواتير الآجلة القادمة.`;
+    if (!window.confirm(message)) return;
+    await runAction(adv.id, () =>
+      apiPost<CustomerAdvance>(`/retail/customer-advances/${adv.id}/auto-allocation-lock/`, {
+        locked: next,
+      }),
+    );
+  };
+
   const reverseRecognition = async (adv: CustomerAdvance, recognitionId: number) => {
     if (!window.confirm("عكس هذا الاعتراف بالإيراد؟ سيعود المبلغ إلى التزام الإيراد المقدم.")) return;
     await runAction(adv.id, () =>
@@ -462,6 +475,10 @@ export default function CustomerAdvancesPage() {
                   const remaining = Number(adv.remaining_amount);
                   const busy = busyId === adv.id;
                   const canConsume = canPost && adv.status !== "REVERSED" && remaining > 0;
+                  // الشارة تعني شيئًا واحدًا: الدفعة مقفولة بمفتاح
+                  // lock_auto_allocation. التخصيص اليدوي يستثني مبلغه وحده،
+                  // فلا يقفل باقي الدفعة ولا يُظهر الشارة.
+                  const autoLocked = Boolean(adv.lock_auto_allocation);
                   return (
                     <Fragment key={adv.id}>
                       <tr>
@@ -475,7 +492,14 @@ export default function CustomerAdvancesPage() {
                         <td>{fmtMoney(adv.allocated_amount ?? 0)}</td>
                         <td>{fmtMoney(adv.refunded_amount ?? 0)}</td>
                         <td>{fmtMoney(remaining)}</td>
-                        <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
+                        <td>
+                          <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
+                          {autoLocked && (
+                            <div>
+                              <StatusBadge tone="amber">تحت تحكم محاسبي</StatusBadge>
+                            </div>
+                          )}
+                        </td>
                         <td className="actions-cell">
                         <div className="row-menu-wrap">
                           <Button
@@ -494,7 +518,7 @@ export default function CustomerAdvancesPage() {
                             <div className="row-menu" role="menu">
                               {canConsume && (
                                 <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); void openAllocate(adv); }}>
-                                  تخصيص على فاتورة
+                                  تخصيص يدوي
                                 </Button>
                               )}
                               {canConsume && (
@@ -505,6 +529,13 @@ export default function CustomerAdvancesPage() {
                               {canConsume && (
                                 <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); openRecognize(adv); }}>
                                   اعتراف بالإيراد
+                                </Button>
+                              )}
+                              {canPost && adv.status !== "REVERSED" && (
+                                <Button plain className="menu-item" type="button" disabled={busy} onClick={() => { setMenuFor(null); void toggleAutoAllocationLock(adv); }}>
+                                  {adv.lock_auto_allocation
+                                    ? "فتح التخصيص التلقائي للدفعة"
+                                    : "اقفل الدفعة من التخصيص التلقائي"}
                                 </Button>
                               )}
                               <Button plain className="menu-item" type="button" onClick={() => { setMenuFor(null); setDetailsId(detailsId === adv.id ? null : adv.id); }}>
@@ -688,16 +719,22 @@ export default function CustomerAdvancesPage() {
                                 <table className="table">
                                   <thead>
                                     <tr>
-                                      <th>رقم الفاتورة</th><th>المبلغ</th><th>التاريخ</th>
-                                      <th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
+                                      <th>التاريخ</th><th>رقم الفاتورة</th><th>المبلغ</th>
+                                      <th>المصدر</th><th>خصّصه</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
                                     </tr>
                                   </thead>
                                   <tbody>
                                     {(adv.allocations ?? []).map((allocation) => (
                                       <tr key={allocation.id}>
+                                        <td className="nowrap">{fmtDateDMY(allocation.allocation_date)}</td>
                                         <td>{allocation.invoice_number ?? allocation.invoice}</td>
                                         <td>{fmtMoney(allocation.amount)}</td>
-                                        <td className="nowrap">{fmtDateDMY(allocation.allocation_date)}</td>
+                                        <td>
+                                          <StatusBadge tone={allocation.origin === "MANUAL" ? "amber" : "blue"}>
+                                            {allocation.origin === "MANUAL" ? "يدوي" : "تلقائي"}
+                                          </StatusBadge>
+                                        </td>
+                                        <td>{allocation.created_by_name || "—"}</td>
                                         <td>{allocation.notes || "—"}</td>
                                         <td>
                                           <StatusBadge tone={allocation.reversed ? "red" : "green"}>

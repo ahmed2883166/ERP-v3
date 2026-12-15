@@ -6328,11 +6328,17 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
     return advance
 
 
-def _post_customer_advance_allocation(advance, invoice, amount, *, allocation_date, notes="", created_by=None):
+def _post_customer_advance_allocation(
+    advance, invoice, amount, *, allocation_date, notes="", created_by=None, origin="AUTO"
+):
     """ترحيل تخصيص واحد: مدين 2140 / دائن 1100 + سجل التخصيص + تحديث الدفعة.
 
     القيد منفصل عن قيد الفاتورة، فله مسار عكس مستقل (reverse_customer_advance_allocation)
     ومزامنة عند عكسه من دفتر اليومية. القفل على الدفعة مسؤولية المستدعي.
+
+    origin: AUTO (استهلاك تلقائي عند الترحيل) أو MANUAL (قرار محاسب على
+    دفعة وفاتورة محددتين). كل تخصيص يدوي يُسجَّل في سجل التدقيق بمن
+    أنشأه ووقته والمبلغ والدفعة والفاتورة.
     """
     entry = post_journal(
         company=advance.company,
@@ -6357,6 +6363,7 @@ def _post_customer_advance_allocation(advance, invoice, amount, *, allocation_da
         amount=amount,
         allocation_date=allocation_date,
         journal_entry=entry,
+        origin=origin,
         notes=notes,
         created_by=created_by,
     )
@@ -6372,6 +6379,9 @@ def _post_customer_advance_allocation(advance, invoice, amount, *, allocation_da
         branch=getattr(advance, "branch", None),
         label=advance.number,
         details={
+            "origin": origin,
+            "allocation": allocation.pk,
+            "advance_number": advance.number,
             "invoice": invoice.pk,
             "invoice_number": invoice.number,
             "amount": str(amount),
@@ -6424,8 +6434,16 @@ def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None,
     remaining_invoice = invoice_remaining_for_allocation(advance.company, invoice)
     if amount > remaining_invoice:
         raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من المتبقي على الفاتورة ({remaining_invoice}).")
+    # تخصيص يدوي صريح: يتخطى ترتيب الأقدم أولًا، ويخرج الدفعة من
+    # الاستهلاك التلقائي بعد ذلك (consume_customer_advances_on_invoice).
     return _post_customer_advance_allocation(
-        advance, invoice, amount, allocation_date=allocation_date, notes=notes, created_by=created_by
+        advance,
+        invoice,
+        amount,
+        allocation_date=allocation_date,
+        notes=notes,
+        created_by=created_by,
+        origin=CustomerAdvanceAllocation.Origin.MANUAL,
     )
 
 
@@ -6438,6 +6456,10 @@ def consume_customer_advances_on_invoice(invoice, user=None):
     المنبع) فقط — فيبقى الفائض مقدمًا مفتوحًا لفاتورة لاحقة. بلا هذا
     الاستهلاك يبقى الإيراد صحيحًا لكن ذمة العميل قائمة رغم سداده بالدفعة
     المقدمة، فيُطالب مرتين.
+
+    التخصيص اليدوي يستثني مبلغه وحده (allocated_amount)، والباقي يظل
+    مؤهلًا للاستهلاك التلقائي. وإخراج الدفعة كلها من التلقائي قرار
+    محاسب صريح بمفتاح lock_auto_allocation على الدفعة.
     """
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
         return []
@@ -6453,6 +6475,7 @@ def consume_customer_advances_on_invoice(invoice, user=None):
             advance_date__lte=invoice.invoice_date,
         )
         .exclude(status=CustomerAdvance.Status.REVERSED)
+        .filter(lock_auto_allocation=False)
         .order_by("advance_date", "id")
     )
     allocations = []
@@ -6471,6 +6494,7 @@ def consume_customer_advances_on_invoice(invoice, user=None):
                 allocation_date=invoice.invoice_date,
                 notes="تخصيص تلقائي عند ترحيل الفاتورة",
                 created_by=user,
+                origin=CustomerAdvanceAllocation.Origin.AUTO,
             )
         )
         owed -= take
@@ -6504,8 +6528,10 @@ def reverse_customer_advance_allocation(allocation, *, created_by=None) -> Custo
             branch=getattr(advance, "branch", None),
             label=advance.number,
             details={
-                "invoice": allocation.invoice_id,
+                "origin": allocation.origin,
                 "allocation": allocation.pk,
+                "advance_number": advance.number,
+                "invoice": allocation.invoice_id,
                 "amount": str(allocation.amount),
                 "allocated_after": str(advance.allocated_amount),
                 "status": advance.status,
@@ -6528,14 +6554,50 @@ def reverse_customer_advance_allocation(allocation, *, created_by=None) -> Custo
         branch=getattr(advance, "branch", None),
         label=advance.number,
         details={
-            "invoice": allocation.invoice_id,
+            "origin": allocation.origin,
             "allocation": allocation.pk,
+            "advance_number": advance.number,
+            "invoice": allocation.invoice_id,
             "amount": str(allocation.amount),
             "allocated_after": str(advance.allocated_amount),
             "status": advance.status,
         },
     )
     return allocation
+
+
+@transaction.atomic
+def set_customer_advance_auto_allocation_lock(advance, *, locked, created_by=None) -> CustomerAdvance:
+    """قفل/فتح الاستهلاك التلقائي للدفعة: الدفعة كلها تخرج من التخصيص
+    التلقائي عند ترحيل الفواتير ما دام المفتاح مفتوحًا، ثم تعود مؤهلة
+    عند إقفاله. لا يمس أي رصيد ولا قيد، ويُسجَّل في سجل التدقيق.
+    """
+    advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
+    locked = bool(locked)
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا يمكن تغيير قفل التخصيص التلقائي.")
+    previous = advance.lock_auto_allocation
+    if previous == locked:
+        return advance
+    advance.lock_auto_allocation = locked
+    advance.save(update_fields=["lock_auto_allocation"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="lock_auto_allocation" if locked else "unlock_auto_allocation",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={
+            "advance_number": advance.number,
+            "locked": locked,
+            "previous": previous,
+            "customer_id": advance.customer_id,
+            "remaining_amount": str(advance.remaining_amount),
+        },
+    )
+    return advance
 
 
 @transaction.atomic

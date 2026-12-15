@@ -2494,6 +2494,10 @@ class CustomerAdvanceAllocationSerializer(CompanyScopedRelatedFieldsMixin, seria
     """تخصيص دفعة مقدمة على فاتورة (عرض للقراءة فقط)."""
 
     invoice_number = serializers.CharField(source="invoice.number", read_only=True)
+    # مين عمل التخصيص: معرّفه واسمه المعروض (الاسم الكامل وإلا اسم الدخول) —
+    # التخصيص قرار محاسبي، فالسطر يجب أن يقول صاحبه لا المبلغ وحده.
+    created_by = serializers.PrimaryKeyRelatedField(read_only=True)
+    created_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerAdvanceAllocation
@@ -2503,11 +2507,20 @@ class CustomerAdvanceAllocationSerializer(CompanyScopedRelatedFieldsMixin, seria
             "invoice_number",
             "amount",
             "allocation_date",
+            "origin",
             "reversed",
             "notes",
+            "created_by",
+            "created_by_name",
             "created_at",
         ]
         read_only_fields = fields
+
+    def get_created_by_name(self, obj):
+        if obj.created_by_id is None:
+            return None
+        name = (obj.created_by.get_full_name() or "").strip()
+        return name or obj.created_by.username
 
 
 class CustomerAdvanceRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -2557,6 +2570,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "recognized_amount",
             "allocated_amount",
             "refunded_amount",
+            "lock_auto_allocation",
             "remaining_amount",
             "status",
             "notes",
@@ -2572,6 +2586,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "recognized_amount",
             "allocated_amount",
             "refunded_amount",
+            "lock_auto_allocation",
             "status",
             "created_at",
             "recognitions",
@@ -2640,6 +2655,12 @@ class CustomerAdvanceAllocateSerializer(CompanyScopedRelatedFieldsMixin, seriali
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     allocation_date = BlankableDateField()
     notes = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default="")
+
+
+class CustomerAdvanceAutoAllocationLockSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """قفل/فتح الاستهلاك التلقائي: Boolean صريح لا نص."""
+
+    locked = serializers.BooleanField()
 
 
 class CustomerAdvanceRefundRequestSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

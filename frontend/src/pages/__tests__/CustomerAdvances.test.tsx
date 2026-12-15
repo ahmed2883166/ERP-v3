@@ -208,7 +208,7 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
 
   it("التخصيص على فاتورة: يجلب فواتير العميل ويقترح الأقل من متبقي الدفعة والفاتورة", async () => {
     await renderPage();
-    openRowAction("تخصيص على فاتورة");
+    openRowAction("تخصيص يدوي");
     await waitFor(() =>
       expect(apiGet).toHaveBeenCalledWith(
         expect.stringContaining("/retail/invoices/?company=1&customer=1&status=POSTED"),
@@ -229,7 +229,7 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
 
   it("التخصيص يرفض مبلغًا أكبر من متبقي الدفعة قبل الإرسال", async () => {
     await renderPage();
-    openRowAction("تخصيص على فاتورة");
+    openRowAction("تخصيص يدوي");
     const invoiceSelect = screen.getByLabelText(/الفاتورة/) as HTMLSelectElement;
     await waitFor(() => expect(invoiceSelect.options.length).toBeGreaterThan(1));
     fireEvent.change(invoiceSelect, { target: { value: "9" } });

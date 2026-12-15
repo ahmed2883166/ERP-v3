@@ -2191,6 +2191,10 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     recognized_amount = models.DecimalField("المعترف به إيرادًا", default=Decimal("0"), **MONEY)
     allocated_amount = models.DecimalField("المخصص على فواتير", default=Decimal("0"), **MONEY)
     refunded_amount = models.DecimalField("المردود للعميل", default=Decimal("0"), **MONEY)
+    # قفل الاستهلاك التلقائي: مفتوح = الدفعة كلها خارج التخصيص التلقائي
+    # عند ترحيل الفواتير حتى يُقفل المفتاح. التخصيص اليدوي وحده لا يخرج
+    # الدفعة: يستثني مبلغه فقط (allocated_amount)، والباقي يظل مؤهلًا.
+    lock_auto_allocation = models.BooleanField("قفل التخصيص التلقائي", default=False)
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.OPEN)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
@@ -2281,8 +2285,18 @@ class CustomerAdvanceAllocation(models.Model):
         verbose_name="الفاتورة",
         related_name="advance_allocations",
     )
+
+    class Origin(models.TextChoices):
+        # AUTO: استهلاك تلقائي عند ترحيل الفاتورة (الأقدم أولًا).
+        # MANUAL: قرار محاسب صريح على دفعة وفاتورة محددتين. يستثني
+        # مبلغه وحده من الاستهلاك التلقائي؛ وإخراج الدفعة كلها من
+        # التلقائي يحتاج قفل lock_auto_allocation على الدفعة.
+        AUTO = "AUTO", "تلقائي عند ترحيل الفاتورة"
+        MANUAL = "MANUAL", "يدوي من المحاسب"
+
     amount = models.DecimalField("المبلغ المخصص", **MONEY)
     allocation_date = models.DateField("تاريخ التخصيص")
+    origin = models.CharField("مصدر التخصيص", max_length=8, choices=Origin.choices, default=Origin.AUTO)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,

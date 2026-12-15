@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum
+from django.db.models import DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -55,6 +55,7 @@ from .models import (
 from .serializers import (
     CategorySerializer,
     CustomerAdvanceAllocateSerializer,
+    CustomerAdvanceAutoAllocationLockSerializer,
     CustomerAdvanceRecognizeSerializer,
     CustomerAdvanceRefundRequestSerializer,
     CustomerAdvanceSerializer,
@@ -2166,7 +2167,16 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     queryset = (
         CustomerAdvance.objects.select_related("customer", "branch", "treasury_account")
-        .prefetch_related("recognitions", "allocations", "refunds")
+        .prefetch_related(
+            "recognitions",
+            "refunds",
+            Prefetch(
+                "allocations",
+                queryset=CustomerAdvanceAllocation.objects.select_related("invoice", "created_by").order_by(
+                    "-allocation_date", "-id"
+                ),
+            ),
+        )
         .all()
     )
     serializer_class = CustomerAdvanceSerializer
@@ -2180,6 +2190,7 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "recognize": ("retail", "post"),
         "allocate": ("retail", "post"),
         "refund": ("retail", "post"),
+        "auto_allocation_lock": ("retail", "post"),
         "reverse": ("retail", "reverse"),
         "reverse_allocation": ("retail", "reverse"),
         "reverse_refund": ("retail", "reverse"),
@@ -2259,6 +2270,21 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 notes=payload.get("notes") or "",
                 created_by=request.user,
             )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="auto-allocation-lock")
+    def auto_allocation_lock(self, request, pk=None):
+        """قفل/فتح خروج الدفعة من التخصيص التلقائي (يُسجَّل في التدقيق)."""
+        from .services import set_customer_advance_auto_allocation_lock
+
+        advance = self.get_object()
+        try:
+            payload = _validated(
+                CustomerAdvanceAutoAllocationLockSerializer, request, context=self.get_serializer_context()
+            )
+            set_customer_advance_auto_allocation_lock(advance, locked=payload["locked"], created_by=request.user)
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)

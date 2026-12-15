@@ -5,21 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0026_company_name_unique'),
-        ('retail', '0039_stockcostlayer_batch'),
-        ('warehouses', '0005_wh_transfer_number_at_posting'),
+        ("core", "0026_company_name_unique"),
+        ("retail", "0039_stockcostlayer_batch"),
+        ("warehouses", "0005_wh_transfer_number_at_posting"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AddIndex(
-            model_name='stockmovement',
-            index=models.Index(fields=['company', 'warehouse', 'product', 'created_at'], name='retail_stoc_company_f4a811_idx'),
+            model_name="stockmovement",
+            index=models.Index(
+                fields=["company", "warehouse", "product", "created_at"], name="retail_stoc_company_f4a811_idx"
+            ),
         ),
         migrations.AddIndex(
-            model_name='stockmovement',
-            index=models.Index(fields=['company', 'product', 'created_at'], name='retail_stoc_company_3962f1_idx'),
+            model_name="stockmovement",
+            index=models.Index(fields=["company", "product", "created_at"], name="retail_stoc_company_3962f1_idx"),
         ),
     ]

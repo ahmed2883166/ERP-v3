@@ -60,9 +60,7 @@ class LargestRemainderTests(TestCase):
         )
         chunks = material_return_breakdown(issue, Decimal("1.000"))
         # الكسور الثلاثة متساوية (0.3333…) والباقي 0.001 واحد، فيأخذه الأسبق.
-        self.assertEqual(
-            [c["quantity"] for c in chunks], ["0.334", "0.333", "0.333"]
-        )
+        self.assertEqual([c["quantity"] for c in chunks], ["0.334", "0.333", "0.333"])
 
     def test_proportional_split_of_two_of_three(self):
         issue = self._issue(
@@ -110,9 +108,7 @@ class MaterialIssueReturnTests(TestCase):
             amount=Decimal("100000"),
             status=Contract.Status.ACTIVE,
         )
-        self.warehouse = Warehouse.objects.create(
-            company=company, branch=branch, code="W1", name="المخزن المستلم"
-        )
+        self.warehouse = Warehouse.objects.create(company=company, branch=branch, code="W1", name="المخزن المستلم")
         other_branch = Branch.objects.create(company=company, name="فرع تاني")
         self.other_branch = other_branch
         self.other_warehouse = Warehouse.objects.create(
@@ -177,9 +173,7 @@ class MaterialIssueReturnTests(TestCase):
         self.assertTrue(document.number.startswith("MIR-"))
         chunks = document.layer_breakdown
         self.assertEqual(sum(Decimal(c["quantity"]) for c in chunks), Decimal("3.000"))
-        expected = sum(
-            Decimal(c["quantity"]) * Decimal(c["unit_cost"]) for c in chunks
-        )
+        expected = sum(Decimal(c["quantity"]) * Decimal(c["unit_cost"]) for c in chunks)
         self.assertEqual(document.total_cost, expected.quantize(Decimal("0.01")))
         debit = document.journal_entry.lines.get(account__code="1200")
         credit = document.journal_entry.lines.get(account__code="6300")
@@ -200,11 +194,7 @@ class MaterialIssueReturnTests(TestCase):
         second = self._return(issue, "4")
         issue.refresh_from_db()
         self.assertEqual(issue.remaining_quantity, Decimal("3.000"))
-        total = sum(
-            Decimal(c["quantity"])
-            for document in (first, second)
-            for c in document.layer_breakdown
-        )
+        total = sum(Decimal(c["quantity"]) for document in (first, second) for c in document.layer_breakdown)
         self.assertEqual(total, Decimal("7.000"))
 
     def test_warehouse_from_another_branch_is_rejected(self):
@@ -300,9 +290,7 @@ class MaterialIssueReturnApiTests(TestCase):
             amount=Decimal("100000"),
             status=Contract.Status.ACTIVE,
         )
-        self.warehouse = Warehouse.objects.create(
-            company=company, branch=branch, code="W1", name="المخزن المستلم"
-        )
+        self.warehouse = Warehouse.objects.create(company=company, branch=branch, code="W1", name="المخزن المستلم")
         self.product = Product.objects.create(
             company=company, name="حديد", sku="API-1", purchase_price=Decimal("100"), sale_price=Decimal("150")
         )

@@ -174,10 +174,12 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                 status=ServiceBillingCycle.Status.CANCELLED
             )
             if cycles.exists():
-                frozen = {"customer", "branch", "start_date"}.intersection(attrs)
+                # تاريخ البداية مستثنى عمدًا: تعديل مدة الاشتراك مدعوم (دفعة 4،
+                # وأكّدته دفعة 7) — والحارس على تاريخ النهاية وحده.
+                frozen = {"customer", "branch"}.intersection(attrs)
                 if frozen:
                     raise serializers.ValidationError(
-                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع أو تاريخ البدء بعدها."
+                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع بعدها."
                     )
                 last_end = cycles.order_by("-period_end").values_list("period_end", flat=True).first()
                 new_end = attrs.get("end_date")

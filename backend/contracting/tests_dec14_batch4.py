@@ -299,8 +299,11 @@ class ContractAmountBelowApprovedTests(TestCase):
         self.contract.refresh_from_db()
         self.assertEqual(self.contract.amount, Decimal("100000"))
 
-    def test_amount_above_approved_still_allowed(self):
+    def test_amount_above_approved_is_refused_after_posted_billing(self):
+        # قرار دفعة 12: العقد الذي عليه مستخلصات مرحّلة تُجمَّد قيمته ونسبته
+        # ومشروعه — رفع القيمة كذلك يغيّر سقف أرقام رُحّلت بالفعل.
         resp = self.client.patch(f"/api/contracting/contracts/{self.contract.pk}/", {"amount": "120000"}, format="json")
-        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("مستخلصات مرحّلة", resp.content.decode())
         self.contract.refresh_from_db()
-        self.assertEqual(self.contract.amount, Decimal("120000"))
+        self.assertEqual(self.contract.amount, Decimal("100000"))

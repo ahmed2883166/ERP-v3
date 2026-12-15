@@ -325,12 +325,18 @@ def create_company_with_full_setup(
 
 
 def _posted_entries_in_range(company_id, start_date, end_date):
-    """قيود اليومية المرحّلة داخل مدى تاريخي (استيراد مؤجل لتفادي الدورة)."""
+    """قيود اليومية الداخلة في الأرصدة داخل مدى تاريخي (استيراد مؤجل لتفادي الدورة).
+
+    تتبع اتفاق EFFECTIVE_STATUSES (accounting/services.py): القيد المعكوس
+    يبقى في تاريخه وقيد العكس يلغيه، فالحالة REVERSED علامة عرض لا استبعاد.
+    استبعاد المعكوس هنا كان يجعل سنة مالية «بلا قيود» وهي مليئة بقيود
+    معكوسة داخلها، فيُسمح بحذفها/تضييقها فتبقى تلك القيود بلا فترة.
+    """
     from accounting.models import JournalEntry
 
     return JournalEntry.objects.filter(
         company_id=company_id,
-        status=JournalEntry.Status.POSTED,
+        status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
         entry_date__gte=start_date,
         entry_date__lte=end_date,
     )

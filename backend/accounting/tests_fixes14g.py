@@ -148,12 +148,17 @@ class BackdatedMonthlyBalancesTests(TestCase):
         entry = self._post(datetime.date(2026, 2, 10), self.cash, self.revenue, 500)
         self._post(datetime.date(2026, 3, 5), self.cash, self.revenue, 300)
         self.assertEqual(self._row(self.cash, 3).closing, Decimal("800"))
-        # عكس بتاريخ فبراير نفسه (الافتراضي) بعد وجود مارس.
+        # العكس يقع في يوم العكس (لا في فبراير): الأصل يبقى في شهره
+        # وقيد العكس يظهر في شهر تنفيذه.
         reverse_journal(entry)
         feb = self._row(self.cash, 2)
-        self.assertEqual((feb.debit, feb.credit, feb.closing), (Decimal("500"), Decimal("500"), Decimal("0")))
+        self.assertEqual((feb.debit, feb.credit, feb.closing), (Decimal("500"), Decimal("0"), Decimal("500")))
         mar = self._row(self.cash, 3)
-        self.assertEqual((mar.opening, mar.closing), (Decimal("0"), Decimal("300")))
+        self.assertEqual((mar.opening, mar.closing), (Decimal("500"), Decimal("800")))
+        today = datetime.date.today()
+        if today.year == 2026:
+            rev = self._row(self.cash, today.month)
+            self.assertEqual((rev.debit, rev.credit), (Decimal("0"), Decimal("500")))
 
 
 class FxRoundingBalanceTests(TestCase):

@@ -8,7 +8,8 @@
 | الملف | الوظيفة |
 | --- | --- |
 | `build/nuitka/build_backend.py` | يترجم خلفية Django إلى `erp-backend.exe` (Nuitka standalone) |
-| `build/package/make_license.py` | يولّد زوج مفاتيح الترخيص ويصدر تراخيص العملاء (أداة البائع) |
+| `build/package/owner_license_tool.py` | **أداة المالك الوحيدة** لإصدار التراخيص: تولّد زوج المفاتيح وتحفظ الخاص مشفّرًا، وتُصدر `license.json` |
+| `build/package/make_license.py` | **قديمة — لا تُستخدم.** تحفظ المفتاح الخاص ملفًا صريحًا بلا تشفير، وتُنشئ زوجًا مستقلًا؛ خلطها مع الأداة الحالية ينتج مفتاحًا عامًا لا يطابق توقيع الترخيص |
 | `build/package/package_client.py` | يجمّع مخرج البناء + `frontend/dist` في مجلد التوزيع |
 | `build/package/verify_package.py` | قائمة تحقق: لا سورس، لا أسرار، هيكل، ترخيص، وتشغيل فعلي |
 | `build/package/templates/` | `.env` وملفات التشغيل وتعليمات العميل |
@@ -32,9 +33,11 @@ python build/nuitka/build_backend.py --jobs 4 --vendor-pyc
 #    المخرج: build/nuitka/out/erp_entry.dist
 
 # 3) الترخيص (مرة واحدة عند بدء البيع، ثم أعد بناء الخلفية ليحمل المفتاح العام)
-python build/package/make_license.py init-keys --private-key D:/keys/admrail-license.pem
-python build/package/make_license.py issue --private-key D:/keys/admrail-license.pem \
+python build/package/owner_license_tool.py init-keys \
+    --vault D:/keys/owner-license-key.enc --public-out D:/keys/public-key.pem
+python build/package/owner_license_tool.py issue --vault D:/keys/owner-license-key.enc \
     --customer "اسم العميل" --expires 2027-12-31 --out license/license.json
+#    الأداة الوحيدة لإصدار التراخيص هي owner_license_tool.py — لا تستخدم make_license.py.
 
 # 4) التجميع
 python build/package/package_client.py \
@@ -86,6 +89,11 @@ python build/package/verify_package.py --dir dist-client/AdmrailERP --smoke \
 المفتاح الخاص **لا يُحفظ في المستودع ولا في الحزمة ولا يُرسل على أي قناة**.
 يبقى على جهاز المالك مشفّرًا بكلمة سر يعرفها هو وحده، والمفتاح العام وحده
 هو ما يُزرع في `backend/core/license_key.py` ويُبنى في الحزمة.
+
+> **قاعدة واحدة:** المفتاح العام يُولَّد من نفس الأداة التي تُصدر الترخيص —
+> `owner_license_tool.py`. `make_license.py` أداة قديمة (تحفظ المفتاح الخاص
+> ملفًا صريحًا بلا تشفير) وكل تشغيل لها يُنشئ زوجًا مختلفًا، فأي ترخيص يُوقَّع
+> بها لن يطابق مفتاحًا عامًا وُلّد بالأداة الحالية، والعكس صحيح.
 
 ### مرة واحدة: توليد الزوج على جهاز المالك
 

@@ -87,10 +87,14 @@ export function FxReclassReviewPage() {
     [companyId, applied.from, applied.to],
   );
   const report = rep.data;
+  // الجمع بالقروش: إجمالي عمود مالي لا يُحسب بعوامات ثم يُقرَّب.
   const totalRealizedSide = report
-    ? report.rows
-        .reduce((sum, row) => sum + Number(row.realized_side), 0)
-        .toFixed(2)
+    ? (
+        report.rows.reduce(
+          (cents, row) => cents + Math.round(Number(row.realized_side) * 100),
+          0,
+        ) / 100
+      ).toFixed(2)
     : "0.00";
 
   return (

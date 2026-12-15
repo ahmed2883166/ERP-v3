@@ -1249,6 +1249,13 @@ def apply_nrv_write_down(
                 if missing_here <= 0:
                     continue
                 take = min(missing_here, uncovered)
+                if product.purchase_price <= nrv:
+                    # لا تخفيض على هذا الجزء (سعر الشراء لا يزيد على
+                    # صافي القيمة البيعية): لا طبقة تُنشأ ولا تُسجَّل في
+                    # اللقطة. تسجيلها كان يجعل عكس التخفيض يرفض لأن
+                    # تكلفتها لا تساوي NRV بعد التقييم، فيستحيل العكس.
+                    uncovered -= take
+                    continue
                 created = StockCostLayer.objects.create(
                     company=company,
                     branch=branch,
@@ -1450,13 +1457,11 @@ def adjust_stock_value(
         .order_by("created_at", "id")
     )
     if not layers:
-        layers = list(
-            _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
-            .select_for_update()
-            .filter(quantity__gt=0)
-            .order_by("created_at", "id")[:1]
-        )
-    if not layers:
+        # لا رجوع لطبقة أخرى: تعديل قيمة استلام بلا طبقته كان يرفع
+        # تكلفة طبقة لا علاقة لها بالاستلام، ثم يستحيل عكسه لأن
+        # reverse_stock_value_adjustment تبحث عن طبقة الاستلام نفسها
+        # (فتبقى قيمة مرفوعة بلا مسار عكس). لا طبقة = لا مبلغ
+        # مرسمل على المخزون، ويُرحَّل الفرق على حسابه العادي.
         return _result(Decimal("0"))
     layer = layers[0]
     distributed_over = layer.quantity

@@ -343,6 +343,10 @@ def fill_branch(serializer, viewset):
     company = viewset.get_company() if hasattr(viewset, "get_company") else None
     branch = viewset.get_active_branch()
     sent = serializer.validated_data.get("branch")
+    if sent is not None and company is not None and sent.company_id != company.pk:
+        # فرع شركة أخرى لا يدخل شركة الطلب أبدًا — ولو كان المستخدم
+        # صاحب كل الفروع: «كل الفروع» تعني فروع شركته لا فروع غيرها.
+        raise ValidationError({"branch": "الفرع لا ينتمي إلى هذه الشركة."})
     if sent is None:
         if branch is None:
             raise ValidationError({"branch": "اختر الفرع."})
@@ -367,6 +371,15 @@ def default_branch_for_create(serializer, attrs):
     branch = branch_from_request(request) if request is not None else None
     sent = attrs.get("branch")
     if sent is not None:
+        company = (
+            getattr(serializer.instance, "company", None)
+            if serializer.instance is not None
+            else (branch.company if branch is not None else None)
+        )
+        if company is not None and sent.company_id != company.pk:
+            # مستند الشركة لا يُنشأ ولا يُنقل إلى فرع شركة أخرى، حتى
+            # لصاحب كل الفروع: الفرع من شركة أخرى يخلط الدفاتر.
+            raise PermissionDenied("الفرع لا ينتمي إلى هذه الشركة.")
         if (
             branch is not None
             and sent.pk != branch.pk

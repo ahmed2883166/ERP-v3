@@ -186,12 +186,19 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         )
 
     def _assert_company_wide_assignment(self, instance, verb):
-        """إسناد دور عام (بلا فرع) يمسّ الشركة كلها: لا يسحبه أو يعدّله دور فرعي."""
+        """إسناد دور عام (بلا فرع) يمسّ الشركة كلها: لا يسحبه أو يعدّله دور فرعي.
+
+        الفحص على صلاحية الإسناد (permissions:manage) لا على permissions:edit:
+        تعديل إسناد عام أو سحبه تغييرٌ لمن يُسند إليه الدور على مستوى
+        الشركة كلها، وهو نفس ما تشترطه صلاحية الإسناد عند الإنشاء.
+        """
         if instance.branch_id is not None:
             return
-        from permissions.services import permission_is_company_wide
+        from permissions.services import ROLE_ASSIGN_PERMISSION, permission_is_company_wide
 
-        if not permission_is_company_wide(self.request.user, instance.company, "permissions", verb):
+        if not permission_is_company_wide(
+            self.request.user, instance.company, ROLE_ASSIGN_PERMISSION[0], ROLE_ASSIGN_PERMISSION[1]
+        ):
             raise PermissionDenied(
                 "هذا إسناد دور عام على الشركة كلها — سحبه أو تعديله يحتاج صلاحية "
                 "permissions من دور عام غير مقيّد بفرع، لا من دور فرعي."

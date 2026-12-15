@@ -662,6 +662,10 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
             source_type="closing",
             source_id=fiscal_year.pk,
             created_by=user,
+            # قيد الإقفال يصفر حسابات الإيراد والمصروف كما كانت في
+            # السنة: حساب أُوقف بعد آخر حركة فيه يبقى قابلًا للإقفال،
+            # وإلا حُجبت سنة كاملة عن الإقفال بتعطيل حساب واحد.
+            allow_inactive=True,
         )
     fiscal_year.closing_entry = entry
     fiscal_year.is_closed = True

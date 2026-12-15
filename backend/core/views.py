@@ -809,7 +809,29 @@ class CompanyViewSet(viewsets.ModelViewSet):
 
     # حدود شعار الشركة: صورة فقط، وبحجم يسمح بطبعه دون إثقال الورقة.
     LOGO_MAX_BYTES = 1024 * 1024
-    LOGO_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/svg+xml": ".svg"}
+    # الصيغ المقبولة تُحدَّد من بايتات الملف نفسها لا من الترويسة: ملف
+    # يُرسل بترويسة image/png ومحتواه SVG (أو HTML) كان يُقبل ويُحفظ
+    # ويُعاد إرساله داخل ورقة الطباعة، فينفّذ ما فيه من سكربت في
+    # سياق الصفحة. SVG مستبعد أصلًا: صيغة قابلة للتنفيذ لا صورة.
+    LOGO_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+    LOGO_SIGNATURES = (
+        (b"\x89PNG\r\n\x1a\n", "image/png", ".png"),
+        (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
+    )
+
+    @classmethod
+    def _sniff_logo(cls, upload):
+        """نوع الصورة من أول بايتاتها: (content_type، الامتداد) أو None."""
+        head = upload.read(32)
+        upload.seek(0)
+        if b"<svg" in head.lower() or head.lstrip().startswith((b"<?xml", b"<")):
+            return None
+        for signature, content_type, extension in cls.LOGO_SIGNATURES:
+            if head.startswith(signature):
+                return content_type, extension
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return "image/webp", ".webp"
+        return None
 
     @action(detail=True, methods=["post", "delete"], url_path="logo")
     def logo(self, request, pk=None):
@@ -837,12 +859,20 @@ class CompanyViewSet(viewsets.ModelViewSet):
         if upload is None:
             return Response({"detail": "أرسل الصورة في الحقل file."}, status=status.HTTP_400_BAD_REQUEST)
         content_type = (getattr(upload, "content_type", "") or "").split(";")[0].strip().lower()
-        extension = self.LOGO_TYPES.get(content_type)
-        if extension is None:
+        sniffed = self._sniff_logo(upload)
+        if sniffed is None:
             return Response(
-                {"detail": "صيغة غير مدعومة — PNG أو JPG أو WEBP أو SVG."},
+                {"detail": "صيغة غير مدعومة — الصور المقبولة PNG أو JPG أو WEBP (SVG غير مقبول)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        sniffed_type, extension = sniffed
+        if content_type and content_type != sniffed_type:
+            # الترويسة تخالف المحتوى: الملف ليس الصورة التي يدّعيها.
+            return Response(
+                {"detail": "محتوى الملف لا يطابق نوعه — أرسل صورة PNG أو JPG أو WEBP."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        content_type = sniffed_type
         if upload.size > self.LOGO_MAX_BYTES:
             return Response({"detail": "حجم الشعار أكبر من 1 ميجابايت."}, status=status.HTTP_400_BAD_REQUEST)
         if company.logo:

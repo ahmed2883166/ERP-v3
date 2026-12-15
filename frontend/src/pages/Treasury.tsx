@@ -189,6 +189,13 @@ export default function TreasuryPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}&treasury=1`),
     [companyId],
   );
+  // قائمة الحسابات كاملة للحساب المقابل (مصروف/إيراد/أصل/التزام):
+  // قائمة الخزينة (treasury=1) نقدية وبنوك فقط، وكانت تجعل «الحساب
+  // المقابل» محصورًا في 2 من 57 حسابًا.
+  const counterpartAccounts = useLoad<Account[]>(
+    () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    [companyId],
+  );
   const negativeWeekly = useLoad<{
     count: number;
     rows: {
@@ -335,7 +342,7 @@ export default function TreasuryPage() {
     setTxError(null);
     // قبض على حساب إيراد = اعتبار الإيداع إيرادًا. الخادم يطلبه صريحًا،
     // وهنا نأخذه بتأكيد من المستخدم حتى لا يضخّم الإيداع الإيراد بصمت.
-    const counterpartRow = (glAccounts.data ?? []).find((a) => String(a.id) === txCounterpart);
+    const counterpartRow = (counterpartAccounts.data ?? []).find((a) => String(a.id) === txCounterpart);
     const revenueCounterpart =
       txKind === "RECEIPT" && counterpartRow?.kind === "revenue";
     if (revenueCounterpart) {
@@ -718,7 +725,7 @@ export default function TreasuryPage() {
                   onChange={(e) => setTxCounterpart(e.target.value)}
                 >
                   <option value="">— بدون حساب مقابل —</option>
-                  {(glAccounts.data ?? []).map((a) => (
+                  {(counterpartAccounts.data ?? []).map((a) => (
                     <option key={a.id} value={String(a.id)}>
                       {a.code} — {a.name_ar}
                     </option>
@@ -1144,7 +1151,7 @@ export default function TreasuryPage() {
                 <span>الحساب المقابل</span>
                 <select value={fxCounterpart} onChange={(e) => setFxCounterpart(e.target.value)} required>
                   <option value="">— اختر —</option>
-                  {(glAccounts.data ?? []).map((a) => (
+                  {(counterpartAccounts.data ?? []).map((a) => (
                     <option key={a.id} value={a.id}>{a.code} — {a.name_ar}</option>
                   ))}
                 </select>

@@ -710,6 +710,12 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             branch = attrs.get("branch", getattr(self.instance, "branch", None))
             if branch is not None and order.branch_id != branch.pk:
                 raise serializers.ValidationError({"sales_order": "أمر البيع لفرع آخر غير فرع الفاتورة."})
+            # أمر المسودة لا يُربط بفاتورة: تحويله لفاتورة يُثبّت بيعًا لم
+            # يوافق عليه أحد (نفس قرار convert_order_to_invoice في دفعة 5).
+            if order.status == SalesOrder.Status.DRAFT:
+                raise serializers.ValidationError({"sales_order": "أمر البيع مسودة — أكّده أولًا قبل ربطه بفاتورة."})
+            if order.status == SalesOrder.Status.CANCELLED:
+                raise serializers.ValidationError({"sales_order": "أمر البيع ملغي — لا يمكن ربط فاتورة به."})
         for line in attrs.get("lines", []):
             product = line.get("product")
             if product is not None and product.company_id != company.pk:

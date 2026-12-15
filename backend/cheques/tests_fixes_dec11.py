@@ -218,7 +218,11 @@ class ChequeFixTests(TestCase):
     def test_bounce_keeps_supplier_payment_reversed(self):
         from purchasing.services import supplier_outstanding
 
-        cheque = self._cheque(number="FIX-6", kind=Cheque.Kind.ISSUED, branch=self.branch1, account=self.bank1)
+        # الشيك الصادر لا يُصرف قبل استحقاقه — استحقاق اليوم حتى يبقى
+        # مقصود الاختبار (عكس الدفعة عند الارتداد) لا تاريخ الاستحقاق.
+        cheque = self._cheque(
+            number="FIX-6", kind=Cheque.Kind.ISSUED, branch=self.branch1, account=self.bank1, due_in_days=0
+        )
         clear_cheque(cheque, user=self.admin)
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))
         payment_id = cheque.clearance_payment_id
@@ -245,7 +249,9 @@ class ChequeFixTests(TestCase):
     # 5 — تأكيد الرصيد السالب يُقرأ من الطلب (و«false» نصًا ليست تأكيدًا).
     def test_clear_issued_honours_request_confirmation(self):
         small_bank = self._bank("بنك رصيده صغير", self.branch1, "100")
-        cheque = self._cheque(number="FIX-8", kind=Cheque.Kind.ISSUED, branch=self.branch1, account=small_bank)
+        cheque = self._cheque(
+            number="FIX-8", kind=Cheque.Kind.ISSUED, branch=self.branch1, account=small_bank, due_in_days=0
+        )
         res = self.client.post(f"{BASE}{cheque.pk}/clear/", {}, format="json")
         self.assertEqual(res.status_code, 409, res.content)
         res = self.client.post(f"{BASE}{cheque.pk}/clear/", {"confirm_negative_treasury": "false"}, format="json")

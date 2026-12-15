@@ -24,7 +24,7 @@
   ميزان كل الفروع. الواجهة ترسل الفرع المختار في المنتقي.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import models as dj_models
 from django.db import transaction
@@ -196,8 +196,10 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
             )
         if account.code == OPENING_EQUITY_CODE:
             has_equity = True
-        debit = Decimal(str(raw.get("debit") or "0"))
-        credit = Decimal(str(raw.get("credit") or "0"))
+        # التقريب للقرش قبل جمع التوازن: جمع أرقام بأكثر من منزلتين ثم
+        # تقريبها عند الحفظ كان يرحّل افتتاحيًا غير متوازن بقرش.
+        debit = Decimal(str(raw.get("debit") or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        credit = Decimal(str(raw.get("credit") or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
         if debit < 0 or credit < 0:
             raise ValueError("المبالغ لا يمكن أن تكون سالبة.")
         if debit == 0 and credit == 0:

@@ -666,6 +666,36 @@ def refresh_vat_return(vat_return: VatReturn) -> VatReturn:
     return vat_return
 
 
+def _open_posting_date(company, preferred):
+    """تاريخ ترحيل فعّال: المفضَّل إن كانت فترته مفتوحة، وإلا أول فترة مفتوحة.
+
+    تسوية إقرار لفترة في سنة مقفلة كانت تُرفض كليًا (post_journal يمنع
+    الترحيل في فترة مقفلة)، فيبقى الإقرار بلا تسوية ولا مسار. التسوية
+    تُرحَّل في فترة مفتوحة بدل رفض الإقرار كله.
+    """
+    from accounting.services import period_open_for
+
+    if period_open_for(company, preferred):
+        return preferred
+    today = timezone.localdate()
+    if period_open_for(company, today):
+        return today
+    from core.models import Period
+
+    period = (
+        Period.objects.filter(
+            fiscal_year__company=company,
+            is_closed=False,
+            fiscal_year__is_closed=False,
+        )
+        .order_by("-end_date")
+        .first()
+    )
+    if period is not None:
+        return period.end_date
+    raise ValueError("لا توجد فترة محاسبية مفتوحة لترحيل تسوية الإقرار — أعد فتح فترة أولًا.")
+
+
 def _post_manual_adjustment(vat_return: VatReturn, user=None):
     """ترحيل التسوية اليدوية للإقرار على 2100 مقابل 5990 — مرة واحدة.
 
@@ -703,7 +733,7 @@ def _post_manual_adjustment(vat_return: VatReturn, user=None):
         ]
     entry = post_journal(
         company=vat_return.company,
-        entry_date=vat_return.period_end,
+        entry_date=_open_posting_date(vat_return.company, vat_return.period_end),
         description=f"تسوية يدوية إقرار القيمة المضافة {vat_return.period_key}",
         lines=lines,
         source_type="vat_adjustment",

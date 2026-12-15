@@ -270,7 +270,13 @@ class TrialBalanceView(APIView):
         if result is None:
             result = trial_balance(company, date_from=date_from, date_to=date_to, branch=branch)
             cache.set(key, result, TRIAL_BALANCE_TTL)
-        return Response(result)
+        # ?export=xlsx|csv: نفس النتيجة المعروضة (نفس الفلاتر والفرع
+        # والصلاحية) كملف Excel/CSV — بدل تنزيل JSON باسم xlsx.
+        # استيراد كسول: reports يستورد accounting في الأعلى.
+        from reports.exporting import export_response
+
+        exported = export_response(request, result, "trial-balance", company=company, branch=branch)
+        return exported if exported is not None else Response(result)
 
 
 class OpeningEntryView(APIView):

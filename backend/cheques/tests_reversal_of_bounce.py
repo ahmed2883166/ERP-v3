@@ -61,7 +61,9 @@ class ChequeBounceReversalTests(TestCase):
         )
 
     def test_reversing_bounce_restores_cleared_cheque_and_supplier_payment(self):
-        cheque = self._cheque(number="REV-2", kind=Cheque.Kind.ISSUED, branch=self.branch1, account=self.bank1)
+        cheque = self._cheque(
+            number="REV-2", kind=Cheque.Kind.ISSUED, branch=self.branch1, account=self.bank1, due_in_days=0
+        )
         clear_cheque(cheque, user=self.admin)
         payment_id = cheque.clearance_payment_id
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))

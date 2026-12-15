@@ -130,9 +130,48 @@ def _fx_signed(doc):
     return amount if doc.kind == TreasuryTransaction.Kind.RECEIPT else -amount
 
 
+def _fx_opening_fc(treasury_account):
+    """الافتتاحي بعملة الحساب: الحقل بالعملة الأساسية ويُحوَّل بسعر تاريخ قيده.
+
+    opening_balance يُرحَّل بالعملة الأساسية (post_treasury_opening)،
+    فقراءته كأنها بعملة الحساب تضخّم الرصيد (4050 دولارًا بدل 150).
+    """
+    opening = Decimal(treasury_account.opening_balance or 0)
+    if not opening or not treasury_account.currency_id:
+        return ZERO
+    from currency.services import get_rate_for_date
+
+    entry = (
+        JournalEntry.objects.filter(
+            company=treasury_account.company,
+            source_type="treasury_opening",
+            source_id=str(treasury_account.pk),
+        )
+        .only("entry_date")
+        .first()
+    )
+    on_date = entry.entry_date if entry is not None else None
+    rate = get_rate_for_date(treasury_account.company, treasury_account.currency, on_date) if on_date else None
+    if not rate:
+        from currency.models import ExchangeRate
+
+        rate = (
+            ExchangeRate.objects.filter(
+                company=treasury_account.company,
+                currency=treasury_account.currency,
+            )
+            .order_by("rate_date", "id")
+            .values_list("rate", flat=True)
+            .first()
+        )
+    if not rate:
+        return ZERO
+    return (opening / Decimal(rate)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def fx_book_balance(treasury_account, date_to):
     """الرصيد الدفتري بالعملة الأجنبية حتى تاريخ: افتتاحي + حركات fx المرحّلة."""
-    opening = Decimal(treasury_account.opening_balance or 0) if treasury_account.currency_id else ZERO
+    opening = _fx_opening_fc(treasury_account)
     total = opening
     for doc in _fx_docs(treasury_account, date_to=date_to):
         total += _fx_signed(doc)
@@ -268,6 +307,70 @@ def draft_blockers(company, treasury_account, start, end):
     ]
 
 
+def _pre_period_outstanding(company, treasury_account, period_start):
+    """بنود ما قبل الفترة لمطابقة أولى: كل قيد على الحساب قبل بدايتها.
+
+    قيد الافتتاحي مستثنى — هو نقطة البداية لا بندًا معلّقًا.
+    """
+    before = period_start - datetime.timedelta(days=1)
+    if is_foreign_account(treasury_account):
+        rows = []
+        for doc in _fx_docs(treasury_account, date_to=before):
+            entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
+            if entry is None:
+                continue
+            amount = _fx_signed(doc).quantize(CENT, rounding=ROUND_HALF_UP)
+            if amount == 0:
+                continue
+            rows.append(
+                {
+                    "entry_id": entry.pk,
+                    "number": entry.number,
+                    "entry_date": str(entry.entry_date),
+                    "description": entry.description or "",
+                    "amount": amount,
+                    "kind": "fx",
+                    "from_reconciliation": None,
+                    "from_period": "قبل الفترة",
+                }
+            )
+        return rows
+    lines = (
+        effective_journal_lines(company)
+        .filter(
+            account=treasury_account.account,
+            entry__entry_date__lte=before,
+        )
+        .exclude(entry__source_type="treasury_opening")
+    )
+    sibling_ids = _sibling_entry_ids(company, treasury_account)
+    if sibling_ids:
+        lines = lines.exclude(entry_id__in=sibling_ids)
+    grouped = (
+        lines.values("entry__id", "entry__number", "entry__entry_date", "entry__description")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        .order_by("entry__entry_date", "entry__id")
+    )
+    rows = []
+    for row in grouped:
+        amount = _signed_amount(row).quantize(CENT, rounding=ROUND_HALF_UP)
+        if amount == 0:
+            continue
+        rows.append(
+            {
+                "entry_id": row["entry__id"],
+                "number": row["entry__number"],
+                "entry_date": str(row["entry__entry_date"]),
+                "description": row["entry__description"] or "",
+                "amount": amount,
+                "kind": "book",
+                "from_reconciliation": None,
+                "from_period": "قبل الفترة",
+            }
+        )
+    return rows
+
+
 def opening_outstanding(company, treasury_account, period_start):
     """البنود المعلّقة الافتتاحية: من آخر مطابقة مكتملة للحساب نفسه
     انتهت قبل بداية هذه الفترة (حتى لو فاتت فترة بلا مطابقة)."""
@@ -282,7 +385,10 @@ def opening_outstanding(company, treasury_account, period_start):
             latest = cand
             break
     if latest is None:
-        return []
+        # مطابقة أولى للحساب: لا مطابقة سابقة تحمل المعلّق، فكل قيد قبل
+        # الفترة بلا مقابل في الكشف بعد. بلا إظهاره يبقى أثره في الرصيد
+        # الدفتري وحده، فلا يصل الفرق صفرًا والمطابقة مستحيلة.
+        return _pre_period_outstanding(company, treasury_account, period_start)
     carried = list(latest.carried_items.select_related("journal_entry").all())
     return [
         {
@@ -983,7 +1089,17 @@ def _parse_csv_date(raw, date_format=""):
     raise ValueError(f"تاريخ غير مفهوم: {raw!r} — حدّد صيغة التاريخ في التعيين.")
 
 
-def parse_statement_csv(csv_text, *, mapping, delimiter=",", date_format="", has_header=True, debit_is_negative=True):
+def parse_statement_csv(
+    csv_text,
+    *,
+    mapping,
+    delimiter=",",
+    date_format="",
+    has_header=True,
+    debit_is_negative=True,
+    period_start=None,
+    period_end=None,
+):
     """تحليل CSV كشف بنكي حسب تعيين أعمدة قابل للضبط. بلا حفظ.
 
     mapping: {date, description, amount|debit+credit, reference} وكل
@@ -1044,6 +1160,11 @@ def parse_statement_csv(csv_text, *, mapping, delimiter=",", date_format="", has
 
         try:
             line_date = _parse_csv_date(cell("date"), date_format)
+            # كشف الشهر يُستورد في مطابقة الشهر نفسه: بند يناير أو أبريل في
+            # مطابقة مارس يشوّه الأرصدة والمطابقة معًا.
+            if period_start is not None and period_end is not None:
+                if not (period_start <= line_date <= period_end):
+                    raise ValueError(f"التاريخ {line_date} خارج فترة المطابقة ({period_start} — {period_end}).")
             if idx.get("amount") is not None:
                 amount = _parse_csv_amount(cell("amount"))
             else:
@@ -1080,7 +1201,12 @@ def _duplicate_keys(recon):
 def preview_statement_import(recon, csv_text, **parse_kwargs):
     """معاينة استيراد بلا أي حفظ: صفوف + أخطاء + علامات تكرار."""
     _require_draft(recon)
-    parsed = parse_statement_csv(csv_text, **parse_kwargs)
+    parsed = parse_statement_csv(
+        csv_text,
+        period_start=recon.period_start,
+        period_end=recon.period_end,
+        **parse_kwargs,
+    )
     existing = _duplicate_keys(recon)
     seen = set()
     out_rows = []
@@ -1118,7 +1244,12 @@ def import_statement_csv(recon, csv_text, *, skip_duplicates=True, user=None, **
     recon = _lock_recon(recon)
     import uuid
 
-    parsed = parse_statement_csv(csv_text, **parse_kwargs)
+    parsed = parse_statement_csv(
+        csv_text,
+        period_start=recon.period_start,
+        period_end=recon.period_end,
+        **parse_kwargs,
+    )
     if parsed["errors"]:
         first = parsed["errors"][0]
         raise ValueError(

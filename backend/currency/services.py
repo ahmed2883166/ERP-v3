@@ -29,6 +29,22 @@ CENT = Decimal("0.01")
 REVALUABLE_ACCOUNTS = ("1000", "1010")
 
 
+def revaluable_account_codes(company) -> list:
+    """أكواد الحسابات القابلة لإعادة التقييم: النقدية/البنك + أي حساب
+    مربوط بحساب خزينة للشركة (1025 لبنك مخصص مثلًا).
+
+    القائمة الثابتة وحدها كانت تُسقط الخزائن على حسابات مخصصة من
+    إعادة التقييم، فيبقى فرق عملتها غير مُقيَّم في الدفاتر.
+    """
+    from treasury.models import TreasuryAccount
+
+    codes = set(REVALUABLE_ACCOUNTS)
+    codes |= set(
+        TreasuryAccount.objects.filter(company=company, account__isnull=False).values_list("account__code", flat=True)
+    )
+    return sorted(codes)
+
+
 def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
@@ -173,7 +189,7 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date, branch
     fc_lines = effective_journal_lines(company).filter(
         entry__currency=currency,
         entry__entry_date__lte=as_of_date,
-        account__code__in=REVALUABLE_ACCOUNTS,
+        account__code__in=revaluable_account_codes(company),
     )
     if branch is not None:
         fc_lines = fc_lines.filter(entry__branch=branch)
@@ -184,7 +200,7 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date, branch
             entry__source_id__startswith=f"{currency.code}:",
         ),
         entry__entry_date__lte=as_of_date,
-        account__code__in=REVALUABLE_ACCOUNTS,
+        account__code__in=revaluable_account_codes(company),
     )
     if branch is not None:
         base_lines = base_lines.filter(entry__branch=branch)

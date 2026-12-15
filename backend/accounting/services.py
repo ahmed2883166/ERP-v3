@@ -26,6 +26,8 @@ ZERO = Decimal("0")
 CENT = Decimal("0.01")
 # أقصى فرق تقريب مسموح عند تحويل العملات الأجنبية (قرشان).
 FX_DUST = Decimal("0.05")
+# خانات سعر الصرف كما في العمود (JournalEntry.exchange_rate).
+RATE_PLACES = Decimal("0.000001")
 
 
 def money(value) -> Decimal:
@@ -474,6 +476,40 @@ def _check_period_open(company: Company, entry_date):
             )
 
 
+def _assert_reconciliation_period_not_closed(company, entry_date, prepared):
+    """لا ترحيل بتاريخ داخل شهر مطابقة بنكية مكتملة على أحد حسابات القيد.
+
+    المطابقة المكتملة لقطة مصدَّقة على الشهر (رصيد الكشف، المعلّق،
+    الفرق). قيد رجعي يتسلل بعدها بنفس الشهر يجعل أرقامها المعتمدة
+    باطلة بلا أثر ظاهر، فيُرفض الترحيل حتى تُعاد المطابقة للفتح.
+    """
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date)
+    account_ids = {line[0].pk for line in prepared if line and line[0] is not None}
+    if not account_ids:
+        return
+    from reconciliation.models import BankReconciliation
+
+    recon = (
+        BankReconciliation.objects.filter(
+            company=company,
+            status=BankReconciliation.Status.COMPLETED,
+            year=entry_date.year,
+            month=entry_date.month,
+            treasury_account__account_id__in=account_ids,
+        )
+        .select_related("treasury_account")
+        .first()
+    )
+    if recon is None:
+        return
+    raise ValueError(
+        f"مطابقة بنكية مكتملة لحساب «{recon.treasury_account.name}» عن "
+        f"{recon.year}/{recon.month:02d} — لا يمكن الترحيل بتاريخ {entry_date} داخلها. "
+        "أعد فتح المطابقة ثم أعد إكمالها بعد الترحيل."
+    )
+
+
 def period_open_for(company: Company, entry_date) -> bool:
     """قراءة فقط (بلا أقفال صفوف): هل يغطي التاريخَ فترة مفتوحة؟
 
@@ -798,7 +834,10 @@ def post_journal(
         rate = Decimal("1")
     else:
         if exchange_rate is not None:
-            rate = Decimal(str(exchange_rate))
+            # السعر يُقرَّب لخانات العمود (6) قبل أي حساب: سعر بأكثر من
+            # 6 منازل كان يُحسب بالكامل ويُحفظ مقرَّبًا، فترفض إعادة
+            # فحص الاتساق عند العكس ويصير القيد غير قابل للعكس.
+            rate = Decimal(str(exchange_rate)).quantize(RATE_PLACES, rounding=ROUND_HALF_UP)
         else:
             # استيراد كسول: currency يعتمد على accounting في إعادة التقييم.
             from currency.services import get_rate_for_date
@@ -888,6 +927,13 @@ def post_journal(
         else:
             debit_fc = _to_cents(debit / rate) if debit else Decimal("0")
             credit_fc = _to_cents(credit / rate) if credit else Decimal("0")
+        # كل مبلغ يُقرَّب للقرش قبل جمع التوازن: جمع قيم بأكثر من منزلتين
+        # ثم تقريبها عند الحفظ كان يُرحّل قيدًا غير متوازن بقرش
+        # (مدين 200.02 مقابل دائن 200.01) بعد أن مرّ فحص التوازن.
+        debit = _to_cents(debit)
+        credit = _to_cents(credit)
+        debit_fc = _to_cents(debit_fc)
+        credit_fc = _to_cents(credit_fc)
         if debit == 0 and credit == 0:
             continue
         # مركز التكلفة اختياري: كائن أو معرّف أو غائب — ويجب أن ينتمي
@@ -947,16 +993,29 @@ def post_journal(
         # في أكبر سطر على الجانب الناقص؛ غير ذلك القيد مرفوض.
         diff = total_debit - total_credit
         if derived_base and diff != 0 and abs(diff) <= FX_DUST:
+            # الامتصاص في أكبر سطر على الجانب الناقص فقط: سطر بلا مبلغ
+            # على هذا الجانب كان يصير مدينًا ودائنًا معًا فيرفضه قيد
+            # القاعدة بـIntegrityError (500) بدل رسالة توازن واضحة.
             if diff > 0:
-                target = max(prepared, key=lambda p: p[2])
-                target[2] += diff
-                total_credit += diff
+                candidates = [p for p in prepared if p[2] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[2])
+                    target[2] += diff
+                    total_credit += diff
+                else:
+                    raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
             else:
-                target = max(prepared, key=lambda p: p[1])
-                target[1] += -diff
-                total_debit += -diff
+                candidates = [p for p in prepared if p[1] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[1])
+                    target[1] += -diff
+                    total_debit += -diff
+                else:
+                    raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
         else:
             raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
+
+    _assert_reconciliation_period_not_closed(company, entry_date, prepared)
 
     negative_warnings = []
     if check_negative_treasury:
@@ -1260,6 +1319,19 @@ def reverse_journal(
         }
         for line in entry.lines.all()
     ]
+    # قيد قديم غير متوازن (خلل تقريب سبق حارس التقريب في post_journal):
+    # عكسه كما هو غير متوازن فيُرفض، فيبقى بلا أي مسار تصحيح. الفرق
+    # يُمتص في أكبر سطر ليبقى العكس قابلًا للترحيل وتُصفَّر المحصلة.
+    rev_debit = sum((Decimal(str(l["debit"] or 0)) for l in reversed_lines), Decimal("0"))
+    rev_credit = sum((Decimal(str(l["credit"] or 0)) for l in reversed_lines), Decimal("0"))
+    if rev_debit != rev_credit:
+        diff = rev_debit - rev_credit
+        if diff > 0:
+            target = max(reversed_lines, key=lambda l: Decimal(str(l["credit"] or 0)))
+            target["credit"] = Decimal(str(target["credit"] or 0)) + diff
+        else:
+            target = max(reversed_lines, key=lambda l: Decimal(str(l["debit"] or 0)))
+            target["debit"] = Decimal(str(target["debit"] or 0)) - diff
     new_entry = post_journal(
         company=entry.company,
         entry_date=reversal_date,

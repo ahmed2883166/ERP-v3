@@ -145,7 +145,9 @@ class Cheque(models.Model):
     class Meta:
         verbose_name = "شيك"
         verbose_name_plural = "الشيكات"
-        unique_together = [("company", "kind", "cheque_number")]
+        # رقم الشيك فريد في نطاق البنك المسحوب عليه: رقمان متطابقان
+        # من بنكين مختلفين شيكان مختلفان، وكان القيد السابق يرفض الثاني.
+        unique_together = [("company", "kind", "bank_name", "cheque_number")]
         ordering = ["due_date", "id"]
 
     def __str__(self):

@@ -1,0 +1,50 @@
+"""مراجعة 14/12 — الدفعة 5: توزيع التدفق النقدي المختلط.
+
+بند «100 نقدية توزَّع 52.63 تشغيلية و47.37 استثمارية»: التوزيع يتبع
+مقابلات القيد نفسها (52.63 أصل ثابت + 47.37 مصروف) لا نسبة اعتباطية،
+وهو سلوك موثَّق ومقصود، وشرط «افتتاحي + صافي = ختامي» يبقى محققًا.
+"""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+
+from accounting.services import get_account, post_journal
+from modules.tests import make_company
+from reports.services import cash_flow
+from treasury.models import TreasuryAccount
+
+
+class MixedCashFlowSplitTests(TestCase):
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.branch = self.company.branches.filter(is_main=True).first()
+        self.bank = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="بنك التدفقات",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+        )
+        self.asset = get_account(self.company, "1400")
+        self.expense = get_account(self.company, "5000")
+        self.day = datetime.date(2026, 5, 10)
+
+    def test_split_follows_the_entry_counterparts(self):
+        post_journal(
+            company=self.company,
+            entry_date=self.day,
+            description="دفعة مختلطة: أصل + مصروف",
+            lines=[
+                {"account": self.bank.account, "debit": Decimal("0"), "credit": Decimal("100")},
+                {"account": self.asset, "debit": Decimal("52.63"), "credit": Decimal("0")},
+                {"account": self.expense, "debit": Decimal("47.37"), "credit": Decimal("0")},
+            ],
+            confirm_negative_treasury=True,
+            branch=self.branch,
+        )
+        report = cash_flow(self.company, self.day, self.day)
+        self.assertEqual(report["investing"]["outflows"], "52.63")
+        self.assertEqual(report["operating"]["outflows"], "47.37")
+        self.assertEqual(report["check_difference"], "0.00")

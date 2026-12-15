@@ -1356,7 +1356,9 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
     if not customer.credit_limit:
         return
     outstanding = customer_outstanding(invoice.company, customer)
-    new_total = outstanding + invoice.total
+    # خصم المنبع لا يستحقه العميل علينا: يُخصم من الفاتورة قبل مقارنة
+    # الحد، وإلا رُفضت فاتورة في حدود العميل بسبب مبلغ لن يُحصَّل.
+    new_total = outstanding + invoice.total - (invoice.wht_amount or Decimal("0"))
     if new_total > customer.credit_limit:
         if allow_over_limit:
             log_action(
@@ -3111,6 +3113,9 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
     order._state.fields_cache.clear()
     if order.status == SalesOrder.Status.CANCELLED:
         raise ValueError("لا يمكن فوترة أمر ملغي.")
+    # أمر مسودة لم يُعتمد بعد: فوترته تُثبّت بيعًا لم يوافق عليه أحد.
+    if order.status == SalesOrder.Status.DRAFT:
+        raise ValueError("لا يمكن فوترة أمر بيع مسودة — أكّد الأمر أولًا.")
     all_lines = list(order.lines.all())
     remaining = [line for line in all_lines if line.quantity - line.invoiced_quantity > 0]
     if not remaining:

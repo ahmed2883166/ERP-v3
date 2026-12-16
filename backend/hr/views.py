@@ -1115,14 +1115,6 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
         self._assert_version_country(self.get_object())
         return super().retrieve(request, *args, **kwargs)
 
-    def perform_update(self, serializer):
-        self._assert_version_country(serializer.instance)
-        super().perform_update(serializer)
-
-    def perform_destroy(self, instance):
-        self._assert_version_country(instance)
-        super().perform_destroy(instance)
-
     def _assert_system_table_admin(self, verb):
         """جداول الضرائب عامة على كل الشركات (بلا شركة) — إدارتها للمشرف العام."""
         user = getattr(self.request, "user", None)
@@ -1136,9 +1128,11 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
     def perform_update(self, serializer):
         """الإصدار الضريبي غير قابل للتعديل: تمديده فوق إصدار لاحق يُنشئ
         تداخلًا، وتقصيره يفتح فجوة، والحذف يكسر إعادة احتساب فترة تاريخية."""
+        self._assert_version_country(serializer.instance)
         raise DRFValidationError("إصدار الجدول الضريبي لا يُعدَّل بعد إنشائه — أضف إصدارًا جديدًا بتاريخ سريان.")
 
     def perform_destroy(self, instance):
+        self._assert_version_country(instance)
         used = PayrollCycle.objects.filter(
             period_start__lte=instance.valid_to or date.max,
             period_end__gte=instance.valid_from,

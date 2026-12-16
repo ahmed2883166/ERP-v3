@@ -2345,6 +2345,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
                     source_id=invoice.number,
                     created_by=created_by,
                     movement_date=reversal_date,
+                    warehouse=_restore_layer_warehouse(restore_warehouse, remaining_breakdown),
                 )
         else:
             restore_stock(
@@ -3091,6 +3092,22 @@ def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None
             line.save(update_fields=["discount_amount", "line_total"])
 
 
+def _restore_layer_warehouse(restore_warehouse, breakdown):
+    """مخزن تُستلم فيه الشرائح عند إعادة طبقات مرتجع.
+
+    إن كانت كل شرائح الصرف من المخزن المختار نفسه، تعود لطبقاتها
+    الأصلية (None = أضف لطبقتها) فلا تُفتح طبقة مكررة بنفس المخزن.
+    وإن كان المخزن المختار غيره (إيداع المرتجع في مخزن آخر) تُمرَّر
+    ليُستلم في المخزن المختار لا في مخزن البيع الأصلي.
+    """
+    if restore_warehouse is None:
+        return None
+    ids = {chunk.get("warehouse_id") for chunk in breakdown or []}
+    if ids == {restore_warehouse.pk}:
+        return None
+    return restore_warehouse
+
+
 @transaction.atomic
 def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=None, branch=None) -> SalesReturn:
     """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع.
@@ -3322,6 +3339,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     source_id=sales_return.number,
                     created_by=created_by,
                     movement_date=sales_return.return_date,
+                    # المخزن المختار للمرتجع: إيداع في مخزن آخر يستلم فيه،
+                    # والمرتجع لنفس المخزن يعود لطبقاته الأصلية.
+                    warehouse=_restore_layer_warehouse(restore_warehouse, taken),
                 )
         if exact_cogs is None:
             # تكلفة المرتجع من التكلفة الأصلية الدقيقة لبند الفاتورة
@@ -5475,6 +5495,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
                 source_id=note.number,
                 created_by=created_by,
                 movement_date=cancel_date,
+                warehouse=_restore_layer_warehouse(delivery_warehouse, line.layer_breakdown),
             )
         else:
             restore_stock(

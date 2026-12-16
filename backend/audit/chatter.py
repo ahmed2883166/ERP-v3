@@ -134,10 +134,6 @@ FALLBACK_LABELS = {
     "delivery_date": "تاريخ التسليم",
     "pricing_mode": "طريقة التسعير",
     "delegate_name": "المندوب",
-    "driver": "السائق",
-    "vehicle": "العربية",
-    "owner": "صاحب العربية",
-    "shipper": "الشاحن",
 }
 
 _MONEY_FIELDS = frozenset(

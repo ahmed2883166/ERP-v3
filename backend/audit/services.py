@@ -53,7 +53,6 @@ RESOURCE_LABELS = {
     "waybill": "بوليصة شحن",
     "material_issue": "صرفية مواد",
     "material_issue_return": "مرتجع صرفية مواد",
-    "sales_order": "أمر بيع",
     "warehouse_transfer": "تحويل مخازن",
     "stock_adjustment": "تسوية مخزون",
     "stock_cost_variance": "فرق تكلفة صرف مخزون",

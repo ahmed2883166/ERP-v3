@@ -177,6 +177,11 @@ export default function PurchaseOrdersPage() {
               products={lookups.products.data ?? []}
               priceLabel="تكلفة الوحدة"
               saleMode={false}
+              priceList={priceList}
+              partner={
+                supplier ? { id: supplier, kind: "supplier" } : undefined
+              }
+              onDate={orderDate}
             />
             <p className="muted small">
               سياسة شراء الفرع (إن وُجدت) قد ترفض إنشاء الأمر: شراء معطّل في

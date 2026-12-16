@@ -73,6 +73,7 @@ export function setActiveBranch(value: string | null): void {
 function authHeaders(
   extra?: Record<string, string>,
   withToken = true,
+  branchOverride?: string | null,
 ): Record<string, string> {
   const h: Record<string, string> = { [CLIENT_HEADER]: "web", ...extra };
   // الرمز يُرسل فقط إن كان مخزَّنًا فعلًا (وضع التراجع أو متصفح لم يُرحَّل بعد).
@@ -80,7 +81,9 @@ function authHeaders(
   if (t) h["Authorization"] = `Token ${t}`;
   const c = getCsrfToken();
   if (c) h[CSRF_HEADER] = c;
-  const b = getActiveBranch();
+  // فرع الطلب: شاشة تختار فرعًا (تقرير المخزون، المخزون) تُرسله في الترويسة،
+  // وإلا غلبها الفرع النشط المحفوظ فلم يتغيّر المعروض أبدًا.
+  const b = branchOverride === undefined ? getActiveBranch() : branchOverride;
   if (b) h["X-Branch"] = b;
   return h;
 }
@@ -88,8 +91,12 @@ function authHeaders(
 function headers(
   extra?: Record<string, string>,
   withToken = true,
+  branchOverride?: string | null,
 ): Record<string, string> {
-  return { "Content-Type": "application/json", ...authHeaders(extra, withToken) };
+  return {
+    "Content-Type": "application/json",
+    ...authHeaders(extra, withToken, branchOverride),
+  };
 }
 
 function base(): string {
@@ -113,8 +120,90 @@ export class ApiConfirmationError extends Error {
 export const EARLY_CHEQUE_COLLECTION_CODE =
   "early_cheque_collection_confirmation_required";
 
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+// طلبات متزامنة كثيرة تفشل بـ401 بعد انتهاء الجلسة: الإشعار مرة واحدة
+// وإلا تكرر الخروج وإعادة التوجيه مع كل طلب. يُصفَّر عند أول رد ناجح.
+let unauthorizedNotified = false;
+
+/** معالج مركزي لانتهاء الجلسة (401): الشل يسجّل هنا فيرجع المستخدم لصفحة
+ *  الدخول ويحفظ مكانه، بدل رسالة «انتهت الجلسة» في كل شاشة بلا انتقال. */
+export function setUnauthorizedHandler(fn: UnauthorizedHandler | null): void {
+  unauthorizedHandler = fn;
+  unauthorizedNotified = false;
+}
+
+/** خطأ تحقق من الخادم ومعه خريطة الحقول كما وصلت (`errors.name` …)، حتى
+ *  تتحقق الشاشة من مسار الحقل نفسه لا من نص رسالة حر. */
+export class ApiFieldError extends Error {
+  fields: Record<string, unknown>;
+  constructor(message: string, fields: Record<string, unknown>) {
+    super(message);
+    this.name = "ApiFieldError";
+    this.fields = fields;
+  }
+}
+
+/** أسماء الحقول التقنية في ردود التحقق كما يراها المستخدم عربيًا. */
+export const FIELD_LABELS: Record<string, string> = {
+  unit_price: "سعر الوحدة",
+  unit_cost: "تكلفة الوحدة",
+  quantity: "الكمية",
+  price: "السعر",
+  tax_rate: "نسبة الضريبة",
+  discount_amount: "الخصم",
+  discount_total: "إجمالي الخصم",
+  company: "الشركة",
+  branch: "الفرع",
+  customer: "العميل",
+  supplier: "المورّد",
+  product: "المنتج",
+  treasury_account: "حساب الخزينة",
+  payment_date: "تاريخ الدفعة",
+  invoice_date: "تاريخ الفاتورة",
+  order_date: "تاريخ الأمر",
+  quotation_date: "تاريخ العرض",
+  return_date: "تاريخ المرتجع",
+  due_date: "تاريخ الاستحقاق",
+  amount: "المبلغ",
+  notes: "الملاحظات",
+  status: "الحالة",
+  currency: "العملة",
+  warehouse: "المخزن",
+  batch: "التشغيلة",
+  serial_numbers: "أرقام السيريال",
+  payment_method: "طريقة الدفع",
+  date_from: "من تاريخ",
+  date_to: "إلى تاريخ",
+  name: "الاسم",
+  code: "الكود",
+  username: "اسم المستخدم",
+  password: "كلمة المرور",
+  email: "البريد الإلكتروني",
+  role: "الدور",
+  expense_account: "حساب المصروف",
+  revenue_account: "حساب الإيراد",
+  account: "الحساب",
+  journal: "القيد",
+  fiscal_year: "السنة المالية",
+};
+
+function fieldLabel(key: string): string {
+  return FIELD_LABELS[key] ?? key;
+}
+
 async function handle<T>(res: Response): Promise<T> {
   if (res.status === 204) return undefined as T;
+  // جلسة منتهية: إشعار واحد مركزي بدل رسالة خطأ في كل شاشة على حدة، ومرة
+  // واحدة فقط حتى لو فشلت عشرة طلبات متزامنة بنفس 401.
+  if (res.status === 401) {
+    if (!unauthorizedNotified) {
+      unauthorizedNotified = true;
+      unauthorizedHandler?.();
+    }
+  } else if (res.ok) {
+    unauthorizedNotified = false;
+  }
   let data: unknown = null;
   try {
     data = await res.json();
@@ -134,9 +223,12 @@ async function handle<T>(res: Response): Promise<T> {
         const text = Array.isArray(v) ? v.map(flattenErrorValue).join(", ") : flattenErrorValue(v);
         // أخطاء النموذج العامة (non_field_errors) تُعرض كنص مباشر —
         // اسم الحقل لا يعني شيئًا للمستخدم.
-        parts.push(k === "non_field_errors" ? text : `${k}: ${text}`);
+        parts.push(
+          k === "non_field_errors" ? text : `${fieldLabel(k)}: ${text}`,
+        );
       }
       if (parts.length) msg = parts.join(" | ");
+      throw new ApiFieldError(msg, d as Record<string, unknown>);
     }
     throw new Error(msg);
   }
@@ -244,14 +336,17 @@ export function peekApiCache<T>(path: string): T | undefined {
 
 export async function apiGet<T>(
   path: string,
-  opts?: { auth?: boolean; cache?: boolean },
+  opts?: { auth?: boolean; cache?: boolean; branch?: string | null },
 ): Promise<T> {
   const withToken = opts?.auth !== false;
   // حساب سعر لحظي (شرائح الكمية، قوائم الأسعار) لا يُخزَّن: نتيجة المسار
   // نفسه تتغير بتغيّر القائمة، وسطران بنفس المنتج بكميتين مختلفتين
   // يمرّان بنفس المفتاح فيأخذ الثاني سعر الأول.
   const cacheable = opts?.cache !== false;
-  const key = getCacheKey(path, withToken);
+  // الفرع جزء من مفتاح الكاش: نفس التقرير لفرعين لا يتبادل النتيجة.
+  const key =
+    getCacheKey(path, withToken) +
+    (opts?.branch === undefined ? "" : `|branch:${opts.branch ?? ""}`);
   const cached = cacheable ? getCache.get(key) : undefined;
   // مدّة 0 تعني «بلا كاش» (تستخدمها الاختبارات).
   if (cached && Date.now() - cached.at < getCacheTtlMs) return cached.data as T;
@@ -261,7 +356,7 @@ export async function apiGet<T>(
 
   const job = (async (): Promise<T> => {
     const res = await fetch(`${base()}${path}`, {
-      headers: headers(undefined, withToken),
+      headers: headers(undefined, withToken, opts?.branch),
       credentials: "include",
     });
     const data = await handle<unknown>(res);
@@ -275,7 +370,7 @@ export async function apiGet<T>(
     let next = data.next;
     for (let guard = 0; next && guard < 1000; guard += 1) {
       const pageRes = await fetch(next, {
-        headers: headers(undefined, withToken),
+        headers: headers(undefined, withToken, opts?.branch),
         credentials: "include",
       });
       const page = await handle<unknown>(pageRes);
@@ -334,27 +429,59 @@ async function withNegativeTreasuryConfirm<T>(
   return handle<T>(await doFetch(confirmed));
 }
 
+// طلب كتابة متماثل جارٍ بالفعل: الضغطة الثانية (أو الضغط المزدوج) تُعاد
+// على وعد الطلب الأول بدل إنشاء مستند ثانٍ. الضغط المزدوج كان يُنشئ
+// فاتورتين أو قيدين لأن كل شاشة تعتمد على حالة إرسال محلية وحدها.
+const inflightWrites = new Map<string, { job: Promise<unknown>; at: number }>();
+
+/**
+ * نافذة الدمج: الضغط المزدوج يقع في مللي ثوانٍ، أما إرسالان مقصودان
+ * (مستندان متطابقان فعلًا) بينهما ثوانٍ. النافذة القصيرة تمسك الأول
+ * وتترك الثاني يمر — لأن إلغاء مستند مالي حقيقي بصمت أسوأ من ضغطة مكررة.
+ */
+export const WRITE_DEDUPE_WINDOW_MS = 300;
+
+function onceWrite<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const existing = inflightWrites.get(key);
+  if (existing && now - existing.at <= WRITE_DEDUPE_WINDOW_MS) {
+    return existing.job as Promise<T>;
+  }
+  const job = run();
+  inflightWrites.set(key, { job, at: now });
+  const clear = () => {
+    const current = inflightWrites.get(key);
+    if (current?.job === job) inflightWrites.delete(key);
+  };
+  job.then(clear, clear);
+  return job;
+}
+
 export async function apiPost<T>(path: string, body: unknown): Promise<T> {
   // كتابة = بيانات القراءات صارت قديمة: نُفرّغ الكاش قبل الطلب.
   clearApiCache();
-  return withNegativeTreasuryConfirm<T>((extra) =>
-    fetch(`${base()}${path}`, {
-      method: "POST",
-      headers: headers(extra),
-      credentials: "include",
-      body: JSON.stringify(body),
-    }),
+  return onceWrite(`POST ${path} ${JSON.stringify(body ?? null)}`, () =>
+    withNegativeTreasuryConfirm<T>((extra) =>
+      fetch(`${base()}${path}`, {
+        method: "POST",
+        headers: headers(extra),
+        credentials: "include",
+        body: JSON.stringify(body),
+      }),
+    ),
   );
 }
 
 export async function apiPostNoBody<T>(path: string): Promise<T> {
   clearApiCache();
-  return withNegativeTreasuryConfirm<T>((extra) =>
-    fetch(`${base()}${path}`, {
-      method: "POST",
-      headers: headers(extra),
-      credentials: "include",
-    }),
+  return onceWrite(`POST ${path}`, () =>
+    withNegativeTreasuryConfirm<T>((extra) =>
+      fetch(`${base()}${path}`, {
+        method: "POST",
+        headers: headers(extra),
+        credentials: "include",
+      }),
+    ),
   );
 }
 
@@ -1248,6 +1375,14 @@ export interface BackupStatus {
    */
   system_admin: boolean;
   auto_backups: AutoBackupInfo[];
+  /**
+   * الحالة الصحية للنسخ (وجهة ثانية + المجدول). هي المصدر الحالي للشاشة؛
+   * الحقلان القديمان تحت يُقبلان كرجوع لخادم قديم أو رد جزئي.
+   */
+  backup_health?: {
+    secondary?: SecondaryBackupInfo | null;
+    scheduler?: BackupSchedulerStatus | null;
+  } | null;
   secondary?: SecondaryBackupInfo | null;
   scheduler?: BackupSchedulerStatus | null;
 }
@@ -1395,6 +1530,7 @@ export interface PurchaseOrder {
   status?: string;
   supplier?: number | null;
   supplier_name?: string;
+  branch?: number | null;
   branch_name?: string;
   subtotal?: number;
   tax_total?: number;
@@ -4031,11 +4167,15 @@ export async function resolvePrice(
   priceListId?: string | number,
   partner?: { id: string | number; kind: "customer" | "supplier" },
   quantity?: string | number,
+  onDate?: string,
 ): Promise<number | null> {
   const params = new URLSearchParams({
     kind,
     product: String(productId),
   });
+  // تاريخ المستند جزء من السعر: قائمة/شريحة سارية في تاريخه لا في تاريخ اليوم،
+  // وإلا حفظت فاتورة بتاريخ سابق سعر قائمة اليوم.
+  if (onDate) params.set("on_date", onDate);
   // شريحة الكمية جزء من السعر: بلا إرسال الكمية كان الخادم يحلّ سعر
   // الشريحة الأولى فتُرحَّل 10 وحدات بسعر 90 (900) بدل شريحة 70 (700).
   if (quantity !== undefined && quantity !== null && String(quantity) !== "") {

@@ -59,10 +59,25 @@ export function ZakatPage() {
     }
   };
 
+  // مكوّنات الإقرار أرقام Decimal في الخادم: القيمة الممسوحة ("") كانت
+  // تُرسل كما هي فيرفضها، فنحوّلها رقمًا ونحذف الفارغ.
+  const componentsPayload = (): Record<string, unknown> => {
+    const body: Record<string, unknown> = {
+      period_start: values.period_start,
+      period_end: values.period_end,
+    };
+    for (const [key] of COMPONENTS) {
+      const raw = (values[key] ?? "").trim();
+      if (raw === "") continue;
+      body[key] = Number(raw);
+    }
+    return body;
+  };
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void act(async () => {
-      await apiPost("/integrations/zakat-returns/", values);
+      await apiPost("/integrations/zakat-returns/", componentsPayload());
       setValues({ period_start: "", period_end: "" });
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/integrations/zakat");
@@ -140,7 +155,10 @@ export function ZakatPage() {
                   {canManage && (
                     <td className="row-actions">
                       {r.status === "draft" && (
-                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => void act(() => apiPostNoBody(`/integrations/zakat-returns/${r.id}/approve/`))}>اعتماد</button>
+                        <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => {
+                          if (!window.confirm(`اعتماد إقرار الزكاة عن الفترة ${fmtDateDMY(r.period_start)} ← ${fmtDateDMY(r.period_end)} بمبلغ ${fmtMoney(r.amount)}؟`)) return;
+                          void act(() => apiPostNoBody(`/integrations/zakat-returns/${r.id}/approve/`));
+                        }}>اعتماد</button>
                       )}
                       {r.status === "approved" && (
                         <>

@@ -18,6 +18,7 @@ import {
   type ResetSummary,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { readBackupHealth } from "./health";
 import { usePermissions } from "../../permissions";
 import {
   Card,
@@ -70,8 +71,18 @@ export default function BackupPage() {
     [reloadKey],
   );
   const st = status.data;
+  // الحالة تأتي الآن في backup_health (والحقول القديمة أُزيلت من رد مدير
+  // النسخ الفرعي) — نقرأها مع رجوع آمن فما تنكسر شاشة خادم قديم.
+  const health = readBackupHealth(st);
+  const secondaryHealth = health.secondary;
+  const schedulerHealth = health.scheduler;
   const isSystemAdmin = canManage && Boolean(st?.system_admin);
-  const canHandleFullBackup = isSystemAdmin && user?.is_superuser === true;
+  // الخادم (BackupDownloadView / AutoBackupDownloadView) يشترط backup:download
+  // كمان: مشرف عام بلا الصلاحية كان يرى الأزرار ويأخذ 403.
+  const canHandleFullBackup =
+    isSystemAdmin &&
+    user?.is_superuser === true &&
+    hasPerm("backup:download");
 
   // -- النسخ المجدولة --
   const schedules = useLoad<BackupSchedule[]>(
@@ -138,6 +149,17 @@ export default function BackupPage() {
   const [dlInfo, setDlInfo] = useState<AutoBackupInfo | null>(null);
   const [dlError, setDlError] = useState<string | null>(null);
 
+  // فشل التنزيل (صلاحية/ملف محذوف/شبكة) كان يُبتلع بلا أي رسالة — وأخطرها
+  // «حمّل النسخة قبل التصفير».
+  const downloadFile = async (url: string, filename: string) => {
+    setDlError(null);
+    try {
+      await apiDownload(url, filename);
+    } catch (e) {
+      setDlError(e instanceof Error ? e.message : "تعذّر تنزيل الملف");
+    }
+  };
+
   const downloadBackup = async () => {
     if (!canHandleFullBackup) return;
     setDlBusy(true);
@@ -172,7 +194,7 @@ export default function BackupPage() {
     try {
       const data = await apiPut<{ detail: string; warning: string | null }>(
         "/backup/settings/",
-        { secondary_dir: secondaryDir ?? status.data?.secondary?.secondary_dir ?? "" },
+        { secondary_dir: secondaryDir ?? secondaryHealth?.secondary_dir ?? "" },
       );
       setSecondaryMsg(data.warning ? `${data.detail} ${data.warning}` : data.detail);
       setReloadKey((k) => k + 1);
@@ -403,7 +425,7 @@ export default function BackupPage() {
                         <td className="nowrap">{fmtDateTimeDMY(b.created_at)}</td>
                         {canHandleFullBackup && b.download_url && <td>
                           <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
-                              apiDownload(b.download_url, b.filename)
+                              void downloadFile(b.download_url, b.filename)
                             }
                           >
                             تحميل
@@ -429,7 +451,7 @@ export default function BackupPage() {
                   <span>مجلد النسخة الثانية</span>
                   <input
                     dir="ltr"
-                    value={secondaryDir ?? st?.secondary?.secondary_dir ?? ""}
+                    value={secondaryDir ?? secondaryHealth?.secondary_dir ?? ""}
                     onChange={(e) => setSecondaryDir(e.target.value)}
                     placeholder="مثال: مجلد على قرص آخر"
                   />
@@ -443,17 +465,29 @@ export default function BackupPage() {
             ) : null}
             {secondaryMsg && <div className="success-box">{secondaryMsg}</div>}
             <ErrorBox message={secondaryError} />
-            {st?.secondary?.warning ? (
-              <div className="error-box">{st.secondary.warning}</div>
+            {secondaryHealth?.warning ? (
+              <div className="error-box">{secondaryHealth.warning}</div>
             ) : null}
-            {st?.secondary?.last_status ? (
+            {secondaryHealth?.last_status ? (
               <p className="muted small">
                 آخر نسخة ثانية:{" "}
-                {st.secondary.last_status === "OK" ? "ناجحة" : "فاشلة"}
-                {st.secondary.last_at ? ` — ${fmtDateTimeDMY(st.secondary.last_at)}` : ""}
-                {st.secondary.last_error ? ` — ${st.secondary.last_error}` : ""}
+                {secondaryHealth.last_status === "OK" ? "ناجحة" : "فاشلة"}
+                {secondaryHealth.last_at
+                  ? ` — ${fmtDateTimeDMY(secondaryHealth.last_at)}`
+                  : ""}
+                {secondaryHealth.last_error
+                  ? ` — ${secondaryHealth.last_error}`
+                  : ""}
               </p>
-            ) : null}
+            ) : (
+              // بلا حالة (وجهة غير مضبوطة أو خادم لا يرسلها بعد): تظهر حالة
+              // افتراضية بدل فراغ، فلا يظن مدير النسخ أن الشاشة لا تعمل.
+              <p className="muted small">
+                {secondaryHealth?.secondary_dir
+                  ? "لم تُنسخ نسخة ثانية بعد."
+                  : "لا توجد وجهة نسخة ثانية مضبوطة."}
+              </p>
+            )}
           </Card>
 
           <Card title="النسخ المجدولة">
@@ -472,25 +506,25 @@ export default function BackupPage() {
                 خلفية دائم داخل البرنامج.
               </p>
             </details>
-            {st?.scheduler ? (
-              st.scheduler.setup_ok ? (
+            {schedulerHealth ? (
+              schedulerHealth.setup_ok ? (
                 <div className="success-box">
                   المجدول يعمل: آخر نجاح{" "}
-                  {st.scheduler.last_success_at ? fmtDateTimeDMY(st.scheduler.last_success_at) : "—"}،
+                  {schedulerHealth.last_success_at ? fmtDateTimeDMY(schedulerHealth.last_success_at) : "—"}،
                   التشغيل التالي{" "}
-                  {st.scheduler.next_due_at ? fmtDateTimeDMY(st.scheduler.next_due_at) : "—"}.
+                  {schedulerHealth.next_due_at ? fmtDateTimeDMY(schedulerHealth.next_due_at) : "—"}.
                 </div>
               ) : (
                 <div className="error-box">
-                  {!st.scheduler.configured
+                  {!schedulerHealth.configured
                     ? "لا يوجد جدول مفعّل بعد — أنشئ جدولًا، ثم فعّل مجدول النسخ على الخادم (تفاصيل متقدمة)."
-                    : st.scheduler.failed_schedules > 0
-                      ? `تنبيه للمدير: فشلت النسخة المجدولة — ${st.scheduler.last_error || "خطأ غير معروف"} (تُعاد المحاولة تلقائيًا).`
+                    : schedulerHealth.failed_schedules > 0
+                      ? `تنبيه للمدير: فشلت النسخة المجدولة — ${schedulerHealth.last_error || "خطأ غير معروف"} (تُعاد المحاولة تلقائيًا).`
                       : "تنبيه للمدير: الجدول متأخر ولم يُنفَّذ — مجدول النسخ على الخادم لا يعمل غالبًا."}{" "}
-                  آخر تشغيل: {st.scheduler.last_run_at ? fmtDateTimeDMY(st.scheduler.last_run_at) : "لم يُنفَّذ أبدًا"}،
-                  آخر نجاح: {st.scheduler.last_success_at ? fmtDateTimeDMY(st.scheduler.last_success_at) : "—"}،
-                  التالي: {st.scheduler.next_due_at ? fmtDateTimeDMY(st.scheduler.next_due_at) : "—"}.{" "}
-                  {st.scheduler.setup_hint}
+                  آخر تشغيل: {schedulerHealth.last_run_at ? fmtDateTimeDMY(schedulerHealth.last_run_at) : "لم يُنفَّذ أبدًا"}،
+                  آخر نجاح: {schedulerHealth.last_success_at ? fmtDateTimeDMY(schedulerHealth.last_success_at) : "—"}،
+                  التالي: {schedulerHealth.next_due_at ? fmtDateTimeDMY(schedulerHealth.next_due_at) : "—"}.{" "}
+                  {schedulerHealth.setup_hint}
                 </div>
               )
             ) : null}
@@ -724,7 +758,7 @@ export default function BackupPage() {
                     {fmtDateTimeDMY(resetReq.backup.created_at)})
                   </p>
                   {canHandleFullBackup && resetReq.backup.download_url && <Button variant="outline-secondary" type="button" onClick={() =>
-                      apiDownload(
+                      void downloadFile(
                         resetReq.backup.download_url,
                         resetReq.backup.filename,
                       )
@@ -732,6 +766,7 @@ export default function BackupPage() {
                   >
                     حمّل النسخة الاحتياطية قبل التصفير
                   </Button>}
+                  <ErrorBox message={dlError} />
                   <p className="muted">
                     سيُمسح {resetReq.counts.total_rows} صفًا من الشركة «
                     {resetReq.company_name}»

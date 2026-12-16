@@ -110,10 +110,26 @@ export default function PosPage() {
     () => apiGet<PosSession[]>(`/retail/pos-sessions/?company=${companyId}`),
     [companyId],
   );
-  const openSession = useMemo(
-    () => (sessions.data ?? []).find((s) => s.status === "OPEN"),
+  const openSessions = useMemo(
+    () => (sessions.data ?? []).filter((s) => s.status === "OPEN"),
     [sessions.data],
   );
+  // الجلسة المفتوحة كانت «أول جلسة OPEN في القائمة»: مع «كل الفروع» قد تكون
+  // جلسة فرع آخر فيذهب النقد والبيع لخزينة وفرع مختلفين. الآن: جلسة الفرع
+  // النشط إن وُجدت، وإن تعدّدت الجلسات المرشحة فلا اختيار صامت — يختار
+  // المستخدم صراحةً.
+  const [pickedSessionId, setPickedSessionId] = useState("");
+  const activeBranch = getActiveBranch();
+  const openSession = useMemo(() => {
+    if (pickedSessionId) {
+      return openSessions.find((s) => String(s.id) === pickedSessionId) ?? null;
+    }
+    const scoped =
+      activeBranch && activeBranch !== "all"
+        ? openSessions.filter((s) => String(s.branch) === activeBranch)
+        : openSessions;
+    return scoped.length === 1 ? scoped[0] : null;
+  }, [openSessions, pickedSessionId, activeBranch]);
 
   const products = lookups.products.data ?? [];
   const searchResults = useMemo(() => {
@@ -484,6 +500,25 @@ export default function PosPage() {
           <Loading />
         ) : sessions.error ? (
           <ErrorBox message={sessions.error} />
+        ) : openSessions.length > 1 && !pickedSessionId ? (
+          <div className="form-grid">
+            <label className="field">
+              <span>أكثر من جلسة مفتوحة — اختر جلسة هذه الوردية *</span>
+              <select
+                value={pickedSessionId}
+                onChange={(e) => setPickedSessionId(e.target.value)}
+              >
+                <option value="">— اختر الجلسة —</option>
+                {openSessions.map((s) => (
+                  <option key={s.id} value={String(s.id)}>
+                    {s.branch_name ?? s.branch} —{" "}
+                    {s.treasury_account_name ?? "بلا خزينة"} — افتتاح{" "}
+                    {fmtMoney(s.opening_balance)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         ) : openSession ? (
           <div>
             <p>

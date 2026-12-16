@@ -35,6 +35,13 @@ export default function PurchaseInvoiceDetailPage() {
   );
 
   const post = async () => {
+    // الترحيل لا يُردّ إلا بقيد عكسي: ضغطة سهو تنشئ قيدًا وحركة مخزون.
+    if (
+      !window.confirm(
+        "ترحيل فاتورة الشراء؟ سيُنشأ قيد محاسبي وتُحدَّث تكلفة المخزون، ولا يمكن التراجع إلا بالعكس.",
+      )
+    )
+      return;
     setBusy(true);
     setError(null);
     try {

@@ -71,9 +71,13 @@ function ReportShell({
   );
 }
 
-function useReport<T>(path: string, deps: unknown[]) {
+function useReport<T>(
+  path: string,
+  deps: unknown[],
+  opts?: { branch?: string | null },
+) {
   // eslint-disable-next-line react-hooks/rules-of-hooks
-  return useLoad<T>(() => apiGet<T>(path), deps);
+  return useLoad<T>(() => apiGet<T>(path, opts), deps);
 }
 
 function PeriodFilters({
@@ -1068,6 +1072,10 @@ export function StockReportPage() {
   const rep = useReport<{ rows: StockReportRow[]; total_value: number }>(
     `/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
     [companyId, appliedBranch],
+    // منتقي الفرع في التقرير كان بلا أثر: ترويسة X-Branch (الفرع النشط)
+    // تغلب ?branch= في الخادم. نرسل اختيار الشاشة في الترويسة نفسها،
+    // و«كل الفروع» تعني all.
+    { branch: appliedBranch || "all" },
   );
   // عمود كل خلاياه «—» لا يحمل معلومة (مخزن غير مسند، حد إعادة طلب غير
   // مضبوط، منتج غير منخفض): نخفيه بدل صفوف شرطات بلا معنى.

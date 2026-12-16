@@ -1,10 +1,11 @@
 // Shared helpers for the commercial (Phase 2) pages: lookups, priced/Qty
 // line editors, and a row-action helper. Pages stay thin on top of these.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   apiGet,
   apiPostNoBody,
   fmtMoney,
+  resolvePrice,
   type Branch,
   type Partner,
   type PriceList,
@@ -73,6 +74,8 @@ export interface PricedLineDraft {
   /** Linked source line id (purchase_order_line / invoice_line). */
   link?: number | null;
   linkLabel?: string;
+  /** السعر كتبه المستخدم بيده — لا يُعاد حلّه من قائمة الأسعار. */
+  price_manual?: boolean;
   /** تتبع الاستلام (الحزمة ب): رقم التشغيلة + صلاحيتها، أو أرقام السيريال. */
   batch_number?: string;
   expiry_date?: string;
@@ -170,6 +173,9 @@ export function PricedLinesEditor({
   saleMode,
   showDiscount,
   tracking,
+  priceList,
+  partner,
+  onDate,
 }: {
   lines: PricedLineDraft[];
   onChange: (lines: PricedLineDraft[]) => void;
@@ -180,22 +186,109 @@ export function PricedLinesEditor({
   showDiscount?: boolean;
   /** إظهار حقول التتبع عند الاستلام (تشغيلة/سيريال) — لفواتير الشراء فقط. */
   tracking?: boolean;
+  /** قائمة الأسعار المختارة: سعر البند يُحلّ منها لا من سعر المنتج. */
+  priceList?: string;
+  /** الشريك (عميل/مورّد): يحلّ الخادم سعره الخاص وقائمته الافتراضية. */
+  partner?: { id: string; kind: "customer" | "supplier" };
+  /** تاريخ المستند: شريحة السعر وقائمته تُحلّ بتاريخه لا بتاريخ اليوم. */
+  onDate?: string;
 }) {
+  // آخر نسخة من البنود: حلّ السعر غير متزامن، وكتابة سطر من نسخة قديمة
+  // كانت تمحو سطرًا أُضيف في الأثناء (ضغطة «إضافة سطر» أثناء انتظار الخادم).
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+
   const setLine = (i: number, patch: Partial<PricedLineDraft>) =>
-    onChange(lines.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+    onChange(linesRef.current.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+
+  const catalogPrice = (productId: string): number => {
+    const p = products.find((x) => String(x.id) === productId);
+    if (!p) return 0;
+    return Number(
+      saleMode ? p.sale_price : (p.purchase_price ?? p.cost_price ?? 0),
+    );
+  };
+
+  // سعر البند من الخادم بنفس قاعدة الترحيل (قائمة صريحة ← قائمة الشريك ←
+  // الافتراضية ← سعر المنتج). اختيار قائمة أسعار في الشاشة كان زينة: المحرر
+  // يعبّي سعر الكتالوج دائمًا ويُرسل سعرًا صريحًا، فلا يستخدم الخادم القائمة.
+  const resolveLinePrice = async (
+    productId: string,
+    quantity: number,
+  ): Promise<number | null> => {
+    if (!productId) return null;
+    try {
+      return await resolvePrice(
+        saleMode ? "SALE" : "PURCHASE",
+        productId,
+        priceList,
+        partner,
+        quantity,
+        onDate,
+      );
+    } catch {
+      return null;
+    }
+  };
 
   const pickProduct = (i: number, productId: string) => {
     const p = products.find((x) => String(x.id) === productId);
+    // سعر الكتالوج يُكتب فورًا (استجابة الشاشة)، ثم يُستبدل بسعر القائمة أو
+    // الشريك حين يصل من الخادم — بلا انتظار يعطّل الكتابة في السطر.
     setLine(i, {
       product: productId,
-      unit_price: p
-        ? Number(
-            saleMode ? p.sale_price : (p.purchase_price ?? p.cost_price ?? 0),
-          )
-        : 0,
+      unit_price: catalogPrice(productId),
       tax_rate: p ? Number(p.tax_rate ?? 0) : 0,
+      price_manual: false,
+      // تغيير المنتج يقطع الربط بمستند المصدر: بند مرتبط بأمر شراء لا يجوز
+      // أن يُرسل بمنتج آخر مع نفس purchase_order_line/invoice_line.
+      link: null,
+      linkLabel: undefined,
+      batch_number: "",
+      expiry_date: "",
+      serial_numbers: "",
     });
+    if (!productId || (!priceList && !partner)) return;
+    void resolveLinePrice(productId, linesRef.current[i]?.quantity ?? 1).then(
+      (price) => {
+        // لا نطمس سعرًا كتبه المستخدم في الأثناء.
+        if (price != null && !linesRef.current[i]?.price_manual) {
+          setLine(i, { unit_price: price });
+        }
+      },
+    );
   };
+
+  // تغيير قائمة الأسعار أو العميل/المورّد أو تاريخ المستند يغيّر السعر
+  // المحلول: تُحلّ البنود غير المعدّلة يدويًا من جديد، وكل سطر بكميته.
+  useEffect(() => {
+    const targets = linesRef.current
+      .map((l, i) => ({ l, i }))
+      .filter(({ l }) => l.product && !l.price_manual);
+    if (targets.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const prices = await Promise.all(
+        targets.map(async ({ l, i }) => ({
+          i,
+          price: await resolveLinePrice(l.product, l.quantity),
+        })),
+      );
+      if (cancelled) return;
+      const byIndex = new Map(prices.map((x) => [x.i, x.price]));
+      onChange(
+        linesRef.current.map((l, idx) => {
+          const price = byIndex.get(idx);
+          return price != null ? { ...l, unit_price: price } : l;
+        }),
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // يُعاد الحلّ عند تغيير القائمة/الشريك/التاريخ فقط — لا عند كل تعديل سطر.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [priceList, partner?.id, partner?.kind, onDate]);
 
   return (
     <div>
@@ -227,9 +320,16 @@ export function PricedLinesEditor({
               min="0"
               step="0.001"
               value={inputValue(l.quantity)}
-              onChange={(e) =>
-                setLine(i, { quantity: readInput(e.target.value) })
-              }
+              onChange={(e) => {
+                const quantity = readInput(e.target.value);
+                setLine(i, { quantity });
+                // الشريحة تخص (منتج، كمية): تغيير الكمية يعيد حلّ سعر السطر.
+                if (!l.price_manual && Number.isFinite(quantity)) {
+                  void resolveLinePrice(l.product, quantity).then((price) => {
+                    if (price != null) setLine(i, { unit_price: price });
+                  });
+                }
+              }}
             />
           </label>
           <label className="line-field">
@@ -240,7 +340,10 @@ export function PricedLinesEditor({
               step="0.01"
               value={inputValue(l.unit_price)}
               onChange={(e) =>
-                setLine(i, { unit_price: readInput(e.target.value) })
+                setLine(i, {
+                  unit_price: readInput(e.target.value),
+                  price_manual: true,
+                })
               }
             />
           </label>

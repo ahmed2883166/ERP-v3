@@ -14,6 +14,7 @@ import { useAuth } from "../auth";
 import { Link } from "react-router-dom";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { EmptyState } from "../components/EmptyState";
+import { Button } from "../components/Button";
 
 /** رقم آمن من قيمة قد تكون نصًا (المبالغ من الـAPI نصوص). */
 function num(v: number | string | null | undefined): number {
@@ -387,6 +388,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<DashData | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   // الفرع النشط جزء من الطلب صراحةً (لا ترويسة فقط): كل مؤشرات اللوحة —
   // ومنها رصيد النقدية — تتبع الفرع المعروض في الترويسة. وكانت النقدية
   // تُقرأ بنطاق آخر فتظهر 255,000 (مجموع الفرعين) مع ترويسة على فرع واحد.
@@ -459,7 +461,7 @@ export default function DashboardPage() {
     return () => {
       alive = false;
     };
-  }, [companyId, branch]);
+  }, [companyId, branch, reloadKey]);
 
   const money = (v: number | null) => (v == null ? "—" : fmtMoney(v));
 
@@ -474,7 +476,20 @@ export default function DashboardPage() {
         subtitle={`مرحبًا ${user?.first_name || user?.username || ""} — نظرة عامة على نشاط الشركة`}
       />
       <ErrorBox message={error} />
-      {loading || !data ? (
+      {error && !data ? (
+        // فشل التحميل كان يترك «جارٍ التحميل…» للأبد بلا زر إعادة — وهي
+        // صفحة الهبوط التي يفتحها المستخدم أول ما يدخل.
+        <div className="empty-state">
+          <p>تعذّر تحميل لوحة التحكم.</p>
+          <Button
+            variant="primary"
+            type="button"
+            onClick={() => setReloadKey((k) => k + 1)}
+          >
+            إعادة المحاولة
+          </Button>
+        </div>
+      ) : loading || !data ? (
         <Loading />
       ) : (
         <>

@@ -294,7 +294,10 @@ export default function SalaryIncreasesPage() {
                   <td>{STATUS[d.status] ?? d.status}</td>
                   <td>
                     {d.status === "draft" && canApprove && (
-                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/approve/`, {}))}>اعتماد</button>
+                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+                        if (!window.confirm(`اعتماد قرار زيادة المرتبات «${d.title}»؟`)) return;
+                        void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/approve/`, {}));
+                      }}>اعتماد</button>
                     )}{" "}
                     {d.status === "approved" && canPost && (
                       <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("تطبيق القرار يحدّث رواتب المشمولين من شهر السريان ولا يُعاد. متابعة؟")) void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/apply/`, {})); }}>

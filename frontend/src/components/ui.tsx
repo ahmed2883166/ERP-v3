@@ -292,6 +292,24 @@ export function ChequeStatusBadge({ status }: { status?: string | null }) {
   return <StatusBadge tone={m.tone}>{m.label}</StatusBadge>;
 }
 
+type LoadErrorListener = (message: string) => void;
+const loadErrorListeners = new Set<LoadErrorListener>();
+
+/** إشعار مركزي بفشل تحميل أي قائمة: 210 من 375 تحميلًا لا تعرض خطأها
+ *  إطلاقًا فتظهر قائمة منسدلة فارغة بلا تفسير. الشل يشترك هنا ويعرض
+ *  شريطًا واحدًا بدل تعديل كل شاشة على حدة. */
+/** إبلاغ الشريط المركزي بفشل تحميل خارج `useLoad` (مثل الصلاحيات). */
+export function notifyLoadError(message: string): void {
+  for (const listener of loadErrorListeners) listener(message);
+}
+
+export function onLoadError(listener: LoadErrorListener): () => void {
+  loadErrorListeners.add(listener);
+  return () => {
+    loadErrorListeners.delete(listener);
+  };
+}
+
 export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
@@ -311,7 +329,11 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
         }
       })
       .catch((e: unknown) => {
-        if (alive) setError(e instanceof Error ? e.message : "حدث خطأ غير متوقع");
+        if (!alive) return;
+        const message =
+          e instanceof Error ? e.message : "حدث خطأ غير متوقع";
+        setError(message);
+        notifyLoadError(message);
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -458,7 +480,15 @@ export function CrudPage({
       const body: Record<string, unknown> = { company: companyId };
       for (const f of fields) {
         const raw = form[f.key];
-        if (raw == null || raw === "") continue;
+        if (raw == null || raw === "") {
+          // عند التعديل: الحقل الاختياري الذي مسحه المستخدم يُرسل null
+          // صريحًا. حذفه من الحمولة كان يُبقي القيمة القديمة في الخادم،
+          // فيستحيل مسح وجهة/وزن/تاريخ بعد كتابته.
+          if (editing && !f.required && f.type !== "select") {
+            body[f.key] = null;
+          }
+          continue;
+        }
         if (f.type === "number") body[f.key] = Number(raw);
         else if (f.type === "select" && f.optionsEndpoint) body[f.key] = Number(raw);
         else if (raw === "true" || raw === "false") body[f.key] = raw === "true";

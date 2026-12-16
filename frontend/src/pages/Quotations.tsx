@@ -197,6 +197,11 @@ export default function QuotationsPage() {
               priceLabel="سعر الوحدة"
               saleMode
               showDiscount
+              priceList={priceList}
+              partner={
+                customer ? { id: customer, kind: "customer" } : undefined
+              }
+              onDate={quotationDate}
             />
             <ErrorBox message={formError} />
             <div className="form-actions">

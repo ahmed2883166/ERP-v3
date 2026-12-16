@@ -29,9 +29,13 @@ export default function StockPage() {
     [companyId],
   );
   const warehouses = useLoad<{ id: number; name: string; code: string; branch: number }[]>(
-    () => apiGet<{ id: number; name: string; code: string; branch: number }[]>(
-      `/warehouses/warehouses/?company=${companyId}${branch ? `&branch=${branch}` : ""}`,
-    ),
+    () =>
+      apiGet<{ id: number; name: string; code: string; branch: number }[]>(
+        `/warehouses/warehouses/?company=${companyId}${branch ? `&branch=${branch}` : ""}`,
+        // اختيار الفرع يُرسل في الترويسة: الفرع النشط المحفوظ كان يغلب
+        // ?branch= في الخادم فلا يتغيّر المعروض.
+        { branch: branch || "all" },
+      ),
     [companyId, branch],
   );
   const stock = useLoad<StockRowWithWarehouse[]>(
@@ -41,7 +45,9 @@ export default function StockPage() {
       if (warehouse) q.set("warehouse", warehouse);
       if (lowOnly) q.set("low_stock", "1");
       if (debouncedSearch) q.set("search", debouncedSearch);
-      return apiGet<StockRowWithWarehouse[]>(`/retail/stock/?${q.toString()}`);
+      return apiGet<StockRowWithWarehouse[]>(`/retail/stock/?${q.toString()}`, {
+        branch: branch || "all",
+      });
     },
     [companyId, branch, warehouse, lowOnly, debouncedSearch],
   );

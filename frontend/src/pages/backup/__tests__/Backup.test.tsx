@@ -25,9 +25,14 @@ vi.mock("../../../auth", () => ({
 vi.mock("../../../permissions", () => ({
   usePermissions: () => ({
     roles: ["admin"],
-    permissions: ["backup:view", "backup:manage"],
+    permissions: ["backup:view", "backup:manage", "backup:download"],
     loading: false,
-    hasPerm: (code: string) => code === "backup:view" || (code === "backup:manage" && actor.canManage),
+    // الخادم يشترط backup:download لتنزيل النسخة الكاملة، فالمشرف العام في
+    // هذا الاختبار يملكها (مشرف بلا الصلاحية له اختبار مستقل).
+    hasPerm: (code: string) =>
+      code === "backup:view" ||
+      code === "backup:download" ||
+      (code === "backup:manage" && actor.canManage),
   }),
 }));
 

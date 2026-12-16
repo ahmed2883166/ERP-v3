@@ -14,6 +14,7 @@ import {
   companyIdOf,
   getActiveBranch,
   setActiveBranch,
+  setUnauthorizedHandler,
   type Branch,
   type Company,
   type MenuItem,
@@ -213,11 +214,43 @@ const WithholdingPage = lazy(() => import("./pages/tax").then((m) => ({ default:
 const TaxCodesPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.TaxCodesPage })));
 const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").then((m) => ({ default: m.OpeningEntryPage })));
 const UserPanelPage = lazy(() => import("./pages/UserPanel"));
-import { Loading } from "./components/ui";
+import { Loading, onLoadError } from "./components/ui";
 import ForcePasswordChange from "./pages/ForcePasswordChange";
 import ForceMfaEnrollment from "./pages/ForceMfaEnrollment";
 
 const NAV_OPEN_KEY = "erp_nav_open";
+
+/** الفروع التي يقبلها الخادم لهذا المستخدم: الكل بصلاحية core:branch_all،
+ *  وإلا فرعه وحده. مستخدم بلا فرع وبلا الصلاحية كان يرى كل الفروع وكل
+ *  اختيار منها يُرفض 403. */
+export function allowedBranches(
+  branches: Branch[],
+  userBranch: string | number | null | undefined,
+  canSeeAll: boolean,
+): Branch[] {
+  if (canSeeAll) return branches;
+  if (userBranch == null || userBranch === "") return [];
+  return branches.filter((b) => String(b.id) === String(userBranch));
+}
+
+/** الفرع الذي يُثبَّت بعد ضياع الفرع المحفوظ: فرع المستخدم إن كان في
+ *  القائمة، وإلا «كل الفروع» لمن يملك الصلاحية، وإلا أول فرع مسموح —
+ *  ولا شيء (بلا ترويسة) إن لم يوجد فرع مسموح أصلًا. اختيار «أول فرع في
+ *  الشركة» كان يخزّن فرعًا ممنوعًا فترفض كل الطلبات 403. */
+export function fallbackBranch(
+  branches: Branch[],
+  userBranch: string | number | null | undefined,
+  canSeeAll: boolean,
+): string | null {
+  const allowed = allowedBranches(branches, userBranch, canSeeAll);
+  if (userBranch != null && userBranch !== "") {
+    const own = allowed.find((b) => String(b.id) === String(userBranch));
+    if (own) return String(own.id);
+  }
+  if (canSeeAll) return "all";
+  if (allowed.length > 0) return String(allowed[0].id);
+  return null;
+}
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, authed, loading } = useAuth();
@@ -259,12 +292,36 @@ function RequireAnyPerm({ perms, children }: { perms: string[]; children: ReactN
 أخطاء 403 متفرقة بدل منع الوصول). الخريطة من القوائم نفسها (moduleForPath)،
 والمسار غير المعروف يبقى كما هو (404 من الراوتر).
 */
-function RoutePermissionGate({ menus, children }: { menus: MenuItem[]; children: ReactNode }) {
+function RoutePermissionGate({
+  menus,
+  menusLoaded,
+  menusError,
+  children,
+}: {
+  menus: MenuItem[];
+  menusLoaded: boolean;
+  menusError: string | null;
+  children: ReactNode;
+}) {
   const { hasPerm, loading } = usePermissions();
   const location = useLocation();
   const module = useMemo(() => moduleForPath(location.pathname, menus), [location.pathname, menus]);
+  // فشل تحميل القوائم كان يجعل module=null فتُفتح الشاشة بلا أي بوابة.
+  // الحارس يفشل مغلقًا: بلا قوائم لا تُعرف بوابة الشاشة، فلا تُعرض.
+  if (!menusLoaded) return <Loading label="جارٍ تحميل صلاحيات الشاشات…" />;
+  if (menusError) {
+    return (
+      <div className="page">
+        <div className="alert alert-warning">
+          تعذّر تحميل قوائم النظام ({menusError}) — لا يمكن التأكد من صلاحية
+          هذه الشاشة. أعد تحميل الصفحة.
+        </div>
+      </div>
+    );
+  }
   if (!module) return <>{children}</>;
-  if (loading) return <>{children}</>;
+  // أثناء تحميل الصلاحيات كانت الشاشة تُعرض كاملة فتومض بيانات وأزرار.
+  if (loading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
   if (!hasPerm(`${module}:view`)) {
     return (
       <div className="page">
@@ -315,6 +372,8 @@ function Shell({ children }: { children: ReactNode }) {
   // القوائم تُحمَّل من الخادم — قبل وصولها تُعرض أسطر هيكلية ثابتة
   // بدل قائمة فارغة تومض ثم تتبدل (وميض أول تحميل).
   const [menusLoaded, setMenusLoaded] = useState(false);
+  const [menusError, setMenusError] = useState<string | null>(null);
+  const [loadNotice, setLoadNotice] = useState<string | null>(null);
   const [companyName, setCompanyName] = useState<string>("");
   const [branches, setBranches] = useState<Branch[]>([]);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -333,9 +392,18 @@ function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!companyId) return;
     setMenusLoaded(false);
+    setMenusError(null);
     apiGet<MenuItem[]>(`/modules/my-menus/?company=${companyId}`)
-      .then(setMenus)
-      .catch(() => setMenus([]))
+      .then((list) => {
+        setMenus(list);
+        setMenusError(null);
+      })
+      .catch((err: unknown) => {
+        setMenus([]);
+        setMenusError(
+          err instanceof Error ? err.message : "تعذّر تحميل القوائم",
+        );
+      })
       .finally(() => setMenusLoaded(true));
     apiGet<Company[]>(`/core/companies/`)
       .then((list) => {
@@ -353,8 +421,13 @@ function Shell({ children }: { children: ReactNode }) {
         // كان يظل مرسَلًا في X-Branch فترفض كل الطلبات بـ403 بلا سبب ظاهر.
         const saved = getActiveBranch();
         if (saved && saved !== "all" && !list.some((b) => String(b.id) === saved)) {
-          const fallback = list.length > 0 ? String(list[0].id) : "all";
-          setActiveBranchState(fallback);
+          const fallback = fallbackBranch(
+            list,
+            user?.branch,
+            hasPerm("core:branch_all"),
+          );
+          setActiveBranchState(fallback ?? "all");
+          // بلا فرع مسموح: تُمسح الترويسة بدل إرسال فرع ممنوع يرفض كل طلب.
           setActiveBranch(fallback);
         }
       })
@@ -443,10 +516,7 @@ function Shell({ children }: { children: ReactNode }) {
   // القائمة كانت تعرض كل فروع الشركة لصاحب الفرع، واختيار فرع آخر يرفضه
   // الخادم — فنعرض ما يقبله الخادم فعلًا: فرعه، أو الكل لمن يملك branch:all.
   const visibleBranches = useMemo(
-    () =>
-      canSeeAllBranches
-        ? branches
-        : branches.filter((b) => !user?.branch || String(b.id) === String(user.branch)),
+    () => allowedBranches(branches, user?.branch, canSeeAllBranches),
     [branches, canSeeAllBranches, user?.branch],
   );
   const [activeBranch, setActiveBranchState] = useState<string>(() => {
@@ -460,17 +530,28 @@ function Shell({ children }: { children: ReactNode }) {
   // (نقدية الفرعين معًا مع ترويسة على فرع واحد).
   useEffect(() => {
     if (getActiveBranch()) return;
-    const fallback = user?.branch
-      ? String(user.branch)
-      : canSeeAllBranches && branches.length > 0
-        ? "all"
-        : branches[0]
-          ? String(branches[0].id)
-          : null;
+    const fallback = fallbackBranch(
+      branches,
+      user?.branch,
+      canSeeAllBranches,
+    );
     if (!fallback) return;
     setActiveBranch(fallback);
     setActiveBranchState(fallback);
   }, [user?.branch, canSeeAllBranches, branches]);
+
+  // جلسة منتهية (401): رجوع واحد لصفحة الدخول مع حفظ المكان الحالي.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (window.location.pathname.startsWith("/login")) return;
+      logout();
+      navigate("/login", { replace: true, state: { from: location } });
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [logout, navigate, location]);
+
+  // فشل تحميل قائمة في أي شاشة: شريط واحد مرئي بدل قائمة فارغة بلا تفسير.
+  useEffect(() => onLoadError((message) => setLoadNotice(message)), []);
 
   // الاسم الكامل للفرع النشط — عنوان (title) القائمة المختصرة، لأن العرض
   // المحدود كان يقصّ الاسم فيختفي الفرع.
@@ -752,7 +833,29 @@ function Shell({ children }: { children: ReactNode }) {
         </header>
         <main className="content">
           <DeniedNotice />
-          <RoutePermissionGate menus={menus}>{children}</RoutePermissionGate>
+          {loadNotice && (
+            <div className="error-box" role="alert" style={{ marginBottom: "0.9rem" }}>
+              <div>
+                تعذّر تحميل بعض البيانات: {loadNotice} — بعض القوائم قد تظهر
+                فارغة. أعد المحاولة أو أعد تحميل الصفحة.
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                style={{ marginTop: "0.4rem" }}
+                onClick={() => setLoadNotice(null)}
+              >
+                إخفاء
+              </button>
+            </div>
+          )}
+          <RoutePermissionGate
+            menus={menus}
+            menusLoaded={menusLoaded}
+            menusError={menusError}
+          >
+            {children}
+          </RoutePermissionGate>
         </main>
       </div>
     </div>

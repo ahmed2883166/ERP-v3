@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { notifyLoadError } from "./components/ui";
 import { apiGet, getActiveBranch, subscribeActiveBranch } from "./api";
 import { useAuth } from "./auth";
 
@@ -70,12 +71,15 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
           setCompanyPermissions(d.company_permissions ?? []);
         }
       })
-      .catch(() => {
-        if (alive) {
-          setRoles([]);
-          setPermissions([]);
-          setCompanyPermissions([]);
-        }
+      .catch((err: unknown) => {
+        if (!alive) return;
+        setRoles([]);
+        setPermissions([]);
+        setCompanyPermissions([]);
+        // الفشل كان يُبتلع فتختفي القائمة والأزرار بلا أي تفسير للمستخدم.
+        notifyLoadError(
+          err instanceof Error ? err.message : "تعذّر تحميل الصلاحيات",
+        );
       })
       .finally(() => {
         if (alive) {

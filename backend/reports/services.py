@@ -4872,6 +4872,16 @@ def top_suppliers(company, date_from, date_to, limit=10, branch=None) -> dict:
 # دليل الشركة نفسه، فدليل مخصص يمشي على شجرته. كل حساب يُحتسب في مجموعة
 # واحدة فقط (claimed) فلا يتكرر رصيد بين مجموعتين متداخلتين.
 
+# حسابات إضافية تُقرأ من فئات الأصول والأصول نفسها وتُضم لجذور المجموعة:
+# فئة الأصل تستطيع تحديد حساب مصروف إهلاك أو أرباح/خسائر استبعاد غير
+# الافتراضي (6400/4210/6401)، والأصل يحتفظ بالحسابات التي رُحّل بها فعلًا
+# (assets.services.resolve_asset_accounts: صريح > الفئة > الافتراضي).
+# مفتاح المجموعة ← (مفتاح حسابات المصروفات، مفتاح حسابات الإيرادات)
+_CFI_ASSET_ACCOUNT_SIDES = {
+    "depreciation": ("depreciation_expense", None),
+    "asset_disposal": ("disposal_loss", "disposal_gain"),
+}
+
 # مجموعات التسويات غير النقدية: (المفتاح، الاسم، أكواد مصروفات، أكواد إيرادات)
 _CFI_NON_CASH_GROUPS = (
     ("depreciation", "إهلاك الأصول الثابتة", ("6400",), ()),
@@ -4939,6 +4949,27 @@ def _cfi_account_tree(company):
     return dict(ChartOfAccount.objects.filter(company=company).values_list("code", "parent__code"))
 
 
+def _cfi_asset_accounts(company):
+    """حسابات الإهلاك والاستبعاد المسجَّلة فعلًا على فئات الأصول وأصولها.
+
+    إهلاك على حساب مخصص للفئة (مثل 6410 «إهلاك سيارات») ينقص الربح بلا
+    نقد، فإن لم يُضم للحسابات الافتراضية لم تُضفه التسوية، فيظهر التدفق
+    التشغيلي أقل بمقداره. نفس المنطق لأرباح/خسائر الاستبعاد المخصصة.
+    الفئات تُقرأ أيضًا لتغطية فئة أُعدّت قبل وجود أصول.
+    """
+    from assets.models import Asset, AssetCategory
+
+    fields = ("depreciation_expense_account__code", "disposal_gain_account__code", "disposal_loss_account__code")
+    codes = {"depreciation_expense": set(), "disposal_gain": set(), "disposal_loss": set()}
+    rows = AssetCategory.objects.filter(company=company).values_list(*fields)
+    rows = list(rows) + list(Asset.objects.filter(company=company).values_list(*fields))
+    for row in rows:
+        for key, code in zip(codes, row):
+            if code:
+                codes[key].add(code)
+    return codes
+
+
 def _cfi_group_codes(index, roots, parents):
     """أكواد الأرصدة المنتمية لشجرة أي جذر: الجذر نفسه وكل ما تحته في أي عمق.
 
@@ -4976,6 +5007,7 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     # شجرة الحسابات مرة واحدة للفترة: تُستخدم لضم الحسابات الفرعية إلى
     # جذورها في كل مجموعة، و«claimed» يمنع احتساب رصيد في مجموعتين.
     parents = _cfi_account_tree(company)
+    asset_accounts = _cfi_asset_accounts(company)
     claimed = set()
 
     def _codes(roots):
@@ -4987,8 +5019,11 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     adjustments = []
     adjustments_total = ZERO
     for key, label, expense_codes, revenue_codes in _CFI_NON_CASH_GROUPS:
-        expense_codes = _codes(expense_codes)
-        revenue_codes = _codes(revenue_codes)
+        expense_key, revenue_key = _CFI_ASSET_ACCOUNT_SIDES.get(key, (None, None))
+        expense_roots = tuple(expense_codes) + tuple(sorted(asset_accounts.get(expense_key, ())))
+        revenue_roots = tuple(revenue_codes) + tuple(sorted(asset_accounts.get(revenue_key, ())))
+        expense_codes = _codes(expense_roots)
+        revenue_codes = _codes(revenue_roots)
         expense_part = _cfi_sum(closing_index, expense_codes) - _cfi_sum(opening_index, expense_codes)
         revenue_part = _cfi_sum(closing_index, revenue_codes) - _cfi_sum(opening_index, revenue_codes)
         # مصروف غير نقدي يُضاف للربح، وإيراد غير نقدي يُخصم منه.

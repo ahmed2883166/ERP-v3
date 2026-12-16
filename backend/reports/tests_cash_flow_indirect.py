@@ -1,11 +1,13 @@
 """قائمة التدفقات النقدية بالطريقة غير المباشرة: دورة كاملة، مطابقة، وفرق."""
 
+import datetime
 from decimal import Decimal
 
 from django.test import TestCase
 from django.utils import timezone
 
 from accounting.services import post_journal, seed_default_chart
+from assets.tests import AssetsTestBase
 from core.services import create_company_with_setup
 
 from .services import cash_flow, cash_flow_indirect
@@ -156,3 +158,80 @@ class CashFlowIndirectTests(TestCase):
         self.assertEqual(adjustments["depreciation"], Decimal("100.00"))
         self.assertEqual(Decimal(payload["unclassified"]), Decimal("0.00"))
         self.assertTrue(payload["reconciles"])
+
+
+class CashFlowIndirectAssetAccountsTests(AssetsTestBase):
+    """التسويات غير النقدية تُقرأ من حسابات فئات الأصول الفعلية.
+
+    فئة الأصل تستطيع تحديد حساب مصروف إهلاك أو أرباح/خسائر استبعاد غير
+    الافتراضي، والأصل يحتفظ بالحسابات التي رُحّل بها. اعتماد التقرير على
+    6400/4210/6401 وحدها كان يجعل الإهلاك على حساب مخصص يقلّ به التدفق
+    التشغيلي، وتُعامَل أرباح/خسائر الاستبعاد المخصصة كتدفق تشغيلي.
+    """
+
+    def _custom_account(self, code, name, kind):
+        from accounting.models import ChartOfAccount
+
+        return ChartOfAccount.objects.create(company=self.company, code=code, name_ar=name, kind=kind)
+
+    def _category_with(self, field, account, code="vehicle"):
+        category = self._category(code)
+        setattr(category, field, account)
+        category.save(update_fields=[field])
+        return category
+
+    def _period(self):
+        return datetime.date(2027, 1, 1), datetime.date(2027, 1, 31)
+
+    def test_custom_depreciation_account_is_added_back(self):
+        from accounting.models import ChartOfAccount
+
+        self._category_with(
+            "depreciation_expense_account",
+            self._custom_account("6410", "إهلاك السيارات", ChartOfAccount.Kind.EXPENSE),
+        )
+        self._fund(self.cash)
+        data = self._create_asset(cost="120000", life=12, category="vehicle")
+        self._acquire_cash(data["id"])
+        self._run(year=2027, month=1)
+
+        date_from, date_to = self._period()
+        payload = cash_flow_indirect(self.company, date_from, date_to, branch=self.branch)
+        adjustments = {row["key"]: Decimal(row["amount"]) for row in payload["adjustments"]}
+        self.assertEqual(adjustments["depreciation"], Decimal("10000.00"))
+        self.assertEqual(Decimal(payload["unclassified"]), Decimal("0.00"))
+        self.assertTrue(payload["reconciles"])
+        direct = cash_flow(self.company, date_from, date_to, branch=self.branch)
+        self.assertEqual(payload["operating"]["net"], direct["operating"]["net"])
+
+    def test_custom_disposal_accounts_are_investing_not_operating(self):
+        from accounting.models import ChartOfAccount
+
+        self._category_with(
+            "disposal_loss_account",
+            self._custom_account("6420", "خسائر استبعاد السيارات", ChartOfAccount.Kind.EXPENSE),
+        )
+        self._fund(self.cash)
+        data = self._create_asset(cost="120000", life=12, category="vehicle")
+        self._acquire_cash(data["id"])
+        self._run(year=2027, month=1)
+        from assets.models import Asset
+        from assets.services import dispose_asset
+
+        # القيمة الدفترية 110,000 والمتحصلات 90,000 ← خسارة 20,000 على 6420.
+        dispose_asset(
+            Asset.objects.get(pk=data["id"]),
+            datetime.date(2027, 1, 31),
+            Decimal("90000"),
+            treasury_account_id=self.cash.id,
+            user=self.user,
+        )
+
+        date_from, date_to = self._period()
+        payload = cash_flow_indirect(self.company, date_from, date_to, branch=self.branch)
+        adjustments = {row["key"]: Decimal(row["amount"]) for row in payload["adjustments"]}
+        self.assertEqual(adjustments["asset_disposal"], Decimal("20000.00"))
+        self.assertEqual(Decimal(payload["unclassified"]), Decimal("0.00"))
+        self.assertTrue(payload["reconciles"])
+        direct = cash_flow(self.company, date_from, date_to, branch=self.branch)
+        self.assertEqual(payload["operating"]["net"], direct["operating"]["net"])

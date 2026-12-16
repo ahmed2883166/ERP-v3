@@ -947,6 +947,14 @@ export interface PermissionItem {
 export interface Category {
   id: number;
   name: string;
+  parent?: number | null;
+  description?: string;
+  /** حسابات الفئة في دليل الحسابات — الصنف يرثها ويستطيع مخالفتها. */
+  inventory_account?: number | null;
+  cogs_account?: number | null;
+  revenue_account?: number | null;
+  /** أسماء الحسابات غير المضبوطة على الفئة (تنبيه في الشاشة). */
+  missing_accounts?: string[];
 }
 
 export interface Product {
@@ -2861,6 +2869,15 @@ export interface AssetCategory {
   code: string;
   name_ar: string;
   is_active?: boolean;
+  /** حسابات الفئة الخمسة — الأصل يرثها وقت الإنشاء. */
+  asset_account?: number | null;
+  accumulated_depreciation_account?: number | null;
+  depreciation_expense_account?: number | null;
+  disposal_gain_account?: number | null;
+  disposal_loss_account?: number | null;
+  missing_accounts?: string[];
+  /** نتيجة مزامنة حسابات الفئة على أصولها بعد الحفظ. */
+  accounts_sync?: { updated: number; skipped: number; total: number } | null;
 }
 
 export interface AssetComponent {

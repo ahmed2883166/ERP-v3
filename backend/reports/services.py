@@ -309,7 +309,9 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     # الإجماليات بحسب النوع حتى لا يسقط حساب إيراد/مصروف مخصص أو
     # منشأ عند الحاجة؛ التصنيفات الفرعية تبقى بمجموعات الأكواد.
     revenue = _kind_net(rows, "revenue")
-    cogs = _account_net(rows, COGS_CODES)
+    # تكلفة المبيعات: الأكواد الافتراضية + أي حساب اختارته فئة منتجات
+    # أو صنف (الربط على مستوى الفئة/الصنف في شاشة التصنيفات).
+    cogs = _account_net(rows, COGS_CODES | _product_account_codes(company)["cogs"])
     project_costs = _account_net(rows, PROJECT_COST_CODES)
     std_variance = _account_net(rows, STD_VARIANCE_CODES)
     stock_diff = _account_net(rows, STOCK_DIFF_CODES)
@@ -3082,7 +3084,9 @@ def _ratio_components(company, date_from, date_to, branch=None):
         """مجاميع الميزانية من خريطة أرصدة: نوع الحساب يحكم التصنيف،
         فلا يسقط حساب مخصص من مكوّن لمجرد أن كوده غير مدرج في قائمة."""
         current_assets = sum((balances.get(code, ZERO) for code in balances if _is_current_asset(code)), ZERO)
-        inventory = _root_and_descendants({"1200"}, balances)
+        # المخزون: شجرة 1200 + أي حساب مخزون مخصص ربطته فئة/صنف، حتى تتفق
+        # الميزانية مع تقرير المخزون على نفس التعريف.
+        inventory = _root_and_descendants({"1200"} | _product_account_codes(company)["inventory"], balances)
         # الخصوم المتداولة بحسب النوع لا بقائمة أكواد ثابتة: أي حساب خصوم
         # مخصص (فرعي مثل 2001 أو جذر جديد مثل 2400) يدخل، فيتفق المكوّن
         # مع خصوم الميزانية المحسوبة بالنوع نفسه.
@@ -5337,6 +5341,28 @@ def _cfi_asset_accounts(company):
     return codes
 
 
+def _product_account_codes(company):
+    """أكواد حسابات المخزون وتكلفة المبيعات المختارة على فئات المنتجات وأصنافها.
+
+    الفئة (أو الصنف) قد تربط المخزون أو تكلفة المبيعات بحساب مخصص من
+    دليل الشركة، فتقارير المخزون وقائمة الدخل يجب أن تلتقطه — وإلا
+    ظهر رصيد المخزون ناقصًا والتكلفة خارج «تكلفة البضاعة المباعة».
+    الإيراد يُقرأ بالنوع فلا يحتاج مجموعة أكواد.
+    """
+    from retail.models import Category, Product
+
+    codes = {"inventory": set(), "cogs": set()}
+    fields = ("inventory_account__code", "cogs_account__code")
+    rows = list(Category.objects.filter(company=company).values_list(*fields))
+    rows += list(Product.objects.filter(company=company).values_list(*fields))
+    for inventory, cogs in rows:
+        if inventory:
+            codes["inventory"].add(inventory)
+        if cogs:
+            codes["cogs"].add(cogs)
+    return codes
+
+
 def _cfi_group_codes(index, roots, parents):
     """أكواد الأرصدة المنتمية لشجرة أي جذر: الجذر نفسه وكل ما تحته في أي عمق.
 
@@ -5402,7 +5428,11 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
 
     working_capital = []
     working_capital_total = ZERO
+    product_accounts = _product_account_codes(company)
     for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+        if key == "inventory":
+            # حسابات المخزون المخصصة لفئات/أصناف تدخل مجموعة المخزون.
+            asset_codes = tuple(asset_codes) + tuple(sorted(product_accounts["inventory"]))
         asset_codes = _codes(asset_codes)
         liability_codes = _codes(liability_codes)
         asset_change = _cfi_sum(closing_index, asset_codes) - _cfi_sum(opening_index, asset_codes)

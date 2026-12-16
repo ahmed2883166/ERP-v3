@@ -15,6 +15,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { AssetCategoryAccounts } from "../../components/CategoryAccountLinks";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   IMPAIRMENT_REVERSAL_STATUS_LABELS,
@@ -443,6 +444,10 @@ export default function RegisterPage() {
         )}
       </Card>
 
+      <Card title="فئات الأصول وحساباتها">
+        {/* الربط على مستوى الفئة: الأصل الجديد يرث حسابات فئته، وتغييرها يُزامن أصولها. */}
+        <AssetCategoryAccounts companyId={companyId} canEdit={canEdit} />
+      </Card>
       <Card title="الأصول">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/assets/register/new">+ أصل جديد</CreateLink>

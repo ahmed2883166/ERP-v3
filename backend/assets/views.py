@@ -86,6 +86,9 @@ from .serializers import (
     AssetTreasuryActionSerializer,
 )
 from .services import (
+    sync_category_accounts_to_assets,
+    unlinked_asset_accounts,
+    ASSET_ACCOUNT_ROOTS,
     acquire_asset_cash,
     acquire_asset_via_invoice,
     cancel_asset_movement,
@@ -221,6 +224,9 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("assets", "edit"),
         "partial_update": ("assets", "edit"),
         "destroy": ("assets", "delete"),
+        "sync_accounts": ("assets", "edit"),
+        "unlinked": READ,
+        "adopt": ("assets", "create"),
     }
 
     def get_queryset(self):
@@ -229,6 +235,81 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if company is not None:
             seed_asset_categories(company)
         return qs
+
+    @action(detail=False, methods=["get"])
+    def unlinked(self, request):
+        """حسابات دليل في شجرة الأصول بلا فئة أصول تربطها."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(unlinked_asset_accounts(company))
+
+    @action(detail=False, methods=["post"])
+    def adopt(self, request):
+        """إنشاء فئة أصول من حساب دليل غير مربوط (فردي أو «ربط الكل»)."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        from accounting.models import ChartOfAccount
+
+        if request.data.get("all"):
+            rows = unlinked_asset_accounts(company)
+        else:
+            account = (
+                ChartOfAccount.objects.filter(pk=request.data.get("account"), company=company).first()
+                if request.data.get("account")
+                else None
+            )
+            if account is None:
+                return Response({"detail": "حساب الدليل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+            field = request.data.get("field")
+            if field not in ASSET_ACCOUNT_ROOTS:
+                return Response({"detail": "حدّد الحقل الذي يُربط به الحساب."}, status=status.HTTP_400_BAD_REQUEST)
+            rows = [{"id": account.pk, "code": account.code, "name_ar": account.name_ar, "field": field}]
+        created = []
+        for row in rows:
+            account = ChartOfAccount.objects.get(pk=row["id"])
+            category, is_new = AssetCategory.objects.get_or_create(
+                company=company,
+                code=f"cat-{account.code}"[:32],
+                defaults={"name_ar": row["name_ar"], row["field"]: account},
+            )
+            if is_new:
+                log_model_change(
+                    instance=category,
+                    fields=_ASSET_CATEGORY_AUDIT_FIELDS,
+                    action="create",
+                    resource_type="asset_category",
+                    user=request.user,
+                    label=f"{category.code} — {category.name_ar}",
+                )
+            created.append(AssetCategorySerializer(category, context=self.get_serializer_context()).data)
+        if not created:
+            return Response({"detail": "لا توجد حسابات غير مربوطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(created, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="sync-accounts")
+    def sync_accounts(self, request, pk=None):
+        """مزامنة حسابات الفئة على أصولها (زر المزامنة اليدوي).
+
+        افتراضيًا يحدّث الأصول التي ورثت حسابات الفئة فقط ويترك المحددة
+        يدويًا ويخبر بعددها؛ force=true يفرضها على الجميع بقرار صريح.
+        """
+        category = self.get_object()
+        before = audit_values(category, _ASSET_CATEGORY_AUDIT_FIELDS)
+        result = sync_category_accounts_to_assets(category, force=bool(request.data.get("force")))
+        # الفئة نفسها لم تتغيّر بالمزامنة، لكن الحدث يُسجَّل بفاعله: تعديل
+        # حسابات أصولها إجراء إداري يجب أن يُعرف صاحبه.
+        log_model_change(
+            instance=category,
+            fields=_ASSET_CATEGORY_AUDIT_FIELDS,
+            action="update",
+            resource_type="asset_category",
+            user=request.user,
+            label=f"{category.code} — {category.name_ar}",
+            before=before,
+        )
+        return Response(result)
 
     def perform_create(self, serializer):
         """إنشاء فئة يُسجَّل بلقطة كاملة وفاعل — كبيانات الأصل نفسها."""

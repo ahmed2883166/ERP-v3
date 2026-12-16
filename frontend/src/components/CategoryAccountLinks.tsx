@@ -1,0 +1,437 @@
+// قسم «فئات وحساباتها»: ربط حسابات الدليل بالفئات بدل كتابة كود الحساب
+// داخل مسار الترحيل. الفئة هي مكان الربط (لا الأصل/الصنف): كل أصل أو
+// صنف جديد تحتها ياخد الحساب تلقائيًا، والصنف/الأصل يقدر يخالف فئته.
+//
+// البانر فوق القسم يكتشف حسابات الدليل التي أنشأها المستخدم ولا تصلها أي
+// فئة، فيربطها بضغطة بدل أن تبقى القيود على الحساب الافتراضي بلا أن يعلم.
+import { useEffect, useState } from "react";
+import { apiGet, apiPatch, apiPost, type Account, type AssetCategory, type Category } from "../api";
+import { Button } from "./Button";
+import { ErrorBox, Loading } from "./ui";
+import { AccountLinkBanner, type UnlinkedAccount } from "./AccountLinkBanner";
+
+/** الحساب الافتراضي لكل دور — يُعرض بخط باهت حين تكون الخلية غير مربوطة
+ *  حتى يعرف المستخدم أي حساب ستستخدمه القيود فعلًا. عرض فقط، بلا كتابة. */
+const FALLBACK_CODE: Record<string, string> = {
+  inventory_account: "1200",
+  cogs_account: "5000",
+  revenue_account: "4000",
+  asset_account: "1400",
+  accumulated_depreciation_account: "1410",
+  depreciation_expense_account: "6400",
+  disposal_gain_account: "4210",
+  disposal_loss_account: "6401",
+};
+
+const ACCOUNT_KIND_LABEL: Record<string, string> = {
+  asset: "أصل",
+  expense: "مصروف",
+  revenue: "إيراد",
+};
+
+type Role = {
+  field: string;
+  label: string;
+  kind: string;
+};
+
+/** أدوار حسابات فئة الأصل الخمسة — الفئة تربطها كلها والأصل يرثها. */
+const ASSET_ROLES: Role[] = [
+  { field: "asset_account", label: "حساب الأصل", kind: "asset" },
+  { field: "accumulated_depreciation_account", label: "مجمع الإهلاك", kind: "asset" },
+  { field: "depreciation_expense_account", label: "مصروف الإهلاك", kind: "expense" },
+  { field: "disposal_gain_account", label: "أرباح الاستبعاد", kind: "revenue" },
+  { field: "disposal_loss_account", label: "خسائر الاستبعاد", kind: "expense" },
+];
+
+/** أدوار حسابات فئة المنتج الثلاثة. */
+const PRODUCT_ROLES: Role[] = [
+  { field: "inventory_account", label: "حساب المخزون", kind: "asset" },
+  { field: "cogs_account", label: "تكلفة المبيعات", kind: "expense" },
+  { field: "revenue_account", label: "حساب الإيراد", kind: "revenue" },
+];
+
+type UnlinkedRow = UnlinkedAccount & { field: string };
+
+/** حسابات الدليل الداخلة شجرة الدور وما ربطتها أي فئة — من الخادم
+ *  (الانتماء بالشجرة لا ببادئة الكود). */
+function useUnlinked(companyId: number | null, path: string) {
+  const [rows, setRows] = useState<UnlinkedRow[]>([]);
+  const reload = async () => {
+    if (!companyId) return;
+    try {
+      const data = await apiGet<UnlinkedRow[]>(`${path}/unlinked/?company=${companyId}`);
+      setRows(Array.isArray(data) ? data : ((data as { results?: UnlinkedRow[] }).results ?? []));
+    } catch {
+      setRows([]);
+    }
+  };
+  useEffect(() => {
+    void reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyId]);
+  return { rows, reload };
+}
+
+function AccountSelect({
+  accounts,
+  role,
+  value,
+  disabled,
+  onChange,
+}: {
+  accounts: Account[];
+  role: Role;
+  value: number | null | undefined;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const options = accounts.filter((account) => account.kind === role.kind);
+  const fallback = FALLBACK_CODE[role.field];
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", width: "100%" }}>
+    <select
+      className={`cell-select${value ? "" : " is-empty"}`}
+      value={value ? String(value) : ""}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+      title={value ? `${role.label} — ${ACCOUNT_KIND_LABEL[role.kind] ?? role.kind}` : `${role.label} — غير مربوط`}
+    >
+      <option value="">—</option>
+      {options.map((account) => (
+        <option key={account.id} value={String(account.id)}>
+          {account.code} {account.name_ar}
+        </option>
+      ))}
+    </select>
+      {!value && fallback ? (
+        <span className="cell-sub" style={{ flex: "0 0 auto", whiteSpace: "nowrap" }}>
+          ({fallback})
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function useAccountRows<T extends { id: number }>(
+  companyId: number | null,
+  path: string,
+  initial: (row: T) => Record<string, string>,
+) {
+  const [rows, setRows] = useState<T[]>([]);
+  const [drafts, setDrafts] = useState<Record<number, Record<string, string>>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const data = await apiGet<T[]>(`${path}?company=${companyId}`);
+      const list = Array.isArray(data) ? data : ((data as { results?: T[] }).results ?? []);
+      setRows(list);
+      setDrafts(Object.fromEntries(list.map((row) => [row.id, initial(row)])));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تحميل الفئات");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (companyId) void reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyId]);
+
+  return { rows, drafts, setDrafts, loading, error, notice, setNotice, busy, setBusy, reload };
+}
+
+/** قيم الصف كما هي محفوظة على الخادم (للمقارنة قبل إظهار زر الحفظ). */
+function rowDraft(row: Category): Record<string, string> {
+  return {
+    inventory_account: row.inventory_account ? String(row.inventory_account) : "",
+    cogs_account: row.cogs_account ? String(row.cogs_account) : "",
+    revenue_account: row.revenue_account ? String(row.revenue_account) : "",
+  };
+}
+
+function assetRowDraft(row: AssetCategory): Record<string, string> {
+  return {
+    asset_account: row.asset_account ? String(row.asset_account) : "",
+    accumulated_depreciation_account: row.accumulated_depreciation_account
+      ? String(row.accumulated_depreciation_account)
+      : "",
+    depreciation_expense_account: row.depreciation_expense_account
+      ? String(row.depreciation_expense_account)
+      : "",
+    disposal_gain_account: row.disposal_gain_account ? String(row.disposal_gain_account) : "",
+    disposal_loss_account: row.disposal_loss_account ? String(row.disposal_loss_account) : "",
+  };
+}
+
+/** هل تغيّر الصف عن قيمه المحفوظة؟ الزر لا يظهر إلا حين يوجد تغيير. */
+function isDirty(draft: Record<string, string> | undefined, saved: Record<string, string>): boolean {
+  if (!draft) return false;
+  return Object.keys(saved).some((field) => (draft[field] ?? "") !== (saved[field] ?? ""));
+}
+
+export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: number | null; canEdit: boolean }) {
+  const accounts = useLoadAccounts(companyId);
+  const state = useAccountRows<Category>(companyId, "/retail/categories/", rowDraft);
+
+  const save = async (row: Category) => {
+    const draft = state.drafts[row.id] ?? {};
+    state.setBusy(true);
+    state.setNotice("");
+    try {
+      await apiPatch(`/retail/categories/${row.id}/?company=${companyId}`, {
+        inventory_account: draft.inventory_account ? Number(draft.inventory_account) : null,
+        cogs_account: draft.cogs_account ? Number(draft.cogs_account) : null,
+        revenue_account: draft.revenue_account ? Number(draft.revenue_account) : null,
+      });
+      state.setNotice(`تم حفظ حسابات الفئة «${row.name}» — كل صنف تحتها يرثها فورًا.`);
+      await state.reload();
+    } catch (err) {
+      state.setNotice(err instanceof Error ? err.message : "تعذّر الحفظ");
+    } finally {
+      state.setBusy(false);
+    }
+  };
+
+  const unlinkedState = useUnlinked(companyId, "/retail/categories");
+  const unlinked = canEdit ? unlinkedState.rows : [];
+
+  const adopt = async (payload: { account?: number; field?: string; all?: boolean }) => {
+    state.setBusy(true);
+    state.setNotice("");
+    try {
+      await apiPost(`/retail/categories/adopt/?company=${companyId}`, { company: companyId, ...payload });
+      state.setNotice("تم ربط الحساب بتصنيف جديد — أي صنف تحته ياخده تلقائيًا.");
+      await state.reload();
+      await unlinkedState.reload();
+    } catch (err) {
+      state.setNotice(err instanceof Error ? err.message : "تعذّر ربط الحساب");
+    } finally {
+      state.setBusy(false);
+    }
+  };
+
+  if (state.loading || accounts.loading) return <Loading />;
+
+  return (
+    <div>
+      <AccountLinkBanner
+        title="حسابات في دليل الحسابات مش مربوطة بأي تصنيف منتجات"
+        hint="التصنيف هو مكان الربط: كل صنف جديد تحته ياخد حساب المخزون والتكلفة والإيراد تلقائيًا، والصنف يقدر يخالف تصنيفه."
+        accounts={unlinked}
+        onAdd={(account) => adopt({ account: account.id, field: (account as UnlinkedRow).field })}
+        onAddAll={() => adopt({ all: true })}
+        busy={state.busy}
+      />
+      <ErrorBox message={state.error} />
+      {state.notice ? <p className="muted">{state.notice}</p> : null}
+      {state.rows.length === 0 ? (
+        <p className="muted">لا توجد تصنيفات بعد.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th className="cell-name">التصنيف</th>
+                {PRODUCT_ROLES.map((role) => (
+                  <th key={role.field}>{role.label}</th>
+                ))}
+                {canEdit && <th className="cell-actions">إجراء</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {state.rows.map((row) => (
+                <tr key={row.id} className={isDirty(state.drafts[row.id], rowDraft(row)) ? "row-dirty" : undefined}>
+                  <td className="cell-name">{row.name}</td>
+                  {PRODUCT_ROLES.map((role) => (
+                    <td key={role.field}>
+                      <AccountSelect
+                        accounts={accounts.data ?? []}
+                        role={role}
+                        value={
+                          Number(state.drafts[row.id]?.[role.field] ?? "") ||
+                          (row[role.field as keyof Category] as number | null) ||
+                          null
+                        }
+                        disabled={!canEdit || state.busy}
+                        onChange={(value) =>
+                          state.setDrafts((current) => ({
+                            ...current,
+                            [row.id]: { ...(current[row.id] ?? {}), [role.field]: value },
+                          }))
+                        }
+                      />
+                    </td>
+                  ))}
+                  {canEdit && (
+                    <td className="cell-actions">
+                      {isDirty(state.drafts[row.id], rowDraft(row)) && (
+                        <>
+                          <span className="dirty-dot" title="فيه تغيير غير محفوظ" />
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            type="button"
+                            disabled={state.busy}
+                            onClick={() => void save(row)}
+                          >
+                            حفظ
+                          </Button>
+                        </>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: number | null; canEdit: boolean }) {
+  const accounts = useLoadAccounts(companyId);
+  const state = useAccountRows<AssetCategory>(companyId, "/assets/categories/", assetRowDraft);
+
+  const save = async (row: AssetCategory) => {
+    const draft = state.drafts[row.id] ?? {};
+    state.setBusy(true);
+    state.setNotice("");
+    try {
+      const result = await apiPatch<AssetCategory & { accounts_sync?: { updated: number; skipped: number } }>(
+        `/assets/categories/${row.id}/?company=${companyId}`,
+        Object.fromEntries(
+          ASSET_ROLES.map((role) => [role.field, draft[role.field] ? Number(draft[role.field]) : null]),
+        ),
+      );
+      const sync = result?.accounts_sync;
+      state.setNotice(
+        sync
+          ? `تم الحفظ — تحدّث ${sync.updated} أصل على حسابات الفئة` +
+              (sync.skipped ? `، و${sync.skipped} أصل محدد يدويًا لم يُمسّ.` : ".")
+          : `تم حفظ حسابات الفئة «${row.name_ar}».`,
+      );
+      await state.reload();
+    } catch (err) {
+      state.setNotice(err instanceof Error ? err.message : "تعذّر الحفظ");
+    } finally {
+      state.setBusy(false);
+    }
+  };
+
+  const unlinkedState = useUnlinked(companyId, "/assets/categories");
+  const unlinked = canEdit ? unlinkedState.rows : [];
+
+  const adopt = async (payload: { account?: number; field?: string; all?: boolean }) => {
+    state.setBusy(true);
+    state.setNotice("");
+    try {
+      await apiPost(`/assets/categories/adopt/?company=${companyId}`, { company: companyId, ...payload });
+      state.setNotice("تم ربط الحساب بفئة أصول جديدة — أي أصل تحتها ياخد الحساب تلقائيًا.");
+      await state.reload();
+      await unlinkedState.reload();
+    } catch (err) {
+      state.setNotice(err instanceof Error ? err.message : "تعذّر ربط الحساب");
+    } finally {
+      state.setBusy(false);
+    }
+  };
+
+  if (state.loading || accounts.loading) return <Loading />;
+
+  return (
+    <div>
+      <AccountLinkBanner
+        title="حسابات أصول في دليل الحسابات مش مربوطة بأي فئة أصول"
+        hint="الربط على مستوى الفئة: كل أصل جديد تحتها ياخد حساب الأصل ومجمع الإهلاك ومصروف الإهلاك وحسابي الاستبعاد تلقائيًا."
+        accounts={unlinked}
+        onAdd={(account) => adopt({ account: account.id, field: (account as UnlinkedRow).field })}
+        onAddAll={() => adopt({ all: true })}
+        busy={state.busy}
+      />
+      <ErrorBox message={state.error} />
+      {state.notice ? <p className="muted">{state.notice}</p> : null}
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th className="cell-name">الفئة</th>
+              <th>حساب الدليل</th>
+              {ASSET_ROLES.slice(1).map((role) => (
+                <th key={role.field}>{role.label}</th>
+              ))}
+              {canEdit && <th className="cell-actions">إجراء</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {state.rows.map((row) => (
+              <tr key={row.id} className={isDirty(state.drafts[row.id], assetRowDraft(row)) ? "row-dirty" : undefined}>
+                <td className="cell-name">
+                  {row.name_ar}
+                  <span className="cell-sub">{row.code}</span>
+                </td>
+                {ASSET_ROLES.map((role) => (
+                  <td key={role.field}>
+                    <AccountSelect
+                      accounts={accounts.data ?? []}
+                      role={role}
+                      value={Number(state.drafts[row.id]?.[role.field] ?? "") || null}
+                      disabled={!canEdit || state.busy}
+                      onChange={(value) =>
+                        state.setDrafts((current) => ({
+                          ...current,
+                          [row.id]: { ...(current[row.id] ?? {}), [role.field]: value },
+                        }))
+                      }
+                    />
+                  </td>
+                ))}
+                {canEdit && (
+                  <td className="cell-actions">
+                    {isDirty(state.drafts[row.id], assetRowDraft(row)) && (
+                      <>
+                        <span className="dirty-dot" title="فيه تغيير غير محفوظ" />
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          type="button"
+                          disabled={state.busy}
+                          onClick={() => void save(row)}
+                        >
+                          حفظ
+                        </Button>
+                      </>
+                    )}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function useLoadAccounts(companyId: number | null) {
+  const [data, setData] = useState<Account[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    if (!companyId) return;
+    setLoading(true);
+    apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`)
+      .then((rows) => setData(Array.isArray(rows) ? rows : ((rows as { results?: Account[] }).results ?? [])))
+      .catch(() => setData([]))
+      .finally(() => setLoading(false));
+  }, [companyId]);
+  return { data, loading };
+}

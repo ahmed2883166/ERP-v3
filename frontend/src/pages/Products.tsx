@@ -7,6 +7,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../com
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { ProductCategoryAccounts } from "../components/CategoryAccountLinks";
 
 export default function ProductsPage() {
   const { user } = useAuth();
@@ -361,6 +362,10 @@ export default function ProductsPage() {
 
       {!isNew && (
         <>
+      <Card title="التصنيفات وحساباتها">
+        {/* الربط على مستوى التصنيف: الصنف يرث حسابات تصنيفه ويستطيع مخالفتها. */}
+        <ProductCategoryAccounts companyId={companyId} canEdit={canEdit} />
+      </Card>
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/retail/products/new" onClick={resetForm}>+ منتج جديد</CreateLink>

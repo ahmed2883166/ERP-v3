@@ -538,5 +538,50 @@ input[type="radio"]:disabled {
 .table th input[type="checkbox"],
 .table th input[type="radio"] {
   margin: 0 auto;
+
+/* ---------- جدول ربط الحسابات (فئات الأصول / تصنيفات المنتجات) ----------
+   صف واحد لكل فئة: الاسم عربي في سطر واحد والكود تحته بخط أصغر باهت،
+   والاختيارات كلها بنفس العرض والارتفاع، والحساب غير المربوط شرطة
+   باهتة بدل نص طويل متكرر في كل خلية. */
+.table td.cell-name,
+.table th.cell-name {
+  white-space: nowrap;
+  max-width: none;
+}
+.table .cell-name .cell-sub {
+  display: block;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.table select.cell-select {
+  width: 100%;
+  min-width: 9rem;
+  height: 2rem;
+  padding: 0 0.4rem;
+  font-size: 0.82rem;
+  line-height: 1;
+}
+.table select.cell-select.is-empty {
+  color: var(--muted);
+}
+.table td.cell-actions,
+.table th.cell-actions {
+  white-space: nowrap;
+  width: 8.5rem;
+  min-width: 8.5rem;
+}
+/* صف فيه تغيير غير محفوظ: خلفية خفيفة ونقطة تنبيه قبل الزر */
+.table tbody tr.row-dirty td {
+  background: var(--warning-soft);
+}
+.table .dirty-dot {
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-inline-end: 0.35rem;
+  border-radius: 50%;
+  background: var(--warning);
   vertical-align: middle;
 }

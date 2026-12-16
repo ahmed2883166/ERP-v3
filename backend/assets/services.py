@@ -169,8 +169,83 @@ def seed_asset_categories(company):
         return created
 
 
+ASSET_ACCOUNT_FIELDS = (
+    "asset_account",
+    "accumulated_depreciation_account",
+    "depreciation_expense_account",
+    "disposal_gain_account",
+    "disposal_loss_account",
+)
+
+ASSET_ACCOUNT_LABELS = {
+    "asset_account": "حساب الأصل",
+    "accumulated_depreciation_account": "حساب مجمع الإهلاك",
+    "depreciation_expense_account": "حساب مصروف الإهلاك",
+    "disposal_gain_account": "حساب أرباح الاستبعاد",
+    "disposal_loss_account": "حساب خسائر الاستبعاد",
+}
+
+
+# جذر شجرة كل دور من حسابات فئة الأصل: الانتماء بالأب لا ببادئة الكود.
+ASSET_ACCOUNT_ROOTS = {
+    "asset_account": ("1400",),
+    "accumulated_depreciation_account": ("1410",),
+    "depreciation_expense_account": ("6400",),
+    "disposal_gain_account": ("4210",),
+    "disposal_loss_account": ("6401",),
+}
+
+
+def unlinked_asset_accounts(company):
+    """حسابات دليل داخلة شجرة حسابات الأصول وما ربطتها أي فئة أصول.
+
+    الجذر نفسه مستثنى (هو الافتراضي الذي تعمل عليه الفئات غير المربوطة)،
+    والحساب المعطّل لا يُعرض. تُستهلك في بانر «أضِفه كفئة» بالشاشة.
+    """
+    from accounting.models import ChartOfAccount
+    from retail.accounts import account_tree_ids
+
+    rows = []
+    linked_by_field = {
+        field: set(
+            AssetCategory.objects.filter(company=company)
+            .exclude(**{f"{field}__isnull": True})
+            .values_list(f"{field}_id", flat=True)
+        )
+        for field in ASSET_ACCOUNT_ROOTS
+    }
+    for field, roots in ASSET_ACCOUNT_ROOTS.items():
+        tree = account_tree_ids(company, roots) - linked_by_field[field]
+        tree -= set(ChartOfAccount.objects.filter(company=company, code__in=roots).values_list("id", flat=True))
+        if not tree:
+            continue
+        for account in ChartOfAccount.objects.filter(company=company, pk__in=tree, is_active=True).order_by("code"):
+            rows.append(
+                {
+                    "id": account.pk,
+                    "code": account.code,
+                    "name_ar": account.name_ar,
+                    "field": field,
+                    "role": ASSET_ACCOUNT_LABELS[field],
+                }
+            )
+    return rows
+
+
+def missing_asset_category_accounts(category) -> list[str]:
+    """أسماء حسابات الفئة غير المضبوطة — تنبيه صريح بدل إنشاء حساب تلقائي."""
+    return [
+        ASSET_ACCOUNT_LABELS[field] for field in ASSET_ACCOUNT_FIELDS if getattr(category, f"{field}_id", None) is None
+    ]
+
+
 def resolve_asset_accounts(company, category=None, explicit=None):
-    """حسابات الأصل الخمسة: صريح > حسابات الفئة > حسابات النظام الافتراضية."""
+    """حسابات الأصل الخمسة: صريح > حسابات الفئة > حسابات النظام الافتراضية.
+
+    لا يُنشئ هذا المسار أي حساب في دليل الشركة: الحساب الافتراضي يُقرأ
+    بالكود من دليل الشركة، وإن غاب يرفع خطأ واضحًا يسمّي الفئة والحقل
+    المطلوب ضبطه — فلا يكتب البرنامج في شجرة حسابات العميل من نفسه.
+    """
     # حدود الشركة: فئة أو حساب صريح من شركة أخرى لا يُربط بأصل هنا.
     if category is not None and getattr(category, "company_id", None) != company.pk:
         raise ValueError("فئة الأصل تابعة لشركة أخرى.")
@@ -191,10 +266,48 @@ def resolve_asset_accounts(company, category=None, explicit=None):
         elif category is not None and getattr(category, field, None):
             result[field] = getattr(category, field)
         else:
-            result[field] = get_or_create_account(company, code)
+            try:
+                result[field] = get_account(company, code)
+            except ValueError:
+                label = ASSET_ACCOUNT_LABELS[field]
+                if category is not None:
+                    raise ValueError(
+                        f"{label} غير محدد: اضبطه على فئة الأصل «{category.code} — {category.name_ar}» "
+                        f"أو أضف الحساب {code} إلى دليل الحسابات."
+                    ) from None
+                raise ValueError(
+                    f"{label} غير محدد: اختر الفئة بحساباتها أو أضف الحساب {code} إلى دليل الحسابات."
+                ) from None
         if getattr(result[field], "company_id", None) != company.pk:
             raise ValueError(f"الحساب {field} تابع لشركة أخرى.")
     return result
+
+
+def sync_category_accounts_to_assets(category, *, force=False):
+    """مزامنة حسابات الفئة على أصولها بعد تغييرها.
+
+    الأصل الذي ورث حسابات فئته (accounts_source = CATEGORY) يُحدَّث تلقائيًا،
+    والأصل الذي ضبط حساباته بنفسه (MANUAL) لا يُمسّ إلا بـ force=True —
+    فلا يضيع اختيار صريح بلا علم صاحبه. يعيد {updated, skipped, total}.
+    """
+    fields = list(ASSET_ACCOUNT_FIELDS)
+    inherited = category.assets.filter(accounts_source=Asset.AccountsSource.CATEGORY)
+    manual = category.assets.exclude(accounts_source=Asset.AccountsSource.CATEGORY)
+    if force:
+        inherited = category.assets.all()
+        manual = category.assets.none()
+    updated = 0
+    for asset in inherited:
+        changed = []
+        for field in fields:
+            account = getattr(category, field, None)
+            if account is not None and getattr(asset, f"{field}_id") != account.pk:
+                setattr(asset, field, account)
+                changed.append(field)
+        if changed:
+            asset.save(update_fields=changed)
+            updated += 1
+    return {"updated": updated, "skipped": manual.count(), "total": category.assets.count()}
 
 
 def next_asset_code(company) -> str:

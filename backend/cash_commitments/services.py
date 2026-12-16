@@ -176,6 +176,10 @@ def pay_commitment(
     locked = CashCommitment.objects.select_for_update().get(pk=commitment.pk)
     if locked.status == CashCommitment.Status.PAID:
         raise ValidationError("هذا الالتزام مسدد بالكامل.")
+    # التزام ملغي لم يعد قائمًا: دفعه كان يرحّل نقدية وقيدًا ويبقى «ملغيًا»،
+    # فينفصل الدفتر عن حالة المستند. يُعاد فتحه أولًا إن كان الإلغاء خطأً.
+    if locked.status == CashCommitment.Status.CANCELLED:
+        raise ValidationError("هذا الالتزام ملغي — أعد فتحه قبل الدفع.")
     amount = _money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ الدفعة يجب أن يكون أكبر من صفر.")

@@ -213,8 +213,8 @@ def build_sales_invoice(invoice, company, template: str) -> dict:
     doc["meta"] = [
         {"label": "التاريخ", "value": _date(invoice.invoice_date)},
         {"label": "تاريخ الاستحقاق", "value": _date(invoice.due_date)},
-        {"label": "العميل", "value": _text(invoice.customer.name)},
-        {"label": "الرقم الضريبي للعميل", "value": _text(invoice.customer.tax_number)},
+        {"label": "العميل", "value": _text(invoice.customer.name if invoice.customer_id else "")},
+        {"label": "الرقم الضريبي للعميل", "value": _text(invoice.customer.tax_number if invoice.customer_id else "")},
         {"label": "طريقة الدفع", "value": payment_method_label(invoice)},
         {"label": "الحالة", "value": _text(invoice.get_status_display())},
     ]
@@ -341,7 +341,7 @@ def build_sales_return(sales_return, company, template: str) -> dict:
     )
     doc["meta"] = [
         {"label": "التاريخ", "value": _date(sales_return.return_date)},
-        {"label": "العميل", "value": _text(sales_return.customer.name)},
+        {"label": "العميل", "value": _text(sales_return.customer.name if sales_return.customer_id else "")},
         {
             "label": "الفاتورة الأصلية",
             "value": _text(sales_return.sales_invoice.number if sales_return.sales_invoice_id else ""),

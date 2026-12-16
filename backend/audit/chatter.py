@@ -67,7 +67,7 @@ ACTION_VERBS = {
     "reopen": "أعاد الفتح",
     "send": "أرسل المستند",
     "accept": "قبل",
-    "start": "بدأ",
+    "start": "بدأت الرحلة",
     "match": "طابق",
     "allocate": "خصّص الدفعة",
     "refund": "رد المبلغ",

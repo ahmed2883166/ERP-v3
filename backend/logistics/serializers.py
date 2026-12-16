@@ -15,6 +15,7 @@ from partners.models import Supplier
 from treasury.models import TreasuryAccount
 from .models import (
     City,
+    CommissionType,
     Driver,
     DriverCustody,
     InsuranceRelease,
@@ -1729,3 +1730,96 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             actor=actor,
         )
         return expense
+
+
+class CommissionTypeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """نوع عمولة: الاسم وطريقة الحساب والاتجاه والطبيعة والحساب من دليل الشركة.
+
+    الحساب إلزامي ويجب أن يتبع شركة النوع وأن يوافق طبيعته، ولا يُنشئ
+    البرنامج حسابًا بنفسه: الطلب بلا حساب (أو بحساب شركة أخرى) يُرفض 400.
+    """
+
+    # رسائل عربية صريحة: الحساب إلزامي، والبرنامج لا ينشئ حسابًا بدلًا من المفقود.
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(),
+        required=True,
+        allow_null=False,
+        error_messages={
+            "required": "اختر حسابًا من دليل الحسابات — البرنامج لا ينشئ حسابات بنفسه.",
+            "null": "اختر حسابًا من دليل الحسابات — البرنامج لا ينشئ حسابات بنفسه.",
+            "does_not_exist": "الحساب المختار غير موجود في دليل حسابات هذه الشركة.",
+            "incorrect_type": "الحساب المختار غير صالح.",
+        },
+    )
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    account_code = serializers.CharField(source="account.code", read_only=True)
+    account_kind = serializers.CharField(source="account.kind", read_only=True)
+    calc_method_display = serializers.CharField(source="get_calc_method_display", read_only=True)
+    direction_display = serializers.CharField(source="get_direction_display", read_only=True)
+    nature_display = serializers.CharField(source="get_nature_display", read_only=True)
+
+    class Meta:
+        model = CommissionType
+        fields = [
+            "id",
+            "company",
+            "name",
+            "calc_method",
+            "calc_method_display",
+            "rate",
+            "amount",
+            "direction",
+            "direction_display",
+            "nature",
+            "nature_display",
+            "account",
+            "account_name",
+            "account_code",
+            "account_kind",
+            "is_active",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        from .commissions import validate_commission_type
+
+        company = _company(self, attrs)
+        account = attrs.get("account", getattr(self.instance, "account", None))
+        if account is None:
+            raise serializers.ValidationError(
+                {"account": "اختر حسابًا من دليل الحسابات — البرنامج لا ينشئ حسابات بنفسه."}
+            )
+        _check(company, "account", account)
+        name = (attrs.get("name", getattr(self.instance, "name", "")) or "").strip()
+        if not name:
+            raise serializers.ValidationError({"name": "اسم نوع العمولة مطلوب."})
+        attrs["name"] = name
+        duplicates = CommissionType.objects.filter(company=company, name__iexact=name)
+        if self.instance is not None:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError({"name": "يوجد نوع عمولة بنفس الاسم في هذه الشركة."})
+        # الطريقة تحدد الحقل الفعّال: النسبة تُصفّر المبلغ، والمبلغ المقطوع يُصفّر النسبة.
+        calc_method = attrs.get("calc_method", getattr(self.instance, "calc_method", None))
+        if calc_method == CommissionType.CalcMethod.PERCENT:
+            attrs["amount"] = Decimal("0")
+        elif calc_method == CommissionType.CalcMethod.FIXED:
+            attrs["rate"] = Decimal("0")
+        candidate = CommissionType(
+            company=company,
+            account=account,
+            name=name,
+            calc_method=calc_method,
+            rate=attrs.get("rate", getattr(self.instance, "rate", 0)),
+            amount=attrs.get("amount", getattr(self.instance, "amount", 0)),
+            direction=attrs.get("direction", getattr(self.instance, "direction", None)),
+            nature=attrs.get("nature", getattr(self.instance, "nature", None)),
+        )
+        try:
+            validate_commission_type(candidate)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return attrs

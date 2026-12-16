@@ -34,6 +34,7 @@ from treasury.models import TreasuryAccount
 
 from .models import (
     City,
+    CommissionType,
     Driver,
     DriverCustody,
     InsuranceRelease,
@@ -55,6 +56,7 @@ from .models import (
 )
 from .serializers import (
     CitySerializer,
+    CommissionTypeSerializer,
     DriverCustodySerializer,
     DriverSerializer,
     InsuranceReleaseSerializer,
@@ -281,6 +283,31 @@ class OwnerAgreementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     permission_map = BASE
     filter_backends = [SearchFilter]
     search_fields = ["owner__name"]
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
+class CommissionTypeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """أنواع العمولات: إعداد على مستوى الشركة (لا فرع) — اتجاه وطبيعة وحساب."""
+
+    queryset = CommissionType.objects.select_related("account").all()
+    serializer_class = CommissionTypeSerializer
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "account__name_ar", "account__code"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        direction = self.request.query_params.get("direction")
+        if direction:
+            qs = qs.filter(direction=direction)
+        active = self.request.query_params.get("is_active")
+        if active in ("true", "1"):
+            qs = qs.filter(is_active=True)
+        elif active in ("false", "0"):
+            qs = qs.filter(is_active=False)
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company())

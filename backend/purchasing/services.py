@@ -14,6 +14,7 @@ from accounting.services import (
     get_or_create_account,
     journal_reversal_flips,
     post_journal,
+    resolve_tree_account,
     reverse_journal,
     treasury_journal_is_effective,
 )
@@ -3326,6 +3327,7 @@ def create_supplier_advance(
     notes="",
     user=None,
     confirm_negative_treasury=None,
+    ledger_account=None,
 ) -> SupplierAdvance:
     """دفعة قبل الفاتورة: مدين 1190 / دائن الخزينة، بلا مساس بـ2000."""
     amount = Decimal(str(amount)).quantize(CENT)
@@ -3342,6 +3344,8 @@ def create_supplier_advance(
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
     advance_date = advance_date or timezone.localdate()
     number = next_number(company, "supplier_advance_counter", "SADV")
+    # حساب الدفعة المقدمة داخل شجرة 1190 (المختار، وإلا الجذر).
+    advance_account = resolve_tree_account(company, SUPPLIER_ADVANCE_CODE, ledger_account, label="الدفعة المقدمة: ")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -3349,7 +3353,7 @@ def create_supplier_advance(
         amount=amount,
         transaction_date=advance_date,
         description=f"دفعة مقدمة للمورّد {supplier.name} — {number}",
-        counterpart_account=get_or_create_account(company, SUPPLIER_ADVANCE_CODE),
+        counterpart_account=advance_account,
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=branch,
@@ -3360,6 +3364,7 @@ def create_supplier_advance(
         supplier=supplier,
         treasury_account=treasury_account,
         treasury_transaction=txn,
+        ledger_account=advance_account,
         number=number,
         advance_date=advance_date,
         amount=amount,
@@ -3460,7 +3465,7 @@ def consume_supplier_advances(invoice, user=None):
                     "credit_fc": Decimal("0"),
                 },
                 {
-                    "account": get_or_create_account(invoice.company, SUPPLIER_ADVANCE_CODE),
+                    "account": resolve_tree_account(invoice.company, SUPPLIER_ADVANCE_CODE, advance.ledger_account),
                     "debit": Decimal("0"),
                     "credit": take,
                     "debit_fc": Decimal("0"),
@@ -3473,7 +3478,7 @@ def consume_supplier_advances(invoice, user=None):
             lines = [
                 {"account": get_account(invoice.company, "2000"), "debit": take, "credit": Decimal("0")},
                 {
-                    "account": get_or_create_account(invoice.company, SUPPLIER_ADVANCE_CODE),
+                    "account": resolve_tree_account(invoice.company, SUPPLIER_ADVANCE_CODE, advance.ledger_account),
                     "debit": Decimal("0"),
                     "credit": take,
                 },

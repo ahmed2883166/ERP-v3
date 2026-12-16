@@ -45,6 +45,16 @@ class Custody(models.Model):
         verbose_name="حساب الخزينة",
         related_name="custodies",
     )
+    # حساب الدليل الذي يُرحَّل عليه هذا الطرف (الأصل/الخصم). فارغ =
+    # جذر الشجرة (1160) كما كان قبل وجود الحقل، فلا يتغير أي سجل قديم.
+    ledger_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الدليل",
+        related_name="custody_ledger_accounts",
+    )
     status = models.CharField("الحالة", max_length=20, choices=Status.choices, default=Status.OPEN)
     issue_transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",

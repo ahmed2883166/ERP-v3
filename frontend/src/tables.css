@@ -584,4 +584,13 @@ input[type="radio"]:disabled {
   border-radius: 50%;
   background: var(--warning);
   vertical-align: middle;
+
+/* ---------- خلية نص طويل: سطر واحد بقصّ آمن + تلميح ---------- */
+/* العمود الطويل (بيان/وصف) كان يمدّ الجدول ويسبب تمريرًا أفقيًا؛ النص
+   كامل في title، والقصّ بصري فقط — لا معلومة تُحذف من البيانات. */
+.table td.cell-clip {
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

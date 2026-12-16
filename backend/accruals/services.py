@@ -20,8 +20,9 @@ from django.utils import timezone
 
 from accounting.models import JournalEntry
 from accounting.services import (
-    get_or_create_account,
+    accounting_settings,
     post_journal,
+    resolve_tree_account,
     reverse_journal,
 )
 from audit.services import log_action
@@ -41,6 +42,10 @@ from .models import (
 )
 
 ZERO = Decimal("0")
+
+
+ACCRUED_EXPENSE_ROOT = "2120"
+PREPAID_ROOT = "1300"
 
 
 def _money(value) -> Decimal:
@@ -175,8 +180,37 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
 
 # ------------------------------------------------------------------ مستحق
 @transaction.atomic
+def _accrual_ledger_account(company, chosen=None):
+    """حساب الالتزام الذي يُقيَّد عليه الاستحقاق.
+
+    المختار صراحةً داخل شجرة 2120، وإلا حساب «المصروفات المستحقة» من
+    شاشة ربط الحسابات المحاسبية إن كان مضبوطًا (كان الحقل موجودًا
+    ومُهمَلًا)، وإلا جذر الشجرة 2120.
+    """
+    if chosen is not None:
+        return resolve_tree_account(company, ACCRUED_EXPENSE_ROOT, chosen, label="المستحق: ")
+    settings_row = accounting_settings(company)
+    if settings_row is not None and settings_row.accrued_expense_account_id:
+        return settings_row.accrued_expense_account
+    return resolve_tree_account(company, ACCRUED_EXPENSE_ROOT, None)
+
+
+def _prepayment_ledger_account(company, chosen=None):
+    """حساب الأصل الذي يُقيَّد عليه المصروف المقدم (شجرة 1300)."""
+    return resolve_tree_account(company, PREPAID_ROOT, chosen, label="المقدم: ")
+
+
 def record_accrual(
-    *, company, expense_account, amount, description, due_date, record_date, created_by=None, branch=None
+    *,
+    company,
+    expense_account,
+    amount,
+    description,
+    due_date,
+    record_date,
+    created_by=None,
+    branch=None,
+    ledger_account=None,
 ) -> Accrual:
     """تسجيل مصروف مستحق: مدين المصروف / دائن 2120.
 
@@ -202,13 +236,14 @@ def record_accrual(
         raise ValidationError(
             f"تاريخ الاستحقاق ({fmt_date_ar(due_date)}) لا يمكن أن يسبق تاريخ التسجيل ({fmt_date_ar(record_date)})."
         )
+    liability_account = _accrual_ledger_account(company, ledger_account)
     journal = post_journal(
         company=company,
         entry_date=record_date,
         description=f"مصروف مستحق: {description}",
         lines=[
             {"account": expense_account, "debit": amount, "credit": ZERO},
-            {"account": get_or_create_account(company, "2120"), "debit": ZERO, "credit": amount},
+            {"account": liability_account, "debit": ZERO, "credit": amount},
         ],
         source_type="accrual",
         created_by=created_by,
@@ -219,6 +254,7 @@ def record_accrual(
         branch=branch,
         description=str(description).strip(),
         expense_account=expense_account,
+        ledger_account=liability_account,
         amount=amount,
         due_date=due_date,
         record_date=record_date,
@@ -264,7 +300,7 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
         amount=amount,
         transaction_date=payment_date,
         description=f"دفع من مصروف مستحق: {locked.description}",
-        counterpart_account=get_or_create_account(locked.company, "2120"),
+        counterpart_account=_accrual_ledger_account(locked.company, locked.ledger_account),
         created_by=created_by,
     )
     payment = AccrualPayment.objects.create(
@@ -323,7 +359,7 @@ def reverse_accrual_payment(payment_id, *, actor=None, branch=None) -> AccrualPa
         amount=txn.amount,
         transaction_date=_reversal_entry_date(txn.journal_entry),
         description=f"عكس دفعة من مصروف مستحق: {accrual.description}",
-        counterpart_account=get_or_create_account(payment.company, "2120"),
+        counterpart_account=_accrual_ledger_account(payment.company, accrual.ledger_account),
         created_by=actor,
     )
     payment.status = AccrualPayment.Status.REVERSED
@@ -398,6 +434,7 @@ def record_prepayment(
     record_date,
     created_by=None,
     branch=None,
+    ledger_account=None,
 ) -> Prepayment:
     """تسجيل مصروف مقدم: مدين 1300 / دائن الخزينة (عبر حركة صرف)."""
     total = _money(total_amount)
@@ -434,7 +471,7 @@ def record_prepayment(
         amount=total,
         transaction_date=record_date,
         description=f"مصروف مقدم: {description} ({months} شهر)",
-        counterpart_account=get_or_create_account(company, "1300"),
+        counterpart_account=_prepayment_ledger_account(company, ledger_account),
         created_by=created_by,
     )
     # فرع المقدمة: الفرع المُمرَّر، وإلا فرع حساب الخزينة الذي خرجت
@@ -447,6 +484,7 @@ def record_prepayment(
         branch=branch,
         description=str(description).strip(),
         expense_account=expense_account,
+        ledger_account=_prepayment_ledger_account(company, ledger_account),
         total_amount=total,
         months=months,
         start_month=start,
@@ -534,7 +572,11 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
         description=f"استهلاك مصروف مقدم {year}-{month:02d}: {locked.description}",
         lines=[
             {"account": locked.expense_account, "debit": amount, "credit": ZERO},
-            {"account": get_or_create_account(locked.company, "1300"), "debit": ZERO, "credit": amount},
+            {
+                "account": _prepayment_ledger_account(locked.company, locked.ledger_account),
+                "debit": ZERO,
+                "credit": amount,
+            },
         ],
         source_type="prepayment_amortization",
         source_id=str(locked.pk),
@@ -726,7 +768,7 @@ def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
         amount=txn.amount,
         transaction_date=_reversal_entry_date(txn.journal_entry),
         description=f"عكس مصروف مقدم: {prep.description}",
-        counterpart_account=get_or_create_account(prep.company, "1300"),
+        counterpart_account=_prepayment_ledger_account(prep.company, prep.ledger_account),
         created_by=actor,
     )
     prep.status = Prepayment.Status.REVERSED

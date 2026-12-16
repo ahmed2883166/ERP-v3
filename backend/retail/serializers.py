@@ -2615,6 +2615,8 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     recognitions = CustomerAdvanceRecognitionSerializer(many=True, read_only=True)
     allocations = CustomerAdvanceAllocationSerializer(many=True, read_only=True)
     refunds = CustomerAdvanceRefundSerializer(many=True, read_only=True)
+    ledger_account_code = serializers.SerializerMethodField()
+    ledger_account_name = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerAdvance
@@ -2627,6 +2629,9 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "customer_name",
             "treasury_account",
             "treasury_account_name",
+            "ledger_account",
+            "ledger_account_code",
+            "ledger_account_name",
             "treasury_transaction",
             "number",
             "advance_date",
@@ -2660,6 +2665,14 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
 
+    def get_ledger_account_code(self, obj):
+        from .services import DEFERRED_REVENUE_CODE
+
+        return obj.ledger_account.code if obj.ledger_account_id else DEFERRED_REVENUE_CODE
+
+    def get_ledger_account_name(self, obj):
+        return obj.ledger_account.name_ar if obj.ledger_account_id else "إيرادات مقدمة من العملاء"
+
     def create(self, validated_data):
         from .services import create_customer_advance
 
@@ -2673,6 +2686,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             advance_date=validated_data.get("advance_date"),
             notes=validated_data.get("notes", ""),
             created_by=self.context["request"].user,
+            ledger_account=validated_data.get("ledger_account"),
         )
 
 

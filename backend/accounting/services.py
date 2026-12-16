@@ -698,7 +698,17 @@ def cash_bank_account_ids(company):
     شجرة الحسابات صغيرة (عشرات الصفوف)، فالقراءة الواحدة والمرور على
     الآباء في الذاكرة أوضح من استعلام تكراري لكل مستوى.
     """
-    if company is None:
+    return tree_account_ids(company, *TREASURY_ACCOUNT_CODES)
+
+
+def tree_account_ids(company, *root_codes):
+    """معرّفات حسابات شجرة جذورها `root_codes` — الجذور وكل فروعها.
+
+    الانتماء بالأب لا بالكود: حساب فرعي تحت «البنك» أو «مصروفات
+    مدفوعة مقدمًا» ينتمي للشجرة ولو كان كوده مختلفًا.
+    """
+    codes = {code for code in root_codes if code}
+    if company is None or not codes:
         return []
     rows = list(ChartOfAccount.objects.filter(company=company).values("id", "code", "parent_id"))
     code_of = {row["id"]: row["code"] for row in rows}
@@ -709,11 +719,41 @@ def cash_bank_account_ids(company):
         seen = set()
         while node is not None and node not in seen:
             seen.add(node)
-            if code_of.get(node) in TREASURY_ACCOUNT_CODES:
+            if code_of.get(node) in codes:
                 found.append(row["id"])
                 break
             node = parent_of.get(node)
     return found
+
+
+def account_in_tree(account, root_code):
+    """هل الحساب نفسه أو أحد آبائه هو جذر الشجرة `root_code`؟"""
+    node = account
+    seen = set()
+    while node is not None and node.pk not in seen:
+        seen.add(node.pk)
+        if node.code == root_code:
+            return True
+        node = node.parent
+    return False
+
+
+def resolve_tree_account(company, root_code, chosen=None, *, label=""):
+    """الحساب المختار داخل الشجرة، أو جذرها إن لم يُختَر.
+
+    مسار الترحيل لا يعرف الكود الحرفي وحده: المستخدم ينشئ حسابًا فرعيًا
+    (مقدمات إيجار، مستحقات كهرباء) داخل الشجرة، فالمستند يحمل حسابه
+    ويُرحّل عليه؛ والسجل القديم بلا حساب يبقى على الجذر كما كان.
+    """
+    from django.core.exceptions import ValidationError
+
+    if chosen is not None:
+        if company is not None and chosen.company_id != company.pk:
+            raise ValidationError(f"{label}حساب الدليل لا ينتمي إلى هذه الشركة.")
+        if not account_in_tree(chosen, root_code):
+            raise ValidationError(f"{label}حساب الدليل المختار ليس داخل شجرة الحساب {root_code}.")
+        return chosen
+    return get_or_create_account(company, root_code)
 
 
 def _negative_treasury_warnings(company, entry_date, prepared):

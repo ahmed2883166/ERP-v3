@@ -1545,6 +1545,10 @@ export interface CustomerAdvance {
   customer_name?: string;
   treasury_account?: number | null;
   treasury_account_name?: string;
+  /** حساب الدليل (الالتزام) — فارغ = الجذر 2140. */
+  ledger_account?: number | null;
+  ledger_account_code?: string;
+  ledger_account_name?: string;
   advance_date: string;
   amount: number;
   recognized_amount: number;
@@ -1587,6 +1591,10 @@ export interface SupplierAdvance {
   supplier?: number | null;
   supplier_name?: string;
   treasury_account?: number | null;
+  /** حساب الدليل (الدفعة المقدمة) — فارغ = الجذر 1190. */
+  ledger_account?: number | null;
+  ledger_account_code?: string;
+  ledger_account_name?: string;
   treasury_account_name?: string;
   advance_date: string;
   amount: number;
@@ -3453,6 +3461,10 @@ export interface Custody {
   issue_date: string;
   treasury_account: number;
   treasury_account_name?: string;
+  /** حساب الدليل (العهدة) — فارغ = الجذر 1160. */
+  ledger_account?: number | null;
+  ledger_account_code?: string;
+  ledger_account_name?: string;
   status: string;
   expense_journal?: number | null;
   total_expensed: number;
@@ -3478,6 +3490,10 @@ export interface Accrual {
   expense_account: number;
   expense_account_code?: string;
   expense_account_name?: string;
+  /** حساب الدليل (الالتزام) — فارغ = الجذر 2120. */
+  ledger_account?: number | null;
+  ledger_account_code?: string;
+  ledger_account_name?: string;
   amount: number;
   due_date: string;
   record_date: string;
@@ -3512,6 +3528,10 @@ export interface Prepayment {
   expense_account: number;
   expense_account_code?: string;
   expense_account_name?: string;
+  /** حساب الدليل (الأصل) — فارغ = الجذر 1300. */
+  ledger_account?: number | null;
+  ledger_account_code?: string;
+  ledger_account_name?: string;
   total_amount: number;
   months: number;
   start_month: string;

@@ -1084,6 +1084,8 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     consumptions = SupplierAdvanceConsumptionSerializer(many=True, read_only=True)
+    ledger_account_code = serializers.SerializerMethodField()
+    ledger_account_name = serializers.SerializerMethodField()
 
     class Meta:
         model = SupplierAdvance
@@ -1096,6 +1098,9 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "supplier_name",
             "treasury_account",
             "treasury_account_name",
+            "ledger_account",
+            "ledger_account_code",
+            "ledger_account_name",
             "treasury_transaction",
             "number",
             "advance_date",
@@ -1117,6 +1122,14 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "consumptions",
         ]
 
+    def get_ledger_account_code(self, obj):
+        from .services import SUPPLIER_ADVANCE_CODE
+
+        return obj.ledger_account.code if obj.ledger_account_id else SUPPLIER_ADVANCE_CODE
+
+    def get_ledger_account_name(self, obj):
+        return obj.ledger_account.name_ar if obj.ledger_account_id else "دفعات مقدمة للموردين"
+
     def create(self, validated_data):
         from .services import create_supplier_advance
 
@@ -1130,6 +1143,7 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             advance_date=validated_data.get("advance_date"),
             notes=validated_data.get("notes", ""),
             user=self.context["request"].user,
+            ledger_account=validated_data.get("ledger_account"),
         )
 
 

@@ -22,6 +22,7 @@ from accounting.models import JournalEntry
 from accounting.services import (
     get_or_create_account,
     post_journal,
+    resolve_tree_account,
     reverse_journal,
 )
 from audit.services import log_action
@@ -33,6 +34,9 @@ from .models import Custody, CustodySettlement, CustodySettlementLine
 from core.dates_ar import fmt_date_ar
 
 ZERO = Decimal("0")
+
+# شجرة حساب العهدة في الدليل: الجذر وفروعه.
+CUSTODY_ROOT = "1160"
 
 
 def _money(value) -> Decimal:
@@ -103,13 +107,23 @@ def _validate_expense_account(company, account):
 
 @transaction.atomic
 def issue_custody(
-    *, company, employee, amount, purpose, treasury_account, issue_date, created_by=None, branch=None
+    *,
+    company,
+    employee,
+    amount,
+    purpose,
+    treasury_account,
+    issue_date,
+    created_by=None,
+    branch=None,
+    ledger_account=None,
 ) -> Custody:
     """صرف عهدة: مدين 1160 / دائن حساب الخزينة — عبر حركة صرف خزينة.
 
     يُرفض صرف عهدة ثانية للموظف نفسه ما دامت له عهدة مفتوحة أو مسددة جزئيًا.
     branch: نطاق المستخدم المحدود بفرع — الموظف وحساب الخزينة على الفرع
     نفسه (فرع واحد للعهدة)؛ None تعني كل الفروع لمدير الشركة/branch:all.
+    ledger_account: حساب العهدة داخل شجرة 1160؛ فارغ = الجذر.
     """
     amount = _money(amount)
     if amount <= 0:
@@ -131,7 +145,9 @@ def issue_custody(
     ).exists():
         raise ValidationError(f"للموظف {employee.full_name_ar} عهدة مفتوحة بالفعل — سوِّها أو أغلقها قبل صرف عهدة جديدة.")
 
-    custody_account = get_or_create_account(company, "1160")
+    # حساب العهدة: المختار داخل شجرة 1160، وإلا الجذر — الحساب الفرعي
+    # الذي ينشئه المستخدم في الدليل (عهد سائقين، عهد مشرفين) كان يُهمَل.
+    custody_account = resolve_tree_account(company, CUSTODY_ROOT, ledger_account, label="العهدة: ")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -151,6 +167,7 @@ def issue_custody(
                 purpose=str(purpose).strip(),
                 issue_date=issue_date,
                 treasury_account=treasury_account,
+                ledger_account=custody_account,
                 issue_transaction=txn,
                 issue_journal=txn.journal_entry,
                 created_by=created_by,
@@ -259,7 +276,7 @@ def settle_custody(
         if covered > 0:
             journal_lines.append(
                 {
-                    "account": get_or_create_account(locked.company, "1160"),
+                    "account": resolve_tree_account(locked.company, CUSTODY_ROOT, locked.ledger_account),
                     "debit": ZERO,
                     "credit": covered,
                     "description": f"تسوية عهدة {locked.employee.full_name_ar}",
@@ -294,7 +311,7 @@ def settle_custody(
             amount=returned,
             transaction_date=settlement_date,
             description=f"مرتجع نقدي من عهدة {locked.employee.full_name_ar}",
-            counterpart_account=get_or_create_account(locked.company, "1160"),
+            counterpart_account=resolve_tree_account(locked.company, CUSTODY_ROOT, locked.ledger_account),
             created_by=created_by,
         )
 
@@ -377,7 +394,7 @@ def reverse_settlement(settlement_id, *, actor=None, reversal_date=None, branch=
             description=(
                 f"عكس مرتجع تسوية عهدة {custody.employee.full_name_ar} (تسوية بتاريخ {fmt_date_ar(settlement.settlement_date)})"
             ),
-            counterpart_account=get_or_create_account(settlement.company, "1160"),
+            counterpart_account=resolve_tree_account(settlement.company, CUSTODY_ROOT, custody.ledger_account),
             created_by=actor,
         )
 
@@ -430,7 +447,7 @@ def reverse_issue(custody_id, *, actor=None, reversal_date=None, branch=None) ->
         amount=txn.amount,
         transaction_date=_reversal_date(reversal_date),
         description=(f"عكس صرف عهدة {custody.employee.full_name_ar} (صرف بتاريخ {fmt_date_ar(custody.issue_date)})"),
-        counterpart_account=get_or_create_account(custody.company, "1160"),
+        counterpart_account=resolve_tree_account(custody.company, CUSTODY_ROOT, custody.ledger_account),
         created_by=actor,
     )
     custody.status = Custody.Status.REVERSED

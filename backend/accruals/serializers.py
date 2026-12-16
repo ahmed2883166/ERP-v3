@@ -9,6 +9,7 @@ from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
 from treasury.models import TreasuryAccount
 
 from .models import Accrual, AccrualInstallment, AccrualPayment, Amortization, Prepayment
+from .services import ACCRUED_EXPENSE_ROOT, PREPAID_ROOT
 
 
 class AccrualPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -60,6 +61,8 @@ class AccrualInstallmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.
 class AccrualSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     expense_account_code = serializers.CharField(source="expense_account.code", read_only=True)
     expense_account_name = serializers.CharField(source="expense_account.name_ar", read_only=True)
+    ledger_account_code = serializers.SerializerMethodField()
+    ledger_account_name = serializers.SerializerMethodField()
     paid_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     remaining_balance = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     payments = AccrualPaymentSerializer(many=True, read_only=True)
@@ -75,6 +78,9 @@ class AccrualSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "expense_account",
             "expense_account_code",
             "expense_account_name",
+            "ledger_account",
+            "ledger_account_code",
+            "ledger_account_name",
             "amount",
             "due_date",
             "record_date",
@@ -87,6 +93,13 @@ class AccrualSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "created_at",
         ]
         read_only_fields = ["company", "branch", "status", "record_journal", "created_at"]
+
+    def get_ledger_account_code(self, obj):
+        # فارغ = السجل القديم على جذر الشجرة 2120.
+        return obj.ledger_account.code if obj.ledger_account_id else ACCRUED_EXPENSE_ROOT
+
+    def get_ledger_account_name(self, obj):
+        return obj.ledger_account.name_ar if obj.ledger_account_id else "مصروفات مستحقة"
 
 
 class AmortizationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -115,6 +128,8 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
     remaining_balance = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     months_amortized = serializers.IntegerField(read_only=True)
     amortizations = AmortizationSerializer(many=True, read_only=True)
+    ledger_account_code = serializers.SerializerMethodField()
+    ledger_account_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Prepayment
@@ -126,6 +141,9 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "expense_account",
             "expense_account_code",
             "expense_account_name",
+            "ledger_account",
+            "ledger_account_code",
+            "ledger_account_name",
             "total_amount",
             "months",
             "start_month",
@@ -142,6 +160,12 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         ]
         read_only_fields = ["company", "branch", "status", "record_transaction", "created_at"]
 
+    def get_ledger_account_code(self, obj):
+        return obj.ledger_account.code if obj.ledger_account_id else PREPAID_ROOT
+
+    def get_ledger_account_name(self, obj):
+        return obj.ledger_account.name_ar if obj.ledger_account_id else "مصروفات مدفوعة مقدمًا"
+
 
 class AccrualCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تسجيل مصروف مستحق: الحمولة تُفحص كمسلسل قبل الخدمة.
@@ -153,6 +177,9 @@ class AccrualCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
 
     company = serializers.PrimaryKeyRelatedField(read_only=True)
     expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    ledger_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=1000)
     due_date = BlankableDateField()
@@ -204,6 +231,9 @@ class PrepaymentCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
 
     company = serializers.PrimaryKeyRelatedField(read_only=True)
     expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    ledger_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     total_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     months = serializers.IntegerField(min_value=1, max_value=120)

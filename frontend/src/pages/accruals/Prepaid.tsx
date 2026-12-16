@@ -14,6 +14,12 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import {
+  LedgerAccountCell,
+  LedgerAccountField,
+  UnusedSubAccountsNotice,
+  useLedgerTree,
+} from "../../components/LedgerTreeAccount";
 import { todayISO } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -58,6 +64,9 @@ export default function PrepaidPage() {
   const [startMonth, setStartMonth] = useState(() => today().slice(0, 7) + "-01");
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [recordDate, setRecordDate] = useState(today());
+  // حساب الدليل (الأصل) — فارغ = الجذر 1300.
+  const [ledgerAccount, setLedgerAccount] = useState("");
+  const [filterAccount, setFilterAccount] = useState("");
 
   const [runYear, setRunYear] = useState(() => new Date().getFullYear());
   const [runMonth, setRunMonth] = useState(() => new Date().getMonth() + 1);
@@ -74,16 +83,18 @@ export default function PrepaidPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const ledgerTree = useLedgerTree(companyId, "1300");
   const prepaymentsQuery = () => {
     const q = new URLSearchParams();
     q.set("company", String(companyId ?? 0));
     if (filterStatus) q.set("status", filterStatus);
     if (debouncedSearch) q.set("search", debouncedSearch);
+    if (filterAccount) q.set("ledger_account", filterAccount);
     return `/accruals/prepayments/?${q.toString()}`;
   };
   const prepayments = useLoad<Prepayment[]>(
     () => apiGet<Prepayment[]>(prepaymentsQuery()),
-    [companyId, filterStatus, debouncedSearch],
+    [companyId, filterStatus, debouncedSearch, filterAccount],
   );
 
   const expenseAccounts = (glAccounts.data ?? []).filter(
@@ -108,9 +119,10 @@ export default function PrepaidPage() {
         description,
         treasury_account: Number(treasuryAccount),
         record_date: recordDate,
+        ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
       });
       setSuccess(
-        `تم تسجيل المصروف المقدم (مدين 1300 / دائن الخزينة) — القسط الشهري ${fmtMoney(data.monthly_amount)}.`,
+        `تم تسجيل المصروف المقدم (مدين ${data.ledger_account_code ?? "1300"} / دائن الخزينة) — القسط الشهري ${fmtMoney(data.monthly_amount)}.`,
       );
       setDescription("");
       setTotalAmount("");
@@ -271,6 +283,13 @@ export default function PrepaidPage() {
                 ))}
               </select>
             </label>
+            <LedgerAccountField
+              label="حساب الدليل (الأصل)"
+              value={ledgerAccount}
+              onChange={setLedgerAccount}
+              accounts={ledgerTree.data ?? []}
+              hint="الحساب اللي المقدمة هتترحّل عليه — فارغ = الجذر."
+            />
             <label>
               تاريخ التسجيل
               <DateInput value={recordDate} onChange={setRecordDate} required />
@@ -322,17 +341,30 @@ export default function PrepaidPage() {
           onClear={() => {
             setSearch("");
             setFilterStatus("");
+            setFilterAccount("");
           }}
+        />
+        <div className="form-grid" style={{ marginBottom: "0.75rem" }}>
+          <LedgerAccountField
+            label="فلتر حساب الدليل"
+            value={filterAccount}
+            onChange={setFilterAccount}
+            accounts={ledgerTree.data ?? []}
+          />
+        </div>
+        <UnusedSubAccountsNotice
+          accounts={ledgerTree.data ?? []}
+          usedIds={(prepayments.data ?? []).map((p) => p.ledger_account)}
         />
         <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
               <th>البيان</th>
-              <th>حساب المصروف</th>
+              <th>المصروف</th>
+              <th>الدليل</th>
               <th>الإجمالي</th>
-              <th>القسط الشهري</th>
-              <th>أشهر / المدة</th>
+              <th>القسط × المدة</th>
               <th>المتبقي</th>
               <th>الحالة</th>
               <th></th>
@@ -343,28 +375,45 @@ export default function PrepaidPage() {
               const next = nextMonth(p);
               return (
                 <tr key={p.id}>
-                  <td>{p.description}</td>
-                  <td>{p.expense_account_code} — {p.expense_account_name}</td>
-                  <td>{fmtMoney(p.total_amount)}</td>
-                  <td>{fmtMoney(p.monthly_amount)}</td>
-                  <td>{p.months_amortized} / {p.months}</td>
-                  <td>{fmtMoney(p.remaining_balance)}</td>
+                  <td className="cell-clip" title={p.description}>{p.description}</td>
+                  <td className="cell-clip" title={`${p.expense_account_code} — ${p.expense_account_name}`}>
+                    {p.expense_account_code}
+                  </td>
+                  <LedgerAccountCell code={p.ledger_account_code} name={p.ledger_account_name} />
+                  <td className="num">{fmtMoney(p.total_amount)}</td>
+                  <td className="num nowrap">{fmtMoney(p.monthly_amount)} × {p.months_amortized}/{p.months}</td>
+                  <td className="num">{fmtMoney(p.remaining_balance)}</td>
                   <td>{STATUS_LABELS[p.status] ?? p.status}</td>
-                  <td>
-                    <button type="button" className="btn-small" onClick={() => loadSchedule(p.id)}>
-                      الجدول
+                  <td className="row-actions nowrap">
+                    <button
+                      type="button"
+                      className="btn-small"
+                      title="جدول الاستهلاك"
+                      aria-label="جدول الاستهلاك"
+                      onClick={() => loadSchedule(p.id)}
+                    >
+                      ☰
                     </button>{" "}
                     {canPost && p.status === "ACTIVE" && next && (
-                      <button type="button"
+                      <button
+                        type="button"
                         className="btn-small"
+                        title={`استهلاك ${monthName(next.year, next.month)}`}
+                        aria-label={`استهلاك ${monthName(next.year, next.month)}`}
                         onClick={() => amortizeOne(p.id, next.year, next.month)}
                       >
-                        استهلاك {monthName(next.year, next.month)}
+                        ▶
                       </button>
                     )}{" "}
                     {canReverse && p.status === "ACTIVE" && p.months_amortized === 0 && (
-                      <button type="button" className="btn-small btn-danger" onClick={() => reversePrepayment(p.id)}>
-                        عكس
+                      <button
+                        type="button"
+                        className="btn-small btn-danger"
+                        title="عكس المصروف المقدم"
+                        aria-label="عكس المصروف المقدم"
+                        onClick={() => reversePrepayment(p.id)}
+                      >
+                        ↺
                       </button>
                     )}
                   </td>

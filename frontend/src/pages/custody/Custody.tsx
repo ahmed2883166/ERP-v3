@@ -15,6 +15,12 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import {
+  LedgerAccountCell,
+  LedgerAccountField,
+  UnusedSubAccountsNotice,
+  useLedgerTree,
+} from "../../components/LedgerTreeAccount";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -62,6 +68,9 @@ export default function CustodyPage() {
   const [purpose, setPurpose] = useState("");
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [issueDate, setIssueDate] = useState(today());
+  // حساب الدليل (العهدة) — فارغ = الجذر 1160.
+  const [ledgerAccount, setLedgerAccount] = useState("");
+  const [filterAccount, setFilterAccount] = useState("");
 
   const [settleId, setSettleId] = useState<number | null>(null);
   const [settleLines, setSettleLines] = useState<SettleLineDraft[]>([
@@ -83,6 +92,7 @@ export default function CustodyPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const ledgerTree = useLedgerTree(companyId, "1160");
   const custodiesQuery = () => {
     const q = new URLSearchParams();
     q.set("company", String(companyId ?? 0));
@@ -90,11 +100,12 @@ export default function CustodyPage() {
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
+    if (filterAccount) q.set("ledger_account", filterAccount);
     return `/custody/custodies/?${q.toString()}`;
   };
   const custodies = useLoad<Custody[]>(
     () => apiGet<Custody[]>(custodiesQuery()),
-    [companyId, filterStatus, debouncedSearch, dateFrom, dateTo],
+    [companyId, filterStatus, debouncedSearch, dateFrom, dateTo, filterAccount],
   );
 
   const expenseAccounts = (glAccounts.data ?? []).filter(
@@ -117,8 +128,9 @@ export default function CustodyPage() {
         purpose,
         treasury_account: Number(treasuryAccount),
         issue_date: issueDate,
+        ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
       });
-      setSuccess("تم صرف العهدة (مدين 1160 / دائن الخزينة).");
+      setSuccess("تم صرف العهدة (مدين حساب العهدة / دائن الخزينة).");
       setEmployee("");
       setAmount("");
       setPurpose("");
@@ -253,6 +265,13 @@ export default function CustodyPage() {
                 ))}
               </select>
             </label>
+            <LedgerAccountField
+              label="حساب الدليل (العهدة)"
+              value={ledgerAccount}
+              onChange={setLedgerAccount}
+              accounts={ledgerTree.data ?? []}
+              hint="الحساب اللي العهدة هتترحّل عليه — فارغ = الجذر 1160."
+            />
             <label>
               تاريخ الصرف
               <DateInput value={issueDate} onChange={setIssueDate} required />
@@ -291,7 +310,20 @@ export default function CustodyPage() {
             setFilterStatus("");
             setDateFrom("");
             setDateTo("");
+            setFilterAccount("");
           }}
+        />
+        <div className="form-grid" style={{ marginBottom: "0.75rem" }}>
+          <LedgerAccountField
+            label="فلتر حساب الدليل"
+            value={filterAccount}
+            onChange={setFilterAccount}
+            accounts={ledgerTree.data ?? []}
+          />
+        </div>
+        <UnusedSubAccountsNotice
+          accounts={ledgerTree.data ?? []}
+          usedIds={(custodies.data ?? []).map((c) => c.ledger_account)}
         />
         <div className="table-wrap">
         <table className="table">
@@ -299,6 +331,7 @@ export default function CustodyPage() {
             <tr>
               <th>الموظف</th>
               <th>الغرض</th>
+              <th>حساب الدليل</th>
               <th>المبلغ</th>
               <th>المتبقي</th>
               <th>المستحق للموظف</th>
@@ -312,6 +345,7 @@ export default function CustodyPage() {
               <tr key={c.id} className={c.status === "REVERSED" ? "muted" : undefined}>
                 <td>{c.employee_name}</td>
                 <td>{c.purpose}</td>
+                <LedgerAccountCell code={c.ledger_account_code} name={c.ledger_account_name} />
                 <td>{fmtMoney(c.amount)}</td>
                 <td>{fmtMoney(c.remaining_balance)}</td>
                 <td>{fmtMoney(c.payable_to_employee)}</td>

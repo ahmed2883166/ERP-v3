@@ -674,7 +674,11 @@ def reverse_landed_cost(doc, user=None):
     for alloc in reversed(allocations):
         for adj in alloc.layer_adjustments:
             layer = StockCostLayer.objects.select_for_update().get(pk=adj["layer_id"])
-            layer.unit_cost = Decimal(adj["old_unit_cost"])
+            # يُطرح فرق هذا المستند (new − old) لا يُعاد old المطلق:
+            # مستند تكاليف إضافية لاحق لا يزال مرحّلاً على الطبقة نفسها
+            # يبقى أثره، فلا تمحو عكسَ الأول قيمةً أضافها التاني.
+            delta = Decimal(str(adj["new_unit_cost"])) - Decimal(str(adj["old_unit_cost"]))
+            layer.unit_cost = max(Decimal("0"), layer.unit_cost - delta).quantize(Decimal("0.0001"))
             layer.save(update_fields=["unit_cost"])
         if alloc.cost_method == "AVG" and alloc.old_unit_cost != alloc.new_unit_cost:
             # AVG: إعادة متوسط مخزن الاستلام بعينه.
@@ -692,8 +696,12 @@ def reverse_landed_cost(doc, user=None):
                 .first()
             )
             if stock is not None:
-                stock.average_cost = alloc.old_unit_cost
-                stock.save(update_fields=["average_cost"])
+                # نفس القاعدة على المتوسط: طرح نصيب المستند لا إعادة
+                # المتوسط القديم المطلق (يلو يمسح تعديلاً لاحقاً).
+                delta = alloc.new_unit_cost - alloc.old_unit_cost
+                stock.average_cost = max(Decimal("0"), stock.average_cost - delta).quantize(Decimal("0.0001"))
+                stock.average_cost_initialized = True
+                stock.save(update_fields=["average_cost", "average_cost_initialized"])
         if alloc.batch_number and alloc.batch_unit_delta:
             from retail.tracking import adjust_batch_unit_cost
 

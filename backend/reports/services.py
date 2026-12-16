@@ -3581,15 +3581,43 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
     }
 
 
+def _reversed_within_period(model, company, date_from, date_to, branch=None):
+    """مستندات النموذج التي وقع عكسها داخل الفترة — بتاريخ قيد العكس نفسه.
+
+    العكس يُؤرَّخ يوم وقوعه لا تاريخ المستند الأصلي (reverse_journal)،
+    فالمستند يبقى في شهره كما أُعلن في إقراره، وقيد العكس يقع في شهر
+    العكس. فيُخصم من إقرار شهر العكس وحده؛ وإغفاله كان يُبقي ضريبة
+    فاتورة ملغاة مستحقة في كل إقرار لاحق مع أن ٢١٠٠ صفر، ويجعل الإقرار
+    المقدَّم عالقًا بلا مسار تصحيح.
+
+    المستند المعكوس يظل داخلًا في فترته الأصلية (status في POSTED و
+    REVERSED) لأن ضريبته أُعلنت فعلًا حينها؛ العكس هو ما يلغيها، في
+    شهر العكس.
+    """
+    qs = model.objects.filter(
+        company=company,
+        status="REVERSED",
+        journal_entry__reversals__entry_date__gte=date_from,
+        journal_entry__reversals__entry_date__lte=date_to,
+    )
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    return qs.distinct()
+
+
 def _posted_tax_totals(model, company, date_from, date_to, date_field, branch=None):
     """مجموع الضريبة وقبلها لمستندات مرحّلة في فترة (حسب تاريخ المستند).
+
+    المستند المعكوس يبقى في فترته — ضريبته أُعلنت حينها — وقيد العكس
+    يُخصم من إقرار شهر العكس (انظر _reversed_within_period). فمجموع
+    الفترة = المستندات (مرحّلة أو معكوسة) بتاريخها − ما عُكس داخل الفترة.
 
     branch: مستندات الفرع وحده — تصفية صفوف على الضريبة المخزّنة، لا
     إعادة حساب.
     """
     docs = model.objects.filter(
         company=company,
-        status="POSTED",
+        status__in=("POSTED", "REVERSED"),
         **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
     )
     if branch is not None:
@@ -3600,11 +3628,17 @@ def _posted_tax_totals(model, company, date_from, date_to, date_field, branch=No
         tax=Sum("tax_total"),
         total=Sum("total"),
     )
+    reversed_agg = _reversed_within_period(model, company, date_from, date_to, branch=branch).aggregate(
+        count=Count("id"),
+        subtotal=Sum("subtotal"),
+        tax=Sum("tax_total"),
+        total=Sum("total"),
+    )
     return {
-        "count": agg["count"] or 0,
-        "subtotal": agg["subtotal"] or Decimal("0"),
-        "tax": agg["tax"] or Decimal("0"),
-        "total": agg["total"] or Decimal("0"),
+        "count": (agg["count"] or 0) - (reversed_agg["count"] or 0),
+        "subtotal": (agg["subtotal"] or Decimal("0")) - (reversed_agg["subtotal"] or Decimal("0")),
+        "tax": (agg["tax"] or Decimal("0")) - (reversed_agg["tax"] or Decimal("0")),
+        "total": (agg["total"] or Decimal("0")) - (reversed_agg["total"] or Decimal("0")),
     }
 
 
@@ -3625,22 +3659,27 @@ def _purchase_tax_split(model, company, date_from, date_to, date_field, branch=N
         prefetch = ["lines__tax_code"]
     query = model.objects.filter(
         company=company,
-        status="POSTED",
+        status__in=("POSTED", "REVERSED"),
         **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
     )
     if branch is not None:
         query = query.filter(branch=branch)
-    docs = list(query.prefetch_related(*prefetch))
+    # المستند المعكوس يبقى في فترته كما أُعلن، وقيد العكس يُخصم من شهر
+    # العكس — كفاتورة البيع تمامًا (انظر _reversed_within_period).
+    rows = [(doc, 1) for doc in query.prefetch_related(*prefetch)]
+    rows += [(doc, -1) for doc in _reversed_within_period(model, company, date_from, date_to, branch=branch)]
     subtotal = Decimal("0")
     recoverable = Decimal("0")
     non_recoverable = Decimal("0")
-    for doc in docs:
+    count = 0
+    for doc, sign in rows:
         split = _purchase_tax_split_for_doc(doc, model)
-        recoverable += split["recoverable"]
-        non_recoverable += split["non_recoverable"]
-        subtotal += Decimal(doc.subtotal)
+        recoverable += sign * split["recoverable"]
+        non_recoverable += sign * split["non_recoverable"]
+        subtotal += sign * Decimal(doc.subtotal)
+        count += sign
     return {
-        "count": len(docs),
+        "count": count,
         "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
         "tax": (recoverable + non_recoverable).quantize(CENT, rounding=ROUND_HALF_UP),
         "recoverable": recoverable.quantize(CENT, rounding=ROUND_HALF_UP),
@@ -3713,7 +3752,7 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
     def add(model, date_field, sign, key):
         docs = model.objects.filter(
             company=company,
-            status="POSTED",
+            status__in=("POSTED", "REVERSED"),
             **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
         )
         if branch is not None:
@@ -3728,6 +3767,19 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
                 },
             )
             bucket[key] += sign * (row["tax"] or Decimal("0"))
+        # العكس يقع في شهر قيد العكس لا في شهر المستند (انظر
+        # _reversed_within_period) — وإلا اختلفت الشهور عن إجمالي الفترة.
+        for doc in _reversed_within_period(model, company, date_from, date_to, branch=branch):
+            entry = doc.journal_entry.reversals.order_by("entry_date").first() if doc.journal_entry_id else None
+            when = entry.entry_date if entry is not None else getattr(doc, date_field)
+            bucket = months.setdefault(
+                when.strftime("%Y-%m"),
+                {
+                    "output_tax": Decimal("0"),
+                    "input_tax": Decimal("0"),
+                },
+            )
+            bucket[key] -= sign * Decimal(doc.tax_total or 0)
 
     add(SalesInvoice, "invoice_date", 1, "output_tax")
     add(SalesReturn, "return_date", -1, "output_tax")
@@ -3771,7 +3823,7 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
         prefetch = ["lines__tax_code"] if model is _PI else ["lines__invoice_line__tax_code", "purchase_invoice"]
         docs = model.objects.filter(
             company=company,
-            status="POSTED",
+            status__in=("POSTED", "REVERSED"),
             **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
         )
         if branch is not None:
@@ -3781,6 +3833,13 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
             bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
             split = _purchase_tax_split_for_doc(doc, model)
             bucket["input_tax"] += sign * split["recoverable"]
+        # العكس في شهر قيد العكس لا في شهر المستند.
+        for doc in _reversed_within_period(model, company, date_from, date_to, branch=branch):
+            entry = doc.journal_entry.reversals.order_by("entry_date").first() if doc.journal_entry_id else None
+            when = entry.entry_date if entry is not None else getattr(doc, date_field)
+            bucket = months.setdefault(when.strftime("%Y-%m"), {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+            split = _purchase_tax_split_for_doc(doc, model)
+            bucket["input_tax"] -= sign * split["recoverable"]
     return [
         {
             "month": month,

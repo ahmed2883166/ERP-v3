@@ -136,35 +136,44 @@ def _code_breakdown(
     إجمالي الإقرار تمامًا. سطور بلا كود في صف «بدون كود ضريبي»."""
     from django.db.models import Sum as _Sum
 
-    invoices = list(
-        invoice_model.objects.filter(
-            company=company,
-            status="POSTED",
-            **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
-        )
-        .prefetch_related(f"{line_relation}__tax_code")
-        .order_by("pk")
-    )
-    # إجماليات مخزنة (بالعملة الأساسية) — مرجع المطابقة.
-    stored = invoice_model.objects.filter(
+    from reports.services import _reversed_within_period
+
+    # المستند المعكوس يبقى في فترته — ضريبته أُعلنت حينها — وقيد العكس
+    # يُخصم من إقرار شهر العكس (انظر reports.services._reversed_within_period).
+    # بلا ذلك كانت التفصيلة حسب الكود تُسقط ضريبة العكس من كل الشهور،
+    # فيختلف مجموعها عن صافي vat_preview.
+    base_qs = invoice_model.objects.filter(
         company=company,
-        status="POSTED",
+        status__in=("POSTED", "REVERSED"),
         **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
-    ).aggregate(base=_Sum("subtotal"), tax=_Sum("tax_total"))
+    )
+    invoices = list(base_qs.prefetch_related(f"{line_relation}__tax_code").order_by("pk"))
+    reversed_docs = list(_reversed_within_period(invoice_model, company, period_start, period_end))
+    reversed_ids = [doc.pk for doc in reversed_docs]
+    # إجماليات مخزنة (بالعملة الأساسية) — مرجع المطابقة.
+    stored = base_qs.aggregate(base=_Sum("subtotal"), tax=_Sum("tax_total"))
     stored_base = stored["base"] or Decimal("0")
     stored_tax = stored["tax"] or Decimal("0")
+    # خصم المستندات التي عُكس قيدها داخل الفترة (مبالغ سالبة).
+    if reversed_ids:
+        reversed_totals = invoice_model.objects.filter(pk__in=reversed_ids).aggregate(
+            base=_Sum("subtotal"), tax=_Sum("tax_total")
+        )
+        stored_base -= reversed_totals["base"] or Decimal("0")
+        stored_tax -= reversed_totals["tax"] or Decimal("0")
     # خصم المستند الكلي (فاتورة البيع فقط) — الأساس الخاضع =
     # الصافي قبل الضريبة بعد خصم المستند.
     header_discount = Decimal("0")
     if header_discount_attr:
-        header_discount = invoice_model.objects.filter(
-            company=company,
-            status="POSTED",
-            **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
-        ).aggregate(d=_Sum(header_discount_attr))["d"] or Decimal("0")
+        header_discount = base_qs.aggregate(d=_Sum(header_discount_attr))["d"] or Decimal("0")
+        if reversed_ids:
+            header_discount -= invoice_model.objects.filter(pk__in=reversed_ids).aggregate(
+                d=_Sum(header_discount_attr)
+            )["d"] or Decimal("0")
     taxable_base = stored_base - header_discount
     merged = {}
-    for inv in invoices:
+    signed_docs = [(doc, 1) for doc in invoices] + [(doc, -1) for doc in reversed_docs]
+    for inv, sign in signed_docs:
         lines = list(getattr(inv, line_relation).all())
         if not lines:
             continue
@@ -177,15 +186,25 @@ def _code_breakdown(
             rate = Decimal("1")
         for key, b in _invoice_code_buckets(inv, lines, disc or Decimal("0")).items():
             m = merged.setdefault(key, {"base": Decimal("0"), "tax": Decimal("0"), "invoices": set()})
-            m["base"] += b["base_fc"] * rate
-            m["tax"] += b["tax_fc"] * rate
-            m["invoices"] |= b["invoices"]
+            m["base"] += sign * b["base_fc"] * rate
+            m["tax"] += sign * b["tax_fc"] * rate
+            if sign > 0:
+                m["invoices"] |= b["invoices"]
+            else:
+                m["invoices"] -= b["invoices"]
     codes = {c.pk: c for c in TaxCode.objects.filter(company=company, pk__in=[k for k in merged if k is not None])}
     keys = sorted(
         merged, key=lambda k: (codes[k].rate if k in codes else Decimal("0"), codes[k].code if k in codes else "")
     )
     base_weights = [merged[k]["base"] for k in keys]
     tax_weights = [merged[k]["tax"] for k in keys]
+    # التوزيع بأوزان موجبة دائمًا: الفترة قد تكون صافية عكسًا (مستند
+    # عُكس ولم يُستبدل) فتكون الأوزان والمجموع سالبين، والتوزيع بنسب
+    # الأوزان نفسها يبقى صحيحًا بقيمته المطلقة.
+    if sum(base_weights) < 0:
+        base_weights = [abs(w) for w in base_weights]
+    if sum(tax_weights) < 0:
+        tax_weights = [abs(w) for w in tax_weights]
     base_alloc = _allocate(taxable_base, base_weights)
     tax_alloc = _allocate(stored_tax, tax_weights)
     rows = []
@@ -527,7 +546,9 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
 
     يُقرأ من الدفتر (لا من إقرار سابق) فلا يغيب عن الإقرار رصيد افتتاحي من
     قيود يدوية أو تسويات أو أرصدة ترحيل قديمة: أي شيء يقف في 2100 قبل
-    الفترة هو بالضرورة رصيد افتتاحي لها.
+    الفترة هو بالضرورة رصيد افتتاحي لها — إلا ما أُعلن فعلًا في إقرار
+    سابق مقدَّم ولم يُسوَّ بعد، فهو مستحق قائم لا يُعاد إعلانه (انظر
+    الفقرة أدناه)، ولا ما سُوّي قبل الفترة فقد خرج من 2100.
     """
     from django.db.models import Sum
 
@@ -554,6 +575,21 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
         ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
         credit += inside["credit"] or Decimal("0")
         debit += inside["debit"] or Decimal("0")
+        # استبعاد ما أُعلن في إقرارات سابقة ولم يُسوَّ حتى نهاية الفترة:
+        # مستحق إقرار مقدَّم غير مسدد يقف في ٢١٠٠، وإدخاله افتتاحيًا يجعل
+        # إقرار الشهر التالي تراكميًا فيُعلن المبلغ مرتين (١٤٠ + ١٤٠ = ٢٨٠
+        # مقابل ٢٨٠ في ٢١٠٠ لإقرارين ٤٢٠)، فتُرفض تسوية أحدهما بحارس
+        # الرصيد. الرصيد الدائن (لنا) لا يُستبعد: هو وحده الذي يُرحّل
+        # إلى الشهر التالي ويُستهلك في مخرجاته.
+        declared_unpaid = VatReturn.objects.filter(
+            company=company,
+            status=VatReturn.Status.SUBMITTED,
+            period_end__lt=period_start,
+            net_payable__gt=0,
+        ).filter(
+            dj_models.Q(settlement_entry__isnull=True) | dj_models.Q(settlement_entry__entry_date__gt=period_end)
+        ).aggregate(total=Sum("net_payable"))["total"] or Decimal("0")
+        credit -= declared_unpaid
     return _to_cents(credit - debit)
 
 
@@ -692,6 +728,9 @@ def _sync_vat_return(target: VatReturn, source: VatReturn) -> None:
         "adjustment_reason",
         "net_payable",
         "settlement_entry_id",
+        "offset_reason",
+        "offset_settled_at",
+        "offset_settled_by_id",
         "filed_record_id",
         "submitted_by_id",
         "submitted_at",
@@ -846,6 +885,16 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     vat_return = _lock_vat_return(vat_return)
     if vat_return.status != VatReturn.Status.DRAFT:
         raise ValueError("هذا الإقرار مقدَّم بالفعل.")
+    # ترتيب التقديم: إقرار شهر لا يُقدَّم قبل إقرار الشهر السابق إن كان
+    # فيه مستندات ضريبية مرحّلة. تقديم اللاحق أولًا يجعله يضم ضريبة
+    # السابق (الافتتاحي) فيُعلن المبلغ مرتين، ويبقى السابق بلا أرقام
+    # صحيحة ولا يُسوَّى.
+    earlier = _earlier_unfiled_vat_month(vat_return.company, vat_return.period_start)
+    if earlier is not None:
+        raise ValueError(
+            f"قدّم إقرار {earlier} الأول — فيه مستندات ضريبية مرحّلة لم تُعلن بعد، "
+            "وتقديم إقرار الشهر التالي قبلها يجعله تراكميًا فلا يُسوَّى."
+        )
     # لا تقديم عن فترة لم تنتهِ: الشهر الجاري قد تدخله فواتير بعد التقديم
     # فلا يعود الإقرار يعبّر عن الفترة كلها، وسجل التقديم في التقويم
     # الضريبي يغلق الفترة على المصلحة قبل انتهائها. الشرط: آخر يوم في
@@ -1119,4 +1168,103 @@ def settle_vat_return(
             "settlement_date": str(settlement_date),
         },
     )
+    return vat_return
+
+
+def _earlier_unfiled_vat_month(company, period_start, months_back=24):
+    """أقدم شهر قبل الفترة فيه ضريبة مرحّلة ولا إقرار مقدَّم له — أو None.
+
+    البحث محدود بـ24 شهرًا: ما قبلها خارج نطاق التقويم الضريبي العملي،
+    وحصر البحث يمنع مسحًا كاملًا للتاريخ عند كل تقديم.
+    """
+    from django.db.models.functions import TruncMonth
+
+    from purchasing.models import PurchaseInvoice, PurchaseReturn
+    from retail.models import SalesInvoice, SalesReturn
+
+    filed = set(
+        VatReturn.objects.filter(
+            company=company,
+            status=VatReturn.Status.SUBMITTED,
+            period_start__lt=period_start,
+        ).values_list("period_key", flat=True)
+    )
+    start = period_start - datetime.timedelta(days=31 * months_back)
+    months = set()
+    for model, date_field in (
+        (SalesInvoice, "invoice_date"),
+        (SalesReturn, "return_date"),
+        (PurchaseInvoice, "invoice_date"),
+        (PurchaseReturn, "return_date"),
+    ):
+        rows = (
+            model.objects.filter(
+                company=company,
+                status__in=("POSTED", "REVERSED"),
+                tax_total__gt=0,
+                **{f"{date_field}__gte": start, f"{date_field}__lt": period_start},
+            )
+            .annotate(month=TruncMonth(date_field))
+            .values_list("month", flat=True)
+            .distinct()
+        )
+        months |= {m.strftime("%Y-%m") for m in rows if m is not None}
+    pending = sorted(m for m in months if m not in filed)
+    return pending[0] if pending else None
+
+
+@transaction.atomic
+def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> VatReturn:
+    """إقفال إقرار مقدَّم مقابل رصيد دائن ناتج عن عكس — بلا حركة نقدية.
+
+    الحالة التي يعالجها: فاتورة أُعلنت ضريبتها في إقرار ثم عُكست بعد
+    التقديم. قيد العكس ألغى الالتزام من 2100 (صار صفرًا)، وإقرار الشهر
+    المقدَّم ما زال يقول «مستحق» فلا يقبله حارس الرصيد في التسوية
+    النقدية، ويبقى معلقًا بلا مسار.
+
+    الإقفال إجراء صريح يقرره المحاسب بسبب مكتوب: لا يُرحّل قيدًا لأن
+    الدفتر صافٍ أصلًا (قيد الفاتورة وقيد عكسها يلغي أحدهما الآخر في
+    2100)، وأي قيد هنا يخلق التزامًا أو رصيدًا وهميًا. الأثر المسجَّل:
+    حالة الإقرار OFFSET + السبب + مَن قرره ومتى + سجل تدقيق.
+    """
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("الإقفال مقابل الرصيد الدائن يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
+    passed = vat_return
+    vat_return = _lock_vat_return(vat_return)
+    if vat_return.status == VatReturn.Status.OFFSET:
+        raise ValueError("هذا الإقرار مقفل مقابل الرصيد الدائن بالفعل.")
+    if vat_return.status != VatReturn.Status.SUBMITTED:
+        raise ValueError("الإقفال مقابل الرصيد الدائن بعد التقديم فقط.")
+    if vat_return.settlement_entry_id is not None:
+        raise ValueError("هذا الإقرار سُوّي نقدًا بالفعل.")
+    if vat_return.net_payable <= 0:
+        raise ValueError("لا مستحق على هذا الإقرار — لا شيء يُقفل.")
+    available = vat_account_balance(vat_return.company)
+    if available > 0:
+        raise ValueError(
+            f"رصيد 2100 المتاح {available} يغطي المستحق — سوِّ الإقرار نقدًا من الخزينة، "
+            "والإقفال مقابل الرصيد الدائن للحالة التي صار فيها الرصيد صفرًا أو دائنًا بعد عكس."
+        )
+    before = {"status": vat_return.status, "net_payable": str(vat_return.net_payable), "balance": str(available)}
+    vat_return.status = VatReturn.Status.OFFSET
+    vat_return.offset_reason = reason
+    vat_return.offset_settled_at = timezone.now()
+    vat_return.offset_settled_by = user
+    vat_return.save(update_fields=["status", "offset_reason", "offset_settled_at", "offset_settled_by"])
+    log_action(
+        user=user,
+        company=vat_return.company,
+        action="post",
+        resource_type="vat_return",
+        object_id=vat_return.pk,
+        label=vat_return.period_key,
+        details={
+            "event": "vat_return_offset_settled",
+            "reason": reason,
+            "before": before,
+            "after": {"status": vat_return.status, "balance": str(available)},
+        },
+    )
+    _sync_vat_return(passed, vat_return)
     return vat_return

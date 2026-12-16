@@ -145,6 +145,7 @@ export default function EmployeesPage() {
   const editId = editMatch ? Number(editMatch.params.id) : null;
   const navigate = useNavigate();
   const canEdit = hasPerm("hr:edit");
+  const canDeleteFamilyRecords = hasPerm("hr:delete");
   const canDelete = hasPerm("hr:delete");
   const companyId = companyIdOf(user);
 
@@ -1145,7 +1146,7 @@ export default function EmployeesPage() {
             </form>
           )}
           <EmployeeExtras employee={selected} canCreate={canCreate} />
-          <EmployeeFamilyBenefits employee={selected} canEdit={canEdit} />
+          <EmployeeFamilyBenefits employee={selected} canCreate={canCreate} canDelete={canDeleteFamilyRecords} />
           {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
           <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
         </Card>

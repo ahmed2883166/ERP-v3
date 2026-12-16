@@ -44,7 +44,7 @@ const BENEFIT_TYPES: Record<string, string> = {
   medical: "تأمين طبي", life: "تأمين حياة", transport: "بدل نقل", meal: "بدل وجبات", other: "أخرى",
 };
 
-export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee: Employee; canEdit: boolean }) {
+export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete }: { employee: Employee; canCreate: boolean; canDelete: boolean }) {
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -80,6 +80,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
 
   const submitFamily = (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     void run(async () => {
       await apiPost("/hr/employee-family-members/", {
         employee: employee.id, full_name: famName, relationship: famRel,
@@ -91,6 +92,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
 
   const submitInsurance = (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     void run(async () => {
       await apiPost("/hr/employee-insurance-events/", {
         employee: employee.id, action: insAction, event_date: insDate,
@@ -101,6 +103,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
 
   const submitBenefit = (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     void run(async () => {
       await apiPost("/hr/employee-benefits/", {
         employee: employee.id, benefit_type: benType, provider: benProvider,
@@ -116,7 +119,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
       <h3 className="card-subtitle">أفراد الأسرة</h3>
       {family.loading ? <Loading /> : (
         <div className="table-wrap"><table className="table">
-          <thead><tr><th>الاسم</th><th>الصلة</th><th>الميلاد</th><th>معال</th><th>الرقم القومي (مشفّر)</th>{canEdit && <th></th>}</tr></thead>
+          <thead><tr><th>الاسم</th><th>الصلة</th><th>الميلاد</th><th>معال</th><th>الرقم القومي (مشفّر)</th>{canDelete && <th></th>}</tr></thead>
           <tbody>
               {(family.data ?? []).length === 0 && (
                 <tr>
@@ -127,13 +130,13 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
               <tr key={m.id}>
                 <td>{m.full_name}</td><td>{RELATIONSHIPS[m.relationship] ?? m.relationship}</td>
                 <td className="nowrap">{fmtDateDMY(m.birth_date)}</td><td>{m.is_dependent ? "نعم" : "لا"}</td><td>{m.national_id || "—"}</td>
-                {canEdit && <td><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف فرد الأسرة؟ لا يمكن التراجع.")) void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`)); }}>حذف</button></td>}
+                {canDelete && <td><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف فرد الأسرة؟ لا يمكن التراجع.")) void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`)); }}>حذف</button></td>}
               </tr>
             ))}
           </tbody>
         </table></div>
       )}
-      {canEdit && (
+      {canCreate && (
         <form className="form-grid" onSubmit={submitFamily}>
           <label className="field"><span>الاسم *</span><input value={famName} onChange={(e) => setFamName(e.target.value)} required /></label>
           <label className="field"><span>الصلة</span>
@@ -163,7 +166,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
           </tbody>
         </table></div>
       )}
-      {canEdit && (
+      {canCreate && (
         <form className="form-grid" onSubmit={submitInsurance}>
           <label className="field"><span>الإجراء</span>
             <select value={insAction} onChange={(e) => setInsAction(e.target.value)}>
@@ -178,7 +181,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
       <h3 className="card-subtitle">المزايا</h3>
       {benefits.loading ? <Loading /> : (
         <div className="table-wrap"><table className="table">
-          <thead><tr><th>النوع</th><th>المقدّم</th><th>التكلفة الشهرية</th><th>حصة الموظف</th><th>نشطة</th>{canEdit && <th></th>}</tr></thead>
+          <thead><tr><th>النوع</th><th>المقدّم</th><th>التكلفة الشهرية</th><th>حصة الموظف</th><th>نشطة</th>{canDelete && <th></th>}</tr></thead>
           <tbody>
               {(benefits.data ?? []).length === 0 && (
                 <tr>
@@ -189,13 +192,13 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
               <tr key={b.id}>
                 <td>{BENEFIT_TYPES[b.benefit_type] ?? b.benefit_type}</td><td>{b.provider || "—"}</td>
                 <td>{fmtMoney(b.monthly_cost)}</td><td>{fmtMoney(b.employee_share)}</td><td>{b.is_active ? "نعم" : "لا"}</td>
-                {canEdit && <td><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف المزية؟ لا يمكن التراجع، والمزايا تدخل في حساب المرتب.")) void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`)); }}>حذف</button></td>}
+                {canDelete && <td><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف المزية؟ لا يمكن التراجع، والمزايا تدخل في حساب المرتب.")) void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`)); }}>حذف</button></td>}
               </tr>
             ))}
           </tbody>
         </table></div>
       )}
-      {canEdit && (
+      {canCreate && (
         <form className="form-grid" onSubmit={submitBenefit}>
           <label className="field"><span>النوع</span>
             <select value={benType} onChange={(e) => setBenType(e.target.value)}>

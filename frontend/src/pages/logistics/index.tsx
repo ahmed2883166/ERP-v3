@@ -118,6 +118,10 @@ function useAdjustmentItems(companyId: number | null, customer: string | number 
 }
 
 function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: number | null; customers: Partner[] }) {
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("logistics:create");
+  const canEdit = hasPerm("logistics:edit");
+  const canDelete = hasPerm("logistics:delete");
   const [customerFilter, setCustomerFilter] = useState("");
   const adj = useAdjustmentItems(companyId, customerFilter);
   const accounts = useLoad<Row[]>(() => apiGet(`/accounting/accounts/?company=${companyId ?? 0}`).then(asRows), [companyId]);
@@ -133,6 +137,7 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (editingId ? !canEdit : !canCreate) return;
     const payload = {
       company: companyId, customer: Number(form.customer), name: String(form.name).trim(),
       kind: form.kind, calc_type: form.calc_type, value: form.value,
@@ -163,20 +168,21 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
       <Select label="عرض بنود شركة" value={customerFilter} onChange={(v) => { setCustomerFilter(v); if (!editingId) setForm({ ...form, customer: v }); }} options={customers} />
     </div>
     {adj.loading ? <Loading /> : adj.items.length === 0
-      ? <p>{customerFilter ? "لا بنود إضافات أو خصومات لهذه الشركة بعد — أضف أول بند من النموذج بالأسفل." : "لا بنود بعد — اختر الشركة وأضف أول بند من النموذج بالأسفل."}</p>
-      : <div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>افتراضي؟</th><th>الترتيب</th><th>الحالة</th><th></th></tr></thead><tbody>
+      ? <p>{customerFilter ? "لا بنود إضافات أو خصومات لهذه الشركة بعد — يمكن إضافتها من حساب لديه صلاحية الإنشاء." : "لا بنود بعد — اختر الشركة ويمكن إضافتها من حساب لديه صلاحية الإنشاء."}</p>
+      : <div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>افتراضي؟</th><th>الترتيب</th><th>الحالة</th>{(canEdit || canDelete) && <th></th>}</tr></thead><tbody>
         {adj.items.map((item) => <tr key={item.id}>
           <td><strong>{item.customer_name || "—"}</strong></td><td>{item.name}</td>
           <td><StatusBadge tone={item.kind === "DEDUCTION" ? "red" : "green"}>{adjKindLabel(item.kind)}</StatusBadge></td>
           <td>{adjValueLabel(item)}</td><td>{item.account_name || "—"}</td><td>{money(item.tax_rate)}</td>
           <td>{item.apply_by_default ? "يُطبق تلقائيًا" : "اختياري"}</td><td>{item.sort_order ?? 0}</td>
           <td><StatusBadge tone={item.is_active !== false ? "green" : "grey"}>{item.is_active !== false ? "نشط" : "موقوف"}</StatusBadge></td>
-          <td style={{ whiteSpace: "nowrap" }}>
-            <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(item)}>تعديل</button>{" "}
-            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/logistics/invoice-adjustment-items/${item.id}/`, { is_active: item.is_active === false }), item.is_active === false ? "تم تفعيل البند" : "تم إيقاف البند")}>{item.is_active === false ? "تفعيل" : "إيقاف"}</button>{" "}
-            <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}» نهائيًا؟`)) void run(() => apiDelete(`/logistics/invoice-adjustment-items/${item.id}/`), "تم حذف البند"); }}>حذف</button>
-          </td></tr>)}
+          {(canEdit || canDelete) && <td style={{ whiteSpace: "nowrap" }}>
+            {canEdit && <><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(item)}>تعديل</button>{" "}
+            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/logistics/invoice-adjustment-items/${item.id}/`, { is_active: item.is_active === false }), item.is_active === false ? "تم تفعيل البند" : "تم إيقاف البند")}>{item.is_active === false ? "تفعيل" : "إيقاف"}</button></>}{" "}
+            {canDelete && <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}» نهائيًا؟`)) void run(() => apiDelete(`/logistics/invoice-adjustment-items/${item.id}/`), "تم حذف البند"); }}>حذف</button>}
+          </td>}</tr>)}
       </tbody></table></div>}
+    {(editingId ? canEdit : canCreate) && <>
     <h3>{editingId ? "تعديل بند" : "بند جديد"}</h3>
     <form onSubmit={submit} className="form-grid">
       <Select label="الشركة المشحون لها" required value={form.customer} onChange={(v) => setForm({ ...form, customer: v })} options={customers} />
@@ -191,7 +197,7 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
       <label><input type="checkbox" checked={Boolean(form.is_active)} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} /> نشط</label>
       <button type="submit" className="btn btn-primary">{editingId ? "حفظ التعديل" : "إضافة البند"}</button>
       {editingId && <button type="button" className="btn btn-outline-secondary" onClick={() => { setEditingId(null); setForm({ ...blank, customer: customerFilter }); }}>إلغاء التعديل</button>}
-    </form>
+    </form></>}
   </Card>;
 }
 
@@ -223,6 +229,9 @@ export function WaybillsPage() {
   const { hasPerm } = usePermissions();
   // شاشتان: /logistics/waybills القائمة، /logistics/waybills/new الفورم.
   const canPost = hasPerm("logistics:post");
+  const canCreate = hasPerm("logistics:create");
+  const canEdit = hasPerm("logistics:edit");
+  const canDelete = hasPerm("logistics:delete");
   const isNew = Boolean(useMatch("/logistics/waybills/new"));
   const navigate = useNavigate();
   const [search, setSearch] = useState(""); const debounced = useDebouncedValue(search);
@@ -292,7 +301,7 @@ export function WaybillsPage() {
       tax_rate: num(source.tax_rate) ?? 0,
     };
   };
-  const create = (e: FormEvent) => { e.preventDefault(); void act(async () => {
+  const create = (e: FormEvent) => { e.preventDefault(); if (!canCreate) return; void act(async () => {
     const created = await apiPost<Row>("/logistics/waybills/", buildWaybillPayload(form)); setSelected(created);
     navigate("/logistics/waybills");
   }, "تم إنشاء البوليصة"); };
@@ -323,13 +332,13 @@ export function WaybillsPage() {
   };
   const saveWaybillEdit = (e: FormEvent) => {
     e.preventDefault();
-    if (!selected) return;
+    if (!selected || !canEdit) return;
     void act(async () => {
       await apiPatch(`/logistics/waybills/${selected.id}/`, buildWaybillPayload(form));
       setEditWaybill(false);
     }, "تم حفظ تعديل البوليصة", selected.id);
   };
-  const addAddition = (e: FormEvent) => { e.preventDefault(); if (!selected) return; void act(async () => {
+  const addAddition = (e: FormEvent) => { e.preventDefault(); if (!selected || !canCreate) return; void act(async () => {
     const payload = { ...addition, waybill: selected.id, reimburse_to: addition.bearer === "OWNER" ? "NONE" : "OWNER_DRIVER" };
     if (receipt) {
       const data = new FormData(); Object.entries(payload).forEach(([k, v]) => data.append(k, String(v ?? ""))); data.append("receipt", receipt);
@@ -338,6 +347,7 @@ export function WaybillsPage() {
     setReceipt(null);
   }, "تمت إضافة البند إلى «إضافات» وجمعه في الإجمالي", selected.id); };
   const createInvoice = () => {
+    if (!canPost) return;
     // مبلغ معدّل فارغ = يُحسب تلقائيًا؛ قائمة فارغة = بلا أي بنود (لا الافتراضية)
     const adjustments = adjItems
       .filter((i) => invoiceAdj[i.id]?.checked)
@@ -370,7 +380,7 @@ export function WaybillsPage() {
     {isNew && <Card title="بيانات البوليصة">
       <form onSubmit={create} className="form-grid">
         <WaybillFields form={form} setForm={setForm} common={common} />
-        <button type="submit" className="btn btn-primary" disabled={!hasPerm("logistics:create")}>إنشاء بوليصة</button>
+        <button type="submit" className="btn btn-primary" disabled={!canCreate}>إنشاء بوليصة</button>
         <Link className="btn btn-outline-secondary" to="/logistics/waybills">رجوع للقائمة</Link>
       </form>
     </Card>}
@@ -433,24 +443,24 @@ export function WaybillsPage() {
       <p><strong>الشركة:</strong> {selected.shipper_name} · <strong>المندوب:</strong> {selected.delegate_name || "—"} · <strong>صاحب العربية:</strong> {selected.owner_name} · <strong>الخط:</strong> {selected.origin} ← {selected.destination} · <strong>سعر الشركة:</strong> {money(selected.client_price)}{selected.price_overridden ? " (معدّل يدويًا)" : ""} · <strong>مجموع الإضافات:</strong> {money(selected.additions_subtotal)} · <strong>الربح:</strong> {money(selected.profit_amount)}</p>
       <p>سعر الشركة {money(selected.client_price)} · سعر صاحب العربية {money(selected.owner_price)} · {selected.pricing_mode_display} · العمولة {money(selected.commission_amount)} · الربح {money(selected.profit_amount)} · مستحق صاحب العربية قبل الخصومات {money(selected.owner_gross)}</p>
       <div style={{display:"flex",gap:".5rem",flexWrap:"wrap"}}>
-        {selected.status==="DRAFT" && <button type="button" className="btn btn-sm btn-outline-primary" onClick={startWaybillEdit}>تعديل</button>}
-        {selected.status==="DRAFT" && <button type="button" className="btn btn-sm btn-primary" onClick={()=>{if(!window.confirm(`تأكيد البوليصة ${docNumber(selected)}؟ التأكيد يُغلقها ويجعلها قابلة للتحميل والتسليم.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id);}}>تأكيد</button>}
-        {selected.status==="CONFIRMED" && <button type="button" className="btn btn-sm btn-primary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/start-transit/`,{}),"البوليصة في الطريق",selected.id)}>بدء الرحلة</button>}
-        {selected.status==="IN_TRANSIT" && ownerExtrasPaidByUs.length>0 && <Select label="خزينة دفع المصروفات المدفوعة عن صاحب العربية" value={deliverTreasury} onChange={setDeliverTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>}
-        {selected.status==="IN_TRANSIT" && <button type="button" className="btn btn-sm btn-success" onClick={()=>{if(ownerExtrasPaidByUs.length>0&&!deliverTreasury){setError("البوليصة فيها مصروفات دفعتها الشركة عن صاحب العربية — اختر خزينة الصرف قبل التسليم.");return;}if(!window.confirm(`تسليم البوليصة ${docNumber(selected)} بتاريخ ${fmtDateDMY(today())}؟ التسليم يُثبت مستحق صاحب العربية ويفتح البوليصة للفوترة.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today(),...(deliverTreasury?{treasury_account:Number(deliverTreasury)}:{})}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id);}}>تسليم</button>}
-        {["DRAFT","CONFIRMED"].includes(selected.status) && <button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm("إلغاء البوليصة؟ الملغاة لا تُفوتر ولا تدخل التسويات."))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/cancel/`,{}),"تم الإلغاء",selected.id);}}>إلغاء</button>}
-        {selected.sales_invoice && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</button>}
+        {canEdit && selected.status==="DRAFT" && <button type="button" className="btn btn-sm btn-outline-primary" onClick={startWaybillEdit}>تعديل</button>}
+        {canEdit && selected.status==="DRAFT" && <button type="button" className="btn btn-sm btn-primary" onClick={()=>{if(!window.confirm(`تأكيد البوليصة ${docNumber(selected)}؟ التأكيد يُغلقها ويجعلها قابلة للتحميل والتسليم.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id);}}>تأكيد</button>}
+        {canEdit && selected.status==="CONFIRMED" && <button type="button" className="btn btn-sm btn-primary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/start-transit/`,{}),"البوليصة في الطريق",selected.id)}>بدء الرحلة</button>}
+        {canPost && selected.status==="IN_TRANSIT" && ownerExtrasPaidByUs.length>0 && <Select label="خزينة دفع المصروفات المدفوعة عن صاحب العربية" value={deliverTreasury} onChange={setDeliverTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>}
+        {canPost && selected.status==="IN_TRANSIT" && <button type="button" className="btn btn-sm btn-success" onClick={()=>{if(ownerExtrasPaidByUs.length>0&&!deliverTreasury){setError("البوليصة فيها مصروفات دفعتها الشركة عن صاحب العربية — اختر خزينة الصرف قبل التسليم.");return;}if(!window.confirm(`تسليم البوليصة ${docNumber(selected)} بتاريخ ${fmtDateDMY(today())}؟ التسليم يُثبت مستحق صاحب العربية ويفتح البوليصة للفوترة.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today(),...(deliverTreasury?{treasury_account:Number(deliverTreasury)}:{})}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id);}}>تسليم</button>}
+        {canEdit && ["DRAFT","CONFIRMED"].includes(selected.status) && <button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm("إلغاء البوليصة؟ الملغاة لا تُفوتر ولا تدخل التسويات."))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/cancel/`,{}),"تم الإلغاء",selected.id);}}>إلغاء</button>}
+        {canPost && selected.sales_invoice && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</button>}
       </div>
       <h3>إضافات</h3>
       <div className="table-wrap"><table className="table"><thead><tr><th>النوع</th><th>البيان</th><th>التاريخ</th><th>المبلغ</th><th>يتحمله</th><th>دفعها</th><th>التعويض</th><th>إيصال</th><th></th></tr></thead><tbody>
         {(selected.additions ?? selected.extra_charges ?? []).map((a: Row)=><tr key={a.id}><td className="nowrap">{a.kind_display}</td><td>{a.description}</td><td>{fmtDateDMY(a.charge_date)}</td><td>{money(a.amount)}</td><td>{a.bearer_display}</td><td>{a.paid_by_display}</td><td>{a.reimburse_to_display}</td><td>{a.receipt_download_url
             ? <button type="button" className="btn btn-sm btn-outline-secondary" title={a.receipt_name ?? ""} onClick={()=>{void apiDownloadFrom(a.receipt_download_url, a.receipt_name || `إيصال-${a.id}`).catch((e: unknown)=>setError(e instanceof Error ? e.message : "تعذّر تنزيل الإيصال"));}}>عرض الإيصال</button>
-            : "—"}</td><td>{!["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>void act(()=>apiDelete(`/logistics/waybill-additions/${a.id}/`),"تم حذف الإضافة",selected.id)}>حذف</button>}
+            : "—"}</td><td>{canDelete && !["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>void act(()=>apiDelete(`/logistics/waybill-additions/${a.id}/`),"تم حذف الإضافة",selected.id)}>حذف</button>}
             {" "}<button type="button" className="btn btn-sm btn-outline-secondary" onClick={()=>setAttachAddition(attachAddition?.id === a.id ? null : a)}>{attachAddition?.id === a.id ? "إخفاء المرفقات" : "مرفقات"}</button></td></tr>)}
       </tbody></table></div>
       <p><strong>مجموع الإضافات: {money(selected.additions_subtotal)}</strong> · إضافات على الشركة {money(selected.extras_client)} · علينا {money(selected.extras_user)} · على صاحب العربية {money(selected.extras_owner)}</p>
       <p><strong>الإجمالي على الشركة شامل الإضافات: {money(selected.grand_total)}</strong></p>
-      {!["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <form onSubmit={addAddition} className="form-grid">
+      {canCreate && !["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <form onSubmit={addAddition} className="form-grid">
         <label>نوع الإضافة<select value={addition.kind} onChange={(e)=>setAddition({...addition,kind:e.target.value,description:e.target.value==="ROAD_SCALE"?"ميزان طريق":e.target.value==="OVERNIGHT"?"مبيت":addition.description})}><option value="ROAD_SCALE">ميزان طريق</option><option value="OVERNIGHT">مبيت</option><option value="WAITING">انتظار</option><option value="LOADING">تحميل/تفريغ</option><option value="TOLLS">رسوم طريق</option><option value="EMPTY_RETURN">عودة فارغة</option><option value="OTHER">أخرى</option></select></label>
         <Field label="البيان" value={addition.description} onChange={(v)=>setAddition({...addition,description:v})} />
         <Field label="المبلغ" required type="number" value={addition.amount} onChange={(v)=>setAddition({...addition,amount:v})} />
@@ -469,7 +479,7 @@ export function WaybillsPage() {
         />
       )}
     </Card>}
-    {editWaybill && selected && <Card title={`تعديل البوليصة ${docNumber(selected)}`}>
+    {canEdit && editWaybill && selected && <Card title={`تعديل البوليصة ${docNumber(selected)}`}>
       <form onSubmit={saveWaybillEdit} className="form-grid">
         <WaybillFields form={form} setForm={setForm} common={common} />
         <button type="submit" className="btn btn-primary">حفظ التعديل</button>
@@ -482,6 +492,9 @@ export function WaybillsPage() {
 
 export function RoutePricesPage() {
   const common = useCommon();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("logistics:create");
+  const canEdit = hasPerm("logistics:edit");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const prices = useLoad<Row[]>(() => apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`), [common.companyId]);
@@ -504,6 +517,7 @@ export function RoutePricesPage() {
     editId: number | null,
   ) => {
     e.preventDefault();
+    if (editId === null ? !canCreate : !canEdit) return;
     setError(null);
     setNotice(null);
     try {
@@ -551,24 +565,24 @@ export function RoutePricesPage() {
       <Field label="من" required value={price.origin} onChange={(v) => setPrice({ ...price, origin: v })} /><Field label="إلى" required value={price.destination} onChange={(v) => setPrice({ ...price, destination: v })} />
       <Field label="نوع العربية" value={price.vehicle_type} onChange={(v) => setPrice({ ...price, vehicle_type: v })} /><Field label="السعر" required type="number" value={price.price} onChange={(v) => setPrice({ ...price, price: v })} />
       <DateField label="ساري من" value={price.effective_from} onChange={(v) => setPrice({ ...price, effective_from: v })} /><DateField label="ساري إلى" value={price.effective_to} onChange={(v) => setPrice({ ...price, effective_to: v })} />
-      <button type="submit" className="btn btn-primary">{priceEdit !== null ? "حفظ التعديل" : "حفظ السعر"}</button>
+      <button type="submit" className="btn btn-primary" disabled={priceEdit !== null ? !canEdit : !canCreate}>{priceEdit !== null ? "حفظ التعديل" : "حفظ السعر"}</button>
       {priceEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setPriceEdit(null); setPrice({ branch: "", shipper: "", origin: "", destination: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" }); }}>إلغاء التعديل</button>}
     </form></Card>
-    <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th><th></th></tr></thead><tbody>{(prices.data ?? []).map((p) => <tr key={p.id}><td className="nowrap"><strong>{p.shipper_name}</strong></td><td>{p.origin} ← {p.destination}</td><td>{p.vehicle_type || "الكل"}</td><td>{money(p.price)}</td><td>{fmtDateDMY(p.effective_from)}</td><td>{p.effective_to ? fmtDateDMY(p.effective_to) : "مفتوح"}</td><td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startPriceEdit(p)}>تعديل</button></td></tr>)}</tbody></table></div></Card>
+    <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th>{canEdit && <th></th>}</tr></thead><tbody>{(prices.data ?? []).map((p) => <tr key={p.id}><td className="nowrap"><strong>{p.shipper_name}</strong></td><td>{p.origin} ← {p.destination}</td><td>{p.vehicle_type || "الكل"}</td><td>{money(p.price)}</td><td>{fmtDateDMY(p.effective_from)}</td><td>{p.effective_to ? fmtDateDMY(p.effective_to) : "مفتوح"}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startPriceEdit(p)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
     <Card title={profileEdit !== null ? "تعديل مندوب الشركة" : "مندوب كل شركة"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/shipper-profiles/", { customer: Number(profile.customer), delegate: profile.delegate ? Number(profile.delegate) : null, notes: profile.notes }, "تم حفظ مندوب الشركة", async () => profiles.setData(await apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`)), profileEdit)}>
-      <Select label="الشركة" required value={profile.customer} onChange={(v) => setProfile({ ...profile, customer: v })} options={common.customers.data ?? []} /><Select label="المندوب من طرفنا" value={profile.delegate} onChange={(v) => setProfile({ ...profile, delegate: v })} options={(common.employees.data ?? []).map((x) => ({ id: x.id, name: x.full_name_ar }))} /><button type="submit" className="btn btn-primary">{profileEdit !== null ? "حفظ التعديل" : "حفظ المندوب"}</button>
+      <Select label="الشركة" required value={profile.customer} onChange={(v) => setProfile({ ...profile, customer: v })} options={common.customers.data ?? []} /><Select label="المندوب من طرفنا" value={profile.delegate} onChange={(v) => setProfile({ ...profile, delegate: v })} options={(common.employees.data ?? []).map((x) => ({ id: x.id, name: x.full_name_ar }))} /><button type="submit" className="btn btn-primary" disabled={profileEdit !== null ? !canEdit : !canCreate}>{profileEdit !== null ? "حفظ التعديل" : "حفظ المندوب"}</button>
       {profileEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setProfileEdit(null); setProfile({ customer: "", delegate: "", notes: "" }); }}>إلغاء التعديل</button>}
     </form>
-      <ul>{(profiles.data ?? []).map((p) => <li key={p.id}><strong>{p.customer_name}</strong> — المندوب: {p.delegate_name || "—"}{" "}<button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startProfileEdit(p)}>تعديل</button></li>)}</ul></Card>
+      <ul>{(profiles.data ?? []).map((p) => <li key={p.id}><strong>{p.customer_name}</strong> — المندوب: {p.delegate_name || "—"}{" "}{canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startProfileEdit(p)}>تعديل</button>}</li>)}</ul></Card>
     <Card title={agreementEdit !== null ? "تعديل اتفاق الاحتجاز" : "اتفاق تأمين/ادخار صاحب العربية"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/owner-agreements/", { ...agreement, owner: Number(agreement.owner), release_month: Number(agreement.release_month), release_day: Number(agreement.release_day) }, "تم حفظ اتفاق الاحتجاز", async () => agreements.setData(await apiGet(`/logistics/owner-agreements/?company=${common.companyId ?? 0}`)), agreementEdit)}>
       <Select label="صاحب العربية" required value={agreement.owner} onChange={(v) => setAgreement({ ...agreement, owner: v })} options={common.suppliers.data ?? []} />
       <label>النوع<select value={agreement.withholding_type} onChange={(e) => setAgreement({ ...agreement, withholding_type: e.target.value })}><option value="NONE">بدون احتجاز</option><option value="INSURANCE">تأمين/ضمان</option><option value="SAVINGS">ادخار</option></select></label>
       <Field label="النسبة %" type="number" value={agreement.withholding_rate} onChange={(v) => setAgreement({ ...agreement, withholding_rate: v })} /><Field label="أو مبلغ ثابت" type="number" value={agreement.withholding_fixed} onChange={(v) => setAgreement({ ...agreement, withholding_fixed: v })} />
       <Field label="شهر الصرف" type="number" value={agreement.release_month} onChange={(v) => setAgreement({ ...agreement, release_month: v })} /><Field label="يوم الصرف" type="number" value={agreement.release_day} onChange={(v) => setAgreement({ ...agreement, release_day: v })} />
-      <button type="submit" className="btn btn-primary">{agreementEdit !== null ? "حفظ التعديل" : "حفظ الاتفاق"}</button>
+      <button type="submit" className="btn btn-primary" disabled={agreementEdit !== null ? !canEdit : !canCreate}>{agreementEdit !== null ? "حفظ التعديل" : "حفظ الاتفاق"}</button>
       {agreementEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setAgreementEdit(null); setAgreement({ owner: "", withholding_type: "INSURANCE", withholding_rate: "0", withholding_fixed: "0", release_month: "12", release_day: "31", notes: "" }); }}>إلغاء التعديل</button>}
     </form>
-      <ul>{(agreements.data ?? []).map((a) => <li key={a.id}>{a.owner_name}: {a.withholding_type_display} {a.withholding_rate}% / {money(a.withholding_fixed)} — الرصيد المحتجَز {money(a.insurance_balance)}{" "}<button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startAgreementEdit(a)}>تعديل</button></li>)}</ul></Card>
+      <ul>{(agreements.data ?? []).map((a) => <li key={a.id}>{a.owner_name}: {a.withholding_type_display} {a.withholding_rate}% / {money(a.withholding_fixed)} — الرصيد المحتجَز {money(a.insurance_balance)}{" "}{canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startAgreementEdit(a)}>تعديل</button>}</li>)}</ul></Card>
     <InvoiceAdjustmentItemsCard companyId={common.companyId} customers={common.customers.data ?? []} />
   </div>;
 }
@@ -680,6 +694,8 @@ export function OwnerSettlementsPage() {
 export function ClaimsPage() {
   const common=useCommon(); const [search,setSearch]=useState(""); const debounced=useDebouncedValue(search); const [status,setStatus]=useState("");
   const { hasPerm }=usePermissions(); const canReverse=hasPerm("logistics:reverse");
+  const canCreate=hasPerm("logistics:create");
+  const canApprove=hasPerm("logistics:approve");
   const [reverseFor,setReverseFor]=useState<Row|null>(null); const [reversing,setReversing]=useState(false); const [reverseError,setReverseError]=useState<string|null>(null);
   const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null); const [selected,setSelected]=useState<Row|null>(null);
   const query=`company=${common.companyId ?? 0}${debounced?`&search=${encodeURIComponent(debounced)}`:""}${status?`&status=${status}`:""}`;
@@ -699,18 +715,18 @@ export function ClaimsPage() {
     finally{setReversing(false);}
   };
   return <div><PageHeader title="المطالبات والخصومات" subtitle="عجز أو تلف أو حادث أو تأخير أو خصم شركة — بمستند واعتماد، ولا خصم صامت."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
-    <Card title="مطالبة جديدة"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/claims/",{...form,branch:form.branch?Number(form.branch):null,waybill:Number(form.waybill),owner:Number(form.owner)}),"تم إنشاء المطالبة كمسودة");}}>
+    {canCreate && <Card title="مطالبة جديدة"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/claims/",{...form,branch:form.branch?Number(form.branch):null,waybill:Number(form.waybill),owner:Number(form.owner)}),"تم إنشاء المطالبة كمسودة");}}>
       <Select label="البوليصة" required value={form.waybill} onChange={(v)=>{const w=(waybills.data??[]).find((x)=>String(x.id)===v);setForm({...form,waybill:v,owner:w?String(w.owner):form.owner});}} options={(waybills.data??[]).map((w)=>({id:w.id,name:`${w.number} — ${w.shipper_name} — ${w.owner_name}`}))}/>
       <Select label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v})} options={common.suppliers.data??[]}/><Select label="الفرع" value={form.branch} onChange={(v)=>setForm({...form,branch:v})} options={common.branches.data??[]}/>
       <label>النوع<select value={form.kind} onChange={(e)=>setForm({...form,kind:e.target.value})}><option value="SHORTAGE">عجز حمولة</option><option value="ACCIDENT">حادث</option><option value="DAMAGE">تلف</option><option value="DELAY">تأخير</option><option value="SHIPPER_DEDUCTION">خصم من الشركة</option><option value="OTHER">أخرى</option></select></label>
       <Field label="المبلغ" required type="number" value={form.amount} onChange={(v)=>setForm({...form,amount:v})}/><Field label="السبب والمستند" required value={form.reason} onChange={(v)=>setForm({...form,reason:v})}/>
       <label>يخصم من<select value={form.deduction_source} onChange={(e)=>setForm({...form,deduction_source:e.target.value})}><option value="SETTLEMENT">تسوية صاحب العربية</option><option value="INSURANCE">رصيد التأمين/الادخار</option></select></label>
       <label>لصالح<select value={form.destination} onChange={(e)=>setForm({...form,destination:e.target.value})}><option value="SHIPPER">الشركة المشحون لها</option><option value="USER">نحن (استرداد)</option></select></label>
-      <DateField label="التاريخ" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button type="submit" className="btn btn-primary">إنشاء مطالبة</button></form></Card>
+      <DateField label="التاريخ" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button type="submit" className="btn btn-primary">إنشاء مطالبة</button></form></Card>}
     <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"},{value:"REVERSED",label:"معكوسة"}]} count={list.data?.length??null}/>
     <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td>{money(c.amount)}</td><td>{money(c.amount_applied)}</td><td>{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>
       <button type="button" className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</button>{" "}
-      {c.status==="DRAFT"&&<><button type="button" className="btn btn-sm btn-success" onClick={()=>{if(!window.confirm("اعتماد المطالبة؟ سيُرحَّل قيد استحقاق على 2320 ويصبح خصمًا متاحًا في التسويات."))return;void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة");}}>اعتماد</button>{" "}<button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة")}>رفض</button></>}{" "}
+      {canApprove&&c.status==="DRAFT"&&<><button type="button" className="btn btn-sm btn-success" onClick={()=>{if(!window.confirm("اعتماد المطالبة؟ سيُرحَّل قيد استحقاق على 2320 ويصبح خصمًا متاحًا في التسويات."))return;void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة");}}>اعتماد</button>{" "}<button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة")}>رفض</button></>}{" "}
       {canReverse&&CLAIM_REVERSIBLE.includes(c.status)&&<ReverseButton disabledReason={c.deduction_source==="SETTLEMENT"&&Number(c.amount_applied)>0?"سبقت خصمها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor(c);}}/>}
     </td></tr>)}</tbody></table></div></Card>
     {selected&&<AttachmentsCard model="logistics.ownerclaim" objectId={selected.id} title={`أدلة مطالبة ${selected.waybill_number}`}/>}
@@ -738,6 +754,9 @@ export function ClaimsPage() {
 
 export function VehiclesDriversPage() {
   const common = useCommon();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("logistics:create");
+  const canEdit = hasPerm("logistics:edit");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [vehicle, setVehicle] = useState<Row>({ owner: "", branch: "", plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" });
@@ -805,7 +824,7 @@ export function VehiclesDriversPage() {
     });
   };
   return <div><PageHeader title="العربيات والسائقون" subtitle="العربية والسائق تابعان لصاحب العربية الخارجي، والتسجيل للمتابعة لا للملكية." /><ErrorBox message={error} />{notice && <div className="success-box">{notice}</div>}
-    <Card title={vehicleEdit !== null ? "تعديل عربية" : "عربية جديدة"}><form className="form-grid" onSubmit={(e) => { e.preventDefault(); void run(() => (vehicleEdit === null ? apiPost("/logistics/vehicles/", vehiclePayload()) : apiPatch(`/logistics/vehicles/${vehicleEdit}/`, vehiclePayload())), vehicleEdit === null ? "تم حفظ العربية" : "تم حفظ تعديل العربية"); }}>
+    <Card title={vehicleEdit !== null ? "تعديل عربية" : "عربية جديدة"}><form className="form-grid" onSubmit={(e) => { e.preventDefault(); if (vehicleEdit !== null ? !canEdit : !canCreate) return; void run(() => (vehicleEdit === null ? apiPost("/logistics/vehicles/", vehiclePayload()) : apiPatch(`/logistics/vehicles/${vehicleEdit}/`, vehiclePayload())), vehicleEdit === null ? "تم حفظ العربية" : "تم حفظ تعديل العربية"); }}>
       <Select label="صاحب العربية" value={vehicle.owner} onChange={(v) => setVehicle({ ...vehicle, owner: v })} options={common.suppliers.data ?? []} /><Select label="الفرع" value={vehicle.branch} onChange={(v) => setVehicle({ ...vehicle, branch: v })} options={common.branches.data ?? []} />
       <Field label="رقم اللوحة" required value={vehicle.plate_number} onChange={(v) => setVehicle({ ...vehicle, plate_number: v })} /><Field label="الموديل" value={vehicle.model} onChange={(v) => setVehicle({ ...vehicle, model: v })} />
       <Field label="نوع العربية" value={vehicle.vehicle_type} onChange={(v) => setVehicle({ ...vehicle, vehicle_type: v })} /><Field label="الحمولة كجم" type="number" value={vehicle.capacity_kg} onChange={(v) => setVehicle({ ...vehicle, capacity_kg: v })} />
@@ -816,20 +835,20 @@ export function VehiclesDriversPage() {
       <Field label="دورية الصيانة (كم)" type="number" step="0.1" value={vehicle.maintenance_interval_km} onChange={(v) => setVehicle({ ...vehicle, maintenance_interval_km: v })} />
       <Field label="عداد آخر صيانة (كم)" type="number" step="0.1" value={vehicle.last_maintenance_km} onChange={(v) => setVehicle({ ...vehicle, last_maintenance_km: v })} />
       <label>حالة العربية<select value={vehicle.status} onChange={(e) => setVehicle({ ...vehicle, status: e.target.value })}><option value="ACTIVE">نشطة</option><option value="MAINTENANCE">في الصيانة</option><option value="INACTIVE">متوقفة</option></select></label>
-      <button type="submit" className="btn btn-primary">{vehicleEdit !== null ? "حفظ التعديل" : "حفظ العربية"}</button>
+      <button type="submit" className="btn btn-primary" disabled={vehicleEdit !== null ? !canEdit : !canCreate}>{vehicleEdit !== null ? "حفظ التعديل" : "حفظ العربية"}</button>
       {vehicleEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setVehicleEdit(null); setVehicle({ owner: "", branch: "", plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" }); }}>إلغاء التعديل</button>}
     </form>
-      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th><th></th></tr></thead><tbody>{(common.vehicles.data ?? []).map((v) => <tr key={v.id}><td className="nowrap">{v.plate_number}</td><td>{v.owner_name || "—"}</td><td>{v.vehicle_type || "—"}</td><td>{v.model || "—"}</td><td>{v.odometer_km ?? "—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km ?? 0) > 0 ? Number(v.last_maintenance_km ?? 0) + Number(v.maintenance_interval_km) : "—"}</td><td>{VEHICLE_STATUS_LABELS[String(v.status)] ?? v.status}</td><td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startVehicleEdit(v)}>تعديل</button></td></tr>)}</tbody></table></div></Card>
-    <Card title={driverEdit !== null ? "تعديل سائق" : "سائق جديد"}><form className="form-grid" onSubmit={(e) => { e.preventDefault(); void run(() => (driverEdit === null ? apiPost("/logistics/drivers/", driverPayload()) : apiPatch(`/logistics/drivers/${driverEdit}/`, driverPayload())), driverEdit === null ? "تم حفظ السائق" : "تم حفظ تعديل السائق"); }}>
+      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th>{canEdit && <th></th>}</tr></thead><tbody>{(common.vehicles.data ?? []).map((v) => <tr key={v.id}><td className="nowrap">{v.plate_number}</td><td>{v.owner_name || "—"}</td><td>{v.vehicle_type || "—"}</td><td>{v.model || "—"}</td><td>{v.odometer_km ?? "—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km ?? 0) > 0 ? Number(v.last_maintenance_km ?? 0) + Number(v.maintenance_interval_km) : "—"}</td><td>{VEHICLE_STATUS_LABELS[String(v.status)] ?? v.status}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startVehicleEdit(v)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
+    <Card title={driverEdit !== null ? "تعديل سائق" : "سائق جديد"}><form className="form-grid" onSubmit={(e) => { e.preventDefault(); if (driverEdit !== null ? !canEdit : !canCreate) return; void run(() => (driverEdit === null ? apiPost("/logistics/drivers/", driverPayload()) : apiPatch(`/logistics/drivers/${driverEdit}/`, driverPayload())), driverEdit === null ? "تم حفظ السائق" : "تم حفظ تعديل السائق"); }}>
       <Select label="صاحب العربية" value={driver.owner} onChange={(v) => setDriver({ ...driver, owner: v, vehicle: "" })} options={common.suppliers.data ?? []} />
       <Select label="العربية" value={driver.vehicle} onChange={(v) => setDriver({ ...driver, vehicle: v })} options={(common.vehicles.data ?? []).filter((v) => !driver.owner || String(v.owner) === driver.owner).map((v) => ({ id: v.id, name: v.plate_number }))} />
       <Select label="الفرع" value={driver.branch} onChange={(v) => setDriver({ ...driver, branch: v })} options={common.branches.data ?? []} />
       <Field label="اسم السائق" required value={driver.name} onChange={(v) => setDriver({ ...driver, name: v })} /><Field label="الهاتف" value={driver.phone} onChange={(v) => setDriver({ ...driver, phone: v })} /><Field label="رقم الرخصة" value={driver.license_number} onChange={(v) => setDriver({ ...driver, license_number: v })} />
       <label><input type="checkbox" checked={Boolean(driver.is_active)} onChange={(e) => setDriver({ ...driver, is_active: e.target.checked })} /> نشط</label>
-      <button type="submit" className="btn btn-primary">{driverEdit !== null ? "حفظ التعديل" : "حفظ السائق"}</button>
+      <button type="submit" className="btn btn-primary" disabled={driverEdit !== null ? !canEdit : !canCreate}>{driverEdit !== null ? "حفظ التعديل" : "حفظ السائق"}</button>
       {driverEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setDriverEdit(null); setDriver({ owner: "", vehicle: "", branch: "", name: "", phone: "", license_number: "", is_active: true }); }}>إلغاء التعديل</button>}
     </form>
-      <div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>صاحب العربية</th><th>العربية</th><th>الهاتف</th><th>رصيد العهدة</th><th></th></tr></thead><tbody>{(common.drivers.data ?? []).map((d) => <tr key={d.id}><td>{d.name}</td><td>{d.owner_name || "—"}</td><td>{d.vehicle_plate || "—"}</td><td>{d.phone || "—"}</td><td>{money(d.custody_balance)}</td><td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startDriverEdit(d)}>تعديل</button></td></tr>)}</tbody></table></div></Card>
+      <div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>صاحب العربية</th><th>العربية</th><th>الهاتف</th><th>رصيد العهدة</th>{canEdit && <th></th>}</tr></thead><tbody>{(common.drivers.data ?? []).map((d) => <tr key={d.id}><td>{d.name}</td><td>{d.owner_name || "—"}</td><td>{d.vehicle_plate || "—"}</td><td>{d.phone || "—"}</td><td>{money(d.custody_balance)}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startDriverEdit(d)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
   </div>;
 }
 

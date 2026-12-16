@@ -8,6 +8,7 @@ import {
   type JobPosition,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, CreateLink } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
@@ -49,6 +50,9 @@ export function DepartmentsPage() {
   const [isActive, setIsActive] = useState(true);
 
   const isForm = isNew || editId !== null;
+  const { hasPerm } = usePermissions();
+  const canEdit = hasPerm("hr:edit");
+  const canSave = editId !== null ? canEdit : hasPerm("hr:create");
 
   const load = async () => {
     setLoading(true);
@@ -84,6 +88,7 @@ export function DepartmentsPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canSave) return;
     setSaving(true);
     setError(null);
     try {
@@ -132,7 +137,7 @@ export function DepartmentsPage() {
               </select>
             </label>
             <div className="form-actions">
-              <Button variant="primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={!canSave || saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/hr/departments">رجوع للقائمة</Link>
@@ -155,13 +160,13 @@ export function DepartmentsPage() {
                     <th>الكود</th>
                     <th>الاسم</th>
                     <th>الحالة</th>
-                    <th>إجراءات</th>
+                    {canEdit && <th>إجراءات</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {rows.length === 0 && (
                     <tr>
-                      <TableEmpty colSpan={4} text="لا توجد إدارات بعد." />
+                      <TableEmpty colSpan={canEdit ? 4 : 3} text="لا توجد إدارات بعد." />
                     </tr>
                   )}
                   {rows.map((row) => (
@@ -169,9 +174,9 @@ export function DepartmentsPage() {
                       <td>{row.code}</td>
                       <td>{row.name_ar}</td>
                       <td>{row.is_active === false ? "موقوفة" : "نشطة"}</td>
-                      <td>
+                      {canEdit && <td>
                         <Link className="btn btn-sm" to={`/hr/departments/${row.id}/edit`}>تعديل</Link>
-                      </td>
+                      </td>}
                     </tr>
                   ))}
                 </tbody>
@@ -206,6 +211,10 @@ export function JobGradesPage() {
   const [isActive, setIsActive] = useState(true);
 
   const isForm = isNew || editId !== null;
+  const { hasPerm } = usePermissions();
+  const companyWide = hasPerm("core:branch_all");
+  const canEdit = hasPerm("hr:edit") && companyWide;
+  const canSave = editId !== null ? canEdit : hasPerm("hr:create") && companyWide;
 
   const load = async () => {
     setLoading(true);
@@ -245,6 +254,7 @@ export function JobGradesPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canSave) return;
     setSaving(true);
     setError(null);
     try {
@@ -307,7 +317,7 @@ export function JobGradesPage() {
               </select>
             </label>
             <div className="form-actions">
-              <Button variant="primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={!canSave || saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/hr/job-grades">رجوع للقائمة</Link>
@@ -332,13 +342,13 @@ export function JobGradesPage() {
                     <th>أقل راتب</th>
                     <th>أعلى راتب</th>
                     <th>الحالة</th>
-                    <th>إجراءات</th>
+                    {canEdit && <th>إجراءات</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {rows.length === 0 && (
                     <tr>
-                      <TableEmpty colSpan={6} text="لا توجد درجات بعد." />
+                      <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد درجات بعد." />
                     </tr>
                   )}
                   {rows.map((row) => (
@@ -348,9 +358,9 @@ export function JobGradesPage() {
                       <td>{row.min_salary ? row.min_salary : "—"}</td>
                       <td>{row.max_salary ? row.max_salary : "—"}</td>
                       <td>{row.is_active === false ? "موقوفة" : "نشطة"}</td>
-                      <td>
+                      {canEdit && <td>
                         <Link className="btn btn-sm" to={`/hr/job-grades/${row.id}/edit`}>تعديل</Link>
-                      </td>
+                      </td>}
                     </tr>
                   ))}
                 </tbody>
@@ -387,6 +397,10 @@ export function JobPositionsPage() {
   const [isActive, setIsActive] = useState(true);
 
   const isForm = isNew || editId !== null;
+  const { hasPerm } = usePermissions();
+  const companyWide = hasPerm("core:branch_all");
+  const canEdit = hasPerm("hr:edit") && companyWide;
+  const canSave = editId !== null ? canEdit : hasPerm("hr:create") && companyWide;
 
   const load = async () => {
     setLoading(true);
@@ -433,6 +447,7 @@ export function JobPositionsPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canSave) return;
     setSaving(true);
     setError(null);
     try {
@@ -510,7 +525,7 @@ export function JobPositionsPage() {
               </select>
             </label>
             <div className="form-actions">
-              <Button variant="primary" type="submit" disabled={saving}>
+              <Button variant="primary" type="submit" disabled={!canSave || saving}>
                 {saving ? "جارٍ الحفظ…" : "حفظ"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/hr/job-positions">رجوع للقائمة</Link>
@@ -535,13 +550,13 @@ export function JobPositionsPage() {
                     <th>الإدارة</th>
                     <th>الدرجة</th>
                     <th>الحالة</th>
-                    <th>إجراءات</th>
+                    {canEdit && <th>إجراءات</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {rows.length === 0 && (
                     <tr>
-                      <TableEmpty colSpan={6} text="لا توجد مسميات بعد." />
+                      <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد مسميات بعد." />
                     </tr>
                   )}
                   {rows.map((row) => (
@@ -551,9 +566,9 @@ export function JobPositionsPage() {
                       <td>{deptName(row.department)}</td>
                       <td>{gradeName(row.grade)}</td>
                       <td>{row.is_active === false ? "موقوف" : "نشط"}</td>
-                      <td>
+                      {canEdit && <td>
                         <Link className="btn btn-sm" to={`/hr/job-positions/${row.id}/edit`}>تعديل</Link>
-                      </td>
+                      </td>}
                     </tr>
                   ))}
                 </tbody>

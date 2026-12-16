@@ -212,3 +212,25 @@ describe("عكس مستندات النقل — عهد السائقين والد�
     );
   });
 });
+
+
+describe("Logistics claim permission gates", () => {
+  it("does not tie approval or rejection of a draft to permission to create claims", async () => {
+    mockGet([claim({ status: "DRAFT", status_display: "مسودة" })]);
+    permissions.current = ["logistics:view", "logistics:approve"];
+    render(<MemoryRouter><ClaimsPage /></MemoryRouter>);
+    expect(await screen.findByRole("button", { name: "اعتماد" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "رفض" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "إنشاء مطالبة" })).not.toBeInTheDocument();
+  });
+
+  it("does not expose draft approval or rejection to a claim creator without approval rights", async () => {
+    mockGet([claim({ status: "DRAFT", status_display: "مسودة" })]);
+    permissions.current = ["logistics:view", "logistics:create"];
+    render(<MemoryRouter><ClaimsPage /></MemoryRouter>);
+    expect(await screen.findByText("WB-0011")).toBeVisible();
+    expect(screen.getByRole("button", { name: "إنشاء مطالبة" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "اعتماد" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "رفض" })).not.toBeInTheDocument();
+  });
+});

@@ -71,9 +71,12 @@ def journal_screen_reversal_allowed(entry) -> bool:
     مسارات المستندات الداخلية تستدعي reverse_journal بنفسها بعد
     تحديث مستندها ومخزونها، فلا تتأثر بهذا الفحص؛ هو لبوابة
     الواجهة العامة فقط. العلاقات المزامَنة داخل reverse_journal
-    (تحويل خزينة/اعتراف دفعة/استهلاك سلفة/استبعاد أصل/مطالبة
-    تأمين) تبقى قابلة للعكس من الشاشة، أما قيدا الإيصال والدفعة
-    فلهما مسار مستند يزامن المستند نفسه فيُرفضان هنا.
+    (تحويل خزينة/اعتراف دفعة/استبعاد أصل/مطالبة تأمين) تبقى قابلة
+    للعكس من الشاشة، أما قيدا الإيصال والدفعة فلهما مسار مستند يزامن
+    المستند نفسه فيُرفضان هنا — وكذلك استهلاك دفعة المورد المقدمة:
+    عكسه من اليومية يعكس القيد الأساسي وحده ويترك فرق العملة المحقق
+    وإعادة التصنيف المرتبطين به، فيُعكس من شاشة الاستهلاك أو من عكس
+    الفاتورة وكلاهما يمر على reverse_supplier_advance_consumption.
     """
     root = entry
     while root.reversal_of_id is not None:
@@ -103,7 +106,6 @@ def journal_screen_reversal_allowed(entry) -> bool:
         getattr(root, "treasury_transaction", None) is not None
         or getattr(root, "treasury_transfer", None) is not None
         or getattr(root, "advance_recognition", None) is not None
-        or getattr(root, "supplier_advance_consumption", None) is not None
         or root.asset_disposals.exists()
         or root.asset_insurance_collections.exists()
         or root.asset_insurance_entitlements.exists()

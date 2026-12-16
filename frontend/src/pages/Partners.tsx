@@ -484,6 +484,8 @@ export default function PartnersPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [reloadKey, setReloadKey] = useState(0);
+  // تابات منفصلة بدل تكديس الثلاثة في شاشة واحدة: العملاء، الموردون، شروط السداد.
+  const [tab, setTab] = useState<"customers" | "suppliers" | "terms">("customers");
   const terms = useLoad<PaymentTerm[]>(
     () => apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`),
     [companyId, reloadKey],
@@ -492,12 +494,37 @@ export default function PartnersPage() {
     terms.setData(await apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`));
     setReloadKey((k) => k + 1);
   };
+  const TABS = [
+    { key: "customers", label: "عملاء" },
+    { key: "suppliers", label: "موردون" },
+    { key: "terms", label: "شروط السداد" },
+  ] as const;
   return (
     <div>
       <PageHeader title="العملاء والموردون" subtitle="إدارة بيانات الشركاء التجاريين — خصم العميل، شروط السداد، حد الائتمان" />
-      <PaymentTermsCard companyId={companyId ?? 0} terms={terms.data ?? []} reload={reloadTerms} />
-      <PartnerSection title="العملاء" endpoint="/partners/customers/" companyId={companyId ?? 0} isCustomer terms={terms.data ?? []} />
-      <PartnerSection title="الموردون" endpoint="/partners/suppliers/" companyId={companyId ?? 0} isCustomer={false} terms={terms.data ?? []} />
+      <div className="tabs" role="tablist" aria-label="أقسام الشركاء">
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
+            className={`tab${tab === t.key ? " active" : ""}`}
+            onClick={() => setTab(t.key)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {tab === "terms" && (
+        <PaymentTermsCard companyId={companyId ?? 0} terms={terms.data ?? []} reload={reloadTerms} />
+      )}
+      {tab === "customers" && (
+        <PartnerSection title="العملاء" endpoint="/partners/customers/" companyId={companyId ?? 0} isCustomer terms={terms.data ?? []} />
+      )}
+      {tab === "suppliers" && (
+        <PartnerSection title="الموردون" endpoint="/partners/suppliers/" companyId={companyId ?? 0} isCustomer={false} terms={terms.data ?? []} />
+      )}
     </div>
   );
 }

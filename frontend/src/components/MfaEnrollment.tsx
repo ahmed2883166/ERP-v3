@@ -30,9 +30,12 @@ export interface MfaEnableResult {
 export default function MfaEnrollment({
   enrollmentToken,
   onDone,
+  autoStart = true,
 }: {
   enrollmentToken?: string;
   onDone: (result: MfaEnableResult) => void;
+  /** مسار الدخول الملزِم يبدأ تلقائيًا؛ لوحة المستخدم تبدأ بضغطة من المستخدم. */
+  autoStart?: boolean;
 }) {
   const [info, setInfo] = useState<MfaSetupInfo | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -40,8 +43,11 @@ export default function MfaEnrollment({
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // التفعيل الاختياري لا يرسل طلبًا بمجرد فتح الشاشة: الطلب يبدأ بضغطة.
+  const [started, setStarted] = useState(autoStart);
 
   useEffect(() => {
+    if (!started) return;
     let alive = true;
     (async () => {
       try {
@@ -51,13 +57,18 @@ export default function MfaEnrollment({
         );
         if (alive) setInfo(res);
       } catch (e) {
-        if (alive) setError(e instanceof Error ? e.message : "تعذّر بدء تسجيل الجهاز");
+        // التفاصيل التقنية للسجل فقط؛ المستخدم يرى رسالة عربية مفهومة.
+        console.error(e);
+        if (alive)
+          setError(
+            "تعذّر بدء تفعيل المصادقة الثنائية — أعد المحاولة، وإن تكرر أبلغ مدير النظام.",
+          );
       }
     })();
     return () => {
       alive = false;
     };
-  }, [enrollmentToken]);
+  }, [enrollmentToken, started]);
 
   const confirm = async () => {
     setError(null);
@@ -102,7 +113,15 @@ export default function MfaEnrollment({
   if (!info) {
     return (
       <Card title="تسجيل جهاز المصادقة الثنائية">
-        {error ? <ErrorBox message={error} /> : <Loading label="جارٍ تحضير مفتاح الجهاز…" />}
+        {!started ? (
+          <button type="button" className="btn btn-primary" onClick={() => setStarted(true)}>
+            بدء التفعيل
+          </button>
+        ) : error ? (
+          <ErrorBox message={error} />
+        ) : (
+          <Loading label="جارٍ تحضير مفتاح الجهاز…" />
+        )}
       </Card>
     );
   }

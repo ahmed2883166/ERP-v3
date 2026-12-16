@@ -59,8 +59,8 @@ table.table,
   /* العرض الأدنى لكل عمود: 7rem.
      min-width لا تُطبَّق على خلايا الجدول في تخطيط auto، فيُضبط width
      كعرض مفضّل أدنى وإلا انضغط العمود وتلاصق نصه. */
-  min-width: 7rem;
-  width: 7rem;
+  min-width: 6.4rem;
+  width: 6.4rem;
   /* العنوان يلتف على سطرين بحد أقصى بدل أن يتراكب أو يُقطع */
   white-space: normal;
   overflow-wrap: anywhere;
@@ -387,9 +387,9 @@ table.table,
 .table.sticky-actions-solo td:last-child {
   position: sticky;
   inset-inline-end: 0;
-  width: 16rem;
-  min-width: 16rem;
-  max-width: 16rem;
+  width: 10rem;
+  min-width: 10rem;
+  max-width: 10rem;
   z-index: 1;
   background: var(--surface);
   border-inline-start: 1px solid var(--border);
@@ -405,7 +405,7 @@ table.table,
 .table.sticky-actions th:nth-last-child(2),
 .table.sticky-actions td:nth-last-child(2) {
   position: sticky;
-  inset-inline-end: 16rem;
+  inset-inline-end: 10rem;
   z-index: 1;
   background: var(--surface);
   border-inline-start: 1px solid var(--border);
@@ -449,4 +449,88 @@ table.table,
   text-align: center;
   color: var(--muted);
   height: var(--row-h);
+}
+
+/* ============================================================
+   خانات الاختيار والمفاتيح — مكوّن واحد لكل الشاشات.
+   سبب المشكلة: قاعدة عامة على `input` (عرض 100%، ارتفاع 38px، حشو،
+   حدود) كانت تنطبق على checkbox/radio فيظهر المربع بعرض السطر كله
+   وبشكل باهت. هنا نعيد ضبطهما فقط — بلا أي تغيير في ألوان الثيم:
+   كل الألوان من متغيّرات الثيم (--accent، --border-strong، --surface).
+   ============================================================ */
+input[type="checkbox"],
+input[type="radio"] {
+  -webkit-appearance: none;
+  appearance: none;
+  /* المقاس المرئي: صغير ومرتّب، والمساحة القابلة للنقر تأتي من الحاوية */
+  inline-size: 1.05rem;
+  block-size: 1.05rem;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  display: inline-grid;
+  place-content: center;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+input[type="radio"] {
+  border-radius: 50%;
+}
+input[type="checkbox"]:hover,
+input[type="radio"]:hover {
+  border-color: var(--accent);
+}
+/* الحالة المعلَّمة: تعبئة بلون الثيم وعلامة واضحة */
+input[type="checkbox"]:checked,
+input[type="radio"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:checked::after {
+  content: "";
+  inline-size: 0.3rem;
+  block-size: 0.55rem;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+input[type="radio"]:checked::after {
+  content: "";
+  inline-size: 0.42rem;
+  block-size: 0.42rem;
+  border-radius: 50%;
+  background: #fff;
+}
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.28);
+}
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+/* مساحة نقر مريحة حول المربع بلا تكبيره: الحاوية الوسمة تبقى قابلة للنقر */
+.checkbox-field,
+.checkbox-item {
+  cursor: pointer;
+  min-height: 34px;
+}
+.checkbox-field input[type="checkbox"],
+.checkbox-item input[type="checkbox"] {
+  flex: 0 0 auto;
+}
+/* داخل الجداول: المربع في منتصف خلية الصف بلا كسر ارتفاع الصف */
+.table td input[type="checkbox"],
+.table td input[type="radio"],
+.table th input[type="checkbox"],
+.table th input[type="radio"] {
+  margin: 0 auto;
+  vertical-align: middle;
 }

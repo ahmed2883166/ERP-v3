@@ -60,24 +60,6 @@ MODULE_META = {
             "icon": "warehouse",
         },
         # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية.
-        {
-            "key": "income-statement-comparison",
-            "label_ar": "قائمة الدخل — مقارنة",
-            "path": "/reports/income-statement-comparison",
-            "icon": "chart",
-        },
-        {
-            "key": "balance-sheet-comparison",
-            "label_ar": "الميزانية — مقارنة",
-            "path": "/reports/balance-sheet-comparison",
-            "icon": "chart",
-        },
-        {
-            "key": "trial-balance-comparison",
-            "label_ar": "ميزان المراجعة — مقارنة",
-            "path": "/reports/trial-balance-comparison",
-            "icon": "scale",
-        },
         {"key": "cash-flow", "label_ar": "التدفقات النقدية", "path": "/reports/cash-flow", "icon": "cash"},
         {
             "key": "cash-flow-indirect",

@@ -15,6 +15,11 @@ import {
   type StockReportRow,
 } from "../api";
 import { useAuth } from "../auth";
+import {
+  ComparisonTable,
+  type BalanceSheetComparison,
+  type IncomeStatementComparison,
+} from "./reports/Statements";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { PrintPreview } from "../components/PrintPreview";
 import { monthStart, today } from "./commercial";
@@ -77,12 +82,17 @@ function PeriodFilters({
   setDateFrom,
   setDateTo,
   onApply,
+  compareYear,
+  setCompareYear,
 }: {
   dateFrom: string;
   dateTo: string;
   setDateFrom: (v: string) => void;
   setDateTo: (v: string) => void;
   onApply: () => void;
+  /** سنة المقارنة الاختيارية: فارغة = بلا مقارنة. */
+  compareYear?: string;
+  setCompareYear?: (v: string) => void;
 }) {
   return (
     <div className="form-grid-inline">
@@ -94,6 +104,19 @@ function PeriodFilters({
         <span>إلى</span>
         <DateInput value={dateTo} onChange={setDateTo} />
       </label>
+      {setCompareYear && (
+        <label className="field">
+          <span>سنة مقارنة (اختياري)</span>
+          <input
+            type="number"
+            min={1900}
+            max={2100}
+            placeholder="بلا مقارنة"
+            value={compareYear ?? ""}
+            onChange={(e) => setCompareYear(e.target.value)}
+          />
+        </label>
+      )}
       <div className="form-actions">
         <Button variant="primary" type="button" onClick={onApply}>
           عرض
@@ -106,8 +129,23 @@ function PeriodFilters({
 function usePeriod() {
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
+  const [compareYear, setCompareYear] = useState("");
   const [applied, setApplied] = useState({ from: monthStart(), to: today() });
-  return { dateFrom, dateTo, setDateFrom, setDateTo, applied, apply: () => setApplied({ from: dateFrom, to: dateTo }) };
+  const [appliedYear, setAppliedYear] = useState("");
+  return {
+    dateFrom,
+    dateTo,
+    setDateFrom,
+    setDateTo,
+    compareYear,
+    setCompareYear,
+    applied,
+    appliedYear,
+    apply: () => {
+      setApplied({ from: dateFrom, to: dateTo });
+      setAppliedYear(compareYear.trim());
+    },
+  };
 }
 
 function MoneyRow({ label, value, bold }: { label: string; value: number; bold?: boolean }) {
@@ -124,48 +162,94 @@ export function IncomeStatementPage() {
   const companyId = companyIdOf(user);
   const p = usePeriod();
   const [showPrint, setShowPrint] = useState(false);
-  const rep = useReport<IncomeStatement>(
-    `/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
-    [companyId, p.applied.from, p.applied.to],
+  // سنة المقارنة اختيارية: حين تُملأ يرجع الخادم أعمدة السابق والفرق والتغير.
+  const yearQuery = p.appliedYear ? `&compare_year=${p.appliedYear}` : "";
+  const rep = useReport<IncomeStatement | IncomeStatementComparison>(
+    `/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}${yearQuery}`,
+    [companyId, p.applied.from, p.applied.to, p.appliedYear],
   );
+  const cmp = rep.data && "comparison" in rep.data ? rep.data : null;
+  const cmpRows = cmp
+    ? [
+        { label: "الإيرادات", line: cmp.comparison.revenue },
+        { label: "تكلفة البضاعة المباعة", line: cmp.comparison.cogs },
+        { label: "مجمل الربح", line: cmp.comparison.gross_profit, bold: true },
+        { label: "تكاليف المشاريع", line: cmp.comparison.project_costs },
+        { label: "فروق التكلفة المعيارية", line: cmp.comparison.standard_cost_variance },
+        { label: "فروق المخزون", line: cmp.comparison.stock_difference },
+        { label: "مصروفات أخرى", line: cmp.comparison.other_expenses },
+        { label: "صافي الربح", line: cmp.comparison.net_income, bold: true },
+      ]
+    : [];
+  const single = cmp ? null : (rep.data as IncomeStatement | null);
   return (
     <>
     <ReportShell
       onPrint={() => setShowPrint(true)}
       printDisabled={!rep.data}
       title="قائمة الدخل"
-      exportUrl={`/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
+      exportUrl={`/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}${yearQuery}`}
       subtitle="إيرادات − تكلفة البضاعة − مصروفات = صافي الربح"
       filters={
-        <PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />
+        <PeriodFilters
+          dateFrom={p.dateFrom}
+          dateTo={p.dateTo}
+          setDateFrom={p.setDateFrom}
+          setDateTo={p.setDateTo}
+          onApply={p.apply}
+          compareYear={p.compareYear}
+          setCompareYear={p.setCompareYear}
+        />
       }
     >
       {rep.loading ? (
         <Loading />
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
-      ) : !rep.data ? (
+      ) : cmp ? (
+        <ComparisonTable rows={cmpRows} showPriorColumns />
+      ) : !single ? (
         <EmptyState title="لا توجد بيانات." />
       ) : (
         <div className="table-wrap">
           <table className="table table--compact">
             <tbody>
-              <MoneyRow label="الإيرادات" value={rep.data.revenue} />
-              <MoneyRow label="تكلفة البضاعة المباعة" value={rep.data.cogs} />
-              <MoneyRow label="مجمل الربح" value={rep.data.gross_profit} bold />
-              <MoneyRow label="فروق التكلفة المعيارية" value={rep.data.standard_cost_variance} />
-              <MoneyRow label="فروق المخزون" value={rep.data.stock_difference} />
+              <MoneyRow label="الإيرادات" value={single.revenue} />
+              <MoneyRow label="تكلفة البضاعة المباعة" value={single.cogs} />
+              <MoneyRow label="مجمل الربح" value={single.gross_profit} bold />
+              <MoneyRow label="فروق التكلفة المعيارية" value={single.standard_cost_variance} />
+              <MoneyRow label="فروق المخزون" value={single.stock_difference} />
               {/* الخادم يخصم تكاليف المشاريع من صافي الربح؛ بلا هذا الصف
                   كانت صفوف الشاشة لا تجمع إلى الصافي المعروض. */}
-              <MoneyRow label="تكاليف المشاريع" value={rep.data.project_costs} />
-              <MoneyRow label="مصروفات أخرى" value={rep.data.other_expenses} />
-              <MoneyRow label="صافي الربح" value={rep.data.net_income} bold />
+              <MoneyRow label="تكاليف المشاريع" value={single.project_costs} />
+              <MoneyRow label="مصروفات أخرى" value={single.other_expenses} />
+              <MoneyRow label="صافي الربح" value={single.net_income} bold />
             </tbody>
           </table>
         </div>
       )}
     </ReportShell>
-    {showPrint && rep.data && (
+    {showPrint && (cmp ? (
+      <ReportPrint
+        docType="income_statement"
+        title="قائمة الدخل"
+        period={fmtPeriodArLong(p.applied.from, p.applied.to)}
+        sections={[
+          {
+            columns: ["البند", "الحالي", "السابق", "الفرق", "التغير %"],
+            numericFrom: 1,
+            rows: cmpRows.map((r) => [
+              r.label,
+              fmtMoney(r.line.current),
+              fmtMoney(r.line.prior),
+              fmtMoney(r.line.variance),
+              r.line.change_pct == null ? "—" : `${Number(r.line.change_pct).toFixed(2)}%`,
+            ]),
+          },
+        ]}
+        onClose={() => setShowPrint(false)}
+      />
+    ) : single ? (
       <ReportPrint
         docType="income_statement"
         title="قائمة الدخل"
@@ -175,20 +259,20 @@ export function IncomeStatementPage() {
             columns: ["البند", "القيمة"],
             numericFrom: 1,
             rows: [
-              ["الإيرادات", fmtMoney(rep.data.revenue)],
-              ["تكلفة البضاعة المباعة", fmtMoney(rep.data.cogs)],
-              ["مجمل الربح", fmtMoney(rep.data.gross_profit)],
-              ["فروق التكلفة المعيارية", fmtMoney(rep.data.standard_cost_variance)],
-              ["فروق المخزون", fmtMoney(rep.data.stock_difference)],
-              ["تكاليف المشاريع", fmtMoney(rep.data.project_costs)],
-              ["مصروفات أخرى", fmtMoney(rep.data.other_expenses)],
+              ["الإيرادات", fmtMoney(single.revenue)],
+              ["تكلفة البضاعة المباعة", fmtMoney(single.cogs)],
+              ["مجمل الربح", fmtMoney(single.gross_profit)],
+              ["فروق التكلفة المعيارية", fmtMoney(single.standard_cost_variance)],
+              ["فروق المخزون", fmtMoney(single.stock_difference)],
+              ["تكاليف المشاريع", fmtMoney(single.project_costs)],
+              ["مصروفات أخرى", fmtMoney(single.other_expenses)],
             ],
-            totalRow: ["صافي الربح", fmtMoney(rep.data.net_income)],
+            totalRow: ["صافي الربح", fmtMoney(single.net_income)],
           },
         ]}
         onClose={() => setShowPrint(false)}
       />
-    )}
+    ) : null)}
     </>
   );
 }
@@ -198,14 +282,29 @@ export function BalanceSheetPage() {
   const companyId = companyIdOf(user);
   const [asOf, setAsOf] = useState(today());
   const [applied, setApplied] = useState(today());
-  const rep = useReport<BalanceSheet>(
-    `/reports/balance-sheet/?company=${companyId}&as_of=${applied}`,
-    [companyId, applied],
+  const [compareYear, setCompareYear] = useState("");
+  const [appliedYear, setAppliedYear] = useState("");
+  const yearQuery = appliedYear ? `&compare_year=${appliedYear}` : "";
+  const rep = useReport<BalanceSheet | BalanceSheetComparison>(
+    `/reports/balance-sheet/?company=${companyId}&as_of=${applied}${yearQuery}`,
+    [companyId, applied, appliedYear],
   );
+  const cmp = rep.data && "comparison" in rep.data ? rep.data : null;
+  const single = cmp ? null : (rep.data as BalanceSheet | null);
+  const cmpRows = cmp
+    ? [
+        { label: "الأصول", line: cmp.comparison.assets },
+        { label: "الخصوم", line: cmp.comparison.liabilities },
+        { label: "حقوق الملكية", line: cmp.comparison.equity },
+        { label: "صافي ربح الفترات", line: cmp.comparison.net_income },
+        { label: "إجمالي حقوق الملكية", line: cmp.comparison.total_equity, bold: true },
+        { label: "الفرق", line: cmp.comparison.difference },
+      ]
+    : [];
   return (
     <ReportShell
       title="الميزانية العمومية"
-      exportUrl={`/reports/balance-sheet/?company=${companyId}&as_of=${applied}`}
+      exportUrl={`/reports/balance-sheet/?company=${companyId}&as_of=${applied}${yearQuery}`}
       subtitle="الأصول = الخصوم + حقوق الملكية"
       filters={
         <div className="form-grid-inline">
@@ -213,8 +312,26 @@ export function BalanceSheetPage() {
             <span>في تاريخ</span>
             <DateInput value={asOf} onChange={setAsOf} />
           </label>
+          <label className="field">
+            <span>سنة مقارنة (اختياري)</span>
+            <input
+              type="number"
+              min={1900}
+              max={2100}
+              placeholder="بلا مقارنة"
+              value={compareYear}
+              onChange={(e) => setCompareYear(e.target.value)}
+            />
+          </label>
           <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
+            <Button
+              variant="primary"
+              type="button"
+              onClick={() => {
+                setApplied(asOf);
+                setAppliedYear(compareYear.trim());
+              }}
+            >
               عرض
             </Button>
           </div>
@@ -225,23 +342,25 @@ export function BalanceSheetPage() {
         <Loading />
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
-      ) : !rep.data ? (
+      ) : cmp ? (
+        <ComparisonTable rows={cmpRows} showPriorColumns />
+      ) : !single ? (
         <EmptyState title="لا توجد بيانات." />
       ) : (
         <>
-          {!rep.data.balanced && (
-            <ErrorBox message={`الميزانية غير متوازنة — الفرق ${fmtMoney(rep.data.difference)}`} />
+          {!single.balanced && (
+            <ErrorBox message={`الميزانية غير متوازنة — الفرق ${fmtMoney(single.difference)}`} />
           )}
-          {rep.data.balanced && <div className="success-box">الميزانية متوازنة.</div>}
+          {single.balanced && <div className="success-box">الميزانية متوازنة.</div>}
           <div className="table-wrap">
             <table className="table table--compact">
               <tbody>
-                <MoneyRow label="الأصول" value={rep.data.assets} />
-                <MoneyRow label="الخصوم" value={rep.data.liabilities} />
-                <MoneyRow label="حقوق الملكية" value={rep.data.equity} />
-                <MoneyRow label="صافي ربح الفترات" value={rep.data.net_income} />
-                <MoneyRow label="إجمالي حقوق الملكية" value={rep.data.total_equity} bold />
-                <MoneyRow label="الفرق" value={rep.data.difference} />
+                <MoneyRow label="الأصول" value={single.assets} />
+                <MoneyRow label="الخصوم" value={single.liabilities} />
+                <MoneyRow label="حقوق الملكية" value={single.equity} />
+                <MoneyRow label="صافي ربح الفترات" value={single.net_income} />
+                <MoneyRow label="إجمالي حقوق الملكية" value={single.total_equity} bold />
+                <MoneyRow label="الفرق" value={single.difference} />
               </tbody>
             </table>
           </div>

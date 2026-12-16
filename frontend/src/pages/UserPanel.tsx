@@ -435,6 +435,7 @@ export default function UserPanelPage() {
                   الجهاز.
                 </p>
                 <MfaEnrollment
+                  autoStart={false}
                   onDone={() => {
                     void loadMfa();
                     void refreshMe();
@@ -465,7 +466,7 @@ export default function UserPanelPage() {
               groups.map((g) => (
                 <div key={g.key} className="quick-group">
                   <h3 className="sub-title">{g.label}</h3>
-                  <div className="row-actions">
+                  <div className="row-actions wrap">
                     {g.items.map((m) => (
                       <Link
                         key={m.key}

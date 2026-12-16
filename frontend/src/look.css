@@ -640,6 +640,10 @@ textarea:focus,
   gap: 0.3rem;
   align-items: center;
 }
+/* صف أزرار داخل كارت (مش داخل خلية جدول): يلتف بدل ما يخرج عن الشاشة. */
+.row-actions.wrap {
+  flex-wrap: wrap;
+}
 .row-actions .btn-sm,
 .btn-sm {
   font-size: 0.76rem;

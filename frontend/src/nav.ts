@@ -229,15 +229,18 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       m.module === "accounting" ||
       m.module === "currency" ||
       m.module === "budgets" ||
-      m.module === "tax" ||
       m.module === "approvals",
   },
   {
-    key: "sales",
-    label: "المبيعات والمشتريات",
+    key: "taxes",
+    label: "الضرائب",
     test: (m) =>
-      m.module === "purchasing" ||
-      m.module === "procurement" ||
+      m.module === "tax" || ["/reports/payroll-tax", "/reports/sales-tax"].includes(m.path),
+  },
+  {
+    key: "sales",
+    label: "المبيعات",
+    test: (m) =>
       (m.module === "retail" &&
         [
           "/retail/products",
@@ -249,7 +252,24 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
           "/retail/customer-advances",
           "/retail/pos",
         ].includes(m.path)) ||
+      // تقارير المبيعات تبقى تحت قسم المبيعات، لا في قسم التقارير.
+      ["/reports/sales-by-product", "/reports/sales-by-customer", "/reports/sales-by-period"].includes(
+        m.path,
+      ) ||
       m.module === "price_lists",
+  },
+  {
+    key: "purchasing",
+    label: "المشتريات",
+    test: (m) =>
+      m.module === "purchasing" ||
+      m.module === "procurement" ||
+      // تقارير المشتريات تحت قسم المشتريات.
+      [
+        "/reports/purchase-analytics",
+        "/reports/purchase-price-variance",
+        "/reports/top-suppliers",
+      ].includes(m.path),
   },
   {
     key: "inventory",
@@ -267,12 +287,14 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         "/retail/cost-layers",
         "/retail/batches",
         "/retail/nrv-assessments",
+        "/reports/stock",
+        "/reports/stock-ledger",
       ].includes(m.path),
   },
   {
     key: "hr",
     label: "الموارد البشرية",
-    test: (m) => m.module === "hr",
+    test: (m) => m.module === "hr" || m.path === "/reports/social-insurance",
     children: [
       {
         key: "hr-people",
@@ -414,7 +436,8 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
   const groups: NavGroup[] = [];
   const used = new Set<string>();
   for (const def of NAV_GROUP_DEFS) {
-    const candidates = menus.filter((m) => m.path !== "/" && def.test(m));
+    // أول قسم يكسب: البند الذي دخل مجموعة سابقة لا يتكرر في مجموعة تالية.
+    const candidates = menus.filter((m) => m.path !== "/" && !used.has(m.path) && def.test(m));
     if (candidates.length === 0) continue;
     if (def.children && def.children.length > 0) {
       // مجموعات فرعية: كل عنصر يدخل أول مجموعة فرعية تطابقه.
@@ -422,11 +445,11 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
       const taken = new Set<string>();
       for (const child of def.children) {
         const items = candidates.filter(
-          (m) => !taken.has(m.key) && child.test(m),
+          (m) => !taken.has(m.path) && child.test(m),
         );
         if (items.length === 0) continue;
         childGroups.push({ key: child.key, label: child.label, items });
-        for (const item of items) taken.add(item.key);
+        for (const item of items) taken.add(item.path);
       }
       if (childGroups.length === 0) continue;
       groups.push({
@@ -436,13 +459,13 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
         children: childGroups,
         bottom: def.bottom,
       });
-      for (const item of candidates) used.add(item.key);
+      for (const item of candidates) used.add(item.path);
       continue;
     }
     groups.push({ key: def.key, label: def.label, items: candidates, bottom: def.bottom });
-    for (const item of candidates) used.add(item.key);
+    for (const item of candidates) used.add(item.path);
   }
-  const rest = menus.filter((m) => m.path !== "/" && !used.has(m.key));
+  const rest = menus.filter((m) => m.path !== "/" && !used.has(m.path));
   if (rest.length > 0) groups.push({ key: "other", label: "أخرى", items: rest });
   return groups;
 }

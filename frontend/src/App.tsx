@@ -77,18 +77,15 @@ const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default:
 const MedicalReceivablesAgingPage = lazy(() =>
   import("./pages/Reports").then((m) => ({ default: m.MedicalReceivablesAgingPage })),
 );
-const BalanceSheetComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.BalanceSheetComparisonPage })));
 const CashFlowPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowPage })));
 const CashFlowIndirectPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowIndirectPage })));
 const EquityStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.EquityStatementPage })));
 const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.GeneralLedgerPage })));
-const IncomeStatementComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.IncomeStatementComparisonPage })));
 const PartnerStatementPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnerStatementPage })));
 const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
 const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
 const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
 const SocialInsurancePage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SocialInsurancePage })));
-const TrialBalanceComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.TrialBalanceComparisonPage })));
 const PurchaseAnalyticsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PurchaseAnalyticsPage })));
 import SetupPage from "./pages/Setup";
 const StockPage = lazy(() => import("./pages/Stock"));
@@ -783,9 +780,10 @@ export default function App() {
                   <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
                   <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />
                   <Route path="/reports/stock" element={<StockReportPage />} />
-                  <Route path="/reports/income-statement-comparison" element={<IncomeStatementComparisonPage />} />
-                  <Route path="/reports/balance-sheet-comparison" element={<BalanceSheetComparisonPage />} />
-                  <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
+                  {/* المقارنة اندمجت داخل شاشتي قائمة الدخل والميزانية بخانة «سنة مقارنة»، فالروابط القديمة تحوّل للأصل. */}
+                  <Route path="/reports/income-statement-comparison" element={<Navigate to="/reports/income-statement" replace />} />
+                  <Route path="/reports/balance-sheet-comparison" element={<Navigate to="/reports/balance-sheet" replace />} />
+                  <Route path="/reports/trial-balance-comparison" element={<Navigate to="/accounting/trial-balance" replace />} />
                   <Route path="/reports/cash-flow" element={<CashFlowPage />} />
                   <Route path="/reports/cash-flow-indirect" element={<CashFlowIndirectPage />} />
                   <Route path="/reports/equity-statement" element={<EquityStatementPage />} />

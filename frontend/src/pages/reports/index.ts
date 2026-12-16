@@ -1,7 +1,6 @@
 // صفحات القوائم المالية بسنة المقارنة + النسب المالية (المرحلة 7).
-export { BalanceSheetComparisonPage, IncomeStatementComparisonPage } from "./Statements";
+export { ComparisonTable } from "./Statements";
 export { default as RatiosPage } from "./Ratios";
-export { TrialBalanceComparisonPage } from "./TrialBalanceComparison";
 export { CashFlowPage } from "./CashFlow";
 export { CashFlowIndirectPage } from "./CashFlowIndirect";
 // صفحات التقارير الضريبية حسب البلد.

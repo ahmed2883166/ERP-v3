@@ -296,6 +296,7 @@ export default function VisitsPage() {
           products={products.data ?? []}
           canPost={canPost}
           canEdit={canEdit}
+          canCreate={canCreate}
           examFee={examFee}
           setExamFee={setExamFee}
           detailError={detailError}
@@ -382,6 +383,7 @@ function VisitDetail({
   products,
   canPost,
   canEdit,
+  canCreate,
   examFee,
   setExamFee,
   detailError,
@@ -395,6 +397,7 @@ function VisitDetail({
   products: Product[];
   canPost: boolean;
   canEdit: boolean;
+  canCreate: boolean;
   examFee: string;
   setExamFee: (v: string) => void;
   detailError: string | null;
@@ -428,7 +431,7 @@ function VisitDetail({
   };
 
   const addRxLine = () =>
-    wrap(async () => {
+    canCreate && wrap(async () => {
       let prescription = rx;
       if (!prescription) {
         prescription = await medicalApi.prescriptions.create({ visit: visit.id, lines: [] });
@@ -460,7 +463,7 @@ function VisitDetail({
     });
 
   const addLab = () =>
-    wrap(async () => {
+    canCreate && wrap(async () => {
       if (!labName.trim() || !labPrice) throw new Error("اسم الفحص وسعره مطلوبان.");
       await medicalApi.labOrders.create({
         visit: visit.id,
@@ -515,8 +518,9 @@ function VisitDetail({
           </table>
         </div>
       )}
-      {visit.status === "OPEN" && (
+      {visit.status === "OPEN" && (canCreate || (canPost && rx?.status === "DRAFT")) && (
         <div className="form-grid">
+          {canCreate && <>
           <label className="field">
             <span>دواء من المخزون</span>
             <select value={rxProduct} onChange={(e) => setRxProduct(e.target.value)}>
@@ -542,11 +546,12 @@ function VisitDetail({
             <span>المدة</span>
             <input value={rxDuration} onChange={(e) => setRxDuration(e.target.value)} placeholder="5 أيام" />
           </label>
+          </>}
           <div className="form-actions">
-            <Button variant="outline-primary" type="button" onClick={() => void addRxLine()} disabled={busy}>
+            {canCreate && <Button variant="outline-primary" type="button" onClick={() => void addRxLine()} disabled={busy}>
               إضافة سطر للروشتة
-            </Button>
-            {rx && rx.status === "DRAFT" && (
+            </Button>}
+            {canPost && rx && rx.status === "DRAFT" && (
               <Button variant="primary" type="button" onClick={() => {
                 if (!window.confirm("صرف الوصفة من المخزون؟ سيُخصم الدواء من رصيد المخزن ويُسجَّل صرفه على الزيارة.")) return;
                 void wrap(() => medicalApi.prescriptions.dispense(rx.id));
@@ -563,7 +568,7 @@ function VisitDetail({
         <div className="table-wrap">
           <table className="table">
             <thead>
-              <tr><th>النوع</th><th>الفحص</th><th>السعر</th><th>الحالة</th><th>النتيجة</th><th>إجراءات</th></tr>
+              <tr><th>النوع</th><th>الفحص</th><th>السعر</th><th>الحالة</th><th>النتيجة</th>{canEdit && <th>إجراءات</th>}</tr>
             </thead>
             <tbody>
               {labs.map((l) => (
@@ -573,7 +578,7 @@ function VisitDetail({
                   <td>{String(l.price)}</td>
                   <td><StatusPill status={l.status} labels={LAB_STATUS_AR} /></td>
                   <td>{l.result_text || "—"}</td>
-                  <td>
+                  {canEdit && <td>
                     {l.status === "ORDERED" && (
                       <>
                         <Button variant="outline-primary" size="sm" type="button" onClick={() => {
@@ -592,14 +597,14 @@ function VisitDetail({
                         </Button>
                       </>
                     )}
-                  </td>
+                  </td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      {visit.status === "OPEN" && (
+      {visit.status === "OPEN" && canCreate && (
         <div className="form-grid">
           <label className="field">
             <span>نوع الفحص</span>
@@ -624,7 +629,7 @@ function VisitDetail({
         </div>
       )}
 
-      {visit.status === "OPEN" && canPost && !visit.has_invoice && (
+      {visit.status === "OPEN" && canCreate && canPost && !visit.has_invoice && (
         <div className="form-grid">
           <label className="field">
             <span>رسوم الكشف *</span>

@@ -53,7 +53,7 @@ export default function AccountMappingPage() {
     links[key] ?? String(settings.data?.[key as keyof AccountSettings] ?? "");
   // ربط الحسابات إعداد على مستوى الشركة كلها: الخادم يطلبه بـaccounting:edit
   // (+ مدير على مستوى الشركة)، فلا تعرض الشاشة حقولًا يرفضها.
-  const canEditSettings = hasPerm("accounting:edit");
+  const canEditSettings = hasPerm("accounting:edit") && hasPerm("core:branch_all");
 
   const saveLinks = async () => {
     setSaved("");

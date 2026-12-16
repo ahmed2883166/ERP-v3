@@ -87,6 +87,7 @@ export default function BoqPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (editing ? !canEdit : !canCreate) return;
     if (!companyId || !projectId) return;
     setFormError(null);
     setSaving(true);
@@ -156,7 +157,7 @@ export default function BoqPage() {
         )}
       </Card>
 
-      {projectId && (isNew || editing) && (canCreate || canEdit) && (
+      {projectId && (isNew || editing) && (editing ? canEdit : canCreate) && (
         <Card title={editing ? `تعديل البند ${editing.code}` : "بيانات البند"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">

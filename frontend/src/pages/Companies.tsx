@@ -310,7 +310,8 @@ function CreatedSummary({ result }: { result: CompanySetupResult }) {
 /** الشركات والفروع — عرض بسيط من واجهتي /core/companies/ و/core/branches/ الموجودتين. */
 export default function CompaniesPage() {
   const { user } = useAuth();
-  const { hasPerm } = usePermissions();
+  const { hasPerm, hasCompanyPerm } = usePermissions();
+  const canEditCompany = Boolean(user?.is_superuser) || (hasPerm("core:manage") && hasCompanyPerm("core:manage"));
   const companyId = companyIdOf(user);
   const companies = useLoad<Company[]>(() => apiGet<Company[]>("/core/companies/"), []);
   const branches = useLoad<Branch[]>(
@@ -323,7 +324,7 @@ export default function CompaniesPage() {
   const [created, setCreated] = useState<CompanySetupResult | null>(null);
   const current = (companies.data ?? []).find((c) => c.id === companyId);
   const toggleInvoiceApproval = async (required: boolean) => {
-    if (!current) return;
+    if (!current || !canEditCompany) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -340,7 +341,7 @@ export default function CompaniesPage() {
     }
   };
   const toggleSelfApproval = async (prevent: boolean) => {
-    if (!current) return;
+    if (!current || !canEditCompany) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -352,8 +353,9 @@ export default function CompaniesPage() {
       setSaving(false);
     }
   };
-  // إدارة الفروع بصلاحية إدارية: إنشاء فرع وتعديل اسمه/هاتفه/عنوانه.
-  const canManageBranches = hasPerm("core:manage");
+  const canManageAllBranches = hasPerm("core:branch_all");
+  const canCreateBranch = canManageAllBranches && hasPerm("core:create");
+  const canEditBranch = canManageAllBranches && hasPerm("core:edit");
   const [branchForm, setBranchForm] = useState<{ id: number; name: string; phone: string; address: string }>({
     id: 0,
     name: "",
@@ -365,7 +367,7 @@ export default function CompaniesPage() {
 
   const saveBranch = async (e: FormEvent) => {
     e.preventDefault();
-    if (!companyId) return;
+    if (!companyId || (branchForm.id ? !canEditBranch : !canCreateBranch)) return;
     if (!branchForm.name.trim()) {
       setBranchError("اسم الفرع مطلوب.");
       return;
@@ -485,7 +487,7 @@ export default function CompaniesPage() {
           </Card>
           {current ? (
             <Card title="إعدادات الاعتماد">
-              {user?.is_superuser || hasPerm("core:manage") ? (
+              {canEditCompany ? (
                 <>
                   <label>
                     <input
@@ -528,7 +530,7 @@ export default function CompaniesPage() {
             </Card>
           ) : null}
           <Card title={`الفروع (${(branches.data ?? []).length})`}>
-            {canManageBranches && (
+            {(branchForm.id ? canEditBranch : canCreateBranch) && (
               <form className="form-grid" onSubmit={saveBranch} style={{ marginBottom: "0.75rem" }}>
                 <label className="field">
                   <span>اسم الفرع *</span>
@@ -567,7 +569,7 @@ export default function CompaniesPage() {
                       <th>النوع</th>
                       {showBranchPhone ? <th>الهاتف</th> : null}
                       {showBranchAddress ? <th>العنوان</th> : null}
-                      {canManageBranches ? <th>إجراءات</th> : null}
+                      {canEditBranch ? <th>إجراءات</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -581,7 +583,7 @@ export default function CompaniesPage() {
                         </td>
                         {showBranchPhone ? <td>{b.phone || "—"}</td> : null}
                         {showBranchAddress ? <td>{b.address || "—"}</td> : null}
-                        {canManageBranches ? (
+                        {canEditBranch ? (
                           <td>
                             <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
                                 setBranchForm({

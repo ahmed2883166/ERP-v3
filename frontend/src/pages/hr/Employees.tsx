@@ -311,17 +311,21 @@ export default function EmployeesPage() {
     setFormError(null);
   };
 
-  // شاشة التعديل: تحميل الموظف في الفورم عند فتح المسار.
+  // افتح الموظف المقصود مباشرة، حتى لو لم يكن في صفحة نتائج القائمة الحالية.
+  const editRecord = useLoad<Employee | null>(
+    () => editId !== null && canEdit ? hrApi.employees.get(editId) : Promise.resolve(null),
+    [editId, canEdit],
+  );
   useEffect(() => {
-    if (editId === null) return;
-    const emp = (employees.data ?? []).find((e) => e.id === editId);
-    if (emp && editing?.id !== emp.id) startEdit(emp);
+    if (isNew && editing) startCreate();
+    const emp = editRecord.data;
+    if (canEdit && editId === emp?.id && editing?.id !== emp?.id && emp) startEdit(emp);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editId, employees.data]);
+  }, [isNew, editId, canEdit, editRecord.data]);
 
   const submitEmployee = async (e: FormEvent) => {
     e.preventDefault();
-    if (!companyId) return;
+    if (!companyId || (editId !== null ? !canEdit || editing?.id !== editId : !canCreate || !!editing)) return;
     setFormError(null);
     setSaving(true);
     try {
@@ -503,7 +507,9 @@ export default function EmployeesPage() {
         </p>
       )}
 
-      {(isNew || editId !== null) && (canCreate || canEdit) && (
+      {editId !== null && canEdit && editRecord.loading && <Loading />}
+      {editId !== null && canEdit && <ErrorBox message={editRecord.error} />}
+      {(editId !== null ? canEdit && editing?.id === editId : isNew && canCreate && !editing) && (
         <Card
           title={
             editing ? `تعديل الموظف ${editing.full_name_ar}` : "بيانات الموظف"
@@ -1144,8 +1150,8 @@ export default function EmployeesPage() {
               </div>
             </form>
           )}
-          <EmployeeExtras employee={selected} canEdit={canEdit} />
-          <EmployeeFamilyBenefits employee={selected} canEdit={canEdit} />
+          <EmployeeExtras employee={selected} canCreate={canCreate} />
+          <EmployeeFamilyBenefits employee={selected} canCreate={canCreate} canDelete={canDelete} />
           {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
           <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
         </Card>
@@ -1167,10 +1173,10 @@ const LEAVE_KIND_LABELS: Record<string, string> = {
 /** رصيد الإجازات + مكافأة نهاية الخدمة + مكافآت وجزاءات الموظف المختار. */
 export function EmployeeExtras({
   employee,
-  canEdit,
+  canCreate,
 }: {
   employee: Employee;
-  canEdit: boolean;
+  canCreate: boolean;
 }) {
   const [reloadKey, setReloadKey] = useState(0);
   const balance = useLoad<LeaveBalance>(
@@ -1206,6 +1212,7 @@ export function EmployeeExtras({
 
   const submitBonus = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     setError(null);
     setBusy(true);
     try {
@@ -1227,6 +1234,7 @@ export function EmployeeExtras({
 
   const submitDisciplinary = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     const actionLabel =
       {
         warning: "إنذار",
@@ -1357,7 +1365,7 @@ export function EmployeeExtras({
           </tbody>
         </table>
       </div>
-      {canEdit && (
+      {canCreate && (
         <>
           <form className="form-grid" onSubmit={submitBonus}>
             <h3 className="card-subtitle">تسجيل مكافأة</h3>

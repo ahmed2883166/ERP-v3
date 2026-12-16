@@ -75,7 +75,8 @@ export default function PurchaseInvoicesPage() {
   const canPost = hasPerm("purchasing:post");
   const canReverse = hasPerm("purchasing:reverse");
   const canDelete = hasPerm("purchasing:delete");
-  const showActions = canPost || canReverse;
+  const canView = hasPerm("purchasing:view");
+  const showActions = canView || canPost || canReverse || canDelete;
   const companyId = companyIdOf(user);
   // شاشتان: /purchasing/invoices القائمة، /purchasing/invoices/new الفورم.
   const isNew = Boolean(useMatch("/purchasing/invoices/new"));
@@ -174,6 +175,7 @@ export default function PurchaseInvoicesPage() {
   // حذف المسودة من الشاشة: المسودة بلا رقم ولا أثر محاسبي، وحذفها
   // يحرّر ما حُجز عليها. ما بعد الترحيل يُعكس لا يُحذف.
   const deleteDraft = async (inv: PurchaseInvoice) => {
+    if (!canDelete) return;
     const label = inv.number ?? `#${inv.id}`;
     if (!window.confirm(`حذف مسودة فاتورة الشراء ${label} نهائيًا؟ لا يمكن التراجع.`)) return;
     setDeletingId(inv.id);
@@ -604,6 +606,7 @@ export default function PurchaseInvoicesPage() {
                               {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
                             </Button>
                           )}
+                          {canView && <>
                           <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
                           >
                             تفاصيل
@@ -620,6 +623,7 @@ export default function PurchaseInvoicesPage() {
                           >
                             مرفقات
                           </Button>
+                          </>}
                         </td>
                       )}
                       <td>

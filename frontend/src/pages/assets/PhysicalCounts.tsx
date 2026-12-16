@@ -296,7 +296,7 @@ export default function PhysicalCountsPage() {
         <>
       {/* الجرد السريع (موجود/مفقود) انتقل من صفحة سجل الأصول إلى هنا:
           صفحة السجل غرضها واحد (القائمة)، وأدوات الجرد مكانها صفحة الجرد. */}
-      <AssetCountCard companyId={companyId ?? 0} canPost={canPost} />
+      <AssetCountCard companyId={companyId ?? 0} canCreate={canCreate} canPost={canPost} />
       <Card title="جلسات الجرد">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/assets/physical-counts/new">+ جرد جديد</CreateLink>

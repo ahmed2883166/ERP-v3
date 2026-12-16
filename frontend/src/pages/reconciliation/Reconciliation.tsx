@@ -42,6 +42,7 @@ export default function ReconciliationPage() {
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/reconciliation/new"));
   const navigate = useNavigate();
+  const canCreate = hasPerm("reconciliation:create");
   const canEdit = hasPerm("reconciliation:edit");
   const companyId = companyIdOf(user);
   const today = new Date();
@@ -94,6 +95,7 @@ export default function ReconciliationPage() {
   };
 
   const createRecon = async () => {
+    if (!canCreate) return;
     if (!accountId || !statementBalance) {
       setError("اختر حساب البنك وأدخل رصيد كشف البنك.");
       return;
@@ -348,7 +350,7 @@ export default function ReconciliationPage() {
               placeholder="كما في كشف البنك"
             />
           </label>
-          <Button variant="primary" type="button" disabled={busy || !canEdit} onClick={createRecon}>
+          <Button variant="primary" type="button" disabled={busy || !canCreate} onClick={createRecon}>
             إنشاء المطابقة
           </Button>
         </div>

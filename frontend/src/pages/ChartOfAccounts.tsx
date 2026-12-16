@@ -338,7 +338,7 @@ export default function ChartOfAccountsPage() {
   const linkValue = (key: string) => links[key] ?? String(settings.data?.[key as keyof AccountSettings] ?? "");
   // ربط الحسابات إعداد على مستوى الشركة كلها: الخادم يطلبه بـaccounting:edit
   // (+ مدير على مستوى الشركة)، فلا تعرض الشاشة حقولًا يرفضها.
-  const canEditSettings = hasPerm("accounting:edit");
+  const canEditSettings = hasPerm("accounting:edit") && hasPerm("core:branch_all");
   const canCreate = hasPerm("accounting:create");
   const canEdit = hasPerm("accounting:edit");
   const saveLinks = async () => {

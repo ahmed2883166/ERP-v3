@@ -46,8 +46,10 @@ const EMPTY_INS: InsuranceFields = { minBase: "", maxBase: "", employeeRate: "",
 export default function RulesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canCreate = hasPerm("hr:create");
-  const canEdit = hasPerm("hr:edit");
+  const companyWide = hasPerm("core:branch_all");
+  const canCreate = hasPerm("hr:create") && companyWide;
+  const canEdit = hasPerm("hr:edit") && companyWide;
+  const canCreateTaxVersion = user?.is_superuser === true;
   const companyId = companyIdOf(user);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -155,6 +157,7 @@ export default function RulesPage() {
 
   const submitRuleSet = async (e: FormEvent) => {
     e.preventDefault();
+    if (editing ? !canEdit : !canCreate) return;
     setFormError(null);
     setSaving(true);
     try {
@@ -182,6 +185,7 @@ export default function RulesPage() {
 
   const submitTaxVersion = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreateTaxVersion) return;
     setTaxError(null);
     let groups: unknown;
     try {
@@ -233,7 +237,7 @@ export default function RulesPage() {
         مجموعة القواعد يجب أن تطابق بلد الشركة.
       </p>
 
-      {isNew && (canCreate || canEdit) && (
+      {isNew && (editing ? canEdit : canCreate) && (
         <Card title={editing ? `تعديل مجموعة القواعد: ${editing.name}` : "مجموعة قواعد جديدة"}>
           <form className="form-grid" onSubmit={submitRuleSet}>
             <label className="field">
@@ -436,7 +440,7 @@ export default function RulesPage() {
           </div>
         )}
 
-        {canCreate && (
+        {canCreateTaxVersion && (
           <form className="form-grid" onSubmit={submitTaxVersion}>
             <h3 className="card-subtitle">إضافة إصدار جديد</h3>
             <label className="field">

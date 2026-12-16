@@ -10,9 +10,10 @@ vi.mock("../../../api", async (importOriginal) => {
     apiPost: vi.fn(),
   };
 });
+const actor = vi.hoisted(() => ({ superuser: true, canManage: true }));
 vi.mock("../../../auth", () => ({
   useAuth: () => ({
-    user: { id: 1, username: "admin", role: "admin", company: 7 },
+    user: { id: 1, username: "admin", role: "admin", company: 7, is_superuser: actor.superuser },
     token: "test",
     loading: false,
     login: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock("../../../permissions", () => ({
     roles: ["admin"],
     permissions: ["backup:view", "backup:manage"],
     loading: false,
-    hasPerm: () => true,
+    hasPerm: (code: string) => code === "backup:view" || (code === "backup:manage" && actor.canManage),
   }),
 }));
 
@@ -34,10 +35,7 @@ import { apiGet, apiPost } from "../../../api";
 import BackupPage from "../Backup";
 
 const statusPayload = (systemAdmin: boolean) => ({
-  database: "erp_v3",
-  host: "localhost",
-  size_bytes: 2048,
-  pg_tools: { pg_dump: true, pg_restore: true },
+  ...(systemAdmin ? { database: "erp_v3", host: "localhost", size_bytes: 2048, pg_tools: { pg_dump: true, pg_restore: true } } : {}),
   system_admin: systemAdmin,
   auto_backups: systemAdmin
     ? [
@@ -72,6 +70,8 @@ function renderPage() {
 
 describe("BackupPage — أزرار تتجاوز الفرع", () => {
   beforeEach(() => {
+    actor.superuser = true;
+    actor.canManage = true;
     vi.clearAllMocks();
   });
 
@@ -83,17 +83,38 @@ describe("BackupPage — أزرار تتجاوز الفرع", () => {
     expect(screen.queryByText("استعادة نسخة احتياطية")).toBeNull();
     expect(screen.queryByText("تصفير البرنامج — منطقة خطر")).toBeNull();
     expect(screen.queryByRole("button", { name: "إضافة جدول" })).toBeNull();
-    // المعلومات غير المؤذية تبقى معروضة
-    expect(screen.getByText("erp_v3")).toBeInTheDocument();
+    expect(screen.queryByText("erp_v3")).not.toBeInTheDocument();
+    expect(screen.getByText("النسخ المجدولة")).toBeInTheDocument();
   });
 
-  it("إداري على مستوى الشركة (system_admin = true): الأزرار موجودة", async () => {
+  it("المشرف العام يرى التنزيل والاستعادة والتصفير والجداول", async () => {
     mockApi(true);
     renderPage();
     await screen.findByRole("button", { name: "تحميل نسخة احتياطية" });
     expect(screen.getByText("استعادة نسخة احتياطية")).toBeInTheDocument();
     expect(screen.getByText("تصفير البرنامج — منطقة خطر")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "إضافة جدول" })).toBeInTheDocument();
+  });
+
+  it("يحتفظ مدير الشركة بالجداول والتصفير ولا يرى تنزيل القاعدة الكاملة أو استعادتها", async () => {
+    actor.superuser = false;
+    mockApi(true);
+    renderPage();
+    expect(await screen.findByRole("button", { name: "إضافة جدول" })).toBeVisible();
+    expect(screen.getByText("تصفير البرنامج — منطقة خطر")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /تحميل/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("استعادة نسخة احتياطية")).not.toBeInTheDocument();
+  });
+
+  it("دور العرض يرى الجداول والحالة دون بيانات البنية أو أزرار الكتابة", async () => {
+    actor.superuser = false;
+    actor.canManage = false;
+    mockApi(false);
+    renderPage();
+    expect(await screen.findByText("النسخ المجدولة")).toBeVisible();
+    expect(screen.queryByText("erp_v3")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "إضافة جدول" })).not.toBeInTheDocument();
+    expect(screen.queryByText("تصفير البرنامج — منطقة خطر")).not.toBeInTheDocument();
   });
 
   it("إضافة جدول ترسل company مع الطلب", async () => {

@@ -35,6 +35,7 @@ vi.mock("../../permissions", () => ({
     permissions: [],
     loading: false,
     hasPerm: () => true,
+    hasCompanyPerm: () => true,
   }),
 }));
 

@@ -99,6 +99,7 @@ export default function ContractsPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (editing ? !canEdit : !canCreate) return;
     if (!companyId) return;
     if (form.start_date && form.end_date && form.end_date < form.start_date) {
       setFormError("تاريخ نهاية العقد قبل تاريخ بدايته.");
@@ -152,7 +153,7 @@ export default function ContractsPage() {
         </div>
       )}
 
-      {(isNew || editing) && (canCreate || canEdit) && (
+      {(isNew || editing) && (editing ? canEdit : canCreate) && (
         <Card title={editing ? `تعديل العقد ${editing.display_number ?? editing.number}` : "بيانات العقد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">

@@ -95,6 +95,7 @@ export default function AppointmentsPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (editing ? !canEdit : !canCreate) return;
     if (!companyId) return;
     setFormError(null);
     setSaving(true);
@@ -158,7 +159,7 @@ export default function AppointmentsPage() {
         </div>
       )}
 
-      {(isNew || editing) && (canCreate || canEdit) && (
+      {(isNew || editing) && (editing ? canEdit : canCreate) && (
         <Card title={editing ? "تعديل الموعد" : "حجز موعد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">

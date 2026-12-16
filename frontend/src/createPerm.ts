@@ -1,25 +1,11 @@
-// صلاحية الإنشاء لكل مسار: أول قطعة في المسار تحدد الموديول.
-//
-// زر «+ جديد» كان يظهر لكل المستخدمين (73 من 82 رابطًا)، فيصل من لا يملك
-// صلاحية الإنشاء إلى نموذج لا يُرسل أو إلى صفحة فارغة بلا تفسير. البوابة
-// واحدة (CreateLink في components/ui.tsx) وتقرأ الصلاحية من هنا، فإضافة
-// شاشة جديدة = سطر واحد في هذا الجدول.
-//
-// المفتاح: أول قطعة في المسار (بلا الشرطة الأولى). القيمة: كود الموديول في
-// الخادم، والصلاحية المطلوبة هي `${code}:create`.
+// المستندات العادية تستخدم صلاحية الإنشاء الخاصة بموديولها.
+// الاستثناءات تُطابق صلاحيات عملية الإنشاء في الخادم، لا مجرد اسم المسار.
 export const CREATE_MODULE_BY_SEGMENT: Readonly<Record<string, string>> = {
   retail: "retail",
   purchasing: "purchasing",
   procurement: "procurement",
-  "price-lists": "price_lists",
   accounting: "accounting",
-  "cost-centers": "cost_centers",
-  currency: "currency",
-  budgets: "budgets",
-  tax: "tax",
-  integrations: "integrations",
   "petty_cash": "petty_cash",
-  "cash_commitments": "cash_commitments",
   warehouses: "warehouses",
   approvals: "approvals",
   assets: "assets",
@@ -40,18 +26,43 @@ export const CREATE_MODULE_BY_SEGMENT: Readonly<Record<string, string>> = {
   permissions: "permissions",
   core: "core",
   "import-export": "import_export",
-  reports: "reports",
 };
 
-/**
- * كود الصلاحية المطلوب لإنشاء مستند من مسار، أو null لمسار لا إنشاء فيه.
- * يُقرأ المسار بلا استعلام ولا شرطة نهائية، ثم أول قطعة فيه.
- */
-export function createPermFor(path: string): string | null {
-  const clean = String(path ?? "").split("?")[0].split("#")[0].replace(/^\/+/, "");
-  const segment = clean.split("/")[0] ?? "";
-  const module = CREATE_MODULE_BY_SEGMENT[segment];
-  return module ? `${module}:create` : null;
+const CREATE_PERMISSIONS_BY_PATH: Readonly<Record<string, readonly string[]>> = {
+  "price-lists/new": ["price_lists:create", "core:branch_all"],
+  "cost-centers/new": ["cost_centers:create", "core:branch_all"],
+  "cash_commitments/new": ["cash_commitments:create", "core:branch_all"],
+  "purchasing/payments/new": ["purchasing:post"],
+  "purchasing/supplier-advances/new": ["purchasing:post"],
+  "contracting/retention-releases/new": ["contracting:post"],
+  "contracting/expenses/new": ["contracting:post"],
+  "contracting/sub-certificates/new": ["contracting:post"],
+  "contracting/sub-payments/new": ["contracting:post"],
+  "hr/settlements/new": ["hr:post"],
+  "hr/job-grades/new": ["hr:create", "core:branch_all"],
+  "hr/job-positions/new": ["hr:create", "core:branch_all"],
+  "hr/payroll/new": ["hr:create", "core:branch_all"],
+  "hr/rules/new": ["hr:create", "core:branch_all"],
+  "treasury/movements/new": ["treasury:post"],
+  "treasury/transfers/new": ["treasury:post"],
+  "treasury/fx/new": ["treasury:post"],
+  "currency/new": ["currency:manage", "core:branch_all"],
+  "tax/tax-codes/new": ["tax:manage", "core:branch_all"],
+  "tax/vat-return/new": ["tax:manage", "core:branch_all"],
+  "integrations/zakat/new": ["tax:manage"],
+};
+
+/** كل الصلاحيات المطلوبة للعملية؛ null تعني أن المسار غير معروف. */
+export function createPermsFor(path: string): readonly string[] | null {
+  const clean = path.split(/[?#]/, 1)[0].replace(/^\/+|\/+$/g, "");
+  if (Object.hasOwn(CREATE_PERMISSIONS_BY_PATH, clean)) return CREATE_PERMISSIONS_BY_PATH[clean];
+  const segment = clean.split("/")[0];
+  if (!Object.hasOwn(CREATE_MODULE_BY_SEGMENT, segment)) return null;
+  return [`${CREATE_MODULE_BY_SEGMENT[segment]}:create`];
+}
+
+export function canCreateAt(path: string, hasPerm: (code: string) => boolean): boolean {
+  return createPermsFor(path)?.every(hasPerm) ?? false;
 }
 
 /** هل المسار مسار إنشاء (…/new)؟ تُستخدم في الفحص الآلي وفي البوابة. */

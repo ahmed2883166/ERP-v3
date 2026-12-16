@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { Link, type LinkProps } from "react-router-dom";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../api";
 import { humanizeError } from "../errors";
-import { createPermFor } from "../createPerm";
+import { canCreateAt } from "../createPerm";
 import { usePermissions } from "../permissions";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 
@@ -57,9 +57,8 @@ export function ErrorBox({ message }: { message: string | null }) {
  */
 export function CreateLink({ to, ...rest }: LinkProps) {
   const { hasPerm, loading } = usePermissions();
-  const perm = createPermFor(String(to));
-  if (loading) return null;
-  if (perm && !hasPerm(perm)) return null;
+  const path = typeof to === "string" ? to : to.pathname ?? "";
+  if (loading || !canCreateAt(path, hasPerm)) return null;
   return <Link to={to} {...rest} />;
 }
 
@@ -374,21 +373,23 @@ export function CrudPage({
   createPerm,
   editPerm,
   deletePerm,
+  requireAllBranches = false,
 }: {
   title: string;
   endpoint: string; // e.g. "/services/contracts/"
   fields: FieldDef[];
   companyId: number;
-  /** Hide the create form unless the user has this "module:action" permission. */
-  createPerm?: string;
-  /** صلاحيات التعديل/الحذف؛ الافتراضي صلاحية الإنشاء نفسها. */
-  editPerm?: string;
-  deletePerm?: string;
+  /** كل عملية لها صلاحية مستقلة، كما في خريطة صلاحيات الخادم. */
+  createPerm: string;
+  editPerm: string;
+  deletePerm: string;
+  requireAllBranches?: boolean;
 }) {
   const { hasPerm } = usePermissions();
-  const canCreate = !createPerm || hasPerm(createPerm);
-  const canEdit = !(editPerm ?? createPerm) || hasPerm((editPerm ?? createPerm) as string);
-  const canDelete = !(deletePerm ?? createPerm) || hasPerm((deletePerm ?? createPerm) as string);
+  const inScope = !requireAllBranches || hasPerm("core:branch_all");
+  const canCreate = inScope && hasPerm(createPerm);
+  const canEdit = inScope && hasPerm(editPerm);
+  const canDelete = inScope && hasPerm(deletePerm);
   const [editing, setEditing] = useState<Row | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
@@ -450,6 +451,7 @@ export function CrudPage({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (editing ? !canEdit : !canCreate) return;
     setFormError(null);
     setSaving(true);
     try {
@@ -478,7 +480,7 @@ export function CrudPage({
     <div>
       <PageHeader title={title} />
       <ErrorBox message={error} />
-      {(canCreate || editing) && (
+      {(editing ? canEdit : canCreate) && (
         <Card title={editing ? "تعديل السجل" : "إضافة جديد"}>
           <form className="form-grid" onSubmit={submit}>
           {fields.map((f) => (

@@ -37,8 +37,8 @@ const FIELDS: {
 
 export function DiscountPolicyPage() {
   const { user } = useAuth();
-  const { hasPerm } = usePermissions();
-  const canEdit = hasPerm("approvals:edit");
+  const { hasPerm, hasCompanyPerm } = usePermissions();
+  const canEdit = hasPerm("approvals:view") && hasCompanyPerm("approvals:edit");
   const companyId = companyIdOf(user);
 
   const [form, setForm] = useState<Record<string, string>>({});
@@ -71,7 +71,7 @@ export function DiscountPolicyPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!companyId) return;
+    if (!canEdit || !companyId) return;
     if (
       !window.confirm(
         `حفظ سياسة الخصم${isActive ? " (مفعّلة)" : " (موقوفة)"}؟ السياسة تطبّق على كل الشركة وتغيّر حدود الخصم المسموح بها في الفواتير.`,

@@ -49,11 +49,12 @@ type StatusFilter = "all" | "active" | "inactive";
 
 export default function PayrollComponentsPage() {
   const { user } = useAuth();
-  const { hasPerm } = usePermissions();
+  const { hasPerm, hasCompanyPerm } = usePermissions();
   const companyId = companyIdOf(user);
-  const canCreate = hasPerm("hr:create");
-  const canEdit = hasPerm("hr:edit");
-  const canDelete = hasPerm("hr:delete");
+  const canEditCompany = hasCompanyPerm("hr:edit");
+  const canCreate = hasPerm("hr:create") && canEditCompany;
+  const canEdit = hasPerm("hr:edit") && canEditCompany;
+  const canDelete = hasPerm("hr:delete") && hasCompanyPerm("hr:delete");
 
   const location = useLocation();
   const navigate = useNavigate();

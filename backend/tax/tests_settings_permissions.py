@@ -67,7 +67,7 @@ class TaxSettingsPermissionTests(TestCase):
         self.client.force_authenticate(user=self.accountant)
         resp = self.client.post(
             "/api/tax/tax-codes/",
-            {"code": "VAT-99", "name": "كود فرعي", "rate": "14", "category": "GENERAL", "is_recoverable": True},
+            {"code": "VAT-99", "name": "كود فرعي", "rate": "7.35", "category": "GENERAL", "is_recoverable": True},
             format="json",
         )
         self.assertEqual(resp.status_code, 403, resp.content)
@@ -120,11 +120,12 @@ class TaxSettingsPermissionTests(TestCase):
         self.client.force_authenticate(user=self.admin)
         resp = self.client.post(
             "/api/tax/tax-codes/",
-            {"code": "VAT-99", "name": "كود مدير", "rate": "14", "category": "GENERAL", "is_recoverable": True},
+            {"code": "VAT-99", "name": "كود مدير", "rate": "7.35", "category": "GENERAL", "is_recoverable": True},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         code_id = resp.data["id"]
+        self.assertEqual(TaxCode.objects.get(pk=code_id, company=self.company).rate, Decimal("7.35"))
 
         resp = self.client.patch(f"/api/tax/tax-codes/{code_id}/", {"rate": "15"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)

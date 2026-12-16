@@ -74,6 +74,7 @@ export default function TreasuryPage() {
   const { hasPerm } = usePermissions();
   const canCreateAccount = hasPerm("treasury:create");
   const canPostTx = hasPerm("treasury:post");
+  const canViewTx = hasPerm("treasury:view");
   const canReverse = hasPerm("treasury:reverse");
   const companyId = companyIdOf(user);
   // الخزينة ثلاث شاشات مستقلة بدل ثلاث كروت في صفحة واحدة.
@@ -381,6 +382,7 @@ export default function TreasuryPage() {
 
 
   const previewFx = async () => {
+    if (!canViewTx) return;
     setFxError(null);
     if (!companyId) return;
     setPreviewingFx(true);
@@ -405,6 +407,7 @@ export default function TreasuryPage() {
 
   const submitFx = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canPostTx) return;
     if (!companyId) return;
     if (!fxAccount) return setFxError("اختر حساب الخزينة.");
     if (!fxCurrency) return setFxError("اختر العملة.");
@@ -1103,7 +1106,7 @@ export default function TreasuryPage() {
         </>
       )}
 
-      {isNewFx && canPostTx && (
+      {isNewFx && (canPostTx || canViewTx) && (
         <Card title="بيانات الحركة بالعملة الأجنبية">
           <div style={{ marginBottom: "0.75rem" }}>
             <Link className="btn btn-outline-secondary" to="/treasury/fx">← رجوع للقائمة</Link>
@@ -1162,12 +1165,12 @@ export default function TreasuryPage() {
               </label>
             </div>
             <div className="form-actions">
-              <Button variant="outline-secondary" type="button" onClick={previewFx} disabled={previewingFx}>
+              {canViewTx && <Button variant="outline-secondary" type="button" onClick={previewFx} disabled={previewingFx}>
                 {previewingFx ? "جارٍ الحساب…" : "معاينة المبلغ الأساسي"}
-              </Button>
-              <Button variant="primary" type="submit" disabled={savingFx}>
+              </Button>}
+              {canPostTx && <Button variant="primary" type="submit" disabled={savingFx}>
                 {savingFx ? "جارٍ الحفظ…" : "حفظ كمسودة"}
-              </Button>
+              </Button>}
               <Link className="btn btn-outline-secondary" to="/treasury/fx">رجوع للقائمة</Link>
             </div>
             {fxPreview && (

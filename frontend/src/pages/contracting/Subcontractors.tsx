@@ -75,6 +75,7 @@ export default function SubcontractorsPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (editing ? !canEdit : !canCreate) return;
     if (!companyId) return;
     setFormError(null);
     setSaving(true);
@@ -123,7 +124,7 @@ export default function SubcontractorsPage() {
         </div>
       )}
 
-      {(isNew || editing) && (canCreate || canEdit) && (
+      {(isNew || editing) && (editing ? canEdit : canCreate) && (
         <Card title={editing ? `تعديل مقاول الباطن ${editing.name}` : "بيانات مقاول الباطن"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">

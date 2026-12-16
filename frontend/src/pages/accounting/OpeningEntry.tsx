@@ -54,14 +54,17 @@ const EXCLUDED = new Set(["1100", "2000", "1000", "1010", "3100"]);
 export function OpeningEntryPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canPost = hasPerm("accounting:post");
+  const companyWide = hasPerm("core:branch_all");
+  const userBranch = user?.branch == null ? null : String(user.branch);
+  const canPost = hasPerm("accounting:post") && (companyWide || userBranch !== null);
   const companyId = companyIdOf(user);
 
   // نطاق القيد: "" = قيد الشركة بلا فرع (المقر)، أو معرّف فرع.
   const activeBranch = getActiveBranch();
-  const [scope, setScope] = useState<string>(
+  const [selectedScope, setScope] = useState<string>(
     activeBranch && activeBranch !== "all" ? String(activeBranch) : "",
   );
+  const scope = companyWide ? selectedScope : userBranch;
   const [entryDate, setEntryDate] = useState(today());
   const [amounts, setAmounts] = useState<Record<string, { debit: string; credit: string }>>({});
   const [error, setError] = useState<string | null>(null);
@@ -74,9 +77,9 @@ export function OpeningEntryPage() {
     [companyId],
   );
 
-  const status = useLoad<OpeningStatus>(
+  const status = useLoad<OpeningStatus | null>(
     async () =>
-      apiGet<OpeningStatus>(
+      scope === null ? null : apiGet<OpeningStatus>(
         `/accounting/opening-entry/?company=${companyId}&branch=${scope === "" ? "company" : scope}`,
       ),
     [companyId, refreshKey, scope],
@@ -117,6 +120,7 @@ export function OpeningEntryPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canPost || scope === null) return;
     setError(null);
     setNote(null);
     const lines: { account: string; debit: string; credit: string }[] = [];
@@ -223,9 +227,9 @@ export function OpeningEntryPage() {
               <div className="form-grid">
                 <label className="field">
                   <span>نطاق القيد</span>
-                  <select value={scope} onChange={(e) => setScope(e.target.value)} disabled={!canPost}>
-                    <option value="">قيد الشركة (بلا فرع) — أصول والتزامات مشتركة</option>
-                    {(branches.data ?? []).map((b) => (
+                  <select value={scope ?? ""} onChange={(e) => setScope(e.target.value)} disabled={!canPost || !companyWide}>
+                    {companyWide && <option value="">قيد الشركة (بلا فرع) — أصول والتزامات مشتركة</option>}
+                    {(branches.data ?? []).filter((b) => companyWide || String(b.id) === userBranch).map((b) => (
                       <option key={b.id} value={String(b.id)}>
                         {b.name}
                       </option>

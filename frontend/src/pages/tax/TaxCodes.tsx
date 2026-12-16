@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
+import { canCreateAt } from "../../createPerm";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -39,17 +40,19 @@ const CATEGORY_LABELS: Record<string, string> = {
   OTHER: "أخرى",
 };
 
+const CREATE_PATH = "/tax/tax-codes/new";
+
 export function TaxCodesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   // أكواد الضرائب إعداد للشركة كلها: tax:manage وحدها لا تكفي للكتابة
   // (الخادم يرفضها بلا نطاق كل الفروع) — نُطفئ الأزرار ونشرح السبب.
   const canEditCompany = hasPerm("core:branch_all");
-  const canManage = hasPerm("tax:manage") && canEditCompany;
+  const canManage = canCreateAt(CREATE_PATH, hasPerm);
   const canManageBlocked = hasPerm("tax:manage") && !canEditCompany;
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
-  const isNew = Boolean(useMatch("/tax/tax-codes/new"));
+  const isNew = Boolean(useMatch(CREATE_PATH));
   const navigate = useNavigate();
 
   const [code, setCode] = useState("");
@@ -75,7 +78,7 @@ export function TaxCodesPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!companyId || !code.trim() || !name.trim() || !rate) return;
+    if (!canManage || !companyId || !code.trim() || !name.trim() || !rate) return;
     setFormError(null);
     setSaving(true);
     try {

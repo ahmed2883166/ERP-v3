@@ -18,9 +18,10 @@ import { EmptyState } from "../../components/EmptyState";
 export default function CostCentersPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canCreate = hasPerm("cost_centers:create");
-  const canEdit = hasPerm("cost_centers:edit");
-  const canDelete = hasPerm("cost_centers:delete");
+  const companyWide = hasPerm("core:branch_all");
+  const canCreate = hasPerm("cost_centers:create") && companyWide;
+  const canEdit = hasPerm("cost_centers:edit") && companyWide;
+  const canDelete = hasPerm("cost_centers:delete") && companyWide;
   const companyId = companyIdOf(user);
   // ثلاث شاشات: القائمة، الإنشاء، وتعديل مركز قائم.
   const isNew = Boolean(useMatch("/cost-centers/new"));

@@ -205,7 +205,7 @@ export default function BonusRunsPage() {
                 بنود دورة «{run.title}» — {run.lines.length} موظف بإجمالي {fmtMoney(run.total_amount)}
               </h3>
               <div className="table-wrap"><table className="table">
-                <thead><tr><th>الموظف</th><th>المبلغ</th><th>الحالة</th>{run.status === "draft" && canEdit && <th>تعديل</th>}</tr></thead>
+                <thead><tr><th>الموظف</th><th>المبلغ</th><th>الحالة</th>{run.status === "draft" && (canEdit || canDeleteLine) && <th>تعديل</th>}</tr></thead>
                 <tbody>
                   {run.lines.map((l) => {
                     const editable = run.status === "draft" && canEdit;
@@ -228,9 +228,9 @@ export default function BonusRunsPage() {
                           )}
                         </td>
                         <td>{l.included_at ? "أُدرجت في دورة مرتبات" : l.included_cycle ? "مسحوبة بانتظار اعتماد الدورة" : "لم تُسحب بعد"}</td>
-                        {editable && (
+                        {run.status === "draft" && (canEdit || canDeleteLine) && (
                           <td className="row-actions">
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={busy || Number(value) === Number(l.amount)} onClick={() =>
+                            {editable && (<Button variant="outline-secondary" size="sm" type="button" disabled={busy || Number(value) === Number(l.amount)} onClick={() =>
                                 void performRun(async () => {
                                   await apiPatch(`/hr/bonus-lines/${l.id}/`, { amount: Number(value) });
                                   setLineAmounts((prev) => {
@@ -242,7 +242,7 @@ export default function BonusRunsPage() {
                               }
                             >
                               حفظ
-                            </Button>{" "}
+                            </Button>)}{" "}
                             {canDeleteLine && (
                               <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => {
                                   if (!window.confirm(`حذف بند ${l.employee_name} من دورة «${run.title}»؟`)) return;
@@ -259,7 +259,7 @@ export default function BonusRunsPage() {
                   })}
                 </tbody>
               </table></div>
-              {run.status === "draft" && canEdit && (
+              {run.status === "draft" && canCreate && (
                 <div className="form-grid" style={{ marginTop: "0.75rem" }}>
                   <label className="field">
                     <span>إضافة بند: الموظف</span>

@@ -371,6 +371,7 @@ export function ServiceContractsPage() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (editing ? !canEdit : !canCreate) return;
     setError(null);
     setMessage(null);
     setSaving(true);
@@ -507,7 +508,7 @@ export function ServiceContractsPage() {
       <ErrorBox message={error} />
       {message && <div className="alert alert-success">{message}</div>}
 
-      {isNew && (canCreate || canEdit) && (
+      {isNew && (editing ? canEdit : canCreate) && (
         <Card title={editing ? "تعديل عقد خدمة" : "عقد خدمة جديد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
@@ -891,6 +892,7 @@ export function ServiceOrdersPage() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (editing ? !canEdit : !canCreate) return;
     setError(null);
     setMessage(null);
     setSaving(true);
@@ -1070,7 +1072,7 @@ export function ServiceOrdersPage() {
       <ErrorBox message={error} />
       {message && <div className="alert alert-success">{message}</div>}
 
-      {isNew && (canCreate || canEdit) && (
+      {isNew && (editing ? canEdit : canCreate) && (
         <Card title={editing ? "تعديل أمر شغل" : "أمر شغل جديد"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">

@@ -134,6 +134,19 @@ class BranchScopedPermissionTests(TestCase):
         self.assertIn("retail:create", perms)
         self.assertNotIn("accounting:post", perms)
 
+    def test_me_distinguishes_company_permissions_from_branch_permissions(self):
+        user = make_user("ui_scope", self.company, self.main)
+        local = make_role(self.company, "local_hr", "محلي", [("core", "view"), ("hr", "edit")])
+        overall = make_role(self.company, "global_hr", "عام", [("hr", "delete")])
+        assign_role(user, local, self.company, self.main)
+        assign_role(user, overall, self.company)
+
+        response = self._client(user).get("/api/permissions/me/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn("hr:edit", response.data["permissions"])
+        self.assertNotIn("hr:edit", response.data["company_permissions"])
+        self.assertIn("hr:delete", response.data["company_permissions"])
+
     def test_other_branch_role_does_not_open_its_module(self):
         """دور مسند لفرع آخر ما يفتحش مساراته على الفرع النشط (403)."""
         user = make_user("mismatch", self.company, self.main)

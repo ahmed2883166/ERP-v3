@@ -39,11 +39,12 @@ function today(): string {
 export default function PayrollPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canCreate = hasPerm("hr:create");
-  const canPost = hasPerm("hr:post");
-  const canApprove = hasPerm("hr:approve");
-  const canReverse = hasPerm("hr:reverse");
-  const canDelete = hasPerm("hr:delete");
+  const companyWide = hasPerm("core:branch_all");
+  const canCreate = hasPerm("hr:create") && companyWide;
+  const canPost = hasPerm("hr:post") && companyWide;
+  const canApprove = hasPerm("hr:approve") && companyWide;
+  const canReverse = hasPerm("hr:reverse") && companyWide;
+  const canDelete = hasPerm("hr:delete") && companyWide;
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/hr/payroll/new"));
@@ -89,6 +90,7 @@ export default function PayrollPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     if (!companyId) return;
     setFormError(null);
     setSaving(true);
@@ -139,6 +141,7 @@ export default function PayrollPage() {
   };
 
   const deleteCycle = async (cycle: PayrollCycle) => {
+    if (!canDelete) return;
     if (!window.confirm(`حذف دورة ${cycle.period_start} — ${cycle.period_end}؟`)) return;
     try {
       await hrApi.cycles.remove(cycle.id);

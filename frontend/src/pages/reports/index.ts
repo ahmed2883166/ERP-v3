@@ -18,6 +18,7 @@ export { ApAgingPage } from "../Reports";export { default as PurchaseAnalyticsPa
 // شاشتان جديدتان: مراجعة إعادة تصنيف فروق العملة، والتزامات مقاولي الباطن.
 export { FxReclassReviewPage } from "./FxReclassReview";
 export { PurchasePriceVariancePage } from "./PurchasePriceVariance";
+export { TopSuppliersPage } from "./TopSuppliers";
 export { SubcontractorPayablesPage } from "./SubcontractorPayables";
 
 // دفتر حركة المخزون: رصيد بعد كل حركة + مطابقة الطبقات + تقييم NRV.

@@ -68,6 +68,9 @@ const FxReclassReviewPage = lazy(() => import("./pages/reports").then((m) => ({ 
 const PurchasePriceVariancePage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.PurchasePriceVariancePage })),
 );
+const TopSuppliersPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.TopSuppliersPage })),
+);
 const StockLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.StockLedgerPage })));
 const SubcontractorPayablesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SubcontractorPayablesPage })));
 const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
@@ -798,6 +801,7 @@ export default function App() {
                     path="/reports/purchase-price-variance"
                     element={<PurchasePriceVariancePage />}
                   />
+                  <Route path="/reports/top-suppliers" element={<TopSuppliersPage />} />
                   <Route path="/reports/stock-ledger" element={<StockLedgerPage />} />
                   <Route path="/reports/subcontractor-payables" element={<SubcontractorPayablesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />

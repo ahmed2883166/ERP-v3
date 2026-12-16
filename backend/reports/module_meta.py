@@ -112,6 +112,12 @@ MODULE_META = {
             "path": "/reports/purchase-price-variance",
             "icon": "percent",
         },
+        {
+            "key": "top-suppliers",
+            "label_ar": "أكبر الموردين إنفاقًا",
+            "path": "/reports/top-suppliers",
+            "icon": "layers",
+        },
         # الحزمة (ب): تحليلات المشتريات.
         {
             "key": "purchase-analytics",

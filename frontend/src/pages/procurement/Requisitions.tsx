@@ -37,6 +37,8 @@ export default function RequisitionsPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("procurement:create");
   const canApprove = hasPerm("procurement:approve");
+  // الإلغاء في الخادم procurement:edit — لا approve ولا create.
+  const canEdit = hasPerm("procurement:edit");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/procurement/requisitions/new"));
@@ -330,7 +332,7 @@ export default function RequisitionsPage() {
                             مراجعة
                           </Button>
                         )}{" "}
-                        {(r.status === "DRAFT" || r.status === "SUBMITTED" || r.status === "REVIEWED") && (
+                        {(r.status === "DRAFT" || r.status === "SUBMITTED" || r.status === "REVIEWED") && canEdit && (
                           <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
                           >
                             إلغاء

@@ -35,6 +35,9 @@ export default function DeliveryNotesPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
+  // إلغاء الإذن يمر على retail:edit في الخادم (خريطة DeliveryNoteViewSet) —
+  // الزر كان ظاهرًا لكل من يرى الشاشة فيأخذ 403.
+  const canEdit = hasPerm("retail:edit");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/delivery-notes/new"));
@@ -341,7 +344,7 @@ export default function DeliveryNotesPage() {
                           {actions.busy(n.id, "post") ? "…" : "ترحيل"}
                         </Button>
                       )}{" "}
-                      {n.status === "DRAFT" && (
+                      {n.status === "DRAFT" && canEdit && (
                         <Button variant="primary" size="sm" type="button" disabled={actions.busy(n.id, "cancel")} onClick={() => actions.act(n.id, "cancel")}
                         >
                           إلغاء

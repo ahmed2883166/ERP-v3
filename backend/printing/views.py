@@ -6,7 +6,12 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CompanyScopedMixin, branch_read_scope, company_from_request
+from core.permissions import (
+    CompanyScopedMixin,
+    CompanyWideWriteMixin,
+    branch_read_scope,
+    company_from_request,
+)
 
 from .documents import DOCUMENTS, company_block, document_payload, fetch_document
 from .models import PrintTemplateSetting
@@ -23,9 +28,13 @@ READ = ("printing", "view")
 MANAGE = ("printing", "manage")
 
 
-class PrintTemplateSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PrintTemplateSettingViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """قالب الطباعة إعداد لكل شركة بلا فرع: تغييره من فرع واحد يغيّر أوراق
+    كل الفروع، فلا تكفيه صلاحية printing:manage (تقرير 16 ديسمبر، ٦/٥)."""
+
     queryset = PrintTemplateSetting.objects.order_by("pk")
     serializer_class = PrintTemplateSettingSerializer
+    settings_action = "تعديل قوالب الطباعة"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -60,6 +69,7 @@ class PrintTemplateSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        self.assert_company_wide_write("حفظ قوالب الطباعة")
         settings_in = request.data.get("settings") or {}
         if not isinstance(settings_in, dict):
             return Response(

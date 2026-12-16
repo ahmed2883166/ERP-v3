@@ -11,6 +11,7 @@ from core.api_guards import CountryFeatureViewMixin
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
+    CompanyWideWriteMixin,
     assert_company_wide_admin,
     assert_treasury_in_branch,
     branch_from_request,
@@ -147,18 +148,25 @@ class IclockView(APIView):
         return HttpResponse(f"OK: {result['created']}", content_type="text/plain")
 
 
-class DeviceTokenViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    """توكنات أجهزة البصمة لكل شركة — الإنشاء يعيد التوكن مرة واحدة."""
+class DeviceTokenViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """توكنات أجهزة البصمة لكل شركة — الإنشاء يعيد التوكن مرة واحدة.
 
+    التوكن يقبل فرعًا (اختياريًا). توكن الفرع لا يراه ولا يلغيه مستخدم فرع
+    آخر: كان مستخدم مقيد بالفرع الرئيسي يرى توكن جهاز فرع ثانٍ ويوقفه
+    (تقرير 16 ديسمبر، ٦/٥). توكن بلا فرع جهاز يخدم الشركة كلها، فلا ينشئه
+    ولا يلغيه إلا صاحب صلاحية كل الفروع.
+    """
+
+    queryset = DeviceToken.objects.all()
     serializer_class = DeviceTokenSerializer
+    branch_field = "branch"
     http_method_names = ["get", "post", "delete", "head", "options"]
     permission_map = {"list": HR_READ, "retrieve": HR_READ, "create": HR_EDIT, "destroy": HR_EDIT}
 
     def get_queryset(self):
-        company = company_from_request(self.request)
-        if company is None:
-            return DeviceToken.objects.none()
-        return DeviceToken.objects.filter(company=company).select_related("branch")
+        # نطاق الفرع على القائمة والتفاصيل معًا: توكن فرع آخر يرد 404
+        # كأنه غير موجود، فلا يُلغى بمعرفة معرّفه.
+        return self.apply_branch_filter(super().get_queryset().select_related("branch"))
 
     def create(self, request, *args, **kwargs):
         company, error = _company_or_400(request)
@@ -168,6 +176,9 @@ class DeviceTokenViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if not label:
             return Response({"detail": "اسم الجهاز مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
         branch = branch_from_request(request)
+        if branch is None:
+            # توكن بلا فرع يقبل بصمات كل الفروع — قرار على مستوى الشركة.
+            assert_company_wide_admin(request.user, company, action="إنشاء توكن جهاز على مستوى الشركة")
         device, raw = issue_device_token(
             company, label=label, branch=branch, serial_number=request.data.get("serial_number", "")
         )
@@ -178,6 +189,9 @@ class DeviceTokenViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         # الإلغاء لا يحذف: البصمات القديمة تبقى منسوبة للجهاز في السجل.
         device = self.get_object()
+        if device.branch_id is None:
+            # إيقاف جهاز يخدم كل الفروع يقطع بصمات الشركة كلها.
+            assert_company_wide_admin(request.user, device.company, action="إلغاء توكن جهاز على مستوى الشركة")
         device.active = False
         device.save(update_fields=["active"])
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -364,12 +378,18 @@ class EInvoiceSubmissionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         return Response(EInvoiceSubmissionSerializer(submission).data)
 
 
-class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyScopedMixin, viewsets.ModelViewSet):
-    """إقرارات الزكاة — بند خليجي: شركة مصر تُرفض على السيرفر (400) لا تُخفى واجهتها فقط."""
+class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """إقرارات الزكاة — بند خليجي: شركة مصر تُرفض على السيرفر (400) لا تُخفى واجهتها فقط.
+
+    الإقرار للشركة كلها بلا فرع: إنشاؤه أو اعتماده أو سداده من مستخدم فرعي
+    يحرّك التزامًا وخزينة على مستوى الشركة، فلا تكفيه صلاحية tax:manage
+    (تقرير 16 ديسمبر، ٦/٥).
+    """
 
     country_feature = "zakat"
     queryset = ZakatReturn.objects.all()
     serializer_class = ZakatReturnSerializer
+    settings_action = "تعديل إقرار زكاة"
     permission_map = {
         "list": TAX_READ,
         "retrieve": TAX_READ,
@@ -386,6 +406,7 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyScopedMixin, viewsets.M
     def perform_create(self, serializer):
         from rest_framework.exceptions import ValidationError
 
+        self.assert_company_wide_write("إنشاء إقرار زكاة")
         # الفترة لا تتكرر: القيد في القاعدة يرمي IntegrityError (500)،
         # والرسالة هنا توضح السبب.
         period_start = serializer.validated_data.get("period_start")
@@ -403,6 +424,7 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyScopedMixin, viewsets.M
     def perform_destroy(self, instance):
         from rest_framework.exceptions import ValidationError
 
+        self.assert_company_wide_write("حذف إقرار زكاة")
         # إقرار معتمد أو مسدد لا يُحذف: قيد الاستحقاق وحركة الخزينة
         # مرتبطان به، وحذفه يتركهما بلا مستند يفسّرهما.
         if instance.status != ZakatReturn.Status.DRAFT:
@@ -410,6 +432,7 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyScopedMixin, viewsets.M
         instance.delete()
 
     def perform_update(self, serializer):
+        self.assert_company_wide_write("تعديل إقرار زكاة")
         if serializer.instance.status != ZakatReturn.Status.DRAFT:
             from rest_framework.exceptions import ValidationError
 
@@ -420,6 +443,7 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyScopedMixin, viewsets.M
 
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
+        self.assert_company_wide_write("اعتماد إقرار زكاة")
         try:
             obj = approve_zakat(self.get_object(), user=request.user)
         except ValueError as exc:
@@ -429,6 +453,10 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyScopedMixin, viewsets.M
     @action(detail=True, methods=["post"])
     def pay(self, request, pk=None):
         from treasury.models import TreasuryAccount
+
+        # السداد يبقى بصلاحية tax:manage ونطاق الفرع: محاسب الفرع يسدد من
+        # خزينة فرعه (assert_treasury_in_branch أدناه)، ولا يسدد من خزينة
+        # فرع آخر. اشتراط كل الفروع هنا كان سيمنع سدادًا مشروعًا كان يعمل.
 
         obj = self.get_object()
         treasury = TreasuryAccount.objects.filter(company=obj.company, pk=request.data.get("treasury_account")).first()
@@ -495,6 +523,9 @@ class AttendanceSettingsView(APIView):
         company, error = _company_or_400(request)
         if error:
             return error
+        # الوردية والسماح إعداد شركة واحد يطبّقه كل فرع على حساب حضوره
+        # (تقرير 16 ديسمبر، ٦/٥).
+        assert_company_wide_admin(request.user, company, action="تعديل إعدادات الحضور")
         serializer = AttendanceSettingsSerializer(get_attendance_settings(company), data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()

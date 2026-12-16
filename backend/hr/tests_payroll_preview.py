@@ -6,7 +6,6 @@
 - الأرقام مطابقة لما ينتج عن الاحتساب الفعلي بعدها.
 """
 
-
 from hr.models import BonusLine, PayrollComponent, PayrollCycle, PayrollResult
 from hr.tests import HrTestBase
 

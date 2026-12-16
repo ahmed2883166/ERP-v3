@@ -95,38 +95,38 @@ describe("WarehouseTransfersPage — عكس تحويل مرحّل", () => {
     expect(screen.queryByRole("button", { name: "عكس التحويل" })).toBeNull();
   });
 
-  it("لا ينادي الـAPI لو رفض المستخدم التأكيد", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+  it("يفتح نافذة تأكيد تشرح الأثر، ولا ينادي الـAPI لو المستخدم رجع", async () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "عكس التحويل" }));
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
-    expect(confirmSpy.mock.calls[0][0]).toContain("الكمية ترجع");
-    expect(confirmSpy.mock.calls[0][0]).toContain("5100");
+    const dialog = await screen.findByRole("dialog", { name: "تأكيد عكس التحويل" });
+    expect(dialog).toHaveTextContent("عكس التحويل WT-00011؟");
+    expect(dialog).toHaveTextContent("الكمية ترجع لمخزن المصدر بتكلفتها الأصلية");
+    expect(dialog).toHaveTextContent("5100");
+    fireEvent.click(screen.getByRole("button", { name: "رجوع" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "تأكيد عكس التحويل" })).toBeNull());
     expect(apiPost).not.toHaveBeenCalled();
-    confirmSpy.mockRestore();
   });
 
   it("ينادي endpoint العكس بعد التأكيد ويعلن رقم المستند العكسي", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "عكس التحويل" }));
+    fireEvent.click(await screen.findByRole("button", { name: "تأكيد العكس" }));
     await waitFor(() =>
       expect(apiPost).toHaveBeenCalledWith("/warehouses/transfers/11/reverse/", {
         reason: "عكس تحويل مخازن من الشاشة",
       }),
     );
     expect(await screen.findByText(/أُنشئ التحويل العكسي WT-00013/)).toBeInTheDocument();
-    confirmSpy.mockRestore();
+    expect(screen.queryByRole("dialog", { name: "تأكيد عكس التحويل" })).toBeNull();
   });
 
   it("يعرض رسالة رفض الخادم كما هي بدل رسالة عامة", async () => {
     const message =
       "طبقات التحويل الأصلي من صنف التحويل غير كافية للعكس (المتاح 3، المطلوب 4) — صُرف جزء من الكمية في مخزن الوجهة";
     vi.mocked(apiPost).mockRejectedValue(new Error(message));
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "عكس التحويل" }));
+    fireEvent.click(await screen.findByRole("button", { name: "تأكيد العكس" }));
     expect(await screen.findByText(new RegExp(message.slice(0, 40)))).toBeInTheDocument();
-    confirmSpy.mockRestore();
   });
 });

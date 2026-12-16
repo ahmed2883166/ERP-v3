@@ -43,6 +43,9 @@ export default function WarehouseTransfersPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [formError, setFormError] = useState<string | null>(null);
+  // التحويل المطلوب عكسه — نافذة تأكيد داخلية بدل window.confirm: أزرارها
+  // عربية وبنفس ثيم الشاشة (الوضع الليلي)، ورسالتها متعددة السطور.
+  const [reverseTarget, setReverseTarget] = useState<WarehouseTransfer | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useState("");
@@ -178,18 +181,10 @@ export default function WarehouseTransfersPage() {
 
   // عكس تحويل مرحّل: تأكيد صريح يشرح الأثر، ثم تمرير رسالة رفض الخادم كما هي
   // (مثل «طبقات التحويل الأصلي … غير كافية للعكس» عند صرف جزء من الكمية).
-  const reverseTransfer = async (t: WarehouseTransfer) => {
-    const from = t.to_warehouse_name ?? t.to_warehouse;
-    const to = t.from_warehouse_name ?? t.from_warehouse;
-    const ok = window.confirm(
-      `عكس التحويل ${t.number}؟\n` +
-        `• الكمية ترجع من ${from} إلى ${to} بتكلفتها الأصلية (طبقات التحويل نفسها).\n` +
-        "• قيد فرق التكلفة على 5100 بيتعكس مع القيد الأصلي.\n" +
-        "• تُنشأ نسخة تحويل عكسية مرحّلة — الأصل يفضل في السجل وموسوم «معكوس».",
-    );
-    if (!ok) return;
+  const doReverse = async (t: WarehouseTransfer) => {
     setFormError(null);
     setNotice(null);
+    setReverseTarget(null);
     try {
       const reversal = await warehousesApi.reverseTransfer(t.id, "عكس تحويل مخازن من الشاشة");
       setNotice(`أُنشئ التحويل العكسي ${reversal.number ?? reversal.id} للتحويل ${t.number}.`);
@@ -442,7 +437,7 @@ export default function WarehouseTransfersPage() {
                             variant="danger"
                             size="sm"
                             type="button"
-                            onClick={() => void reverseTransfer(t)}
+                            onClick={() => setReverseTarget(t)}
                           >
                             عكس التحويل
                           </Button>
@@ -456,6 +451,48 @@ export default function WarehouseTransfersPage() {
         )}
       </Card>
         </>
+      )}
+      {reverseTarget && (
+        <div
+          className="erp-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تأكيد عكس التحويل"
+          onClick={() => setReverseTarget(null)}
+        >
+          <div
+            className="erp-modal"
+            style={{ maxWidth: "34rem" }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="erp-modal-head">
+              <div>
+                <h2>عكس التحويل {reverseTarget.number}؟</h2>
+                <p className="muted" style={{ margin: 0 }}>
+                  يُنشأ تحويل عكسي مرحّل من{" "}
+                  {reverseTarget.to_warehouse_name ?? reverseTarget.to_warehouse} إلى{" "}
+                  {reverseTarget.from_warehouse_name ?? reverseTarget.from_warehouse}.
+                </p>
+              </div>
+            </div>
+            <ul className="muted" style={{ paddingInlineStart: "1.1rem", margin: 0 }}>
+              <li>
+                الكمية ترجع لمخزن المصدر بتكلفتها الأصلية — تُخصم طبقات التحويل نفسها،
+                لا أقدم طبقة في مخزن الوجهة.
+              </li>
+              <li>قيد فرق التكلفة على 5100 بيتعكس مع القيد الأصلي.</li>
+              <li>التحويل الأصلي يفضل في السجل موسومًا «معكوس بالمستند».</li>
+            </ul>
+            <div className="erp-modal-actions">
+              <Button variant="danger" type="button" onClick={() => void doReverse(reverseTarget)}>
+                تأكيد العكس
+              </Button>
+              <Button variant="outline-secondary" type="button" onClick={() => setReverseTarget(null)}>
+                رجوع
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

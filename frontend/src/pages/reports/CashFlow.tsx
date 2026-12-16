@@ -157,9 +157,9 @@ export function CashFlowPage() {
                   {SECTIONS.map((s) => (
                     <tr key={s.key}>
                       <td>{s.label}</td>
-                      <td>{fmtMoney(cur[s.key].inflows)}</td>
-                      <td>{fmtMoney(cur[s.key].outflows)}</td>
-                      <td>{fmtMoney(cur[s.key].net)}</td>
+                      <td className="num">{fmtMoney(cur[s.key].inflows)}</td>
+                      <td className="num">{fmtMoney(cur[s.key].outflows)}</td>
+                      <td className="num">{fmtMoney(cur[s.key].net)}</td>
                     </tr>
                   ))}
                   <tr>
@@ -174,7 +174,7 @@ export function CashFlowPage() {
                   <tr>
                     <td>رصيد النقدية أول الفترة</td>
                     <td colSpan={2}>—</td>
-                    <td>{fmtMoney(cur.opening_cash)}</td>
+                    <td className="num">{fmtMoney(cur.opening_cash)}</td>
                   </tr>
                   <tr>
                     <td>
@@ -219,9 +219,9 @@ export function CashFlowPage() {
                   {SECTIONS.map((s) => (
                     <tr key={s.key}>
                       <td>{s.label}</td>
-                      <td>{fmtMoney(rep.data!.comparison[s.key].current)}</td>
-                      <td>{fmtMoney(rep.data!.comparison[s.key].prior)}</td>
-                      <td>{fmtMoney(rep.data!.comparison[s.key].variance)}</td>
+                      <td className="num">{fmtMoney(rep.data!.comparison[s.key].current)}</td>
+                      <td className="num">{fmtMoney(rep.data!.comparison[s.key].prior)}</td>
+                      <td className="num">{fmtMoney(rep.data!.comparison[s.key].variance)}</td>
                       <td>{fmtPct(rep.data!.comparison[s.key].change_pct)}</td>
                     </tr>
                   ))}
@@ -232,8 +232,8 @@ export function CashFlowPage() {
                     <td>
                       <strong>{fmtMoney(rep.data.comparison.net_cash_flow.current)}</strong>
                     </td>
-                    <td>{fmtMoney(rep.data.comparison.net_cash_flow.prior)}</td>
-                    <td>{fmtMoney(rep.data.comparison.net_cash_flow.variance)}</td>
+                    <td className="num">{fmtMoney(rep.data.comparison.net_cash_flow.prior)}</td>
+                    <td className="num">{fmtMoney(rep.data.comparison.net_cash_flow.variance)}</td>
                     <td>{fmtPct(rep.data.comparison.net_cash_flow.change_pct)}</td>
                   </tr>
                   <tr>
@@ -243,8 +243,8 @@ export function CashFlowPage() {
                     <td>
                       <strong>{fmtMoney(rep.data.comparison.closing_cash.current)}</strong>
                     </td>
-                    <td>{fmtMoney(rep.data.comparison.closing_cash.prior)}</td>
-                    <td>{fmtMoney(rep.data.comparison.closing_cash.variance)}</td>
+                    <td className="num">{fmtMoney(rep.data.comparison.closing_cash.prior)}</td>
+                    <td className="num">{fmtMoney(rep.data.comparison.closing_cash.variance)}</td>
                     <td>{fmtPct(rep.data.comparison.closing_cash.change_pct)}</td>
                   </tr>
                 </tbody>

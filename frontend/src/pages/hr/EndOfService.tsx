@@ -117,9 +117,9 @@ export default function EndOfServicePage() {
                   <td>{s.employee_name} ({s.employee_code})</td>
                   <td className="nowrap">{fmtDateDMY(s.termination_date)}</td>
                   <td className="nowrap">{s.years_of_service} سنة و{s.months_due} شهر</td>
-                  <td>{fmtMoney(s.eos_amount)}</td>
+                  <td className="num">{fmtMoney(s.eos_amount)}</td>
                   <td className="nowrap">{fmtMoney(s.unused_leave_amount)} عن {s.unused_leave_days} يوم</td>
-                  <td>{fmtMoney(s.loan_deduction)}</td>
+                  <td className="num">{fmtMoney(s.loan_deduction)}</td>
                   <td><strong>{fmtMoney(s.net_amount)}</strong></td>
                   <td>{STATUS[s.status] ?? s.status}</td>
                   <td>

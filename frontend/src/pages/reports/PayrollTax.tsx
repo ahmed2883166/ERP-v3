@@ -166,10 +166,10 @@ export function PayrollTaxPage() {
                       <td>
                         {r.period_start} ← {r.period_end}
                       </td>
-                      <td>{fmtMoney(r.gross)}</td>
-                      <td>{r.taxable_base == null ? "—" : fmtMoney(r.taxable_base)}</td>
-                      <td>{fmtMoney(r.tax)}</td>
-                      <td>{fmtMoney(r.net_pay)}</td>
+                      <td className="num">{fmtMoney(r.gross)}</td>
+                      <td className="num">{r.taxable_base == null ? "—" : fmtMoney(r.taxable_base)}</td>
+                      <td className="num">{fmtMoney(r.tax)}</td>
+                      <td className="num">{fmtMoney(r.net_pay)}</td>
                     </tr>
                   ))}
                 </tbody>

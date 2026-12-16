@@ -135,18 +135,18 @@ export default function StockMovementsPage() {
             <EmptyState title="لا توجد حركات في هذه الفترة." />
           ) : (
             <div className="table-wrap">
-              <table className="table">
+              <table className="table table--freeze-2">
                 <thead>
                   <tr>
                     <th>التاريخ</th>
                     <th>الصنف</th>
                     <th>النوع</th>
                     <th>المستند</th>
-                    <th>داخل</th>
-                    <th>خارج</th>
-                    <th>تكلفة الوحدة</th>
-                    <th>التكلفة</th>
-                    <th>الرصيد الجاري</th>
+                    <th className="num">داخل</th>
+                    <th className="num">خارج</th>
+                    <th className="num">تكلفة الوحدة</th>
+                    <th className="num">التكلفة</th>
+                    <th className="num">الرصيد الجاري</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -159,11 +159,11 @@ export default function StockMovementsPage() {
                         {r.source_type ?? "—"}
                         {r.source_id ? ` #${r.source_id}` : ""}
                       </td>
-                      <td>{Number(r.quantity_in) || "—"}</td>
-                      <td>{Number(r.quantity_out) || "—"}</td>
-                      <td>{r.unit_cost != null ? fmtMoney(Number(r.unit_cost)) : "—"}</td>
-                      <td>{r.total_cost != null ? fmtMoney(Number(r.total_cost)) : "—"}</td>
-                      <td>
+                      <td className="num">{Number(r.quantity_in) || "—"}</td>
+                      <td className="num">{Number(r.quantity_out) || "—"}</td>
+                      <td className="num">{r.unit_cost != null ? fmtMoney(Number(r.unit_cost)) : "—"}</td>
+                      <td className="num">{r.total_cost != null ? fmtMoney(Number(r.total_cost)) : "—"}</td>
+                      <td className="num">
                         <strong>{r.balance}</strong>
                       </td>
                     </tr>

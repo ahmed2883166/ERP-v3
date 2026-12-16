@@ -210,9 +210,9 @@ export default function SupplierAdvancesPage() {
                       <td>{adv.supplier_name ?? "—"}</td>
                       <td>{adv.treasury_account_name ?? "—"}</td>
                       <LedgerAccountCell code={adv.ledger_account_code} name={adv.ledger_account_name} />
-                      <td>{fmtMoney(adv.amount)}</td>
-                      <td>{fmtMoney(adv.consumed_amount)}</td>
-                      <td>{fmtMoney(adv.remaining_amount)}</td>
+                      <td className="num">{fmtMoney(adv.amount)}</td>
+                      <td className="num">{fmtMoney(adv.consumed_amount)}</td>
+                      <td className="num">{fmtMoney(adv.remaining_amount)}</td>
                       <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
                       <td>
                         {canReverse && adv.status !== "REVERSED" && Number(adv.consumed_amount) === 0 && (

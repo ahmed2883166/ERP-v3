@@ -442,7 +442,7 @@ export default function FiscalYearsPage() {
                           <td>{r.code}</td>
                           <td>{r.name}</td>
                           <td>{plKindAr(r.kind)}</td>
-                          <td>{fmtMoney(r.balance)}</td>
+                          <td className="num">{fmtMoney(r.balance)}</td>
                           <td>{r.kind?.toUpperCase() === "REVENUE" ? "مدين" : "دائن"}</td>
                         </tr>
                       ))}

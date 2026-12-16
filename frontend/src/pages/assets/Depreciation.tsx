@@ -142,7 +142,7 @@ export default function DepreciationPage() {
                   {result.posted.map((p) => (
                     <tr key={p.asset}>
                       <td>{p.asset}</td>
-                      <td>{fmtMoney(p.amount)}</td>
+                      <td className="num">{fmtMoney(p.amount)}</td>
                       <td>{p.journal ?? "—"}</td>
                     </tr>
                   ))}
@@ -184,7 +184,7 @@ export default function DepreciationPage() {
                     <td>{d.asset_code} — {d.asset_name}</td>
                     <td>{d.component_code ?? "الجزء الأساسي"}</td>
                     <td className="nowrap">{fmtDateDMY(d.period_date)}</td>
-                    <td>{fmtMoney(d.amount)}</td>
+                    <td className="num">{fmtMoney(d.amount)}</td>
                     <td>{d.is_partial ? "نعم" : "لا"}</td>
                     <td>{d.journal_number ?? "—"}</td>
                   </tr>

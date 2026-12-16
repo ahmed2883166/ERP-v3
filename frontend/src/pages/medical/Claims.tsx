@@ -160,8 +160,8 @@ export default function ClaimsPage() {
                     <td>{docNumber(c)}</td>
                     <td>{c.invoice_number || `#${c.invoice}`}</td>
                     <td>{c.patient_name ?? "—"}</td>
-                    <td>{fmtMoney(c.claimed_amount)}</td>
-                    <td>{c.approved_amount != null ? fmtMoney(c.approved_amount) : "—"}</td>
+                    <td className="num">{fmtMoney(c.claimed_amount)}</td>
+                    <td className="num">{c.approved_amount != null ? fmtMoney(c.approved_amount) : "—"}</td>
                     <td><StatusPill status={c.status} labels={CLAIM_STATUS_AR} /></td>
                     <td>
                       <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>

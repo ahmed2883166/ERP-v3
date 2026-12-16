@@ -282,7 +282,7 @@ export default function TransfersPage() {
                       <td>{selectedAsset.branch_name ?? "—"}</td>
                       <td>{selectedAsset.location || "—"}</td>
                       <td>{selectedAsset.custodian || "—"}</td>
-                      <td>{fmtMoney(selectedAsset.net_book_value)}</td>
+                      <td className="num">{fmtMoney(selectedAsset.net_book_value)}</td>
                     </tr>
                   </tbody>
                 </table>

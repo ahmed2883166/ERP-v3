@@ -210,6 +210,8 @@ export const MODULE_LABELS: Record<string, string> = {
 export interface NavGroupDef {
   key: string;
   label: string;
+  /** مفتاح الأيقونة الموحّدة للقسم (تُرسم بـCSS mask). */
+  icon?: string;
   test: (m: MenuItem) => boolean;
   /** مجموعات فرعية داخل المجموعة (تُعرض مطوية تحت اسمها). */
   children?: NavGroupDef[];
@@ -224,77 +226,126 @@ export interface NavGroupDef {
  *  ثم خط فاصل وكتلة أخيرة واحدة للتنبيهات والرقابة والنسخ الاحتياطي والإعدادات. */
 export const NAV_GROUP_DEFS: NavGroupDef[] = [
   {
-    key: "accounting",
-    label: "المالية والمحاسبة",
-    test: (m) =>
-      m.module === "accounting" ||
-      m.module === "currency" ||
-      m.module === "budgets" ||
-      m.module === "approvals",
+    key: "ops",
+    label: "التشغيل اليومي",
+    icon: "cart",
+    test: () => false,
+    children: [
+      {
+        key: "sales",
+        label: "المبيعات",
+        icon: "cart",
+        test: (m) =>
+          (m.module === "retail" &&
+            [
+              "/retail/products",
+              "/retail/invoices",
+              "/retail/quotations",
+              "/retail/orders",
+              "/retail/returns",
+              "/retail/receipts",
+              "/retail/customer-advances",
+              "/retail/pos",
+            ].includes(m.path)) ||
+          // تقارير المبيعات تبقى تحت قسم المبيعات، لا في قسم التقارير.
+          [
+            "/reports/sales-by-product",
+            "/reports/sales-by-customer",
+            "/reports/sales-by-period",
+          ].includes(m.path) ||
+          m.module === "price_lists",
+      },
+      {
+        key: "purchasing",
+        label: "المشتريات",
+        icon: "box",
+        test: (m) =>
+          m.module === "purchasing" ||
+          m.module === "procurement" ||
+          // تقارير المشتريات تحت قسم المشتريات.
+          [
+            "/reports/purchase-analytics",
+            "/reports/purchase-price-variance",
+            "/reports/top-suppliers",
+          ].includes(m.path),
+      },
+      {
+        key: "inventory",
+        label: "المخازن",
+        icon: "warehouse",
+        test: (m) =>
+          m.module === "warehouses" ||
+          [
+            "/retail/stock",
+            "/retail/opening-stock",
+            "/retail/transfers",
+            "/retail/adjustments",
+            "/retail/delivery-notes",
+            "/retail/stock-counts",
+            "/retail/stock-movements",
+            "/retail/cost-layers",
+            "/retail/batches",
+            "/retail/nrv-assessments",
+            "/reports/stock",
+            "/reports/stock-ledger",
+          ].includes(m.path),
+      },
+    ],
   },
   {
-    key: "taxes",
-    label: "الضرائب",
-    test: (m) =>
-      m.module === "tax" || ["/reports/payroll-tax", "/reports/sales-tax"].includes(m.path),
-  },
-  {
-    key: "sales",
-    label: "المبيعات",
-    test: (m) =>
-      (m.module === "retail" &&
-        [
-          "/retail/products",
-          "/retail/invoices",
-          "/retail/quotations",
-          "/retail/orders",
-          "/retail/returns",
-          "/retail/receipts",
-          "/retail/customer-advances",
-          "/retail/pos",
-        ].includes(m.path)) ||
-      // تقارير المبيعات تبقى تحت قسم المبيعات، لا في قسم التقارير.
-      ["/reports/sales-by-product", "/reports/sales-by-customer", "/reports/sales-by-period"].includes(
-        m.path,
-      ) ||
-      m.module === "price_lists",
-  },
-  {
-    key: "purchasing",
-    label: "المشتريات",
-    test: (m) =>
-      m.module === "purchasing" ||
-      m.module === "procurement" ||
-      // تقارير المشتريات تحت قسم المشتريات.
-      [
-        "/reports/purchase-analytics",
-        "/reports/purchase-price-variance",
-        "/reports/top-suppliers",
-      ].includes(m.path),
-  },
-  {
-    key: "inventory",
-    label: "المخازن",
-    test: (m) =>
-      m.module === "warehouses" ||
-      [
-        "/retail/stock",
-        "/retail/opening-stock",
-        "/retail/transfers",
-        "/retail/adjustments",
-        "/retail/delivery-notes",
-        "/retail/stock-counts",
-        "/retail/stock-movements",
-        "/retail/cost-layers",
-        "/retail/batches",
-        "/retail/nrv-assessments",
-        "/reports/stock",
-        "/reports/stock-ledger",
-      ].includes(m.path),
+    key: "finance",
+    label: "المالية",
+    icon: "wallet",
+    test: () => false,
+    children: [
+      {
+        key: "accounting",
+        label: "المحاسبة",
+        icon: "book",
+        test: (m) =>
+          m.module === "accounting" ||
+          m.module === "currency" ||
+          m.module === "budgets" ||
+          m.module === "approvals",
+      },
+      {
+        key: "taxes",
+        label: "الضرائب",
+        icon: "percent",
+        test: (m) =>
+          m.module === "tax" ||
+          [
+            "/reports/payroll-tax",
+            "/reports/sales-tax",
+            // تكاملات الضرائب (الفاتورة الإلكترونية والزكاة) تحت قسم الضرائب.
+            "/integrations/e-invoice",
+            "/integrations/zakat",
+          ].includes(m.path),
+      },
+      {
+        key: "treasury",
+        label: "النقدية والبنوك",
+        icon: "bank",
+        test: (m) =>
+          m.module === "treasury" ||
+          m.module === "reconciliation" ||
+          m.module === "cheques" ||
+          m.module === "petty_cash" ||
+          m.module === "cash_commitments",
+      },
+      {
+        key: "expenses",
+        label: "العهد والمصروفات",
+        icon: "receipt",
+        test: (m) =>
+          m.module === "custody" || m.module === "accruals" || m.module === "cost_centers",
+      },
+    ],
   },
   {
     key: "hr",
     label: "الموارد البشرية",
+    icon: "users",
     test: (m) => m.module === "hr" || m.path === "/reports/social-insurance",
     children: [
       {
@@ -302,15 +353,21 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         // اسم المجموعة الفرعية لا يكرر اسم أول بند تحتها («الموظفون»)
         label: "شؤون الموظفين",
         test: (m) =>
-          ["/hr/employees", "/hr/departments", "/hr/job-grades", "/hr/job-positions", "/hr/annual-ledger"].includes(
-            m.path,
-          ),
+          [
+            "/hr/employees",
+            "/hr/departments",
+            "/hr/job-grades",
+            "/hr/job-positions",
+            "/hr/annual-ledger",
+          ].includes(m.path),
       },
       {
         key: "hr-attendance",
         label: "الحضور والإجازات",
         test: (m) =>
-          ["/hr/attendance", "/hr/leave", "/hr/leave-policy"].includes(m.path),
+          ["/hr/attendance", "/hr/leave", "/hr/leave-policy", "/integrations/fingerprint"].includes(
+            m.path,
+          ),
       },
       {
         key: "hr-payroll",
@@ -326,100 +383,59 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       },
       {
         key: "hr-other",
+        // بقية بنود الموارد البشرية وحدها — لا تبتلع بنود مجموعات أخرى.
         label: "أخرى",
-        test: () => true,
+        test: (m) => m.module === "hr" || m.path === "/reports/social-insurance",
       },
     ],
   },
   {
-    key: "contracting",
-    label: "المقاولات والمشاريع",
-    test: (m) => m.module === "contracting",
-  },
-  {
-    key: "assets",
-    label: "الأصول الثابتة",
-    test: (m) => m.module === "assets",
-  },
-  {
-    key: "treasury",
-    label: "الخزينة والبنوك",
-    test: (m) =>
-      m.module === "treasury" ||
-      m.module === "reconciliation" ||
-      m.module === "cheques" ||
-      m.module === "petty_cash" ||
-      m.module === "cash_commitments",
-  },
-  {
-    key: "expenses",
-    label: "العهد والمصروفات",
-    test: (m) =>
-      m.module === "custody" || m.module === "accruals" || m.module === "cost_centers",
-  },
-  {
-    key: "services",
-    label: "الخدمات",
-    test: (m) => m.module === "services",
-  },
-  {
-    key: "logistics",
-    label: "نقل البضائع",
-    test: (m) => m.module === "logistics",
-  },
-  {
-    key: "medical",
-    label: "القطاع الطبي",
-    test: (m) => m.module === "medical",
-  },
-  {
-    key: "restaurant",
-    label: "مطعم (مثال)",
-    test: (m) => m.module === "restaurant",
+    key: "projects",
+    label: "المشروعات والأصول",
+    icon: "building",
+    test: () => false,
+    children: [
+      { key: "contracting", label: "المقاولات والمشاريع", test: (m) => m.module === "contracting" },
+      { key: "assets", label: "الأصول الثابتة", test: (m) => m.module === "assets" },
+      { key: "services", label: "الخدمات", test: (m) => m.module === "services" },
+      { key: "logistics", label: "نقل البضائع", test: (m) => m.module === "logistics" },
+      { key: "medical", label: "القطاع الطبي", test: (m) => m.module === "medical" },
+      { key: "restaurant", label: "مطعم (مثال)", test: (m) => m.module === "restaurant" },
+    ],
   },
   {
     key: "partners",
-    label: "الشركاء",
-    test: (m) => m.module === "partners",
+    label: "الشركاء والتقارير",
+    icon: "report",
+    test: () => false,
+    children: [
+      { key: "partners", label: "الشركاء", test: (m) => m.module === "partners" },
+      { key: "reports", label: "القوائم المالية والتقارير", test: (m) => m.module === "reports" },
+    ],
   },
   {
-    key: "data",
-    label: "البيانات",
-    test: (m) => m.module === "import_export",
-  },
-  {
-    key: "reports",
-    label: "القوائم المالية والتقارير",
-    test: (m) => m.module === "reports",
-  },
-  {
+    key: "admin",
+    label: "الإدارة والإعدادات",
+    icon: "settings",
     bottom: true,
-    key: "alerts",
-    label: "التنبيهات",
-    test: (m) => m.module === "alerts",
+    test: () => false,
+    children: [
+      { key: "alerts", label: "تنبيهات النظام", test: (m) => m.module === "alerts" },
+      { key: "audit", label: "الرقابة", test: (m) => m.module === "audit" },
+      { key: "backup", label: "النسخ والاسترجاع", test: (m) => m.module === "backup" },
+      { key: "data", label: "البيانات", test: (m) => m.module === "import_export" },
+      {
+        key: "settings",
+        label: "الإعدادات",
+        test: (m) =>
+          m.module === "modules" ||
+          m.module === "permissions" ||
+          m.module === "core" ||
+          m.module === "notifications",
+      },
+    ],
   },
-  {
-    bottom: true,
-    key: "audit",
-    label: "الرقابة",
-    test: (m) => m.module === "audit",
-  },
-  {
-    bottom: true,
-    key: "backup",
-    label: "النسخ الاحتياطي",
-    test: (m) => m.module === "backup",
-  },
-  {
-    bottom: true,
-    key: "settings",
-    label: "الإعدادات",
-    test: (m) =>
-      m.module === "modules" ||
-      m.module === "permissions" ||
-      m.module === "core" ||
-      m.module === "notifications",
-  },
+
 ];
 
 export interface NavGroup {
@@ -437,8 +453,13 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
   const groups: NavGroup[] = [];
   const used = new Set<string>();
   for (const def of NAV_GROUP_DEFS) {
-    // أول قسم يكسب: البند الذي دخل مجموعة سابقة لا يتكرر في مجموعة تالية.
-    const candidates = menus.filter((m) => m.path !== "/" && !used.has(m.path) && def.test(m));
+    // مجموعة حاوية (بلا بنود مباشرة): مرشّحوها هم بنود أبنائها.
+    const candidates = menus.filter(
+      (m) =>
+        m.path !== "/" &&
+        !used.has(m.path) &&
+        (def.test(m) || (def.children ?? []).some((child) => child.test(m))),
+    );
     if (candidates.length === 0) continue;
     if (def.children && def.children.length > 0) {
       // مجموعات فرعية: كل عنصر يدخل أول مجموعة فرعية تطابقه.

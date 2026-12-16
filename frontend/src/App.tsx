@@ -508,6 +508,7 @@ function Shell({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     className="nav-group-toggle"
+                    data-group={g.key}
                     aria-expanded={groupOpen}
                     onClick={() => toggleGroup(g.key)}
                   >

@@ -27,6 +27,7 @@ import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { AttachmentsCard } from "../../components/Attachments";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 /**
@@ -432,7 +433,7 @@ export default function ChequesPage() {
                         />
                       </td>
                       <td>{inv.number ?? inv.id}</td>
-                      <td>{fmtMoney(remaining)}</td>
+                      <td className="num">{fmtMoney(remaining)}</td>
                       <td>
                         <input
                           type="number"
@@ -551,7 +552,7 @@ export default function ChequesPage() {
                     <td>{c.kind_display}</td>
                     <td>{c.partner_name || "—"}</td>
                     <td>{c.bank_name}</td>
-                    <td>{fmtMoney(c.amount)}</td>
+                    <td className="num">{fmtMoney(c.amount)}</td>
                     <td className="nowrap">
                       <div>{fmtDateDMY(c.issue_date)}</div>
                       <div className="text-muted" style={{ fontSize: "0.75rem" }}>
@@ -581,6 +582,7 @@ export default function ChequesPage() {
                       >
                         {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
                       </button>{" "}
+                      <RowActions>
                       {(c.status === "PENDING" || c.status === "DUE") && (
                         <>
                           <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
@@ -659,6 +661,7 @@ export default function ChequesPage() {
                           ارتداد
                         </Button>
                       )}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}

@@ -300,7 +300,7 @@ export default function PatientsPage() {
                     <td>{p.phone || "—"}</td>
                     <td>{p.blood_type || "—"}</td>
                     <td>{p.insurance_company || "—"}</td>
-                    <td>{p.insurance_coverage_pct != null ? `${fmtMoney(p.insurance_coverage_pct)}%` : "—"}</td>
+                    <td className="num">{p.insurance_coverage_pct != null ? `${fmtMoney(p.insurance_coverage_pct)}%` : "—"}</td>
                     <td>{p.emergency_contact_phone || "—"}</td>
                     <td>
                       {canEdit && (

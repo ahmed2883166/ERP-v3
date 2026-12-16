@@ -216,7 +216,7 @@ function SummaryTable({ data, tab, from, to }: { data?: PurchaseAnalytics | null
                     <td>{r.quantity ?? "—"}</td>
                   </>
                 )}
-                <td>{fmtMoney(Number(r.total))}</td>
+                <td className="num">{fmtMoney(Number(r.total))}</td>
               </tr>
             ))}
           </tbody>
@@ -252,8 +252,8 @@ function VarianceTable({ data }: { data?: PurchaseAnalytics | null }) {
                 <td className="nowrap">{fmtDateDMY(r.order_date)}</td>
                 <td>{r.supplier_name ?? "—"}</td>
                 <td>{r.product_name ?? "—"}</td>
-                <td>{fmtMoney(Number(r.old_price ?? 0))}</td>
-                <td>{fmtMoney(Number(r.new_price ?? 0))}</td>
+                <td className="num">{fmtMoney(Number(r.old_price ?? 0))}</td>
+                <td className="num">{fmtMoney(Number(r.new_price ?? 0))}</td>
                 <td style={{ color: v > 0 ? "var(--danger, red)" : v < 0 ? "green" : undefined }}>
                   {v > 0 ? "+" : ""}
                   {v}%

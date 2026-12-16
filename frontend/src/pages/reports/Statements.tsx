@@ -109,8 +109,8 @@ export function ComparisonTable({
             <tr key={r.label}>
               <td>{r.bold ? <strong>{r.label}</strong> : r.label}</td>
               <td>{r.bold ? <strong>{fmtMoney(r.line.current)}</strong> : fmtMoney(r.line.current)}</td>
-              {!priorEmpty && <td>{fmtMoney(r.line.prior)}</td>}
-              {!varianceEmpty && <td>{fmtMoney(r.line.variance)}</td>}
+              {!priorEmpty && <td className="num">{fmtMoney(r.line.prior)}</td>}
+              {!varianceEmpty && <td className="num">{fmtMoney(r.line.variance)}</td>}
               {!changeEmpty && <td>{fmtPct(r.line.change_pct)}</td>}
             </tr>
           ))}

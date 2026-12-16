@@ -22,6 +22,7 @@ import { inputValue, readInput } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 // تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
@@ -371,6 +372,7 @@ export default function TransfersPage() {
                         >
                           {receiptsFor === t.id ? "إخفاء الاستلامات" : "الاستلامات"}
                         </Button>
+                        <RowActions>
                         {canPost && (
                           <>
                           {t.status === "DRAFT" && (
@@ -393,6 +395,7 @@ export default function TransfersPage() {
                           )}
                           </>
                         )}
+                        </RowActions>
                       </td>
                     </tr>
                     {receiptsFor === t.id && (

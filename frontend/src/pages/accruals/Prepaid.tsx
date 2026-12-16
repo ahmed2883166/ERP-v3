@@ -24,6 +24,7 @@ import { todayISO } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { RowActions } from "../../components/RowActions";
 
 const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
@@ -384,16 +385,14 @@ export default function PrepaidPage() {
                   <td className="num nowrap">{fmtMoney(p.monthly_amount)} × {p.months_amortized}/{p.months}</td>
                   <td className="num">{fmtMoney(p.remaining_balance)}</td>
                   <td>{STATUS_LABELS[p.status] ?? p.status}</td>
-                  <td className="row-actions nowrap">
-                    <button
-                      type="button"
-                      className="btn-small"
-                      title="جدول الاستهلاك"
-                      aria-label="جدول الاستهلاك"
-                      onClick={() => loadSchedule(p.id)}
+                  <td className="row-actions">
+                    <RowActions
+                      primary={
+                        <button type="button" className="btn-small" onClick={() => loadSchedule(p.id)}>
+                          الجدول
+                        </button>
+                      }
                     >
-                      ☰
-                    </button>{" "}
                     {canPost && p.status === "ACTIVE" && next && (
                       <button
                         type="button"
@@ -416,6 +415,7 @@ export default function PrepaidPage() {
                         ↺
                       </button>
                     )}
+                    </RowActions>
                   </td>
                 </tr>
               );
@@ -445,7 +445,7 @@ export default function PrepaidPage() {
                 return (
                   <tr key={`${row.year}-${row.month}`}>
                     <td>{monthName(row.year, row.month)}</td>
-                    <td>{fmtMoney(Number(row.amount))}</td>
+                    <td className="num">{fmtMoney(Number(row.amount))}</td>
                     <td>{row.amortized ? "مُستهلك" : "لم يُستهلك"}</td>
                     <td>
                       {canReverse && posted && (

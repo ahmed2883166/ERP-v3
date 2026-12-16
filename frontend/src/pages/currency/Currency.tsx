@@ -278,7 +278,7 @@ export function CurrencyPage() {
                       {r.currency_code} — {r.currency_name}
                     </td>
                     <td className="nowrap">{fmtDateDMY(r.rate_date)}</td>
-                    <td>{r.rate}</td>
+                    <td className="num">{r.rate}</td>
                     {canManage && (
                       <td>
                         <button
@@ -360,9 +360,9 @@ export function CurrencyPage() {
                         <td>
                           {d.balance_fc} {preview.currency}
                         </td>
-                        <td>{fmtMoney(d.balance_base)}</td>
-                        <td>{fmtMoney(d.target_base)}</td>
-                        <td>{fmtMoney(d.difference)}</td>
+                        <td className="num">{fmtMoney(d.balance_base)}</td>
+                        <td className="num">{fmtMoney(d.target_base)}</td>
+                        <td className="num">{fmtMoney(d.difference)}</td>
                       </tr>
                     ))}
                     <tr>

@@ -184,15 +184,15 @@ export function OpeningEntryPage() {
                 <tbody>
                   <tr>
                     <td>أرصدة افتتاحية — عملاء (1100)</td>
-                    <td>{fmtMoney(covered.customers_opening)}</td>
+                    <td className="num">{fmtMoney(covered.customers_opening)}</td>
                   </tr>
                   <tr>
                     <td>أرصدة افتتاحية — مورّدون (2000)</td>
-                    <td>{fmtMoney(covered.suppliers_opening)}</td>
+                    <td className="num">{fmtMoney(covered.suppliers_opening)}</td>
                   </tr>
                   <tr>
                     <td>أرصدة افتتاحية — خزينة وبنوك (كل حساب مرتبط بخزينة)</td>
-                    <td>{fmtMoney(covered.treasury_opening)}</td>
+                    <td className="num">{fmtMoney(covered.treasury_opening)}</td>
                   </tr>
                 </tbody>
               </table>
@@ -284,17 +284,17 @@ export function OpeningEntryPage() {
                       <td>
                         <strong>3100 — رصيد افتتاحي (فرق الموازنة، يُحسب تلقائيًا)</strong>
                       </td>
-                      <td>{totals.diff < 0 ? fmtMoney(-totals.diff) : "—"}</td>
-                      <td>{totals.diff > 0 ? fmtMoney(totals.diff) : "—"}</td>
+                      <td className="num">{totals.diff < 0 ? fmtMoney(-totals.diff) : "—"}</td>
+                      <td className="num">{totals.diff > 0 ? fmtMoney(totals.diff) : "—"}</td>
                     </tr>
                     <tr>
                       <td>
                         <strong>الإجمالي</strong>
                       </td>
-                      <td>
+                      <td className="num">
                         <strong>{fmtMoney(totals.debit + (totals.diff < 0 ? -totals.diff : 0))}</strong>
                       </td>
-                      <td>
+                      <td className="num">
                         <strong>{fmtMoney(totals.credit + (totals.diff > 0 ? totals.diff : 0))}</strong>
                       </td>
                     </tr>

@@ -391,8 +391,8 @@ export default function ReconciliationPage() {
                 <tr key={r.id}>
                   <td>{r.treasury_account_name}</td>
                   <td>{r.period}</td>
-                  <td>{fmtMoney(r.statement_balance)}</td>
-                  <td>{r.difference != null ? fmtMoney(r.difference) : "—"}</td>
+                  <td className="num">{fmtMoney(r.statement_balance)}</td>
+                  <td className="num">{r.difference != null ? fmtMoney(r.difference) : "—"}</td>
                   <td>
                     <DocumentStatusBadge status={r.status} />
                   </td>
@@ -616,7 +616,7 @@ export default function ReconciliationPage() {
                     <tr key={l.id}>
                       <td className="nowrap">{fmtDateDMY(l.line_date)}</td>
                       <td>{l.description || "—"}</td>
-                      <td>{fmtMoney(l.amount)}</td>
+                      <td className="num">{fmtMoney(l.amount)}</td>
                       <td>{l.matched_entry_number ?? "غير مطابَق"}</td>
                       <td>
                         {selected.status === "DRAFT" && (
@@ -706,8 +706,8 @@ export default function ReconciliationPage() {
                       <td>{i.number}</td>
                       <td className="nowrap">{fmtDateDMY(i.entry_date)}</td>
                       <td>{i.description || "—"}</td>
-                      <td>{fmtMoney(i.debit)}</td>
-                      <td>{fmtMoney(i.credit)}</td>
+                      <td className="num">{fmtMoney(i.debit)}</td>
+                      <td className="num">{fmtMoney(i.credit)}</td>
                       <td>
                         {i.matched
                           ? "مطابَق"

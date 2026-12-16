@@ -851,3 +851,174 @@ textarea:focus,
   font-size: 13px;
   color: var(--muted);
 }
+/* ============================================================
+   القائمة الجانبية — ضبط الشكل (ديسمبر ٢٠٢٦)
+   ستة أقسام عليا فقط، كل قسم يفتح بنودًا/مجموعات فرعية تحته.
+   كل القيم من متغيّرات الثيم — لا لون جديد ولا هوية جديدة.
+   ============================================================ */
+
+/* القائمة نفسها: هي اللي بتمرّ، وآخر بند ما يتقصّ */
+.sidebar .nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  gap: 2px;
+  padding: 0.5rem 0.55rem 1.75rem;
+  scrollbar-width: thin;
+}
+.sidebar .nav::-webkit-scrollbar {
+  width: 8px;
+}
+.sidebar .nav::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+/* عنوان القسم: صف ثابت الارتفاع، واضح، وبلا أيقونات مختلفة الطراز */
+.sidebar .nav-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 0.7rem;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--sidebar-text);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-align: start;
+  cursor: pointer;
+}
+.sidebar .nav-group-toggle:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.sidebar .nav-group-toggle > span:first-of-type {
+  flex: 1 1 auto;
+}
+.sidebar .nav-group-toggle .caret {
+  font-size: 0.7rem;
+  color: var(--sidebar-dim);
+  transition: transform 0.15s ease;
+}
+.sidebar .nav-group-toggle .caret.open {
+  transform: rotate(180deg);
+}
+
+/* أيقونة واحدة لكل قسم: نفس المقاس ونفس سماكة الخط (mask على SVG) */
+.sidebar .nav-group-toggle::before {
+  content: "";
+  flex: 0 0 auto;
+  inline-size: 18px;
+  block-size: 18px;
+  background-color: currentColor;
+  opacity: 0.75;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: 18px 18px;
+  mask-size: 18px 18px;
+}
+
+/* مجموعة فرعية: عنوان أصغر، وبند نهائي بصف ثابت الارتفاع */
+.sidebar .nav-subgroup-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 0.7rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sidebar-dim);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+.sidebar .nav-subgroup-toggle:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--sidebar-text);
+}
+.sidebar .nav-subgroup-toggle > span:first-of-type {
+  flex: 1 1 auto;
+}
+.sidebar .nav-subgroup-toggle .caret {
+  font-size: 0.65rem;
+  transition: transform 0.15s ease;
+}
+.sidebar .nav-subgroup-toggle .caret.open {
+  transform: rotate(180deg);
+}
+
+.sidebar .nav-group-items,
+.sidebar .nav-subgroup-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0 4px;
+}
+
+/* البند: ارتفاع ثابت 34px، وحشو موحّد، ومحاذاة عمودية */
+.sidebar .nav a {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 0.8rem 0 2.35rem;
+  border-radius: 8px;
+  color: var(--sidebar-text);
+  font-size: 0.86rem;
+  font-weight: 500;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* البند النشط: خلفية خفيفة + خط جانبي واضح (بداية السطر في RTL) */
+.sidebar .nav a.active {
+  background: rgba(var(--accent-rgb), 0.16);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
+
+/* الكتلة السفلية (إدارة/رقابة/نسخ احتياطي) مفصولة بخط هادئ */
+.sidebar .nav-group-admin {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  margin-top: 0.5rem;
+  padding-top: 0.4rem;
+}
+
+/* أيقونات الأقسام الستة — نفس الشبكة ونفس سماكة الخط */
+.sidebar .nav-group-toggle[data-group="ops"]::before {
+  -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='20' r='1.6'/%3E%3Ccircle cx='18' cy='20' r='1.6'/%3E%3Cpath d='M2 3h3l2.6 12h11.2L21 7H6'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='20' r='1.6'/%3E%3Ccircle cx='18' cy='20' r='1.6'/%3E%3Cpath d='M2 3h3l2.6 12h11.2L21 7H6'/%3E%3C/svg%3E");
+}
+.sidebar .nav-group-toggle[data-group="finance"]::before {
+  -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='6' width='19' height='13' rx='2.5'/%3E%3Cpath d='M2.5 10.5h19'/%3E%3Cpath d='M6 15h4'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='6' width='19' height='13' rx='2.5'/%3E%3Cpath d='M2.5 10.5h19'/%3E%3Cpath d='M6 15h4'/%3E%3C/svg%3E");
+}
+.sidebar .nav-group-toggle[data-group="hr"]::before {
+  -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.4'/%3E%3Cpath d='M2.5 20c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6'/%3E%3Cpath d='M17 11.2a3 3 0 1 0 0-6'/%3E%3Cpath d='M18.4 14.6c2.1.6 3.4 2.2 3.4 4.4'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='8' r='3.4'/%3E%3Cpath d='M2.5 20c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6'/%3E%3Cpath d='M17 11.2a3 3 0 1 0 0-6'/%3E%3Cpath d='M18.4 14.6c2.1.6 3.4 2.2 3.4 4.4'/%3E%3C/svg%3E");
+}
+.sidebar .nav-group-toggle[data-group="projects"]::before {
+  -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 21h18'/%3E%3Cpath d='M5 21V8l7-4 7 4v13'/%3E%3Cpath d='M9.5 21v-5h5v5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 21h18'/%3E%3Cpath d='M5 21V8l7-4 7 4v13'/%3E%3Cpath d='M9.5 21v-5h5v5'/%3E%3C/svg%3E");
+}
+.sidebar .nav-group-toggle[data-group="partners"]::before {
+  -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V4h9l2 3h5v13z'/%3E%3Cpath d='M8 12h8'/%3E%3Cpath d='M8 16h5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V4h9l2 3h5v13z'/%3E%3Cpath d='M8 12h8'/%3E%3Cpath d='M8 16h5'/%3E%3C/svg%3E");
+}
+.sidebar .nav-group-toggle[data-group="admin"]::before {
+  -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14.9H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 7a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 9 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14.9H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 7a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 9 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z'/%3E%3C/svg%3E");
+}

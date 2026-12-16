@@ -67,7 +67,7 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
             <tr key={item.id}>
               <td>{item.customer_name}</td><td>{item.name}</td>
               <td>{item.kind === "DEDUCTION" ? "خصم" : "إضافة"}</td>
-              <td>{item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)}</td>
+              <td className="num">{item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)}</td>
               <td>{item.account_name}</td><td>{item.tax_rate}</td>
               <td>{item.apply_by_default ? "نعم" : "لا"}</td><td>{item.is_active ? "نعم" : "لا"}</td>
               {(canEdit || canDelete) && <td style={{ whiteSpace: "nowrap" }}>

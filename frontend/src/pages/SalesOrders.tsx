@@ -34,6 +34,7 @@ import { AttachmentsCard } from "../components/Attachments";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 const STATUS_OPTIONS = [
@@ -312,10 +313,13 @@ export default function SalesOrdersPage() {
                       </td>
                       {showActions && (
                         <td className="row-actions">
-                          {canView && <PrintDocumentButton
-                            docType="sales_order"
-                            id={o.id}
-                          />}
+                          <RowActions
+                            primary={
+                              canView ? (
+                                <PrintDocumentButton docType="sales_order" id={o.id} />
+                              ) : null
+                            }
+                          >
                           {canEdit && o.status === "DRAFT" && (
                             <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "confirm")}
                             >
@@ -344,6 +348,7 @@ export default function SalesOrdersPage() {
                                 إلغاء
                               </Button>
                             )}
+                          </RowActions>
                         </td>
                       )}
                     </tr>

@@ -86,10 +86,10 @@ export default function PurchaseInvoiceDetailPage() {
                 <tr><td>الفرع</td><td>{doc.branch_name ?? "—"}</td></tr>
                 <tr><td>التاريخ</td><td className="nowrap">{fmtDateDMY(doc.invoice_date)}</td></tr>
                 {doc.due_date && <tr><td>الاستحقاق</td><td className="nowrap">{fmtDateDMY(doc.due_date)}</td></tr>}
-                <tr><td>الإجمالي قبل الضريبة</td><td>{fmtMoney(doc.subtotal ?? 0)}</td></tr>
-                <tr><td>الضريبة</td><td>{fmtMoney(doc.tax_total ?? 0)}</td></tr>
+                <tr><td>الإجمالي قبل الضريبة</td><td className="num">{fmtMoney(doc.subtotal ?? 0)}</td></tr>
+                <tr><td>الضريبة</td><td className="num">{fmtMoney(doc.tax_total ?? 0)}</td></tr>
                 {Number(doc.wht_amount ?? 0) > 0 && (
-                  <tr><td>خصم المنبع</td><td>{fmtMoney(doc.wht_amount ?? 0)}</td></tr>
+                  <tr><td>خصم المنبع</td><td className="num">{fmtMoney(doc.wht_amount ?? 0)}</td></tr>
                 )}
                 <tr><td><strong>الإجمالي</strong></td><td><strong>{fmtMoney(doc.total ?? 0)}</strong></td></tr>
                 {doc.journal_number && <tr><td>قيد الترحيل</td><td>{doc.journal_number}</td></tr>}
@@ -108,9 +108,9 @@ export default function PurchaseInvoiceDetailPage() {
                   <tr key={line.id ?? index}>
                     <td>{line.product_name ?? line.product}</td>
                     <td>{line.quantity}</td>
-                    <td>{fmtMoney(line.unit_cost)}</td>
+                    <td className="num">{fmtMoney(line.unit_cost)}</td>
                     <td>{line.tax_rate}</td>
-                    <td>{fmtMoney(line.line_total ?? 0)}</td>
+                    <td className="num">{fmtMoney(line.line_total ?? 0)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -149,43 +149,43 @@ export function SalesTaxPage() {
                 <tbody>
                   <tr>
                     <td>فواتير المبيعات</td>
-                    <td>{report.output.sales_invoices}</td>
-                    <td>{fmtMoney(report.output.sales_subtotal)}</td>
-                    <td>{fmtMoney(report.output.sales_tax)}</td>
+                    <td className="num">{report.output.sales_invoices}</td>
+                    <td className="num">{fmtMoney(report.output.sales_subtotal)}</td>
+                    <td className="num">{fmtMoney(report.output.sales_tax)}</td>
                   </tr>
                   <tr>
                     <td>مرتجعات المبيعات</td>
-                    <td>{report.output.sales_returns}</td>
+                    <td className="num">{report.output.sales_returns}</td>
                     <td>—</td>
-                    <td>− {fmtMoney(report.output.sales_returns_tax)}</td>
+                    <td className="num">− {fmtMoney(report.output.sales_returns_tax)}</td>
                   </tr>
                   <tr>
                     <td>
                       <strong>صافي ضريبة المخرجات</strong>
                     </td>
                     <td colSpan={2}>—</td>
-                    <td>
+                    <td className="num">
                       <strong>{fmtMoney(report.output.net_output_tax)}</strong>
                     </td>
                   </tr>
                   <tr>
                     <td>فواتير الشراء</td>
-                    <td>{report.input.purchase_invoices}</td>
-                    <td>{fmtMoney(report.input.purchase_subtotal)}</td>
-                    <td>{fmtMoney(report.input.purchase_tax)}</td>
+                    <td className="num">{report.input.purchase_invoices}</td>
+                    <td className="num">{fmtMoney(report.input.purchase_subtotal)}</td>
+                    <td className="num">{fmtMoney(report.input.purchase_tax)}</td>
                   </tr>
                   <tr>
                     <td>مرتجعات الموردين</td>
-                    <td>{report.input.purchase_returns}</td>
+                    <td className="num">{report.input.purchase_returns}</td>
                     <td>—</td>
-                    <td>− {fmtMoney(report.input.purchase_returns_tax)}</td>
+                    <td className="num">− {fmtMoney(report.input.purchase_returns_tax)}</td>
                   </tr>
                   {report.input.purchase_tax_non_recoverable &&
                     Number(report.input.purchase_tax_non_recoverable) !== 0 && (
                       <tr>
                         <td>منها: ضريبة غير قابلة للاسترداد (تكلفة، لا تدخل الإقرار)</td>
                         <td colSpan={2}>—</td>
-                        <td>{fmtMoney(report.input.purchase_tax_non_recoverable)}</td>
+                        <td className="num">{fmtMoney(report.input.purchase_tax_non_recoverable)}</td>
                       </tr>
                     )}
                   <tr>
@@ -193,7 +193,7 @@ export function SalesTaxPage() {
                       <strong>صافي ضريبة المدخلات</strong>
                     </td>
                     <td colSpan={2}>—</td>
-                    <td>
+                    <td className="num">
                       <strong>{fmtMoney(report.input.net_input_tax)}</strong>
                     </td>
                   </tr>
@@ -226,9 +226,9 @@ export function SalesTaxPage() {
                 {report.monthly.map((m) => (
                   <tr key={m.month}>
                     <td>{m.month}</td>
-                    <td>{fmtMoney(m.output_tax)}</td>
-                    <td>{fmtMoney(m.input_tax)}</td>
-                    <td>{fmtMoney(m.net)}</td>
+                    <td className="num">{fmtMoney(m.output_tax)}</td>
+                    <td className="num">{fmtMoney(m.input_tax)}</td>
+                    <td className="num">{fmtMoney(m.net)}</td>
                   </tr>
                 ))}
               </tbody>

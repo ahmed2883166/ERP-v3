@@ -312,8 +312,8 @@ export default function SupplierRefundsPage() {
                     <td>{r.return_number ?? r.purchase_return}</td>
                     <td>{r.method === "BANK" ? "بنك" : "نقدي"}</td>
                     <td>{r.treasury_name ?? "—"}</td>
-                    <td>{fmtMoney(r.amount)}</td>
-                    <td>{r.return_remaining ? fmtMoney(r.return_remaining) : "—"}</td>
+                    <td className="num">{fmtMoney(r.amount)}</td>
+                    <td className="num">{r.return_remaining ? fmtMoney(r.return_remaining) : "—"}</td>
                     <td>{procStatusAr(r.status)}</td>
                     <td>
                       {r.status === "DRAFT" && canPost && (

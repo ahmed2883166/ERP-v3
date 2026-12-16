@@ -660,7 +660,7 @@ export function ServiceContractsPage() {
                     <td>{contract.customer_name || "—"}</td>
                     <td>{contract.branch_name || "—"}</td>
                     <td>{contract.billing_mode_display}</td>
-                    <td>{money(contract.price)}</td>
+                    <td className="num">{money(contract.price)}</td>
                     <td className="nowrap">{fmtDateDMY(contract.start_date)} ← {contract.end_date ? fmtDateDMY(contract.end_date) : "مفتوح"}</td>
                     <td>{contract.open_orders_count}</td>
                     <td>{contract.cycles_count}</td>
@@ -733,9 +733,9 @@ export function ServiceContractsPage() {
                     {(cycles.data ?? []).map((cycle) => (
                       <tr key={cycle.id}>
                         <td className="nowrap">{fmtDateDMY(cycle.period_start)} ← {fmtDateDMY(cycle.period_end)}</td>
-                        <td>{money(cycle.amount)}</td>
+                        <td className="num">{money(cycle.amount)}</td>
                         <td>{cycle.invoice_number || "—"}</td>
-                        <td>{money(cycle.invoice_total)}</td>
+                        <td className="num">{money(cycle.invoice_total)}</td>
                         <td><DocumentStatusBadge status={cycle.invoice_status} /></td>
                         <td><ServiceStatus status={cycle.status} label={cycle.status_display} /></td>
                       </tr>
@@ -1243,7 +1243,7 @@ export function ServiceOrdersPage() {
                       <td className="nowrap">{fmtDateDMY(order.scheduled_date)}</td>
                       <td>{order.priority_display}</td>
                       <td>{order.actual_hours}</td>
-                      <td>{money(order.billable_amount)}</td>
+                      <td className="num">{money(order.billable_amount)}</td>
                       <td>
                         <ServiceStatus status={order.status} label={order.status_display} />
                         {order.invoice_number && (
@@ -1482,9 +1482,9 @@ export function ServiceOrdersPage() {
                         <td>{material.product_name || material.product}<div className="muted">{material.product_sku || ""}</div></td>
                         <td>{material.warehouse_name || "الافتراضي"}</td>
                         <td>{material.quantity}</td>
-                        <td>{material.is_billable ? money(material.unit_price) : "غير محمّلة"}</td>
-                        <td>{money(material.charge_amount)}</td>
-                        <td>{money(material.total_cost)}</td>
+                        <td className="num">{material.is_billable ? money(material.unit_price) : "غير محمّلة"}</td>
+                        <td className="num">{money(material.charge_amount)}</td>
+                        <td className="num">{money(material.total_cost)}</td>
                         <td>
                           <StatusBadge tone={material.consumed ? "green" : "amber"}>
                             {material.consumed ? "مصروفة" : "غير مصروفة"}

@@ -149,7 +149,7 @@ export default function SalaryIncreasesPage() {
               {(decisions.data ?? []).map((d) => (
                 <tr key={d.id}>
                   <td>{d.title}</td>
-                  <td>{d.increase_type === "percent" ? `${d.value}%` : fmtMoney(d.value)}</td>
+                  <td className="num">{d.increase_type === "percent" ? `${d.value}%` : fmtMoney(d.value)}</td>
                   <td>{SCOPE[d.scope] ?? d.scope}</td>
                   <td>{d.effective_month}/{d.effective_year}</td>
                   <td>{STATUS[d.status] ?? d.status}</td>

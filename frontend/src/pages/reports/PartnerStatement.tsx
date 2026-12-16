@@ -39,8 +39,8 @@ function StatementTable({ lines }: { lines: StatementLine[] }) {
             <td className="nowrap">{fmtDateDMY(line.date)}</td>
             <td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td>
             <td>{line.number}</td>
-            <td>{fmtMoney(line.debit)}</td>
-            <td>{fmtMoney(line.credit)}</td>
+            <td className="num">{fmtMoney(line.debit)}</td>
+            <td className="num">{fmtMoney(line.credit)}</td>
             <td>
               <strong>{fmtMoney(line.balance)}</strong>
             </td>
@@ -226,7 +226,7 @@ export function PartnerStatementPage() {
                       {(report.advance_lines ?? []).map((line, i) => (
                         <tr key={`adv-${line.date}-${line.number}-${i}`}>
                           <td className="nowrap">{fmtDateDMY(line.date)}</td><td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td><td>{line.number}</td>
-                          <td>{fmtMoney(line.amount)}</td><td><strong>{fmtMoney(line.balance)}</strong></td>
+                          <td className="num">{fmtMoney(line.amount)}</td><td><strong>{fmtMoney(line.balance)}</strong></td>
                         </tr>
                       ))}
                     </tbody>
@@ -254,8 +254,8 @@ export function PartnerStatementPage() {
                           <td className="nowrap">{fmtDateDMY(line.date)}</td>
                           <td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td>
                           <td>{line.number}</td>
-                          <td>{fmtMoney(line.debit)}</td>
-                          <td>{fmtMoney(line.credit)}</td>
+                          <td className="num">{fmtMoney(line.debit)}</td>
+                          <td className="num">{fmtMoney(line.credit)}</td>
                           <td>
                             <strong>{fmtMoney(line.balance)}</strong>
                           </td>

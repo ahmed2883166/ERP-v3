@@ -283,7 +283,7 @@ export function TaxCodesPage() {
                   <tr key={r.id}>
                     <td>{r.code}</td>
                     <td>{r.name}</td>
-                    <td>{r.rate}%</td>
+                    <td className="num">{r.rate}%</td>
                     <td>{CATEGORY_LABELS[r.category] ?? r.category}</td>
                     <td>{r.is_recoverable ? "نعم" : "لا"}</td>
                     <td>

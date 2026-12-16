@@ -38,6 +38,7 @@ import { AttachmentsCard } from "../../components/Attachments";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 const EMP_STATUS_LABELS: Record<string, string> = {
@@ -859,10 +860,14 @@ export default function EmployeesPage() {
                         </td>
                         <td>
                           <div className="row-actions">
-                            <Button plain type="button" onClick={() => setSelected(emp)}
+                            <RowActions
+                              primary={
+                                <Button plain type="button" onClick={() => setSelected(emp)}
+                                >
+                                  التفاصيل
+                                </Button>
+                              }
                             >
-                              التفاصيل
-                            </Button>
                             {canEdit && (
                               <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
                               >
@@ -875,6 +880,7 @@ export default function EmployeesPage() {
                                 حذف
                               </Button>
                             )}
+                            </RowActions>
                           </div>
                         </td>
                       </tr>
@@ -988,7 +994,7 @@ export default function EmployeesPage() {
                   {(empComponents.data ?? []).map((c) => (
                     <tr key={c.id}>
                       <td>{c.component_name ?? c.component}</td>
-                      <td>{c.value != null ? fmtMoney(c.value) : "—"}</td>
+                      <td className="num">{c.value != null ? fmtMoney(c.value) : "—"}</td>
                       <td>{c.effective_from}</td>
                       <td>{c.effective_to ?? "—"}</td>
                       <td>{c.is_active ? "نعم" : "لا"}</td>
@@ -1070,8 +1076,8 @@ export default function EmployeesPage() {
                   {(salaryHistory.data ?? []).map((h) => (
                     <tr key={h.id}>
                       <td className="nowrap">{fmtDateDMY(h.effective_date)}</td>
-                      <td>{fmtMoney(h.previous_salary)}</td>
-                      <td>{fmtMoney(h.new_salary)}</td>
+                      <td className="num">{fmtMoney(h.previous_salary)}</td>
+                      <td className="num">{fmtMoney(h.new_salary)}</td>
                       <td>
                         {CHANGE_TYPE_LABELS[h.change_type] ?? h.change_type}
                       </td>
@@ -1107,7 +1113,7 @@ export default function EmployeesPage() {
                       </td>
                       <td className="nowrap">{fmtDateDMY(c.start_date)}</td>
                       <td className="nowrap">{fmtDateDMY(c.end_date)}</td>
-                      <td>{fmtMoney(c.salary)}</td>
+                      <td className="num">{fmtMoney(c.salary)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1347,7 +1353,7 @@ export function EmployeeExtras({
               <tr key={`b-${b.id}`}>
                 <td>مكافأة</td>
                 <td className="nowrap">{fmtDateDMY(b.bonus_date)}</td>
-                <td>{fmtMoney(b.amount)}</td>
+                <td className="num">{fmtMoney(b.amount)}</td>
                 <td>{b.reason ?? "—"}</td>
               </tr>
             ))}

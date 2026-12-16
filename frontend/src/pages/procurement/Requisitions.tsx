@@ -311,7 +311,7 @@ export default function RequisitionsPage() {
                           })),
                         )}
                       </td>
-                      <td>{fmtMoney(r.total)}</td>
+                      <td className="num">{fmtMoney(r.total)}</td>
                       <td>{procStatusAr(r.status)}</td>
                       <td>
                         <Button variant="primary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}

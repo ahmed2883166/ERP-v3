@@ -55,7 +55,9 @@ export default function TaxSettingsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
-  const canEdit = hasPerm("hr:edit") && hasPerm("hr:create");
+  // إصدار الجدول الضريبي نظامي ويؤثر على مرتبات كل الشركة: الحارس الأضيق
+  // (سوبر يوزر + الصلاحيتين) — كان في Rules.tsx superuser فقط قبل نقله هنا.
+  const canEdit = user?.is_superuser === true && hasPerm("hr:create") && hasPerm("hr:edit");
 
   const [settings, setSettings] = useState<TaxSettings | null>(null);
   const [loading, setLoading] = useState(true);

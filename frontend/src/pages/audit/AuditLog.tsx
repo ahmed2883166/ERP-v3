@@ -69,6 +69,17 @@ const DETAIL_LABELS: Record<string, string> = {
   outstanding_before: "المستحق قبل",
   invoice_total: "إجمالي الفاتورة",
   credit_limit: "حد الائتمان",
+  opening_balance: "رصيد افتتاحي",
+  payment_term: "شروط الدفع",
+  discount_fixed: "خصم ثابت",
+  discount_percent: "نسبة الخصم",
+  price_list: "قائمة الأسعار",
+  tax_number: "الرقم الضريبي",
+  email: "البريد",
+  phone: "الهاتف",
+  address: "العنوان",
+  name: "الاسم",
+  is_active: "نشط",
 };
 
 const STATUS_LABELS: Record<string, string> = {

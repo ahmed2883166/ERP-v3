@@ -90,7 +90,8 @@ export default function InvoicesPage() {
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
   const canDelete = hasPerm("retail:delete");
-  const showActions = canPost || canReverse || canEdit || canApprove;
+  const canView = hasPerm("retail:view");
+  const showActions = canView || canPost || canReverse || canEdit || canApprove || canDelete;
   const companyId = companyIdOf(user);
   // شاشتان مستقلتان: /retail/invoices القائمة، /retail/invoices/new الفورم.
   const isNew = Boolean(useMatch("/retail/invoices/new"));
@@ -109,7 +110,8 @@ export default function InvoicesPage() {
   const [status, setStatus] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
-  const [pendingOnly, setPendingOnly] = useState(false);
+  const [pendingRequested, setPendingOnly] = useState(false);
+  const pendingOnly = canApprove && pendingRequested;
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [historyById, setHistoryById] = useState<
     Record<number, AuditLogEntry[]>
@@ -407,6 +409,7 @@ export default function InvoicesPage() {
   };
 
   const deleteDraft = async (inv: Invoice) => {
+    if (!canDelete) return;
     const label = inv.number ?? `#${inv.id}`;
     if (!window.confirm(`حذف مسودة الفاتورة ${label} نهائيًا؟ لا يمكن التراجع.`)) return;
     setDeletingId(inv.id);
@@ -526,6 +529,7 @@ export default function InvoicesPage() {
   };
 
   const actOverrideLimit = async (inv: Invoice) => {
+    if (!canPost || !canApprove) return;
     if (
       !window.confirm(
         `تجاوز حد ائتمان العميل وترحيل الفاتورة ${inv.number ?? inv.id}` +
@@ -1102,6 +1106,7 @@ export default function InvoicesPage() {
                                   {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
                                 </Button>
                               )}
+                              {canView && <>
                               <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
                               >
                                 {expandedId === inv.id
@@ -1112,7 +1117,8 @@ export default function InvoicesPage() {
                               >
                                 طباعة
                               </Button>
-                              {overLimitId === inv.id && canApprove && (
+                              </>}
+                              {overLimitId === inv.id && canPost && canApprove && (
                                 <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void actOverrideLimit(inv)}
                                   title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"
                                 >
@@ -1124,7 +1130,7 @@ export default function InvoicesPage() {
                         </tr>
                         {expandedId === inv.id && (
                           <tr>
-                            <td colSpan={showActions ? 5 : 4}>
+                            <td colSpan={showActions ? 6 : 5}>
                               <div className="invoice-detail">
                                 <p className="muted">
                                   أنشأها: {inv.created_by_name ?? "—"}

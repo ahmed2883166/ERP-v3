@@ -21,8 +21,9 @@ vi.mock("../../auth", () => ({
     refreshMe: vi.fn(),
   }),
 }));
+let allowed: string[] | null = null;
 vi.mock("../../permissions", () => ({
-  usePermissions: () => ({ roles: [], permissions: [], loading: false, hasPerm: () => true }),
+  usePermissions: () => ({ roles: [], permissions: [], loading: false, hasPerm: (code: string) => allowed?.includes(code) ?? true }),
 }));
 
 import { apiGet, apiPost } from "../../api";
@@ -55,6 +56,7 @@ const mockedGet = vi.mocked(apiGet);
 const mockedPost = vi.mocked(apiPost);
 
 beforeEach(() => {
+  allowed = null;
   mockedGet.mockReset();
   mockedPost.mockReset();
   mockedPost.mockResolvedValue({} as never);
@@ -147,5 +149,19 @@ describe("فاتورة شراء: تحقق البنود قبل الحفظ", () =>
     expect(path).toBe("/purchasing/invoices/");
     expect(body.lines).toHaveLength(1);
     expect(body.lines[0]).toMatchObject({ product: 11, quantity: 3, unit_cost: 120, tax_rate: 14 });
+  });
+});
+
+
+describe("Purchase invoice action column", () => {
+  it("offers draft deletion to a user granted delete but not post or reverse", async () => {
+    allowed = ["purchasing:view", "purchasing:delete"];
+    mockedGet.mockImplementation((path: string) => path.startsWith("/purchasing/invoices") ? Promise.resolve([{
+      id: 1, number: "PI-001", supplier_name: "مورد", invoice_date: "2026-12-01", status: "DRAFT", total: 100,
+    }]) : Promise.resolve([]));
+    render(<MemoryRouter initialEntries={["/purchasing/invoices"]}><PurchaseInvoicesPage /></MemoryRouter>);
+    expect(await screen.findByRole("button", { name: "حذف المسودة" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "تفاصيل" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
   });
 });

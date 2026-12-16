@@ -169,3 +169,19 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
                 else:
                     frontend = [f"{segments[route.split('/', 1)[0]]}:create"]
                 self.assertEqual(frontend, server)
+
+    def test_trade_document_action_column_grants(self):
+        from django.urls import resolve
+
+        from printing.documents import DOCUMENTS
+
+        for module, names in {
+            "retail": ("sales_invoice", "sales_quotation", "sales_order", "sales_return"),
+            "purchasing": ("purchase_invoice",),
+        }.items():
+            callback = resolve(f"/api/{module}/invoices/1/").func
+            self.assertEqual(callback.cls.permission_map[callback.actions["get"]], (module, "view"))
+            self.assertEqual(callback.cls.permission_map[callback.actions["delete"]], (module, "delete"))
+            for name in names:
+                with self.subTest(document=name):
+                    self.assertEqual(DOCUMENTS[name].permission, (module, "view"))

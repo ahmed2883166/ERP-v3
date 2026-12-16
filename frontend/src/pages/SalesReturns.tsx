@@ -47,7 +47,8 @@ export default function SalesReturnsPage() {
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
-  const showActions = canPost || canReverse;
+  const canView = hasPerm("retail:view");
+  const showActions = canView || canPost || canReverse;
   const companyId = companyIdOf(user);
   // شاشتان مستقلتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/returns/new"));
@@ -332,10 +333,10 @@ export default function SalesReturnsPage() {
                         </td>
                         {showActions && (
                           <td className="row-actions">
-                            <PrintDocumentButton
+                            {canView && <PrintDocumentButton
                               docType="sales_return"
                               id={r.id}
-                            />
+                            />}
                             {canPost && r.status === "DRAFT" && (
                               <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
                                   void actions.act(r.id, "post", r.number)

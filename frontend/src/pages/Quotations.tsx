@@ -34,7 +34,8 @@ export default function QuotationsPage() {
   const canCreate = hasPerm("retail:create");
   const canEdit = hasPerm("retail:edit");
   const canApprove = hasPerm("retail:approve");
-  const showActions = canEdit || canApprove || canCreate;
+  const canView = hasPerm("retail:view");
+  const showActions = canView || canEdit || canApprove || canCreate;
   const companyId = companyIdOf(user);
   // شاشتان: /retail/quotations القائمة، /retail/quotations/new الفورم.
   const isNew = Boolean(useMatch("/retail/quotations/new"));
@@ -252,10 +253,10 @@ export default function QuotationsPage() {
                       <td>{statusAr(q.status)}</td>
                       {showActions && (
                         <td className="row-actions">
-                          <PrintDocumentButton
+                          {canView && <PrintDocumentButton
                             docType="sales_quotation"
                             id={q.id}
-                          />
+                          />}
                           {canEdit && q.status === "DRAFT" && (
                             <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "send")}
                             >

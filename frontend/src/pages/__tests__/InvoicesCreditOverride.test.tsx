@@ -24,8 +24,9 @@ vi.mock("../../auth", () => ({
     refreshMe: vi.fn(),
   }),
 }));
+let allowed: string[] | null = null;
 vi.mock("../../permissions", () => ({
-  usePermissions: () => ({ roles: [], permissions: [], loading: false, hasPerm: () => true }),
+  usePermissions: () => ({ roles: [], permissions: [], loading: false, hasPerm: (code: string) => allowed?.includes(code) ?? true }),
 }));
 
 import { apiGet, apiPost, apiPostNoBody } from "../../api";
@@ -45,6 +46,7 @@ const invoice = {
 
 describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
   beforeEach(() => {
+    allowed = null;
     vi.mocked(apiGet).mockImplementation((path: string) => {
       if (path.startsWith("/retail/invoices/")) return Promise.resolve([invoice]);
       if (path.includes("/currency/list/")) {
@@ -64,6 +66,22 @@ describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     return screen.findByRole("button", { name: "تجاوز الحد والترحيل" });
   };
+
+  it("lets a read-only user open invoice details and printing without offering posting", async () => {
+    allowed = ["retail:view"];
+    render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
+    expect(await screen.findByRole("button", { name: "التفاصيل" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "طباعة" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer a credit override to a posting role without approval permission", async () => {
+    allowed = ["retail:view", "retail:post"];
+    render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
+    await screen.findByText("تجاوز حد الائتمان للعميل");
+    expect(screen.queryByRole("button", { name: "تجاوز الحد والترحيل" })).not.toBeInTheDocument();
+  });
 
   it("لا تتجاوز الحد عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);

@@ -971,6 +971,31 @@ def assert_can_manage_admin_account(actor, target, company, *, verb="تعديل"
         raise PermissionEscalation(f"حساب المدير محمي — لا {verb} إلا مدير آخر في الشركة.")
 
 
+def assert_binding_keeps_actor_scope(actor, target, company):
+    """ضم حساب على مستوى الشركة إلى فرع الفاعل لا يكسبه صلاحيات جديدة.
+
+    ربط حساب عام بفرع المدير («استكمال التعيين») يضع الحساب داخل نطاقه،
+    فيستطيع بعده تصفير كلمة مروره والدخول به بكل صلاحيات الحساب — وهو
+    نفس الاستيلاء الذي مُنع على مسار التصفير المباشر. فيُسمح بالربط فقط
+    إذا كانت صلاحيات الحساب ضمن صلاحيات الفاعل، فلا يكسب بالربط صلاحية
+    لم تكن له؛ وإلا ربَطه مدير الشركة.
+    """
+    if actor is None or target is None or company is None:
+        return
+    if getattr(actor, "is_superuser", False):
+        return
+    from core.permissions import can_view_all_branches
+
+    if can_view_all_branches(actor, company):
+        return
+    extra = sorted(get_user_permissions(target, company) - get_user_permissions(actor, company))
+    if extra:
+        raise PermissionEscalation(
+            "لا يمكنك ربط حساب على مستوى الشركة بفرعك وهو يملك صلاحيات لا تملكها: "
+            f"{'، '.join(extra)} — يربطه مدير الشركة."
+        )
+
+
 def assert_not_last_admin(target, company):
     """لا يُحذف أو يُوقف آخر مدير نشط — وإلا أُغلق باب الإدارة في الشركة/النظام.
 

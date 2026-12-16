@@ -1162,6 +1162,18 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         # فرع المستخدم: نفس شروط إجراء set-branch، فلا يكون تعديل البطاقة
         # طريقًا لتجاوز حارس مبدّل الفروع (نقل النفس أو مستخدم لفرع آخر).
         if "branch" in serializer.validated_data and serializer.validated_data["branch"] != instance.branch:
+            # ربط حساب عام بفرع المدير نفسه (استكمال التعيين) يمر من هنا بلا
+            # حارس الحساب العام أعلاه؛ وبعده يصبح الحساب داخل نطاقه فيصفّر
+            # كلمة مروره ويدخل به — استيلاء بخطوتين. فيُشترط ألا يكسب بالربط
+            # صلاحية لا يملكها أصلًا.
+            if instance.branch_id is None:
+                from permissions.services import PermissionEscalation
+                from permissions.services import assert_binding_keeps_actor_scope as assert_binding_scope
+
+                try:
+                    assert_binding_scope(self.request.user, instance, self.get_company())
+                except PermissionEscalation as exc:
+                    raise PermissionDenied(str(exc)) from None
             assert_user_branch_within_actor(
                 self.request.user,
                 instance.company,

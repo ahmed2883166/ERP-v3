@@ -2361,6 +2361,7 @@ def consume_stock_layers(
     أُرجع إلى مخزن غير مخزن الصرف: تُخصم الطبقة الأصلية من مخزنها فقط لو
     كانت فيه، وإلا تُخصم الكمية بتكلفة الشريحة من المخزن الممرَّر (فالشريحة
     عادت هناك كطبقة مستقلة، والطبقة الأصلية في مخزن آخر لها رصيده)."""
+    movement_date = movement_date or entry_date
     total = Decimal("0")
     for chunk in breakdown or []:
         quantity = Decimal(str(chunk["quantity"]))
@@ -2431,7 +2432,6 @@ def allocate_by_ratio(amount, parts):
     وحدةَ 0.001 على أكبر الكسور، وعند التساوي الأسبق في الترتيب —
     فمجموع الأنصبة يساوي `amount` بالضبط ونتيجة التوزيع حتمية.
     """
-    movement_date = movement_date or entry_date
     amount = Decimal(str(amount))
     rows = [(key, Decimal(str(qty))) for key, qty in parts if Decimal(str(qty)) > 0]
     total = sum((qty for _, qty in rows), Decimal("0"))

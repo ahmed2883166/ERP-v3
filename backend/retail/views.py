@@ -367,9 +367,13 @@ class StockMovementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadO
         kind = self.request.query_params.get("kind")
         if kind:
             qs = qs.filter(kind=kind)
-        # تاريخ الحركة كتاريخ (لا وقت) حتى يشمل يوم النهاية كاملًا.
-        qs = filter_by_date_range(qs, self.request, "created_at__date")
-        return qs.order_by("created_at", "id")
+        # تاريخ الحركة (تاريخ المستند) كتاريخ (لا وقت) حتى يشمل يوم
+        # النهاية كاملًا، والحركة بلا تاريخ مستند تُقرأ بتاريخ إنشائها.
+        from django.db.models.functions import Coalesce, TruncDate
+
+        qs = qs.annotate(ledger_date=Coalesce("movement_date", TruncDate("created_at")))
+        qs = filter_by_date_range(qs, self.request, "ledger_date")
+        return qs.order_by("ledger_date", "id")
 
     @action(detail=False, methods=["get"], url_path="ledger")
     def ledger(self, request):

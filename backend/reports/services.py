@@ -1912,7 +1912,7 @@ def stock_ledger(
     # تاريخ الحركة الفعلي (تاريخ المستند) لا تاريخ الترحيل: مستند مؤرخ في
     # الماضي رُحّل متأخرًا يظهر في فترته هو، والترتيب والرصيد الجاري عليه.
     # الحركة بلا تاريخ مستند تُقرأ بتاريخ إنشائها (السلوك القديم نفسه).
-    from django.db.models.functions import Coalesce, TruncDate
+    from django.db.models.functions import TruncDate
 
     movement_date_expr = Coalesce("movement_date", TruncDate("created_at"))
     movements = _scoped(StockMovement.objects.filter(company=company)).annotate(ledger_date=movement_date_expr)
@@ -1948,7 +1948,9 @@ def stock_ledger(
     if page_movements:
         first = page_movements[0]
         page_keys = {(m.branch_id, m.warehouse_id, m.product_id) for m in page_movements}
-        before = movements.filter(Q(ledger_date__lt=first.ledger_date) | Q(ledger_date=first.ledger_date, id__lt=first.id))
+        before = movements.filter(
+            Q(ledger_date__lt=first.ledger_date) | Q(ledger_date=first.ledger_date, id__lt=first.id)
+        )
         if len(page_keys) == 1:
             before = before.filter(
                 branch_id=first.branch_id, warehouse_id=first.warehouse_id, product_id=first.product_id

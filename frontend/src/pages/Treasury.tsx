@@ -1121,9 +1121,7 @@ export default function TreasuryPage() {
                     </thead>
                     <tbody>
                       {unrealized.rows.length === 0 ? (
-                        <tr>
-                          <TableEmpty colSpan={7} text="لا أرصدة بعملات أجنبية حتى هذا التاريخ." />
-                        </tr>
+                        <TableEmpty colSpan={7} text="لا أرصدة بعملات أجنبية حتى هذا التاريخ." />
                       ) : (
                         unrealized.rows.map((r) => (
                           <tr key={r.treasury_account + r.currency}>

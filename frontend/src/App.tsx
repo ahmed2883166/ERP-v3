@@ -236,7 +236,9 @@ function RequireAuth({ children }: { children: ReactNode }) {
 function RequirePerm({ perm, children }: { perm: string; children: ReactNode }) {
   const { hasPerm, loading } = usePermissions();
   if (loading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
-  if (!hasPerm(perm)) return <Navigate to="/" replace />;
+  // الرجوع للوحة التحكم بلا كلمة كان يبدو عطلًا للمستخدم. الرسالة تُسلَّم
+  // عبر state وتُعرض في الشريط أعلى المحتوى.
+  if (!hasPerm(perm)) return <Navigate to="/" replace state={{ deniedPerm: perm }} />;
   return <>{children}</>;
 }
 
@@ -245,7 +247,9 @@ function RequirePerm({ perm, children }: { perm: string; children: ReactNode }) 
 function RequireAnyPerm({ perms, children }: { perms: string[]; children: ReactNode }) {
   const { hasPerm, loading } = usePermissions();
   if (loading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
-  if (!perms.some((perm) => hasPerm(perm))) return <Navigate to="/" replace />;
+  if (!perms.some((perm) => hasPerm(perm))) {
+    return <Navigate to="/" replace state={{ deniedPerm: perms[0] }} />;
+  }
   return <>{children}</>;
 }
 
@@ -271,6 +275,34 @@ function RoutePermissionGate({ menus, children }: { menus: MenuItem[]; children:
     );
   }
   return <>{children}</>;
+}
+
+/**
+ * تنبيه «ليس لديك صلاحية» بعد إعادة التوجيه من حارس مسار.
+ * كان viewer على /users يُرد إلى لوحة التحكم بلا أي رسالة، فيظن أن الرابط
+ * لا يعمل. يُقرأ من state الطلب ثم يُمسح عند الإغلاق.
+ */
+function DeniedNotice() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const deniedPerm = (location.state as { deniedPerm?: string } | null)?.deniedPerm;
+  if (!deniedPerm) return null;
+  return (
+    <div className="error-box" role="alert" style={{ marginBottom: "0.9rem" }}>
+      <div>
+        ليس لديك صلاحية فتح هذه الشاشة ({deniedPerm}) — رجعت إلى لوحة التحكم.
+        اطلب الصلاحية من مدير النظام إن كنت تحتاجها.
+      </div>
+      <button
+        type="button"
+        className="btn btn-sm btn-outline-secondary"
+        style={{ marginTop: "0.4rem" }}
+        onClick={() => navigate(location.pathname, { replace: true, state: null })}
+      >
+        إخفاء
+      </button>
+    </div>
+  );
 }
 
 function Shell({ children }: { children: ReactNode }) {
@@ -422,6 +454,32 @@ function Shell({ children }: { children: ReactNode }) {
     if (saved) return saved;
     return user?.branch ? String(user.branch) : "all";
   });
+  // أول تحميل: الفرع النشط يُثبَّت في التخزين المحلي فيطابق ما تعرضه الترويسة
+  // ما يُرسل في X-Branch. بلا ذلك كانت الترويسة تعرض فرعًا والطلبات تُرسل
+  // بلا فرع (أو العكس)، فيقرأ الخادم نطاقًا آخر ويظهر رقم غير المتوقع
+  // (نقدية الفرعين معًا مع ترويسة على فرع واحد).
+  useEffect(() => {
+    if (getActiveBranch()) return;
+    const fallback = user?.branch
+      ? String(user.branch)
+      : canSeeAllBranches && branches.length > 0
+        ? "all"
+        : branches[0]
+          ? String(branches[0].id)
+          : null;
+    if (!fallback) return;
+    setActiveBranch(fallback);
+    setActiveBranchState(fallback);
+  }, [user?.branch, canSeeAllBranches, branches]);
+
+  // الاسم الكامل للفرع النشط — عنوان (title) القائمة المختصرة، لأن العرض
+  // المحدود كان يقصّ الاسم فيختفي الفرع.
+  const activeBranchLabel = useMemo(() => {
+    if (activeBranch === "all") return "كل الفروع";
+    const hit = visibleBranches.find((b) => String(b.id) === activeBranch);
+    return hit ? `${hit.name}${hit.is_main ? " (رئيسي)" : ""}` : undefined;
+  }, [activeBranch, visibleBranches]);
+
   const onBranchChange = (value: string) => {
     const previous = activeBranch;
     setActiveBranchState(value);
@@ -602,10 +660,11 @@ function Shell({ children }: { children: ReactNode }) {
                 value={activeBranch}
                 onChange={(e) => onBranchChange(e.target.value)}
                 aria-label="الفرع النشط"
+                title={activeBranchLabel}
               >
                 {canSeeAllBranches && <option value="all">كل الفروع</option>}
                 {visibleBranches.map((b) => (
-                  <option key={b.id} value={String(b.id)}>
+                  <option key={b.id} value={String(b.id)} title={`${b.name}${b.is_main ? " (رئيسي)" : ""}`}>
                     {b.name}
                     {b.is_main ? " (رئيسي)" : ""}
                   </option>
@@ -692,6 +751,7 @@ function Shell({ children }: { children: ReactNode }) {
           </div>
         </header>
         <main className="content">
+          <DeniedNotice />
           <RoutePermissionGate menus={menus}>{children}</RoutePermissionGate>
         </main>
       </div>

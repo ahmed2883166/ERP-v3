@@ -122,9 +122,7 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
           <thead><tr><th>الاسم</th><th>الصلة</th><th>الميلاد</th><th>معال</th><th>الرقم القومي (مشفّر)</th>{canDelete && <th></th>}</tr></thead>
           <tbody>
               {(family.data ?? []).length === 0 && (
-                <tr>
-                  <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
-                </tr>
+                <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
               )}
             {(family.data ?? []).map((m) => (
               <tr key={m.id}>
@@ -156,9 +154,7 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
           <thead><tr><th>التاريخ</th><th>الإجراء</th><th>الأجر التأميني وقت الحدث</th></tr></thead>
           <tbody>
               {(events.data ?? []).length === 0 && (
-                <tr>
-                  <TableEmpty colSpan={3} text="لا توجد بيانات بعد." />
-                </tr>
+                <TableEmpty colSpan={3} text="لا توجد بيانات بعد." />
               )}
             {(events.data ?? []).map((ev) => (
               <tr key={ev.id}><td className="nowrap">{fmtDateDMY(ev.event_date)}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td className="num">{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
@@ -184,9 +180,7 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
           <thead><tr><th>النوع</th><th>المقدّم</th><th>التكلفة الشهرية</th><th>حصة الموظف</th><th>نشطة</th>{canDelete && <th></th>}</tr></thead>
           <tbody>
               {(benefits.data ?? []).length === 0 && (
-                <tr>
-                  <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
-                </tr>
+                <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
               )}
             {(benefits.data ?? []).map((b) => (
               <tr key={b.id}>

@@ -37,11 +37,15 @@ const PermissionsContext = createContext<PermissionsState | null>(null);
  * so hasPerm is plain set membership — no client-side role shortcuts.
  */
 export function PermissionsProvider({ children }: { children: ReactNode }) {
-  const { authed } = useAuth();
+  const { authed, loading: authLoading } = useAuth();
   const [roles, setRoles] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [companyPermissions, setCompanyPermissions] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  // «تمّ التحميل مرة» غير «جارٍ التحميل الآن»: القائمة تصل لا حقًا، فبين
+  // اكتمال الدخول ووصول الصلاحيات كانت هناك لقطة تكون فيها القائمة فارغة
+  // وloading=false — فتومض «ليس لديك صلاحية» للمدير على شاشات محروسة.
+  const [loaded, setLoaded] = useState(false);
+  const [fetching, setFetching] = useState(false);
   // الفرع النشط جزء من مفتاح التحميل: تبديله يغيّر مجموعة الصلاحيات.
   const [branch, setBranch] = useState<string | null>(() => getActiveBranch());
 
@@ -52,11 +56,12 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
       setRoles([]);
       setPermissions([]);
       setCompanyPermissions([]);
-      setLoading(false);
+      setFetching(false);
+      setLoaded(false);
       return;
     }
     let alive = true;
-    setLoading(true);
+    setFetching(true);
     apiGet<MyPermissions>("/permissions/me/")
       .then((d) => {
         if (alive) {
@@ -73,12 +78,18 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
         }
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive) {
+          setFetching(false);
+          setLoaded(true);
+        }
       });
     return () => {
       alive = false;
     };
   }, [authed, branch]);
+
+  // لا يُعلن «ممنوع» قبل أن تصل الصلاحيات فعلًا (ولا أثناء تبديل الفرع).
+  const loading = authLoading || (authed && (!loaded || fetching));
 
   const hasPerm = useCallback(
     (code: string) => permissions.includes(code),

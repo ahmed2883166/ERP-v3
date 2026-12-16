@@ -17,7 +17,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
-import { monthStart, today } from "../commercial";
+import { monthEnd, monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { PrintPreview } from "../../components/PrintPreview";
@@ -76,8 +76,10 @@ export function VatReturnPage() {
   const isNew = Boolean(useMatch("/tax/vat-return/new"));
   const navigate = useNavigate();
 
+  // الفترة الافتراضية = الشهر كامل. كانت «من أول الشهر إلى اليوم» فيفتح
+  // إقرار يوم 16/12 بفترة 01/12–16/12 ناقصة نصف الشهر.
   const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(today());
+  const [to, setTo] = useState(monthEnd());
   const [preview, setPreview] = useState<VatPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -255,20 +257,49 @@ export function VatReturnPage() {
         <div className="form-grid">
           <label className="field">
             <span>من</span>
-            <DateInput value={from} onChange={setFrom} />
+            {/* تغيير الفترة يُلغي المعاينة: لا إنشاء لفترة لم تُعرَض أرقامها. */}
+            <DateInput
+              value={from}
+              onChange={(v) => {
+                setFrom(v);
+                setPreview(null);
+              }}
+            />
           </label>
           <label className="field">
             <span>إلى</span>
-            <DateInput value={to} onChange={setTo} />
+            <DateInput
+              value={to}
+              onChange={(v) => {
+                setTo(v);
+                setPreview(null);
+              }}
+            />
           </label>
           <div className="form-actions">
             <Button variant="primary" type="button" onClick={loadPreview} disabled={busy}>
               معاينة
             </Button>
-            <Button variant="primary" type="button" onClick={createReturn} disabled={!canManage || busy}>
+            <Button
+              variant="primary"
+              type="button"
+              onClick={createReturn}
+              disabled={!canManage || busy || !preview}
+              title={
+                preview
+                  ? undefined
+                  : "اعمل «معاينة» للفترة أولًا — لا يُنشأ إقرار بلا مراجعة أرقامه."
+              }
+            >
               إنشاء إقرار مسودة
             </Button>
           </div>
+          {!preview && (
+            <p className="muted small">
+              اضغط «معاينة» لعرض ضريبة الفترة من الفواتير المرحّلة؛ زر الإنشاء
+              يفتح بعدها.
+            </p>
+          )}
         </div>
         {previewError && <ErrorBox message={previewError} />}
         {preview && (

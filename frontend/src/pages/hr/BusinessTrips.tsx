@@ -126,9 +126,7 @@ export default function BusinessTripsPage() {
             <thead><tr><th>الموظف</th><th style={{ maxWidth: "4.6rem" }}>الوجهة</th><th style={{ minWidth: "11rem" }}>الفترة</th><th>البدل المستحق</th><th>السلفة</th><th>الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
               {(trips.data ?? []).length === 0 && (
-                <tr>
-                  <TableEmpty colSpan={9} text="لا توجد بيانات بعد." />
-                </tr>
+                <TableEmpty colSpan={9} text="لا توجد بيانات بعد." />
               )}
               {(trips.data ?? []).map((t) => (
                 <tr key={t.id}>

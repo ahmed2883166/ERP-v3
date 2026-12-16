@@ -2280,3 +2280,111 @@ textarea:focus {
     display: none;
   }
 }
+
+/* ================= حزمة مراجعة الواجهة 16/12/2026 ================= */
+
+/* خلية سطر بند الفاتورة: عنوان ثابت فوق الحقل بدل placeholder وحده.
+   كانت حقول الكمية والسعر بلا عنوان، فيختفي اسم الحقل بمجرد الكتابة. */
+.line-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.line-cell-label {
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+/* شاشة الأدوار: صلاحيات مجمّعة بالموديول، ببحث وتحديد الكل/لا شيء. */
+.perm-picker {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.perm-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-height: 26rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  padding: 0.6rem 0.75rem;
+}
+.perm-group-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+.perm-group-head .btn {
+  margin-inline-start: auto;
+}
+.perm-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.25rem 0.9rem;
+}
+.perm-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+.perm-item code {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.perm-summary summary {
+  cursor: pointer;
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+.perm-summary-body {
+  margin-top: 0.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.85rem;
+  max-width: 32rem;
+}
+.perm-summary-row strong {
+  color: var(--muted);
+}
+
+/* «تفاصيل متقدمة» المطوية: التفاصيل التقنية لا تُعرض على مدير الشركة أولًا. */
+.advanced-details {
+  margin: 0.5rem 0 0.75rem;
+  border-top: 1px dashed var(--border);
+  padding-top: 0.5rem;
+}
+.advanced-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.advanced-details[open] > summary {
+  margin-bottom: 0.35rem;
+}
+
+/* الترويسة: اسم الفرع والشركة كانا يُقصّان (190px للفرع). */
+.branch-switcher select {
+  max-width: 240px;
+}
+@media (max-width: 640px) {
+  /* اسم الشركة على سطرين بحد أقصى بدل قصّه من أول حرف ظاهر. */
+  .company-name {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .branch-switcher select {
+    max-width: 46vw;
+  }
+}

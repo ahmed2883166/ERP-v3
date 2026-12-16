@@ -142,9 +142,7 @@ export default function SalaryIncreasesPage() {
             <thead><tr><th>العنوان</th><th>الزيادة</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th><th>سجل</th></tr></thead>
             <tbody>
               {(decisions.data ?? []).length === 0 && (
-                <tr>
-                  <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
-                </tr>
+                <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
               )}
               {(decisions.data ?? []).map((d) => (
                 <tr key={d.id}>

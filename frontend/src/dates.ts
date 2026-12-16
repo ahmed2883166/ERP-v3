@@ -24,6 +24,12 @@ export function monthStartISO(now: Date = new Date()): string {
   return isoLocalDate(new Date(now.getFullYear(), now.getMonth(), 1));
 }
 
+/** آخر يوم في الشهر المحلي الحالي (أو شهر اللحظة المعطاة) بصيغة YYYY-MM-DD. */
+export function monthEndISO(now: Date = new Date()): string {
+  // اليوم صفر من الشهر التالي = آخر يوم في الشهر المطلوب (بلا طرح أيام).
+  return isoLocalDate(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+}
+
 /**
  * صيغة العرض الموحّدة للتاريخ في الجداول والتقارير: DD/MM/YYYY.
  * التاريخ يصل من الـAPI بصيغة YYYY-MM-DD، والقيمة غير الصالحة تُعاد كما هي،

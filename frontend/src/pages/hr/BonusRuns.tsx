@@ -160,9 +160,7 @@ export default function BonusRunsPage() {
             <thead><tr><th>العنوان</th><th>العنصر</th><th>النطاق</th><th>الإجمالي</th><th>الحالة</th><th>إجراءات</th><th>سجل</th></tr></thead>
             <tbody>
               {(runs.data ?? []).length === 0 && (
-                <tr>
-                  <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
-                </tr>
+                <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
               )}
               {(runs.data ?? []).map((r) => (
                 <tr key={r.id}>

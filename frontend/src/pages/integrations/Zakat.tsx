@@ -130,9 +130,7 @@ export function ZakatPage() {
             <thead><tr><th>الفترة</th><th>الوعاء</th><th>النسبة</th><th>المستحق</th><th>الحالة</th>{canManage && <th>إجراءات</th>}</tr></thead>
             <tbody>
               {(returns.data ?? []).length === 0 && (
-                <tr>
-                  <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
-                </tr>
+                <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />
               )}
               {(returns.data ?? []).map((r) => (
                 <tr key={r.id}>

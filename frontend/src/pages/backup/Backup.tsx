@@ -57,7 +57,7 @@ type RestoreTicket = {
  *   اسم الشركة — ولا يمسح شيئًا قبل اكتمال التأكيدين.
  */
 export default function BackupPage() {
-  const { hasPerm } = usePermissions();
+  const { hasPerm, loading: permLoading } = usePermissions();
   const canView = hasPerm("backup:view");
   const canManage = hasPerm("backup:manage");
   const { user } = useAuth();
@@ -292,6 +292,7 @@ export default function BackupPage() {
     }
   };
 
+  if (permLoading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
   if (!canView) {
     return (
       <div>
@@ -314,7 +315,7 @@ export default function BackupPage() {
     <div>
       <PageHeader
         title="النسخ الاحتياطي والتصفير"
-        subtitle="نسخة كاملة من قاعدة البيانات (pg_dump)، واستعادتها، وتصفير البرنامج"
+        subtitle="نسخة كاملة من بيانات الشركة، واستعادتها، وتصفير البرنامج"
       />
 
       {!isSystemAdmin ? (
@@ -345,14 +346,30 @@ export default function BackupPage() {
       ) : (
         <>
           <Card title="النسخة الاحتياطية">
-            {st?.database && <p className="muted">
-              قاعدة البيانات: <strong>{st?.database}</strong>
-              {st?.host ? ` (${st.host})` : ""} — الحجم الحالي:{" "}
-              <strong>{fmtSize(st?.size_bytes)}</strong>
-            </p>}
-            {canHandleFullBackup && (!st?.pg_tools?.pg_dump || !st.pg_tools.pg_restore) ? (
-              <ErrorBox message="أدوات PostgreSQL (pg_dump/pg_restore) غير متوفرة في بيئة التشغيل — راجع Dockerfile." />
-            ) : null}
+            {/* واجهة مدير شركة: الحجم والنتيجة أولًا، واسم قاعدة البيانات
+                وأدوات الخادم خلف «تفاصيل متقدمة» مطوية. */}
+            <p className="muted">
+              حجم البيانات الحالي: <strong>{fmtSize(st?.size_bytes)}</strong> —
+              النسخة تشمل بيانات الشركة كلها وتُحفظ مشفّرة.
+            </p>
+            <details className="advanced-details">
+              <summary>تفاصيل متقدمة</summary>
+              <div className="muted small">
+                {st?.database ? (
+                  <p>
+                    قاعدة البيانات: <strong dir="ltr">{st.database}</strong>
+                    {st?.host ? <> — الخادم: <span dir="ltr">{st.host}</span></> : null}
+                  </p>
+                ) : null}
+                {canHandleFullBackup &&
+                (!st?.pg_tools?.pg_dump || !st.pg_tools.pg_restore) ? (
+                  <p className="text-danger">
+                    أدوات PostgreSQL (pg_dump/pg_restore) غير متوفرة في بيئة
+                    التشغيل — راجع Dockerfile.
+                  </p>
+                ) : null}
+              </div>
+            </details>
             {canHandleFullBackup ? (
               <div className="row-between">
                 <Button variant="primary" type="button" disabled={dlBusy || !st?.pg_tools?.pg_dump} onClick={downloadBackup}>
@@ -403,8 +420,8 @@ export default function BackupPage() {
           <Card title="نسخة ثانية على درايف آخر">
             <p className="muted">
               كل نسخة جديدة (يدوية أو مجدولة أو قبل التصفير) تُنسخ أيضًا إلى هذا
-              المجلد — الأفضل على درايف غير C: مثل{" "}
-              <code dir="ltr">D:\ERP-v3-Backups</code>. اتركه فارغًا للإيقاف.
+              المجلد. الأفضل أن يكون على قرص آخر غير قرص البرنامج (أو قرص شبكة)،
+              حتى لا تضيع النسختان معًا لو تعطّل القرص. اتركه فارغًا للإيقاف.
             </p>
             {isSystemAdmin ? (
               <form onSubmit={saveSecondary} className="form-grid">
@@ -414,7 +431,7 @@ export default function BackupPage() {
                     dir="ltr"
                     value={secondaryDir ?? st?.secondary?.secondary_dir ?? ""}
                     onChange={(e) => setSecondaryDir(e.target.value)}
-                    placeholder="D:\ERP-v3-Backups"
+                    placeholder="مثال: مجلد على قرص آخر"
                   />
                 </label>
                 <div className="form-actions">
@@ -441,11 +458,20 @@ export default function BackupPage() {
 
           <Card title="النسخ المجدولة">
             <p className="muted">
-              جدول تلقائي يأخذ نسخة من قاعدة البيانات في وقت محدد — يُنفَّذ
-              بالأمر <code dir="ltr">python manage.py run_scheduled_backups</code>{" "}
-              من cron في لينكس (كل ساعة مثلًا) أو Task Scheduler في ويندوز؛
-              لا يوجد خادم خلفية دائم.
+              جدول يأخذ نسخة تلقائية في الوقت الذي تختاره، ويحتفظ بآخر عدد
+              تحدده من النسخ. النسخ المجدولة ينفّذها مجدول النظام على جهاز
+              الخادم — راجع «تفاصيل متقدمة» لطريقة التفعيل.
             </p>
+            <details className="advanced-details">
+              <summary>تفاصيل متقدمة</summary>
+              <p className="muted small">
+                التفعيل على الخادم: الأمر{" "}
+                <code dir="ltr">python manage.py run_scheduled_backups</code> كل
+                ساعة من <span dir="ltr">cron</span> في لينكس أو{" "}
+                <span dir="ltr">Task Scheduler</span> في ويندوز. لا يوجد خادم
+                خلفية دائم داخل البرنامج.
+              </p>
+            </details>
             {st?.scheduler ? (
               st.scheduler.setup_ok ? (
                 <div className="success-box">
@@ -457,10 +483,10 @@ export default function BackupPage() {
               ) : (
                 <div className="error-box">
                   {!st.scheduler.configured
-                    ? "لا يوجد جدول مفعّل بعد — أنشئ جدولًا، ثم شغّل الأمر كل ساعة من Task Scheduler/cron."
+                    ? "لا يوجد جدول مفعّل بعد — أنشئ جدولًا، ثم فعّل مجدول النسخ على الخادم (تفاصيل متقدمة)."
                     : st.scheduler.failed_schedules > 0
                       ? `تنبيه للمدير: فشلت النسخة المجدولة — ${st.scheduler.last_error || "خطأ غير معروف"} (تُعاد المحاولة تلقائيًا).`
-                      : "تنبيه للمدير: الجدول متأخر ولم يُنفَّذ — المجدول الخارجي (Task Scheduler/cron) لا يعمل غالبًا."}{" "}
+                      : "تنبيه للمدير: الجدول متأخر ولم يُنفَّذ — مجدول النسخ على الخادم لا يعمل غالبًا."}{" "}
                   آخر تشغيل: {st.scheduler.last_run_at ? fmtDateTimeDMY(st.scheduler.last_run_at) : "لم يُنفَّذ أبدًا"}،
                   آخر نجاح: {st.scheduler.last_success_at ? fmtDateTimeDMY(st.scheduler.last_success_at) : "—"}،
                   التالي: {st.scheduler.next_due_at ? fmtDateTimeDMY(st.scheduler.next_due_at) : "—"}.{" "}
@@ -543,7 +569,7 @@ export default function BackupPage() {
                             فاشلة ({s.consecutive_failures}) — {s.last_error}
                           </div>
                         ) : null}
-                        {s.overdue ? <div className="muted small">متأخرة — المجدول لا يعمل غالبًا</div> : null}
+                        {s.overdue ? <div className="muted small">متأخرة — مجدول النسخ على الخادم لا يعمل</div> : null}
                       </td>
                       <td className="nowrap">{s.last_success_at ? fmtDateTimeDMY(s.last_success_at) : "—"}</td>
                       <td className="nowrap">{s.next_due_at ? fmtDateTimeDMY(s.next_due_at) : "—"}</td>

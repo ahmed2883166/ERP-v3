@@ -9,6 +9,7 @@ import {
   apiPostNoBody,
   companyIdOf,
   fmtMoney,
+  getActiveBranch,
   resolvePrice,
   type Branch,
   type Invoice,
@@ -146,7 +147,13 @@ export default function InvoicesPage() {
   const [customer, setCustomer] = useState("");
   // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
   const [notes, setNotes] = useState("");
-  const [branch, setBranch] = useState("");
+  // شاشة الإنشاء تبدأ بالفرع النشط من الترويسة (كانت «— اختر الفرع —»
+  // فالمستخدم يختار فرعًا كل مرة، وقد يحفظ على غير الفرع الذي يعمل عليه).
+  const [branch, setBranch] = useState(() => {
+    const active = getActiveBranch();
+    if (active && active !== "all") return active;
+    return user?.branch ? String(user.branch) : "";
+  });
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [currency, setCurrency] = useState("");
@@ -601,10 +608,6 @@ export default function InvoicesPage() {
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
-              <label className="field" style={{ gridColumn: "1 / -1" }}>
-                <span>ملاحظات</span>
-                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
-              </label>
               <label className="field">
                 <span>تاريخ الفاتورة</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
@@ -676,6 +679,12 @@ export default function InvoicesPage() {
                       </option>
                     ))}
                 </select>
+                {/* فشل تحميل العملات كان صامتًا فتظهر القائمة ناقصة بلا سبب. */}
+                {currencies.error && (
+                  <small className="muted">
+                    تعذّر تحميل قائمة العملات لحسابك — الفاتورة تُحفظ بعملة الشركة.
+                  </small>
+                )}
               </label>
               <label className="field">
                 <span>خصم المنبع يخصمه العميل % (آجل فقط)</span>
@@ -764,24 +773,32 @@ export default function InvoicesPage() {
               );
               return (
                 <div key={i} className="line-row">
-                  <select
-                    value={l.product}
-                    onChange={(e) => pickProduct(i, e.target.value)}
-                  >
-                    <option value="">— اختر المنتج —</option>
+                  <label className="line-cell">
+                    <span className="line-cell-label">المنتج</span>
+                    <select
+                      value={l.product}
+                      onChange={(e) => pickProduct(i, e.target.value)}
+                    >
+                      <option value="">— اختر المنتج —</option>
                     {(products.data ?? []).map((p) => (
                       <option key={p.id} value={String(p.id)}>
                         {p.name} — {fmtMoney(p.sale_price)}
                       </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    min="0.0001"
-                    step="0.001"
-                    placeholder="الكمية"
-                    value={l.quantity}
-                    onChange={(e) => {
+                      ))}
+                    </select>
+                  </label>
+                  <label className="line-cell">
+                    <span className="line-cell-label">الكمية</span>
+                    {/* min كان 0.0001 مع step 0.001: القيم الصحيحة (1، 2، 10)
+                        تُعدّ غير صالحة فيوقف المتصفح الحفظ. الصفر نفسه يرفضه
+                        التحقق عند الحفظ برسالة عربية. */}
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.001"
+                      placeholder="الكمية"
+                      value={l.quantity}
+                      onChange={(e) => {
                       const qty = Number(e.target.value);
                       setLine(i, { quantity: qty });
                       // الكمية تغيّر شريحة السعر: تُحلّ من جديد للسطر غير
@@ -792,7 +809,8 @@ export default function InvoicesPage() {
                         });
                       }
                     }}
-                  />
+                    />
+                  </label>
                   {product && !product.is_service && (
                     (() => {
                       const available = stockAvailable.get(product.id) ?? 0;
@@ -807,7 +825,9 @@ export default function InvoicesPage() {
                       );
                     })()
                   )}
-                  <input
+                  <label className="line-cell">
+                    <span className="line-cell-label">السعر</span>
+                    <input
                     type="number"
                     min="0"
                     step="0.01"
@@ -826,7 +846,8 @@ export default function InvoicesPage() {
                         price_manual: true,
                       });
                     }}
-                  />
+                    />
+                  </label>
                   {product?.tracking_mode === "BATCH" && (
                     <select
                       value={l.batch}
@@ -898,6 +919,12 @@ export default function InvoicesPage() {
               الإجمالي المحفوظ في الفاتورة يضيف ضريبة البنود ويخصم خصم العميل
               وبنود الإضافة/الخصم — وهو الإجمالي الظاهر في قائمة الفواتير.
             </p>
+            {/* الملاحظات آخر النموذج: كانت أول حقل قبل العميل والتاريخ
+                والفرع، فتقطع تدفق إدخال الفاتورة. */}
+            <label className="field">
+              <span>ملاحظات (اختياري)</span>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+            </label>
             <ErrorBox message={formError} />
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>

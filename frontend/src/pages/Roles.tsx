@@ -38,6 +38,8 @@ export default function RolesPage() {
   const [nameAr, setNameAr] = useState("");
   const [code, setCode] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  // بحث داخل قائمة الصلاحيات: كانت قائمة واحدة عملاقة بأكواد إنجليزية خام.
+  const [permSearch, setPermSearch] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -65,6 +67,45 @@ export default function RolesPage() {
     }
     return groups;
   }, [allPerms.data]);
+
+  // خريطة الكود → الصلاحية (الاسم العربي والموديول) لعرض مفهوم بدل الكود.
+  const permByCode = useMemo(() => {
+    const map = new Map<string, PermissionItem>();
+    for (const p of allPerms.data ?? []) map.set(p.code, p);
+    return map;
+  }, [allPerms.data]);
+  const moduleOfPerm = (permCode: string) =>
+    permByCode.get(permCode)?.module_name || permByCode.get(permCode)?.module_code || "أخرى";
+  const nameOfPerm = (permCode: string) => permByCode.get(permCode)?.name_ar || permCode;
+
+  // المجموعات بعد البحث (بالاسم العربي أو الكود).
+  const filteredGroups = useMemo(() => {
+    const q = permSearch.trim().toLowerCase();
+    if (!q) return grouped;
+    return grouped
+      .map((g) => ({
+        ...g,
+        items: g.items.filter(
+          (p) =>
+            p.name_ar.toLowerCase().includes(q) || p.code.toLowerCase().includes(q),
+        ),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [grouped, permSearch]);
+
+  const togglePerm = (permCode: string, on: boolean) =>
+    setSelected((prev) =>
+      on ? [...new Set([...prev, permCode])] : prev.filter((c) => c !== permCode),
+    );
+
+  const setModulePerms = (items: PermissionItem[], on: boolean) => {
+    const codes = items.map((i) => i.code);
+    setSelected((prev) =>
+      on
+        ? [...new Set([...prev, ...codes])]
+        : prev.filter((c) => !codes.includes(c)),
+    );
+  };
 
   const reload = async () => {
     const fresh = await apiGet<Role[] | { results: Role[] }>(
@@ -175,31 +216,63 @@ export default function RolesPage() {
                 <small className="muted">كود الدور الافتراضي معرّف نظامي لا يُعدَّل — عدّل الاسم أو الصلاحيات.</small>
               )}
             </label>
-            <label className="field">
-              <span>الصلاحيات (اختر أكثر من واحدة)</span>
+            <div className="field perm-picker">
+              <span>الصلاحيات — {selected.length} مختارة</span>
               {allPerms.loading ? (
                 <Loading />
               ) : (
-                <select
-                  multiple
-                  size={8}
-                  value={selected}
-                  onChange={(e) =>
-                    setSelected(Array.from(e.target.selectedOptions).map((o) => o.value))
-                  }
-                >
-                  {grouped.map((g) => (
-                    <optgroup key={g.module} label={g.module}>
-                      {g.items.map((p) => (
-                        <option key={p.id} value={p.code}>
-                          {p.name_ar} ({p.code})
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
+                <>
+                  <input
+                    type="search"
+                    value={permSearch}
+                    onChange={(e) => setPermSearch(e.target.value)}
+                    placeholder="ابحث بالاسم العربي أو الكود…"
+                    aria-label="بحث في الصلاحيات"
+                  />
+                  <div className="perm-groups">
+                    {filteredGroups.length === 0 && (
+                      <p className="muted small">لا صلاحية تطابق «{permSearch}».</p>
+                    )}
+                    {filteredGroups.map((g) => {
+                      const onCount = g.items.filter((p) =>
+                        selected.includes(p.code),
+                      ).length;
+                      const allOn = onCount === g.items.length;
+                      return (
+                        <div className="perm-group" key={g.module}>
+                          <div className="perm-group-head">
+                            <strong>{g.module}</strong>
+                            <span className="muted small">
+                              {onCount}/{g.items.length}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-secondary"
+                              onClick={() => setModulePerms(g.items, !allOn)}
+                            >
+                              {allOn ? "إلغاء الكل" : "تحديد الكل"}
+                            </button>
+                          </div>
+                          <div className="perm-items">
+                            {g.items.map((p) => (
+                              <label key={p.id} className="perm-item">
+                                <input
+                                  type="checkbox"
+                                  checked={selected.includes(p.code)}
+                                  onChange={(e) => togglePerm(p.code, e.target.checked)}
+                                />
+                                <span>{p.name_ar}</span>
+                                <code dir="ltr">{p.code}</code>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
               )}
-            </label>
+            </div>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editingId !== null ? "حفظ التعديل" : "حفظ الدور"}
@@ -241,13 +314,40 @@ export default function RolesPage() {
                     <td dir="ltr">{r.code}</td>
                     <td>{r.is_default ? <span className="badge badge-core">افتراضي</span> : "مخصص"}</td>
                     <td>
-                      <span className="tag-list">
-                        {(r.permissions ?? []).map((p) => (
-                          <span key={p} className="tag" dir="ltr">
-                            {p}
-                          </span>
-                        ))}
-                      </span>
+                      {/* كانت أكوادًا إنجليزية خام في خلية واحدة عملاقة.
+                          الآن: ملخص بالموديول، وبفتحه تظهر الأسماء العربية. */}
+                      {(r.permissions ?? []).length === 0 ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        <details className="perm-summary">
+                          <summary>
+                            {(r.permissions ?? []).length} صلاحية في{" "}
+                            {
+                              new Set((r.permissions ?? []).map((p) => moduleOfPerm(p)))
+                                .size
+                            }{" "}
+                            موديول
+                          </summary>
+                          <div className="perm-summary-body">
+                            {Array.from(
+                              (r.permissions ?? []).reduce((acc, p) => {
+                                const mod = moduleOfPerm(p);
+                                const list = acc.get(mod) ?? [];
+                                list.push(p);
+                                acc.set(mod, list);
+                                return acc;
+                              }, new Map<string, string[]>()),
+                            ).map(([mod, codes]) => (
+                              <div key={mod} className="perm-summary-row">
+                                <strong>{mod}:</strong>{" "}
+                                <span>
+                                  {codes.map((c) => nameOfPerm(c)).join("، ")}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
                     </td>
                     {(canEdit || canDelete) && (
                       <td className="row-actions">

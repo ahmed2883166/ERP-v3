@@ -161,32 +161,117 @@ function isPaginated(data: unknown): data is Paginated<unknown> {
   );
 }
 
+/**
+ * كاش قراءات مشتركة بين الشاشات.
+ *
+ * كل شاشة كانت تطلب نفس البيانات المرجعية من جديد: الشريط العلوي يطلب
+ * الشركات والفروع، وصفحة الفواتير تطلب الفروع والمنتجات والمخزون
+ * والعملات وشروط الدفع وقوائم الأسعار والتشغيلات، وكل تنقّل يعيدها
+ * من الصفر — فيصل المسار الواحد ٢–٣ مرات للطلب نفسه، وتظهر الهياكل
+ * (skeleton) في كل مرة.
+ *
+ * الحل هنا مركزي: نفس المسار (بنفس الفرع النشط) يُقرأ من الكاش لمدة
+ * قصيرة، والطلب المتكرر أثناء التنفيذ يُشارك الوعد نفسه (in-flight)
+ * بدل إرسال طلب ثانٍ. أي عملية كتابة (POST/PUT/PATCH/DELETE) تُفرّغ
+ * الكاش كله، فلا تظهر بيانات قديمة بعد الحفظ.
+ */
+export const DEFAULT_GET_CACHE_TTL_MS = 20_000;
+let getCacheTtlMs = DEFAULT_GET_CACHE_TTL_MS;
+
+/** يضبط مدة صلاحية كاش القراءات (الثواني الفعلية تخص الاختبارات). */
+export function setGetCacheTtl(ms: number): void {
+  getCacheTtlMs = ms;
+}
+
+interface GetCacheEntry {
+  at: number;
+  data: unknown;
+}
+
+const getCache = new Map<string, GetCacheEntry>();
+const getInflight = new Map<string, Promise<unknown>>();
+
+/** مفتاح الكاش: المسار + الفرع النشط + وضع الاعتماد (لا يختلطان). */
+function getCacheKey(path: string, withToken: boolean): string {
+  return `${getActiveBranch() ?? "-"}|${withToken ? "t" : "a"}|${path}`;
+}
+
+/**
+ * يفرّغ كاش القراءات. بلا وسيط: كله (بعد أي كتابة). بوسيط: كل مفتاح
+ * يحتوي هذا النص (مثلًا "core/branches" بعد تعديل فرع).
+ */
+export function clearApiCache(prefix?: string): void {
+  if (!prefix) {
+    getCache.clear();
+    getInflight.clear();
+    return;
+  }
+  for (const key of Array.from(getCache.keys())) {
+    if (key.includes(prefix)) getCache.delete(key);
+  }
+}
+
+/**
+ * قيمة موجودة في الكاش الآن بلا إرسال طلب — لعرض ما نعرفه فورًا بدل
+ * وميض تحميل. undefined = لا شيء صالح في الكاش.
+ */
+export function peekApiCache<T>(path: string): T | undefined {
+  const hit = getCache.get(getCacheKey(path, true));
+  if (!hit) return undefined;
+  if (Date.now() - hit.at >= getCacheTtlMs) return undefined;
+  return hit.data as T;
+}
+
 export async function apiGet<T>(
   path: string,
-  opts?: { auth?: boolean },
+  opts?: { auth?: boolean; cache?: boolean },
 ): Promise<T> {
   const withToken = opts?.auth !== false;
-  const res = await fetch(`${base()}${path}`, {
-    headers: headers(undefined, withToken),
-    credentials: "include",
-  });
-  const data = await handle<unknown>(res);
-  if (!isPaginated(data)) return data as T;
-  // غلاف تصفح الخادم (100/صفحة): نفكّه لقائمة كما تتوقع الشاشات،
-  // ونتابع next حتى لا تضيع صفوف بعد أول صفحة.
-  const rows = [...data.results];
-  let next = data.next;
-  for (let guard = 0; next && guard < 1000; guard += 1) {
-    const pageRes = await fetch(next, {
+  // حساب سعر لحظي (شرائح الكمية، قوائم الأسعار) لا يُخزَّن: نتيجة المسار
+  // نفسه تتغير بتغيّر القائمة، وسطران بنفس المنتج بكميتين مختلفتين
+  // يمرّان بنفس المفتاح فيأخذ الثاني سعر الأول.
+  const cacheable = opts?.cache !== false;
+  const key = getCacheKey(path, withToken);
+  const cached = cacheable ? getCache.get(key) : undefined;
+  // مدّة 0 تعني «بلا كاش» (تستخدمها الاختبارات).
+  if (cached && Date.now() - cached.at < getCacheTtlMs) return cached.data as T;
+  // طلب جارٍ لنفس المسار: يُعاد وعده بدل إرسال طلب ثانٍ.
+  const inflight = cacheable ? getInflight.get(key) : undefined;
+  if (inflight) return inflight as Promise<T>;
+
+  const job = (async (): Promise<T> => {
+    const res = await fetch(`${base()}${path}`, {
       headers: headers(undefined, withToken),
       credentials: "include",
     });
-    const page = await handle<unknown>(pageRes);
-    if (!isPaginated(page)) break;
-    rows.push(...page.results);
-    next = page.next;
+    const data = await handle<unknown>(res);
+    if (!isPaginated(data)) {
+      if (cacheable) getCache.set(key, { at: Date.now(), data });
+      return data as T;
+    }
+    // غلاف تصفح الخادم (100/صفحة): نفكّه لقائمة كما تتوقع الشاشات،
+    // ونتابع next حتى لا تضيع صفوف بعد أول صفحة.
+    const rows = [...data.results];
+    let next = data.next;
+    for (let guard = 0; next && guard < 1000; guard += 1) {
+      const pageRes = await fetch(next, {
+        headers: headers(undefined, withToken),
+        credentials: "include",
+      });
+      const page = await handle<unknown>(pageRes);
+      if (!isPaginated(page)) break;
+      rows.push(...page.results);
+      next = page.next;
+    }
+    if (cacheable) getCache.set(key, { at: Date.now(), data: rows });
+    return rows as T;
+  })();
+  if (cacheable) getInflight.set(key, job);
+  try {
+    return await job;
+  } finally {
+    if (cacheable) getInflight.delete(key);
   }
-  return rows as T;
 }
 
 /**
@@ -230,6 +315,8 @@ async function withNegativeTreasuryConfirm<T>(
 }
 
 export async function apiPost<T>(path: string, body: unknown): Promise<T> {
+  // كتابة = بيانات القراءات صارت قديمة: نُفرّغ الكاش قبل الطلب.
+  clearApiCache();
   return withNegativeTreasuryConfirm<T>((extra) =>
     fetch(`${base()}${path}`, {
       method: "POST",
@@ -241,6 +328,7 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
 }
 
 export async function apiPostNoBody<T>(path: string): Promise<T> {
+  clearApiCache();
   return withNegativeTreasuryConfirm<T>((extra) =>
     fetch(`${base()}${path}`, {
       method: "POST",
@@ -251,6 +339,7 @@ export async function apiPostNoBody<T>(path: string): Promise<T> {
 }
 
 export async function apiPut<T>(path: string, body: unknown): Promise<T> {
+  clearApiCache();
   return withNegativeTreasuryConfirm<T>((extra) =>
     fetch(`${base()}${path}`, {
       method: "PUT",
@@ -262,6 +351,7 @@ export async function apiPut<T>(path: string, body: unknown): Promise<T> {
 }
 
 export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
+  clearApiCache();
   return withNegativeTreasuryConfirm<T>((extra) =>
     fetch(`${base()}${path}`, {
       method: "PATCH",
@@ -273,6 +363,7 @@ export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
 }
 
 export async function apiDelete<T>(path: string): Promise<T> {
+  clearApiCache();
   return withNegativeTreasuryConfirm<T>((extra) =>
     fetch(`${base()}${path}`, {
       method: "DELETE",
@@ -284,6 +375,7 @@ export async function apiDelete<T>(path: string): Promise<T> {
 
 /** رفع ملف (FormData) — بلا Content-Type ليتولى المتصفح الحد الفاصل. */
 export async function apiUploadForm<T>(path: string, form: FormData): Promise<T> {
+  clearApiCache();
   return withNegativeTreasuryConfirm<T>((extra) => {
     return fetch(`${base()}${path}`, {
       method: "POST",
@@ -3753,6 +3845,7 @@ export async function resolvePrice(
   }
   const resolved = await apiGet<{ price?: string | number }>(
     `/price_lists/price-lists/resolve/?${params.toString()}`,
+    { cache: false },
   );
   if (resolved.price == null || resolved.price === "") return null;
   const price = Number(resolved.price);

@@ -165,9 +165,7 @@ export function DepartmentsPage() {
                 </thead>
                 <tbody>
                   {rows.length === 0 && (
-                    <tr>
-                      <TableEmpty colSpan={canEdit ? 4 : 3} text="لا توجد إدارات بعد." />
-                    </tr>
+                    <TableEmpty colSpan={canEdit ? 4 : 3} text="لا توجد إدارات بعد." />
                   )}
                   {rows.map((row) => (
                     <tr key={row.id}>
@@ -347,9 +345,7 @@ export function JobGradesPage() {
                 </thead>
                 <tbody>
                   {rows.length === 0 && (
-                    <tr>
-                      <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد درجات بعد." />
-                    </tr>
+                    <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد درجات بعد." />
                   )}
                   {rows.map((row) => (
                     <tr key={row.id}>
@@ -555,9 +551,7 @@ export function JobPositionsPage() {
                 </thead>
                 <tbody>
                   {rows.length === 0 && (
-                    <tr>
-                      <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد مسميات بعد." />
-                    </tr>
+                    <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد مسميات بعد." />
                   )}
                   {rows.map((row) => (
                     <tr key={row.id}>

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { DateInput } from "../DateInput";
 
-const field = () => screen.getByPlaceholderText("dd/mm/yyyy");
+const field = () => screen.getByPlaceholderText("يوم/شهر/سنة");
 
 describe("DateInput — خانة التاريخ الموحّدة dd/mm/yyyy", () => {
   it("يعرض قيمة ISO القادمة من الـAPI بصيغة dd/mm/yyyy", () => {

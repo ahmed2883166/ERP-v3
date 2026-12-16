@@ -32,6 +32,8 @@ export default function WarehouseTransfersPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("warehouses:create");
   const canEdit = hasPerm("warehouses:edit");
+  // العكس ينشئ تحويلًا مرحّلًا — نفس صلاحية الترحيل لا التعديل.
+  const canPost = hasPerm("warehouses:post");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/warehouses/transfers/new"));
@@ -172,6 +174,33 @@ export default function WarehouseTransfersPage() {
 
   const setLine = (idx: number, patch: Partial<QtyLineDraft>) => {
     setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
+  };
+
+  // عكس تحويل مرحّل: تأكيد صريح يشرح الأثر، ثم تمرير رسالة رفض الخادم كما هي
+  // (مثل «طبقات التحويل الأصلي … غير كافية للعكس» عند صرف جزء من الكمية).
+  const reverseTransfer = async (t: WarehouseTransfer) => {
+    const from = t.to_warehouse_name ?? t.to_warehouse;
+    const to = t.from_warehouse_name ?? t.from_warehouse;
+    const ok = window.confirm(
+      `عكس التحويل ${t.number}؟\n` +
+        `• الكمية ترجع من ${from} إلى ${to} بتكلفتها الأصلية (طبقات التحويل نفسها).\n` +
+        "• قيد فرق التكلفة على 5100 بيتعكس مع القيد الأصلي.\n" +
+        "• تُنشأ نسخة تحويل عكسية مرحّلة — الأصل يفضل في السجل وموسوم «معكوس».",
+    );
+    if (!ok) return;
+    setFormError(null);
+    setNotice(null);
+    try {
+      const reversal = await warehousesApi.reverseTransfer(t.id, "عكس تحويل مخازن من الشاشة");
+      setNotice(`أُنشئ التحويل العكسي ${reversal.number ?? reversal.id} للتحويل ${t.number}.`);
+    } catch (err) {
+      setFormError(
+        `تعذّر عكس التحويل ${t.number}: ` +
+          `${err instanceof Error ? err.message : "خطأ غير متوقع"}`,
+      );
+    } finally {
+      await reload();
+    }
   };
 
   return (
@@ -315,6 +344,10 @@ export default function WarehouseTransfersPage() {
       {!isNew && (
         <>
       <Card title="التحويلات">
+        {/* نتيجة الترحيل/العكس تظهر في القائمة أيضًا — الرسائل داخل بطاقة
+            الإنشاء وحدها كانت تُفقد عند العمل من القائمة. */}
+        {notice && <div className="success-box">{notice}</div>}
+        {formError && <ErrorBox message={formError} />}
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/warehouses/transfers/new">+ جديد</CreateLink>
         </div>
@@ -363,7 +396,17 @@ export default function WarehouseTransfersPage() {
                           .map((l) => `${l.product_name ?? l.product} × ${l.quantity}`)
                           .join("، ")}
                       </td>
-                      <td>{statusAr(t.status)}</td>
+                      <td>
+                        {statusAr(t.status)}
+                        {t.reverses ? (
+                          <div className="muted">عكس للتحويل {t.reverses}</div>
+                        ) : null}
+                        {t.is_reversed ? (
+                          <div className="muted">
+                            معكوس بالمستند {t.reversal_number ?? ""}
+                          </div>
+                        ) : null}
+                      </td>
                       <td>
                         {canEdit && t.status === "DRAFT" && (
                           <>
@@ -393,6 +436,16 @@ export default function WarehouseTransfersPage() {
                               إلغاء
                             </Button>
                           </>
+                        )}
+                        {canPost && t.status === "POSTED" && !t.is_reversed && (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            type="button"
+                            onClick={() => void reverseTransfer(t)}
+                          >
+                            عكس التحويل
+                          </Button>
                         )}
                       </td>
                     </tr>

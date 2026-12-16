@@ -192,6 +192,10 @@ class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
     from_warehouse_name = serializers.CharField(source="from_warehouse.name", read_only=True)
     to_warehouse_name = serializers.CharField(source="to_warehouse.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    # التحويل العكسي: الشاشة تخفي زر العكس بعد العكس وتُظهر رقم المستند
+    # العكسي بدل أن يضغط المستخدم زرًا يرفضه الخادم دائمًا.
+    reversal_number = serializers.SerializerMethodField()
+    is_reversed = serializers.SerializerMethodField()
 
     class Meta:
         model = WarehouseTransfer
@@ -209,9 +213,12 @@ class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             "status",
             "notes",
             "lines",
+            "reverses",
+            "reversal_number",
+            "is_reversed",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "created_at"]
+        read_only_fields = ["company", "number", "status", "reverses", "created_at"]
         extra_kwargs = {"branch": {"required": False}}
 
     def validate(self, attrs):
@@ -226,6 +233,13 @@ class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             if warehouse is not None and company is not None and warehouse.company_id != company.pk:
                 raise serializers.ValidationError("المخزن من شركة أخرى.")
         return attrs
+
+    def get_reversal_number(self, obj):
+        reversals = list(obj.reversals.all())
+        return reversals[0].number if reversals else None
+
+    def get_is_reversed(self, obj):
+        return bool(list(obj.reversals.all()))
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])

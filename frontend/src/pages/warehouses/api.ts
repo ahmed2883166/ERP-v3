@@ -62,6 +62,12 @@ export interface WarehouseTransfer {
   status: "DRAFT" | "POSTED" | "CANCELLED";
   notes?: string;
   lines: WarehouseTransferLine[];
+  /** التحويل الأصلي الذي يعكسه هذا المستند (null لتحويل عادي). */
+  reverses?: number | null;
+  /** رقم المستند العكسي إن كان هذا التحويل معكوسًا. */
+  reversal_number?: string | null;
+  /** معكوس بمستند عكسي مرحّل — زر العكس يختفي. */
+  is_reversed?: boolean;
   created_at?: string;
 }
 
@@ -158,4 +164,7 @@ export const warehousesApi = {
     apiPostNoBody<WarehouseTransfer>(`/warehouses/transfers/${id}/post/`),
   cancelTransfer: (id: number) =>
     apiPostNoBody<WarehouseTransfer>(`/warehouses/transfers/${id}/cancel/`),
+  /** عكس تحويل مرحّل: مستند عكسي من مخزن الوجهة إلى مخزن المصدر. */
+  reverseTransfer: (id: number, reason: string) =>
+    apiPost<WarehouseTransfer>(`/warehouses/transfers/${id}/reverse/`, { reason }),
 };

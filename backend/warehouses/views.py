@@ -28,6 +28,7 @@ from .serializers import (
 from .services import (
     cancel_warehouse_transfer,
     post_warehouse_transfer,
+    reverse_warehouse_transfer,
     product_availability,
     set_default_warehouse,
     warehouse_stock_summary,
@@ -364,7 +365,7 @@ def _warehouse_transfer_changes(old, new) -> list:
 class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = (
         WarehouseTransfer.objects.select_related("branch", "from_warehouse", "to_warehouse")
-        .prefetch_related("lines__product")
+        .prefetch_related("lines__product", "reversals")
         .all()
     )
     serializer_class = WarehouseTransferSerializer
@@ -379,6 +380,8 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
         "destroy": ("warehouses", "delete"),
         "post": ("warehouses", "post"),
         "cancel": EDIT,
+        # العكس ينشئ تحويلًا مرحّلًا — نفس صلاحية الترحيل لا التعديل.
+        "reverse": ("warehouses", "post"),
     }
 
     def get_queryset(self):
@@ -501,6 +504,26 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(WarehouseTransferSerializer(transfer).data)
+
+    @action(detail=True, methods=["post"], url_path="reverse")
+    def reverse(self, request, pk=None):
+        """عكس تحويل مرحّل: تحويل عكسي من مخزن الوجهة إلى مخزن المصدر.
+
+        يرجع المستند العكسي (201) بنفس شكل التحويل. الرفض يصل بنصه كما هو
+        (مثل «طبقات التحويل الأصلي … غير كافية للعكس» عند صرف جزء من
+        الكمية في الوجهة) — تعميمه لرسالة عامة يخفي عن المستخدم السبب.
+        """
+        transfer = self.get_object()
+        self._assert_transfer_branch_scope(transfer)
+        reason = str(request.data.get("reason") or "").strip()
+        try:
+            reversal = reverse_warehouse_transfer(transfer, created_by=request.user, reason=reason)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            WarehouseTransferSerializer(reversal).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=True, methods=["post"], url_path="cancel")
     def cancel(self, request, pk=None):

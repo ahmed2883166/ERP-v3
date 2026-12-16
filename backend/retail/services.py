@@ -4417,6 +4417,7 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 allow_inactive_warehouse=True,
                 batch=batch,
                 entry_date=adjustment.adjustment_date,
+                movement_date=adjustment.adjustment_date,
             )
         else:
             cost = consume_stock(
@@ -4432,6 +4433,8 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 location=location,
                 allow_inactive_warehouse=True,
                 batch=batch,
+                entry_date=adjustment.adjustment_date,
+                movement_date=adjustment.adjustment_date,
             )
         total_cost += cost
     return total_cost
@@ -4482,6 +4485,9 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
             # تصحيح جرد لا حركة تشغيلية: رصيد مخزن عُطِّل بعد الاستلام
             # يجب أن يقبل خصم العجز وإلا تعذّر اعتماد الجرد.
             allow_inactive_warehouse=True,
+            # تاريخ التسوية لا تاريخ الترحيل: جرد ٣١ ديسمبر يُرحَّل في
+            # يناير تبقى حركاته في ديسمبر مع قيده.
+            movement_date=adjustment.adjustment_date,
         )
         remaining -= take
     return total_cost
@@ -4979,6 +4985,7 @@ def post_stock_adjustment(
                 warehouse=gain_warehouse,
                 location=location,
                 batch=locked_batch,
+                movement_date=adjustment.adjustment_date,
             )
             gain_value += (diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         elif explicit_warehouse is None and locked_batch is not None and batch_parts:
@@ -5021,6 +5028,7 @@ def post_stock_adjustment(
                     warehouse=resolved_wh,
                     location=location,
                     entry_date=adjustment.adjustment_date,
+                    movement_date=adjustment.adjustment_date,
                 )
             else:
                 cogs = consume_stock(
@@ -5034,6 +5042,7 @@ def post_stock_adjustment(
                     created_by=created_by,
                     warehouse=resolved_wh,
                     location=location,
+                    movement_date=adjustment.adjustment_date,
                 )
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             line.save(update_fields=["unit_cost"])

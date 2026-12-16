@@ -164,19 +164,23 @@ def _natural_net(kind: str, debit: Decimal, credit: Decimal) -> Decimal:
     return _to_cents(net)
 
 
-def revaluation_preview(company: Company, currency: Currency, as_of_date, branch=None):
-    """معاينة إعادة التقييم بلا ترحيل: الفرق لكل حساب بعملة أجنبية.
+def _branch_scope_q(branch):
+    """سطور تابعة لفرع: سطر موسوم به، أو سطر بلا وسم وقيده بفرعه.
 
-    الفرق = (الرصيد الأجنبي × السعر الحالي) − الرصيد الأساسي المسجَّل
-    من قيود تلك العملة — موجبًا يعني قيمة الحساب يجب أن تزيد.
-
-    branch: نطاق الفرع. None تعني الشركة كلها (مدير/branch:all)،
-    وفرع محدَّد يقرأ قيوده وحده ويرحّل قيده بفرعه — فلا يقرأ محاسب
-    فرع أرصدة فرع آخر ولا يمسّ دفتره.
+    قيد إعادة التقييم على مستوى الشركة يوزّع سطوره على الفروع
+    (JournalLine.branch) فيُقرأ نصيب كل فرع منه؛ وسطور الحركات العادية
+    تُرث فرع القيد فتُنسب بالشق الثاني. بلا هذا التوزيع كانت معاينة الفرع
+    تُسقط قيد الشركة من قيمتها الدفترية فتُرحّل الفرق كاملًا مرة ثانية.
     """
-    rate = get_rate_for_date(company, currency, as_of_date)
-    if rate is None:
-        raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {as_of_date} — أدخل سعر الصرف أولًا.")
+    return Q(branch=branch) | Q(branch__isnull=True, entry__branch=branch)
+
+
+def _revaluation_line_querysets(company: Company, currency: Currency, as_of_date, branch=None, company_level=False):
+    """(سطور العملة الأجنبية، سطور القيمة الدفترية) لنطاق واحد.
+
+    company_level: الجزء الذي لا فرع له (حركات مرحّلة بلا فرع على القيد
+    ولا على السطر) — يُعاد تقييمه في قيد الشركة لكن لا يمكن نسبته لفرع.
+    """
     # الرصيد الأجنبي والقيمة الدفترية بالأساسي كلاهما من قيود تلك
     # العملة فقط: حساب بنك واحد قد يحمل دولارات ويوروهات وجنيهات،
     # ومقارنة قيمة الدولار بالرصيد الأساسي المجمع (شاملًا اليورو
@@ -191,8 +195,6 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date, branch
         entry__entry_date__lte=as_of_date,
         account__code__in=revaluable_account_codes(company),
     )
-    if branch is not None:
-        fc_lines = fc_lines.filter(entry__branch=branch)
     base_lines = effective_journal_lines(company).filter(
         Q(entry__currency=currency)
         | Q(
@@ -202,8 +204,40 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date, branch
         entry__entry_date__lte=as_of_date,
         account__code__in=revaluable_account_codes(company),
     )
+    if company_level:
+        scope = Q(branch__isnull=True, entry__branch__isnull=True)
+        return fc_lines.filter(scope), base_lines.filter(scope)
     if branch is not None:
-        base_lines = base_lines.filter(entry__branch=branch)
+        scope = _branch_scope_q(branch)
+        return fc_lines.filter(scope), base_lines.filter(scope)
+    return fc_lines, base_lines
+
+
+def _assert_company_revaluation_is_attributable(company: Company, currency: Currency, as_of_date):
+    """قيد إعادة تقييم قديم على مستوى الشركة بلا توزيع يمنع نطاق الفرع.
+
+    القيود التي رُحّلت قبل توزيع السطور على الفروع سطورُها بلا فرع (لا
+    على السطر ولا على القيد)، فلا يُعرف نصيب كل فرع منها؛ وقراءة الفرع
+    بلا نصيبه تُرحّل الفرق كاملًا مرة ثانية. الرفض الصريح أمانة أن تُرحّل
+    المبلغ مرتين. الجزء الذي لا فرع له يُستبعد لأنه لا يُنسب لأحد أصلًا.
+    """
+    rows = (
+        _revaluation_line_querysets(company, currency, as_of_date, company_level=True)[1]
+        .filter(entry__source_type="fx_revaluation")
+        .values("account__code")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    for row in rows:
+        if _to_cents(Decimal(row["debit"] or 0) - Decimal(row["credit"] or 0)) != 0:
+            raise ValueError(
+                "سبق ترحيل إعادة تقييم لهذه العملة على مستوى الشركة قبل توزيع القيد على الفروع، "
+                "فلا يمكن حساب نصيب هذا الفرع منه. أعد التقييم على مستوى الشركة كلها، "
+                "أو اعكس ذلك القيد ثم أعد التقييم لكل فرع على حدة."
+            )
+
+
+def _revaluation_details(fc_lines, base_lines, rate):
+    """تفاصيل الفرق لكل حساب من سطور نطاق واحد."""
     fc_grouped = {
         row["account__code"]: row
         for row in (
@@ -245,6 +279,27 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date, branch
             }
         )
         total_diff += diff
+    return details, total_diff
+
+
+def revaluation_preview(company: Company, currency: Currency, as_of_date, branch=None):
+    """معاينة إعادة التقييم بلا ترحيل: الفرق لكل حساب بعملة أجنبية.
+
+    الفرق = (الرصيد الأجنبي × السعر الحالي) − الرصيد الأساسي المسجَّل
+    من قيود تلك العملة — موجبًا يعني قيمة الحساب يجب أن تزيد.
+
+    branch: نطاق الفرع. None تعني الشركة كلها (مدير/branch:all)،
+    وفرع محدَّد يقرأ نصيبه من سطور قيود إعادة التقييم (سطر موسوم
+    بفرعه، أو سطر بلا وسم وقيده بفرعه) — فلا يُرحّل محاسب فرع فرقًا
+    رحّلته الشركة أصلًا ولا يقرأ أرصدة فرع آخر.
+    """
+    rate = get_rate_for_date(company, currency, as_of_date)
+    if rate is None:
+        raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {as_of_date} — أدخل سعر الصرف أولًا.")
+    if branch is not None:
+        _assert_company_revaluation_is_attributable(company, currency, as_of_date)
+    fc_lines, base_lines = _revaluation_line_querysets(company, currency, as_of_date, branch=branch)
+    details, total_diff = _revaluation_details(fc_lines, base_lines, rate)
     return {
         "currency": currency.code,
         "currency_name": currency.name_ar,
@@ -253,6 +308,21 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date, branch
         "details": details,
         "total_difference": str(_to_cents(total_diff)),
     }
+
+
+def _company_level_revaluation_preview(company: Company, currency: Currency, as_of_date, rate=None):
+    """الفرق على السطور التي لا فرع لها (حركات مرحّلة بلا فرع).
+
+    قيد الشركة يوزّع سطوره على الفروع؛ هذا هو الجزء الذي لا يمكن نسبته
+    لفرع، فيُرحّل في قيد الشركة وحده بلا وسم فرع.
+    """
+    if rate is None:
+        rate = get_rate_for_date(company, currency, as_of_date)
+        if rate is None:
+            raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {as_of_date} — أدخل سعر الصرف أولًا.")
+    fc_lines, base_lines = _revaluation_line_querysets(company, currency, as_of_date, company_level=True)
+    details, total_diff = _revaluation_details(fc_lines, base_lines, rate)
+    return {"details": details, "total_difference": str(_to_cents(total_diff))}
 
 
 def _lock_revaluation(company: Company, currency: Currency):
@@ -287,10 +357,8 @@ def revalue_currency(company: Company, currency: Currency, as_of_date, user=None
         return _revalue_currency_locked(company, currency, as_of_date, user=user, branch=branch)
 
 
-def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, user=None, branch=None):
-    preview = revaluation_preview(company, currency, as_of_date, branch=branch)
-    if not preview["details"]:
-        return None, preview
+def _revaluation_entry_lines(company: Company, preview, *, branch=None):
+    """سطور قيد إعادة التقييم لمعاينة نطاق واحد، موسومة بفرعها."""
     entry_lines = []
     for d in preview["details"]:
         diff = Decimal(d["difference"])
@@ -299,26 +367,51 @@ def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, u
             # خصم: زيادة قيمته خسارة، ونقصها ربح.
             if diff > 0:
                 entry_lines.append(
-                    {"account": get_or_create_account(company, "5720"), "debit": diff, "credit": Decimal("0")}
+                    {
+                        "account": get_or_create_account(company, "5720"),
+                        "debit": diff,
+                        "credit": Decimal("0"),
+                        "branch": branch,
+                    }
                 )
-                entry_lines.append({"account": account, "debit": Decimal("0"), "credit": diff})
+                entry_lines.append({"account": account, "debit": Decimal("0"), "credit": diff, "branch": branch})
             else:
-                entry_lines.append({"account": account, "debit": -diff, "credit": Decimal("0")})
+                entry_lines.append({"account": account, "debit": -diff, "credit": Decimal("0"), "branch": branch})
                 entry_lines.append(
-                    {"account": get_or_create_account(company, "4720"), "debit": Decimal("0"), "credit": -diff}
+                    {
+                        "account": get_or_create_account(company, "4720"),
+                        "debit": Decimal("0"),
+                        "credit": -diff,
+                        "branch": branch,
+                    }
                 )
         else:
             # أصل: زيادة قيمته ربح، ونقصها خسارة.
             if diff > 0:
-                entry_lines.append({"account": account, "debit": diff, "credit": Decimal("0")})
+                entry_lines.append({"account": account, "debit": diff, "credit": Decimal("0"), "branch": branch})
                 entry_lines.append(
-                    {"account": get_or_create_account(company, "4720"), "debit": Decimal("0"), "credit": diff}
+                    {
+                        "account": get_or_create_account(company, "4720"),
+                        "debit": Decimal("0"),
+                        "credit": diff,
+                        "branch": branch,
+                    }
                 )
             else:
                 entry_lines.append(
-                    {"account": get_or_create_account(company, "5720"), "debit": -diff, "credit": Decimal("0")}
+                    {
+                        "account": get_or_create_account(company, "5720"),
+                        "debit": -diff,
+                        "credit": Decimal("0"),
+                        "branch": branch,
+                    }
                 )
-                entry_lines.append({"account": account, "debit": Decimal("0"), "credit": -diff})
+                entry_lines.append({"account": account, "debit": Decimal("0"), "credit": -diff, "branch": branch})
+    return entry_lines
+
+
+def _post_revaluation_entry(company, currency, as_of_date, preview, entry_lines, *, user, branch):
+    """قيد إعادة تقييم واحد بسطور موزَّعة على الفروع (أو بفرع واحد)."""
     entry = post_journal(
         company=company,
         entry_date=as_of_date,
@@ -341,8 +434,47 @@ def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, u
             "rate": preview["rate"],
             "as_of_date": str(as_of_date),
             "total_difference": preview["total_difference"],
+            "branch": branch.pk if branch is not None else None,
         },
     )
+    return entry
+
+
+def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, user=None, branch=None):
+    """يرحّل فرق إعادة التقييم: قيد واحد، وسطوره موسومة بفرع كل نصيب.
+
+    نطاق الشركة لا يعني قيدًا بلا فرع: قيد الشركة كان يُرحَّل بلا فرع
+    فتُقرأ معاينة الفرع بلا نصيبه منه وتُعيد ترحيل الفرق كاملًا (شركة ثم
+    فرع = ضعف الفرق في 4720/5720). فيُبنى القيد من معاينة كل فرع على حدة
+    زائد الجزء الذي لا فرع له، وكل سطر يحمل فرع صاحبه — فيقرأ الفرع نصيبه
+    من القيد نفسه بلا حساب نسب ولا نموذج إضافي.
+    """
+    if branch is not None:
+        preview = revaluation_preview(company, currency, as_of_date, branch=branch)
+        if not preview["details"]:
+            return None, preview
+        entry_lines = _revaluation_entry_lines(company, preview, branch=branch)
+        entry = _post_revaluation_entry(company, currency, as_of_date, preview, entry_lines, user=user, branch=branch)
+        return entry, preview
+
+    preview = revaluation_preview(company, currency, as_of_date)
+    if not preview["details"]:
+        return None, preview
+    rate = Decimal(preview["rate"])
+    parts = []
+    for part_branch in company.branches.all().order_by("id"):
+        part = revaluation_preview(company, currency, as_of_date, branch=part_branch)
+        if part["details"]:
+            parts.append((part_branch, part))
+    company_level = _company_level_revaluation_preview(company, currency, as_of_date, rate=rate)
+    if company_level["details"]:
+        parts.append((None, company_level))
+    if not parts:
+        return None, preview
+    entry_lines = []
+    for part_branch, part in parts:
+        entry_lines.extend(_revaluation_entry_lines(company, part, branch=part_branch))
+    entry = _post_revaluation_entry(company, currency, as_of_date, preview, entry_lines, user=user, branch=None)
     return entry, preview
 
 

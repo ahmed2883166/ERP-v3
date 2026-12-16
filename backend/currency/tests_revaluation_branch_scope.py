@@ -15,7 +15,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.models import JournalEntry
+from accounting.models import JournalEntry, JournalLine
 from accounting.services import get_account, post_journal, seed_default_chart
 from core.models import Branch, User
 from core.services import create_company_with_setup, get_or_create_currency
@@ -141,8 +141,19 @@ class RevaluationBranchScopeTests(TestCase):
         self.assertEqual(resp.data["preview"]["total_difference"], "300.00")
         entry = JournalEntry.objects.get(pk=resp.data["journal_id"])
         self.assertIsNone(entry.branch_id)
-        lines = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
+        # سطور القيد موزَّعة على الفروع (فرع لكل نصيب) لا سطر واحد بلا فرع:
+        # بلا التوزيع كانت معاينة الفرع لا ترى نصيبها فترحّل الفرق مرتين.
+        # فالمجموع على الحساب هو 300، والنصيبان موسومان بفرعيهما.
+        lines = {}
+        for line in entry.lines.all():
+            debit, credit = lines.get(line.account.code, (Decimal("0"), Decimal("0")))
+            lines[line.account.code] = (debit + line.debit, credit + line.credit)
         self.assertEqual(lines["1010"], (Decimal("300.00"), Decimal("0")))
+        shares = JournalLine.objects.filter(entry=entry, account__code="1010").order_by("branch_id")
+        self.assertEqual(
+            [(line.branch_id, line.debit) for line in shares],
+            [(self.branch.pk, Decimal("150.00")), (self.other_branch.pk, Decimal("150.00"))],
+        )
 
     def test_branch_run_leaves_other_branch_untouched(self):
         resp = self._post(self.admin, self.other_branch.pk)

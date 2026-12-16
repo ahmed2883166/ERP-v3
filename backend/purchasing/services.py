@@ -729,6 +729,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             source_id=str(line.pk),
             created_by=user,
             batch=receipt_batch,
+            movement_date=invoice.invoice_date,
         )
         inventory_value += result["inventory_value"]
         variance_total += result["variance"]
@@ -3028,6 +3029,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             created_by=user,
             warehouse=grn.warehouse,
             batch=receipt_batch,
+            movement_date=grn.receipt_date,
         )
         inventory_value += result["inventory_value"]
         variance_total += result["variance"]

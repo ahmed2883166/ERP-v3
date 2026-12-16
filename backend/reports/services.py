@@ -1909,10 +1909,16 @@ def stock_ledger(
             queryset = queryset.filter(warehouse=warehouse)
         return queryset
 
-    movements = _scoped(StockMovement.objects.filter(company=company))
+    # تاريخ الحركة الفعلي (تاريخ المستند) لا تاريخ الترحيل: مستند مؤرخ في
+    # الماضي رُحّل متأخرًا يظهر في فترته هو، والترتيب والرصيد الجاري عليه.
+    # الحركة بلا تاريخ مستند تُقرأ بتاريخ إنشائها (السلوك القديم نفسه).
+    from django.db.models.functions import TruncDate
+
+    movement_date_expr = Coalesce("movement_date", TruncDate("created_at"))
+    movements = _scoped(StockMovement.objects.filter(company=company)).annotate(ledger_date=movement_date_expr)
     # كل الحركات حتى نهاية الفترة: منها يُبنى الرصيد الجاري والمطابقة.
-    upto = movements.filter(created_at__date__lte=date_to) if date_to is not None else movements
-    period = upto.filter(created_at__date__gte=date_from) if date_from is not None else upto
+    upto = movements.filter(ledger_date__lte=date_to) if date_to is not None else movements
+    period = upto.filter(ledger_date__gte=date_from) if date_from is not None else upto
 
     key_fields = ("branch_id", "warehouse_id", "product_id")
     closing_by_key = {
@@ -1925,7 +1931,7 @@ def stock_ledger(
         out=Coalesce(Sum("quantity", filter=Q(quantity__lt=0)), Decimal("0")),
     )
     count = period.count()
-    ordered = period.select_related("product", "warehouse", "branch").order_by("created_at", "id")
+    ordered = period.select_related("product", "warehouse", "branch").order_by("ledger_date", "id")
     if paged:
         pages = max(1, (count + page_size - 1) // page_size)
         page = min(page, pages)
@@ -1942,7 +1948,9 @@ def stock_ledger(
     if page_movements:
         first = page_movements[0]
         page_keys = {(m.branch_id, m.warehouse_id, m.product_id) for m in page_movements}
-        before = movements.filter(Q(created_at__lt=first.created_at) | Q(created_at=first.created_at, id__lt=first.id))
+        before = movements.filter(
+            Q(ledger_date__lt=first.ledger_date) | Q(ledger_date=first.ledger_date, id__lt=first.id)
+        )
         if len(page_keys) == 1:
             before = before.filter(
                 branch_id=first.branch_id, warehouse_id=first.warehouse_id, product_id=first.product_id
@@ -1972,7 +1980,7 @@ def stock_ledger(
         running[key] = running.get(key, Decimal("0")) + movement.quantity
         rows.append(
             {
-                "date": str(_local_date(movement.created_at)),
+                "date": str(movement.movement_date or _local_date(movement.created_at)),
                 "product_id": movement.product_id,
                 "product_name": movement.product.name,
                 "warehouse_id": movement.warehouse_id,

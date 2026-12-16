@@ -5724,12 +5724,17 @@ def stock_movement_ledger(
     """دفتر حركة مخزون: رصيد افتتاحي + كل حركة (دخول/خروج) برصيد جارٍ.
 
     الرصيد الجاري يُحسب من StockMovement نفسها (المصدر الوحيد)،
-    فلا مسار ثانٍ. التواريخ على created_at (تاريخ الحركة).
+    فلا مسار ثانٍ. التواريخ على تاريخ الحركة (تاريخ المستند)، والحركة
+    بلا تاريخ مستند تُقرأ بتاريخ إنشائها.
     warehouse/location (اختياريان): تصفية الدفتر بمخزن/موقع محدد.
     """
     from django.db.models import Sum
+    from django.db.models.functions import Coalesce, TruncDate
+    from django.utils import timezone
 
-    qs = StockMovement.objects.filter(company=company)
+    qs = StockMovement.objects.filter(company=company).annotate(
+        ledger_date=Coalesce("movement_date", TruncDate("created_at"))
+    )
     if product is not None:
         qs = qs.filter(product=product)
     if branch is not None:
@@ -5742,18 +5747,18 @@ def stock_movement_ledger(
         qs = qs.filter(kind=kind)
     opening = Decimal("0")
     if date_from is not None:
-        opening = qs.filter(created_at__date__lt=date_from).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
-        qs = qs.filter(created_at__date__gte=date_from)
+        opening = qs.filter(ledger_date__lt=date_from).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+        qs = qs.filter(ledger_date__gte=date_from)
     if date_to is not None:
-        qs = qs.filter(created_at__date__lte=date_to)
+        qs = qs.filter(ledger_date__lte=date_to)
     rows = []
     running = opening
-    for mv in qs.select_related("product", "branch", "warehouse", "location").order_by("created_at", "id"):
+    for mv in qs.select_related("product", "branch", "warehouse", "location").order_by("ledger_date", "id"):
         running += mv.quantity
         rows.append(
             {
                 "id": mv.pk,
-                "date": mv.created_at.date().isoformat(),
+                "date": (mv.movement_date or timezone.localtime(mv.created_at).date()).isoformat(),
                 "product_id": mv.product_id,
                 "product_name": mv.product.name,
                 "branch_id": mv.branch_id,

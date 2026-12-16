@@ -2134,6 +2134,17 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
     _invoice_returns_policy(invoice)
     _invoice_receipts_policy(invoice)
     _invoice_advance_policy(invoice)
+    # قيود فرق التكلفة (5100) التي أنشأتها الفاتورة تُعكس معها.
+    from retail.costing import reverse_cost_variance_journals
+
+    reverse_cost_variance_journals(
+        company=invoice.company,
+        source_type="sales_invoice",
+        source_id=invoice.number,
+        created_by=created_by,
+        entry_date=invoice.invoice_date,
+        reason=reason or "",
+    )
     from .tracking import return_serials
 
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
@@ -3351,6 +3362,15 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
         raise ValueError("لا يمكن عكس مرتجع غير مرحّل.")
     if sales_return.journal_entry is None:
         raise ValueError("المرتجع بلا قيد لعكسه.")
+    from retail.costing import reverse_cost_variance_journals
+
+    reverse_cost_variance_journals(
+        company=sales_return.company,
+        source_type="sales_return",
+        source_id=sales_return.number,
+        created_by=created_by,
+        entry_date=sales_return.return_date,
+    )
     for line in sales_return.lines.select_related("product").all():
         if line.product.is_service:
             continue
@@ -3372,6 +3392,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
                 source_type="sales_return_reverse",
                 source_id=sales_return.number,
                 created_by=created_by,
+                entry_date=sales_return.return_date,
             )
         else:
             # بلا تفصيل طبقات: الخصم بقيمة المرتجع المحاسبية الأصلية
@@ -3391,6 +3412,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
                 source_id=sales_return.number,
                 created_by=created_by,
                 warehouse=return_warehouse,
+                entry_date=sales_return.return_date,
             )
         # عكس التتبع: خصم التشغيلة مجددًا، والسيريالات إلى مباعة.
         from .tracking import consume_batch, sell_serials, validate_serials_for_sale
@@ -4244,6 +4266,7 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 location=location,
                 allow_inactive_warehouse=True,
                 batch=batch,
+                entry_date=adjustment.adjustment_date,
             )
         else:
             cost = consume_stock(
@@ -4485,6 +4508,16 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
     locked = OpeningStock.objects.select_for_update().get(pk=entry.pk)
     if locked.status != OpeningStock.Status.POSTED:
         raise ValueError("الرصيد الافتتاحي معكوس أصلًا.")
+    from retail.costing import reverse_cost_variance_journals
+
+    reverse_cost_variance_journals(
+        company=locked.company,
+        source_type="opening_stock",
+        source_id=locked.pk,
+        created_by=created_by,
+        entry_date=locked.opening_date,
+        reason=reason,
+    )
     # تشغيلة الرصيد الافتتاحي: الصرف بتكلفة وحدتها ومن طبقاتها وحدها،
     # وإلا أخذ العكس تكلفة من طبقة تشغيلة أخرى في المخزن نفسه.
     opening_batch = None
@@ -4508,6 +4541,7 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
         warehouse=locked.warehouse,
         allow_inactive_warehouse=True,
         batch=opening_batch,
+        entry_date=locked.opening_date,
     )
     # عكس أثر التتبع لا الكمية والطبقات فقط: تشغيلة الرصيد الافتتاحي
     # تُنقص بنفس الكمية، وسيريالاته المتاحة تُحذف (وحدات لم تدخل فعلًا).
@@ -4836,6 +4870,7 @@ def post_stock_adjustment(
                     created_by=created_by,
                     warehouse=resolved_wh,
                     location=location,
+                    entry_date=adjustment.adjustment_date,
                 )
             else:
                 cogs = consume_stock(

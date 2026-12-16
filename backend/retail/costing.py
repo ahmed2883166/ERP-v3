@@ -647,8 +647,13 @@ def _consume_detail(
     batch=None,
     layer_source=None,
     strict_layers=False,
+    entry_date=None,
 ):
     """الاستهلاك الداخلي: يعيد (الإجمالي، قائمة شرائح).
+
+    strict_layers: مسار عكس مستند — لا سقوط على سعر الشراء: طبقات
+    المستند الأصلي يجب أن تغطي الكمية، وإلا فالتكلفة غير معروفة بدقة.
+    entry_date: تاريخ المستند (يُستخدم في أي قيد ينشأ عن المسار).
 
     الشريحة {layer_id, warehouse_id, quantity, unit_cost} —
     layer_id لطبقة FIFO المستهلَكة بعينها (None للمخزون القديم
@@ -714,7 +719,8 @@ def _consume_detail(
             # مسار عكس مستند: لا سقوط على سعر الشراء — طبقات المستند
             # الأصلي لم تعد تغطي الكمية، فالتكلفة غير معروفة بدقة.
             raise ValueError(
-                f"طبقات المستند الأصلي من {product.name} لم تعد تكفي (المتاح {quantity - remaining}، المطلوب {quantity}) — "
+                f"طبقات المستند الأصلي من {product.name} لم تعد تكفي "
+                f"(المتاح {quantity - remaining}، المطلوب {quantity}) — "
                 "صُرف جزء منها بعد المستند؛ اعكس الحركات اللاحقة أولًا."
             )
         if remaining > 0 and batch is not None:
@@ -888,14 +894,18 @@ def consume_stock_at_cost(
     allow_inactive_warehouse=False,
     batch=None,
     entry_date=None,
+    layer_source=None,
 ) -> Decimal:
     """صرف كمية بتكلفة وحدة محددة (عجز تشغيلة بعينها) — يعيد الإجمالي.
 
     السياسة: عجز تشغيلة محددة يُكلَّف بتكلفة وحدة التشغيلة نفسها لا
     بأقدم طبقة، وتبقى قيمة الطبقات/المتوسط مساوية لقيمة الأستاذ:
     - FIFO: تُستهلك طبقات بنفس تكلفة الوحدة أولًا (تحديد بعينه)؛
-      وأي باقٍ من طبقات أخرى يُسوّى بتعديل تكلفة طبقة متبقية حتى
-      تنقص قيمة الطبقات بمقدار الصرف نفسه بالضبط.
+      وأي فرق بين تكلفة الصرف والقيمة الدفترية للطبقات المصروفة
+      يُرحَّل على 5100 فروق تكلفة — ولا تُعدَّل تكلفة طبقات استلامات
+      أخرى لا علاقة لها بالمستند.
+    layer_source: (source_type, source_id) لتقييد الاستهلاك بطبقات
+      مستند بعينه (عكس مستند) لا أقدم/أرخص طبقة في المخزن.
     - AVG: يُعاد حساب المتوسط بحيث تنقص قيمة الرصيد بمقدار الصرف.
     - STD: القيمة الدفترية للمخزون هي المعيارية، فيُصرف بها (فرق
       تكلفة التشغيلة عن المعيارية لا يدخل قيمة المخزون أصلًا).
@@ -927,23 +937,21 @@ def consume_stock_at_cost(
     cost_variance = Decimal("0")
 
     if method == "FIFO":
-        layers = list(
-            _layer_filter(
-                company=company,
-                branch=branch,
-                product=product,
-                warehouse=resolved,
-                **({} if batch is None else {"batch": batch}),
-            )
-            .select_for_update()
-            .filter(quantity__gt=0)
-            .order_by("created_at", "id")
+        layers_qs = _layer_filter(
+            company=company,
+            branch=branch,
+            product=product,
+            warehouse=resolved,
+            **({} if batch is None else {"batch": batch}),
         )
+        if layer_source is not None:
+            layers_qs = layers_qs.filter(source_type=layer_source[0], source_id=str(layer_source[1]))
+        layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by("created_at", "id"))
         # طبقات بنفس تكلفة التشغيلة أولًا، ثم الأقدم.
         layers.sort(key=lambda layer: layer.unit_cost != unit_cost)
         remaining = quantity
         removed_value = Decimal("0")
-        legacy_used = Decimal("0")
+        Decimal("0")
         for layer in layers:
             if remaining <= 0:
                 break
@@ -964,37 +972,13 @@ def consume_stock_at_cost(
                 layered_quantity=layered_before,
                 uncovered=remaining,
             )
-            legacy_used = remaining
             removed_value += remaining * product.purchase_price
         diff = total - removed_value.quantize(CENT, rounding=ROUND_HALF_UP)
         if diff != 0:
-            # تسوية قيمة الطبقات المتبقية حتى تطابق نقص الأستاذ.
-            for layer in layers:
-                if diff == 0:
-                    break
-                if layer.quantity <= 0:
-                    continue
-                max_cut = (layer.quantity * layer.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
-                cut = min(diff, max_cut) if diff > 0 else diff
-                new_cost = ((layer.quantity * layer.unit_cost - cut) / layer.quantity).quantize(
-                    COST4, rounding=ROUND_HALF_UP
-                )
-                if new_cost < 0:
-                    continue
-                layer.unit_cost = new_cost
-                layer.save(update_fields=["unit_cost"])
-                diff -= cut
-            if diff != 0:
-                if legacy_used > 0:
-                    # لا طبقات متبقية تتسع للفرق: تكلفة الصرف المحددة
-                    # أعلى من قيمة المخزون الفعلية بسبب الجزء القديم.
-                    # الفرق فرق تكلفة حقيقي يُرحَّل على 5100 بعد حفظ
-                    # الحركة، ولا تُرفض العملية.
-                    cost_variance = diff
-                else:
-                    raise ValueError(
-                        f"تكلفة تشغيلة {product.name} ({unit_cost}) لا تتسق مع قيمة طبقاته — راجع بيانات التشغيلة."
-                    )
+            # فرق بين تكلفة الصرف والقيمة الدفترية المصروفة فعليًا:
+            # فرق تكلفة حقيقي يُرحَّل على 5100 بعد حفظ الحركة، سواء
+            # بقيت طبقات أو لأ — ولا تُعدَّل تكلفة طبقات استلامات أخرى.
+            cost_variance = diff
     elif method == "AVG":
         old_unit = _avg_unit_cost(stock, product)
         remaining_qty = stock.quantity - quantity
@@ -1037,6 +1021,78 @@ def consume_stock_at_cost(
             entry_date=entry_date,
         )
     return total
+
+
+def reverse_cost_variance_journals(*, company, source_type, source_id, created_by=None, entry_date=None, reason=""):
+    """عكس قيود فرق التكلفة (5100) الخاصة بمستند بعينه — بنفس فروعه.
+
+    العكس يقيد العكس المعاكس لكل سطر (مدين/دائن متبادلان) بنفس الحساب
+    والفرع، فتُصفَّر فروق المستند في 5100 وتعود 1200 لقيمتها الدفترية.
+    يُستدعى من مسارات عكس المستندات التي قد تكون أنشأت فرق تكلفة.
+    """
+    from django.utils import timezone
+
+    from accounting.models import JournalEntry
+    from accounting.services import post_journal
+    from audit.models import AuditLog
+    from audit.services import log_action
+
+    if not source_type or source_id in (None, ""):
+        return []
+    prefix = f"{source_type}:{source_id}:"
+    originals = list(
+        JournalEntry.objects.filter(
+            company=company, source_type="stock_cost_variance", source_id__startswith=prefix
+        ).order_by("id")
+    )
+    if not originals:
+        return []
+    already = set(
+        JournalEntry.objects.filter(
+            company=company,
+            source_type="stock_cost_variance_reversal",
+            source_id__in=[entry.source_id for entry in originals],
+        ).values_list("source_id", flat=True)
+    )
+    created = []
+    for entry in originals:
+        if entry.source_id in already:
+            continue
+        lines = [
+            {
+                "account": line.account,
+                "branch": line.branch,
+                "debit": line.credit,
+                "credit": line.debit,
+            }
+            for line in entry.lines.select_related("account", "branch").all()
+        ]
+        reversal = post_journal(
+            company=company,
+            entry_date=entry_date or timezone.localdate(),
+            description=f"عكس فرق تكلفة صرف — {entry.description}",
+            source_type="stock_cost_variance_reversal",
+            source_id=entry.source_id,
+            lines=lines,
+            created_by=created_by,
+            branch=entry.branch,
+        )
+        log_action(
+            user=created_by,
+            company=company,
+            branch=entry.branch,
+            action=AuditLog.Action.REVERSE,
+            resource_type="stock_cost_variance",
+            object_id=reversal.pk,
+            label=f"عكس فرق تكلفة صرف {entry.source_id}",
+            details={
+                "reason": reason,
+                "original_entry": entry.number or str(entry.pk),
+                "reversal_entry": reversal.number or str(reversal.pk),
+            },
+        )
+        created.append(reversal)
+    return created
 
 
 def assert_stock_not_restored(*, company, source_type, source_id, kind):
@@ -1282,6 +1338,7 @@ def transfer_stock(
     detail=False,
     strict_layers=False,
     unit_cost_override=None,
+    entry_date=None,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
@@ -1298,9 +1355,10 @@ def transfer_stock(
         ):
             raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
     method = resolve_cost_method(company, product)
-    if unit_cost_override is not None and method != "FIFO":
-        # عكس تحويل لأصناف المتوسط/المعياري: القيمة المحفوظة في مستند
-        # التحويل هي التكلفة، لا متوسط الوجهة الحالي بعد استلامات لاحقة.
+    if unit_cost_override is not None:
+        # عكس تحويل: القيمة المحفوظة في مستند التحويل (أو القيمة الدفترية
+        # الأصلية عند وجود فرق تكلفة سابق) هي التكلفة، لا متوسط الوجهة
+        # الحالي ولا أقدم طبقة فيها.
         override_unit = Decimal(str(unit_cost_override))
         total = consume_stock_at_cost(
             company=company,
@@ -1313,6 +1371,8 @@ def transfer_stock(
             source_id=source_id,
             created_by=created_by,
             warehouse=resolved_from,
+            entry_date=entry_date,
+            layer_source=((from_source_type, from_source_id) if from_source_type else None),
         )
         chunks = [
             {
@@ -2226,6 +2286,7 @@ def consume_stock_layers(
     source_id="",
     created_by=None,
     warehouse=None,
+    entry_date=None,
 ):
     """خصم شرائح طبقات بعينها (عكس مرتجع أعادها) — لا FIFO عام قد
     يسحب طبقة أخرى أقدم. شريحة بلا layer_id أو طبقتها حُذفت
@@ -2272,6 +2333,7 @@ def consume_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse if warehouse is not None else warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
+                entry_date=entry_date,
             )
             continue
         if layer.quantity < quantity:

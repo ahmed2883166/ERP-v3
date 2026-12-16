@@ -487,9 +487,7 @@ def _customer_invoice_carrying_remaining(
         # مرتجع معكوس يخصم من فاتورته في الفترات السابقة لتاريخ عكسه فقط.
         return_candidates = list(
             returns_qs.filter(status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED))
-            .filter(
-                models_Q(journal_entry__isnull=True) | models_Q(journal_entry__status__in=EFFECTIVE_STATUSES)
-            )
+            .filter(models_Q(journal_entry__isnull=True) | models_Q(journal_entry__status__in=EFFECTIVE_STATUSES))
             .filter(return_date__lte=as_of_date)
             .select_related("journal_entry")
         )
@@ -692,9 +690,7 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     # فتُخصم من فواتيرها في تقرير تاريخي سابق للعكس (وإلا انتفخت ذمم 1100
     # عن رصيد الأستاذ)، وتُستبعد من تاريخ العكس فصاعدًا. بلا as_of_date
     # السلوك كما كان: المعكوسة مستبعدة تمامًا.
-    receipt_qs = CustomerReceipt.objects.filter(
-        company=company, **({"branch": branch} if branch is not None else {})
-    )
+    receipt_qs = CustomerReceipt.objects.filter(company=company, **({"branch": branch} if branch is not None else {}))
     receipt_candidates = list(
         receipt_qs.filter(status__in=(CustomerReceipt.Status.POSTED, CustomerReceipt.Status.REVERSED))
         .filter(
@@ -767,9 +763,7 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
                 ),
             )
         }
-    stored_qs = ReceiptAllocation.objects.filter(
-        invoice__company=company, receipt_id__in=active_receipt_ids
-    )
+    stored_qs = ReceiptAllocation.objects.filter(invoice__company=company, receipt_id__in=active_receipt_ids)
     if branch is not None:
         stored_qs = stored_qs.filter(invoice__branch=branch)
     # استرداد نقدي على إيصال يعيد فتح ما سدده (A4) — يُخصم تناسبيًا من

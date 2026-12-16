@@ -73,7 +73,12 @@ class PartnerStatementReversalTests(TestCase):
                 "supplier": self.supplier.pk,
                 "invoice_date": invoice_date,
                 "lines": [
-                    {"product": self.product.pk, "quantity": "100", "unit_cost": str(Decimal(amount) / 100), "tax_rate": "0"}
+                    {
+                        "product": self.product.pk,
+                        "quantity": "100",
+                        "unit_cost": str(Decimal(amount) / 100),
+                        "tax_rate": "0",
+                    }
                 ],
             },
             format="json",

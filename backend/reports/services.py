@@ -4058,7 +4058,12 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 delta
                 for ret in returns
                 for move_date, delta, _label in _moves(
-                    doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مبيعات", "عكس مرتجع مبيعات"
+                    doc_flips,
+                    ret.journal_entry_id,
+                    ret.return_date,
+                    -_return_net(ret),
+                    "مرتجع مبيعات",
+                    "عكس مرتجع مبيعات",
                 )
                 if move_date < date_from
             ),
@@ -4465,10 +4470,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         )
         doc_flips = journal_reversal_flips(
             [ret.journal_entry_id for ret in returns]
-            + [
-                pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None
-                for pay in payments
-            ]
+            + [pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None for pay in payments]
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(

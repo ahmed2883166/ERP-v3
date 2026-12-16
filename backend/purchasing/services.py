@@ -1236,6 +1236,69 @@ def _validate_return_prices(lines, resolved_invoice_lines) -> None:
             )
 
 
+def _serial_set(raw) -> set:
+    """أرقام السيريال كنصوص مقصوصة بلا فراغات ولا تكرار."""
+    if raw is None:
+        return set()
+    if isinstance(raw, str):
+        raw = raw.replace(",", "\n").splitlines()
+    return {str(item).strip() for item in raw if str(item).strip()}
+
+
+def _receipt_tracking(invoice_line):
+    """ما استُلم فعليًا على بند فاتورة الشراء: (رقم التشغيلة، أرقام السيريال).
+
+    بند فاتورة إذن استلام قد يحمل التشغيلة/السيريال على بند الإذن لا
+    على نفسه (الفواتير القديمة قبل حفظها على البند)، فيُقرأ من بند
+    الإذن المرتبط عند فراغ بند الفاتورة.
+    """
+    grl = invoice_line.goods_receipt_line if invoice_line is not None else None
+    batch_number = (invoice_line.batch_number or "").strip() if invoice_line is not None else ""
+    if not batch_number and grl is not None:
+        batch_number = (grl.batch_number or "").strip()
+    serials = _serial_set(invoice_line.serial_numbers) if invoice_line is not None else set()
+    if not serials and grl is not None:
+        serials = _serial_set(grl.serial_numbers)
+    return batch_number, serials
+
+
+def _validate_return_tracking(lines, resolved_invoice_lines) -> None:
+    """تشغيلة/سيريال المرتجع من استلام بند الفاتورة نفسه لا من غيره.
+
+    التشغيلة والسيريال رصيد فرع قابل للتبادل من ناحية الخصم: تمرير
+    رقم تشغيلة أو سيريال استُلم على فاتورة مورّد آخر (أو استلام أقدم)
+    كان يُنقص رصيد تلك التشغيلة/يُعلّم ذلك السيريال مرتجعًا للمورّد،
+    فيخرج من مخزون المورد الأول ويظهر ناقصًا عند الثاني. الحارس هنا
+    قبل أي حركة مخزون: المرتجع يعيد ما استُلم على بند الفاتورة
+    المرتبط فقط. بند قديم بلا تشغيلة/سيريال محفوظ لا يُحكم عليه.
+    """
+    for line in lines:
+        invoice_line = resolved_invoice_lines.get(line.pk)
+        if invoice_line is None:
+            continue
+        receipt_batch, receipt_serials = _receipt_tracking(invoice_line)
+        tracking = line.product.tracking_mode
+        if tracking == "BATCH":
+            if line.batch_id is None:
+                raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — حدّد التشغيلة المرتجعة في بند المرتجع.")
+            returned_batch = (line.batch.batch_number or "").strip()
+            if receipt_batch and returned_batch != receipt_batch:
+                raise ValueError(
+                    f"التشغيلة {returned_batch} لا تخص استلام بند فاتورة الشراء للمنتج {line.product.name} "
+                    f"(المستلمة على البند: {receipt_batch}) — المرتجع يعيد ما استُلم على الفاتورة."
+                )
+        elif tracking == "SERIAL":
+            serials = _serial_set(line.serial_numbers)
+            if not serials:
+                raise ValueError(f"المنتج {line.product.name} متتبع بالسيريال — حدّد أرقام السيريال المرتجعة.")
+            foreign = sorted(serials - receipt_serials) if receipt_serials else []
+            if foreign:
+                raise ValueError(
+                    f"السيريال {foreign[0]} لم يُستلم على بند فاتورة الشراء للمنتج {line.product.name} "
+                    f"(عدد الأرقام خارج استلام الفاتورة: {len(foreign)}) — المرتجع يعيد ما استُلم على الفاتورة."
+                )
+
+
 def _validate_return_quantities(pr, lines):
     """سقف مرتجع كل بند فاتورة أصلية: كميتها ناقص مرتجعات مرحّلة سابقة.
 
@@ -1447,6 +1510,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # يسحبان من الرصيد العام فلا يحميهما رصيد المخزن وحده).
     resolved_invoice_lines = _validate_return_quantities(pr, lines)
     _validate_return_prices(lines, resolved_invoice_lines)
+    # تشغيلة/سيريال من استلام بند الفاتورة نفسه — قبل أي خصم مخزون.
+    _validate_return_tracking(lines, resolved_invoice_lines)
     # مرتجع فاتورة أجنبية: بنود المرتجع بعملة الفاتورة؛ الإجماليات
     # بالأساسي بسعر صرف الفاتورة الأصلي، والذمة تُخفَّض بقيمتها
     # الدفترية (الأصلي + إعادة التقييم التراكمية) والفرق عملة محقق.
@@ -1470,6 +1535,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         invoice_line = resolved_invoice_lines[line.pk]
         applied_share = None
         removed_layers = []
+        # فرق سعر الاستلام عن متوسط المخزون (AVG) — يُملأ من محرك التكلفة.
+        price_difference = []
         method = resolve_cost_method(pr.company, line.product)
         if invoice_line is not None:
             # طبقة الاستلام: بند الفاتورة مباشرة، أو بند إذن الاستلام
@@ -1501,6 +1568,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                     )
             receipt_unit_cost = receipt_unit_cost + nonrec_per_unit
             unit_cost = standard_unit_cost(line.product) if method == "STD" else receipt_unit_cost
+            # بضاعة AVG قابلة للتبادل: تُسحب بمتوسط المخزون الحالي
+            # فيبقى المتوسط سليمًا، وفرق سعر الاستلام عن المتوسط فرق
+            # سعر على 5100. المرتجع بالأجنبي يبقى على أساس القيمة
+            # الدفترية للذمة (انظر fx_diff) فلا يُستخدم معه.
             removed = remove_receipt_layers(
                 company=pr.company,
                 branch=pr.branch,
@@ -1510,6 +1581,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_type=source_type,
                 source_id=source_id,
                 created_by=user,
+                at_average=not is_fc,
+                price_difference_out=price_difference,
                 # مخزن الإذن لا الافتراضي: طبقة الاستلام في مخزن الإذن،
                 # والمتوسط يُخصم من مخزنه لا من مخزن آخر.
                 warehouse=_grn_warehouse(invoice_line, pr.company, pr.branch),
@@ -1538,6 +1611,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             removed_entries.append((line.product, removed))
         line.save(update_fields=["removed_cost", "removed_layers"])
         removed_total += removed
+        # الفرق بين القيمة المسحوبة ومتوسط المخزون (AVG): يمشي على 5100،
+        # وباقي الحسابات تبقى على أساس تكلفة الاستلام كما كانت.
+        average_price_diff = sum((entry["amount"] for entry in price_difference), Decimal("0"))
+        removed_at_receipt = removed - average_price_diff
         line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT, rounding=ROUND_HALF_UP)
         line_nonrec = (line_non_recoverable_tax(line) * rate).quantize(CENT, rounding=ROUND_HALF_UP)
         # المتوقع إزالته = الصافي + غير القابلة للاسترداد (داخلة
@@ -1545,19 +1622,19 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         # صراحة حتى لا يبقى رصيد وهمي، والباقي فرق عادي.
         expected_removed = line_subtotal + line_nonrec
         shortfall = Decimal("0")
-        if method != "STD" and expected_removed > removed:
+        if method != "STD" and expected_removed > removed_at_receipt:
             # سقف النقص نصيب المرتجع من المطبَّق فعليًا إن حُفظ،
             # وإلا ضريبة المرتجع الأصلية (طبقة قديمة).
             shortfall_cap = applied_share if applied_share is not None else line_nonrec
-            shortfall = min(shortfall_cap, expected_removed - removed)
+            shortfall = min(shortfall_cap, expected_removed - removed_at_receipt)
             nonrec_shortfall += shortfall
         if method == "STD":
-            std_diff += expected_removed - removed
+            std_diff += expected_removed - removed_at_receipt
         else:
             # نصيب فرق سعر الفاتورة الأصلي يُعكَس من 5100 بنسبة
             # الكمية، لا يُخلق إيراد/مصروف على 4200/5200؛ والباقي
             # (سعر مرتجع يختلف عن سعر الفاتورة مثلًا) فرق عادي.
-            line_diff = expected_removed - removed - shortfall
+            line_diff = expected_removed - removed_at_receipt - shortfall
             share = Decimal("0")
             if invoice_line is not None and invoice_line.goods_receipt_line_id:
                 share = _price_variance_share(
@@ -1568,7 +1645,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 variance_prior_qty[invoice_line.pk] = (
                     variance_prior_qty.get(invoice_line.pk, Decimal("0")) + line.quantity
                 )
-            variance_diff += share
+            # فرق القيمة المسحوبة عن تكلفة الاستلام + نصيب فرق سعر
+            # الفاتورة الأصلي: كلاهما على 5100. موجب = خرجت البضاعة بأعلى
+            # من سعر المورد، وهو مصروف (5100 مدين) لا دائن.
+            variance_diff += share - average_price_diff
             if not is_fc:
                 other_diff += line_diff - share
         # تتبع التشغيلة/السيريال عند الارتجاع — التشغيلة إلزامية

@@ -380,7 +380,14 @@ class PurchaseReturnSpecificCostTests(TestCase):
         self.assertEqual(self._stock(product).quantity, Decimal("20"))
         self.assertEqual(stock_value(self.company, self.branch, product), Decimal("1100"))
 
-    def test_avg_return_removes_invoice_cost_and_recomputes_average(self):
+    def test_avg_return_removes_at_current_average_and_recomputes_nothing(self):
+        """AVG: المرتجع يخرج بمتوسط المخزون لا بتكلفة الاستلام القديمة.
+
+        السحب بتكلفة الفاتورة (60) كان يُخرج 120 من مخزون قيمته الدفترية
+        110 ويخفض المتوسط إلى 54.4444 بلا سبب — البضاعة قابلة للتبادل،
+        فخروجها بتكلفتها الدفترية يبقي المتوسط 55، والفرق 10 بين سعر
+        المورد والقيمة الدفترية فرق سعر على 5100.
+        """
         from retail.costing import stock_value
 
         product = self._product("AVG-RET", "AVG")
@@ -388,14 +395,18 @@ class PurchaseReturnSpecificCostTests(TestCase):
         invoice60, line60 = self._buy(product, "PI-A60", 10, 60)
         self.assertEqual(self._stock(product).average_cost, Decimal("55"))
         pr = self._return(invoice60, line60, product, 2, 60)
-        self.assertEqual(pr.lines.get().removed_cost, Decimal("120"))
+        # 2 × 55 = 110 بالمتوسط الحالي، لا 2 × 60.
+        self.assertEqual(pr.lines.get().removed_cost, Decimal("110"))
         self.assertEqual(self._gl("4200"), Decimal("0"))
         self.assertEqual(self._gl("5200"), Decimal("0"))
+        # الذمة تُخفَّض بـ120 (2 × 60) والمخزون بـ110 (2 × 55): الفرق 10
+        # يُقيد دائنًا على 5100 — القيد متوازن والبضاعة خرجت بأقل من سعر
+        # المورد. (المساعد يعيد مدين − دائن، فالدائن سالب.)
+        self.assertEqual(self._gl("5100"), Decimal("-10"))
         stock = self._stock(product)
         self.assertEqual(stock.quantity, Decimal("18"))
-        # (1100 − 120) / 18 = 54.4444
-        self.assertEqual(stock.average_cost, Decimal("54.4444"))
-        self.assertEqual(stock_value(self.company, self.branch, product), Decimal("980"))
+        self.assertEqual(stock.average_cost, Decimal("55"))
+        self.assertEqual(stock_value(self.company, self.branch, product), Decimal("990"))
         from purchasing.services import reverse_purchase_return
 
         reverse_purchase_return(pr, user=self.user)

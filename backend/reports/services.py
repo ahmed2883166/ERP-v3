@@ -1883,19 +1883,31 @@ def _movement_value(movement, assessments=None) -> Decimal:
     ``assessments`` خريطة معرّف تقييم ← تقييم تُمرَّر من الدفتر بعد جلبه في
     استعلام واحد؛ بلا تمريرها تُقرأ واحدة لكل سطر (مسار قديم للاستخدام
     الفردي فقط)."""
+    if movement.kind == "NRV_REVERSAL":
+        # ردّ التخفيض: حركة بكمية صفر تعيد القيمة المخفَّضة، فقيمتها موجبة
+        # بمبلغ التقييم المعكوس — وإلا قرأ الدفتر التخفيض بلا ردّ أبدًا.
+        return _nrv_assessment_value(movement, assessments, sign=1)
     if movement.kind != "NRV_WRITE_DOWN":
         return movement.total_cost
+    return _nrv_assessment_value(movement, assessments, sign=-1)
+
+
+def _nrv_assessment_value(movement, assessments, *, sign):
+    """مبلغ تقييم NRV المرتبط بالحركة بإشارته (تخفيض سالب، عكس موجب)."""
     from retail.models import InventoryValuationAssessment
 
-    if movement.source_type == "nrv_assessment" and movement.source_id.isdigit():
-        assessment_id = int(movement.source_id)
-        if assessments is not None:
-            assessment = assessments.get(assessment_id)
-        else:
-            assessment = InventoryValuationAssessment.objects.filter(pk=assessment_id).first()
-        if assessment is not None:
-            return -assessment.adjustment_amount
-    return Decimal("0")
+    if movement.source_type not in ("nrv_assessment", "nrv_assessment_reversal"):
+        return Decimal("0")
+    if not movement.source_id.isdigit():
+        return Decimal("0")
+    assessment_id = int(movement.source_id)
+    if assessments is not None:
+        assessment = assessments.get(assessment_id)
+    else:
+        assessment = InventoryValuationAssessment.objects.filter(pk=assessment_id).first()
+    if assessment is None:
+        return Decimal("0")
+    return sign * assessment.adjustment_amount
 
 
 def stock_ledger(
@@ -1998,6 +2010,24 @@ def stock_ledger(
             total=Coalesce(Sum("adjustment_amount"), Decimal("0"))
         ):
             nrv_after_by_product[row["product_id"]] = row["total"] or Decimal("0")
+        # تقييم كان ساريًا في تاريخ التقرير ثم عُكس بعده: الطبقات اليوم
+        # رُدَّت بقيمته، فتظهر قيمة تاريخ التقرير أعلى من حقيقتها بقيمة
+        # تخفيضه — تُخصم مرة أخرى ليُقرأ الرصيد كما كان حينها.
+        nrv_reversed_after = InventoryValuationAssessment.objects.filter(
+            company=company,
+            status=InventoryValuationAssessment.Status.REVERSED,
+            assessment_date__lte=date_to,
+            reversal_journal_entry__entry_date__gt=date_to,
+        )
+        if warehouse is not None:
+            nrv_reversed_after = nrv_reversed_after.filter(warehouse=warehouse)
+        for row in nrv_reversed_after.values("product_id").annotate(
+            total=Coalesce(Sum("adjustment_amount"), Decimal("0"))
+        ):
+            product_id = row["product_id"]
+            nrv_after_by_product[product_id] = nrv_after_by_product.get(product_id, Decimal("0")) - (
+                row["total"] or Decimal("0")
+            )
 
     totals = period.aggregate(
         count=Coalesce(Sum("quantity", filter=Q(quantity__gte=0)), Decimal("0")),
@@ -2040,7 +2070,9 @@ def stock_ledger(
     nrv_ids = [
         int(m.source_id)
         for m in page_movements
-        if m.kind == "NRV_WRITE_DOWN" and m.source_type == "nrv_assessment" and m.source_id.isdigit()
+        if m.kind in ("NRV_WRITE_DOWN", "NRV_REVERSAL")
+        and m.source_type in ("nrv_assessment", "nrv_assessment_reversal")
+        and m.source_id.isdigit()
     ]
     assessments = {}
     if nrv_ids:
@@ -2186,16 +2218,26 @@ def stock_ledger(
         qty, cost = per_product.get(product_id, (Decimal("0"), Decimal("0")))
         per_product[product_id] = (qty + quantity, cost + value)
     # أحدث تقييم مرحّل لكل صنف — استعلام واحد ثم اختيار الأحدث في الذاكرة.
-    assessment_scope = InventoryValuationAssessment.objects.filter(
-        company=company,
-        product_id__in=list(per_product),
-        status=InventoryValuationAssessment.Status.POSTED,
-    )
+    posted = InventoryValuationAssessment.Status.POSTED
+    reversed_status = InventoryValuationAssessment.Status.REVERSED
+    assessment_scope = InventoryValuationAssessment.objects.filter(company=company, product_id__in=list(per_product))
     if warehouse is not None:
         assessment_scope = assessment_scope.filter(warehouse=warehouse)
     if date_to is not None:
-        # تقييم بعد تاريخ التقرير لا يُقرأ: التقييم التاريخي يرى ما كان مرحّلًا حينها فقط.
-        assessment_scope = assessment_scope.filter(assessment_date__lte=date_to)
+        # ما كان ساريًا في تاريخ التقرير: المرحّل، أو المعكوس بعد ذلك
+        # التاريخ — تخفيض كان قائمًا حينها ثم رُدَّ لاحقًا لا يختفي من
+        # تقييم الأمس. تقييم بعد تاريخ التقرير لا يُقرأ، والمعكوس قبله
+        # كان قد رُدَّ بالفعل فلا يُقرأ.
+        assessment_scope = assessment_scope.filter(
+            Q(status=posted, assessment_date__lte=date_to)
+            | Q(
+                status=reversed_status,
+                assessment_date__lte=date_to,
+                reversal_journal_entry__entry_date__gt=date_to,
+            )
+        )
+    else:
+        assessment_scope = assessment_scope.filter(status=posted)
     latest_assessments = {}
     for row in assessment_scope.order_by("product_id", "-assessment_date", "-pk").values(
         "product_id", "nrv_per_unit", "assessment_date"
@@ -2253,19 +2295,42 @@ def stock_report(company, branch_id=None) -> dict:
     if branch_id:
         stocks = stocks.filter(branch_id=branch_id)
     stocks = list(stocks)
+    # صف بلا مخزن (رصيد قديم قبل تعدد المخازن) بجانب صفوف مخازن لنفس
+    # الصنف/الفرع يُضاعف الرصيد والقيمة: الرصيد انتقل إلى المخازن وبقي
+    # الصف القديم مكانه. يُستبعد من الإجماليات ويُعلَن في تنبيه برقم
+    # الفرق — بلا أي ترحيل بيانات. صنف ليس له إلا صف بلا مخزن يبقى
+    # محسوبًا: هو رصيده الوحيد.
+    grouped_warehouses = defaultdict(set)
+    for stock in stocks:
+        if stock.warehouse_id is not None:
+            grouped_warehouses[(stock.branch_id, stock.product_id)].add(stock.warehouse_id)
+    unassigned = {}
+    for stock in stocks:
+        if stock.warehouse_id is None and (stock.branch_id, stock.product_id) in grouped_warehouses:
+            unassigned[stock.pk] = stock
     # حد إعادة الطلب معرّف على المنتج لا على المخزن؛ لذلك يُقارن
     # بإجمالي رصيد المنتج في الفرع عبر كل مخازنه، لا برصيد كل مخزن وحده.
     branch_quantities = defaultdict(Decimal)
     for stock in stocks:
+        if stock.pk in unassigned:
+            continue
         branch_quantities[(stock.branch_id, stock.product_id)] += stock.quantity
     # قيم كل الصفوف باستعلام واحد مجمّع بدل استعلامين لكل صف (N+1).
-    values = stock_values_for_rows(company=company, stocks=stocks)
+    values = stock_values_for_rows(company=company, stocks=stocks, own_scope_ids=set(unassigned))
     rows = []
     total_value = Decimal("0")
+    excluded_quantity = Decimal("0")
+    excluded_value = Decimal("0")
     for stock in stocks:
         branch_quantity = branch_quantities[(stock.branch_id, stock.product_id)]
         value = values.get(stock.pk, Decimal("0"))
-        total_value += value
+        is_unassigned = stock.pk in unassigned
+        if is_unassigned:
+            # يظهر السطر للعلم، لكنه لا يدخل الإجمالي (وإلا تضاعف الرصيد).
+            excluded_quantity += stock.quantity
+            excluded_value += value
+        else:
+            total_value += value
         unit_cost = (
             (value / stock.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             if stock.quantity
@@ -2287,13 +2352,29 @@ def stock_report(company, branch_id=None) -> dict:
                 "value": _money(value),
                 "reorder_level": str(stock.product.reorder_level),
                 "low_stock": bool(stock.product.reorder_level > 0 and branch_quantity <= stock.product.reorder_level),
+                # رصيد قديم بلا مخزن استُبعد من الإجمالي لأن الصنف له
+                # صفوف مخازن: السطر معلَّم ليُعرف من أين جاء الفرق.
+                "unassigned": is_unassigned,
             }
         )
+    notice = None
+    if excluded_value or excluded_quantity:
+        notice = {
+            "rows": len(unassigned),
+            "quantity": str(excluded_quantity),
+            "value": _money(excluded_value),
+            "message": (
+                f"{len(unassigned)} سطر رصيد قديم بلا مخزن (كمية {excluded_quantity}، قيمة "
+                f"{_money(excluded_value)}) استُبعد من إجمالي التقرير لأن الصنف له أرصدة مخازن — "
+                "وإلا تضاعف الرصيد. حدّد المخزن لهذه الأرصدة لتظهر في الإجمالي."
+            ),
+        }
     return {
         "company": company.id,
         "branch_id": branch_id,
         "rows": rows,
         "total_value": _money(total_value),
+        "excluded_unassigned": notice,
         "generated_at": timezone.localtime().isoformat(),
     }
 

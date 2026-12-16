@@ -43,6 +43,7 @@ from .costing import (
     consume_stock_detail,
     consume_stock_layers,
     current_unit_cost,
+    log_stock_movement,
     receive_stock,
     restore_nrv_write_down,
     assert_stock_not_restored,
@@ -6609,6 +6610,21 @@ def reverse_nrv_assessment(
         nrv_per_unit=assessment.nrv_per_unit,
     )
     reversal = reverse_journal(assessment.journal_entry, created_by=created_by)
+    # حركة عكس بكمية صفر: القيمة رجعت للطبقات/المتوسطات، فلولاها لا يظهر
+    # ردّ التخفيض في دفتر حركة المخزون ويبقى رصيد الفترة ناقصًا بلا أثر.
+    log_stock_movement(
+        company=assessment.company,
+        branch=assessment.branch,
+        product=assessment.product,
+        kind=StockMovement.Kind.NRV_REVERSAL,
+        quantity=Decimal("0"),
+        unit_cost=assessment.nrv_per_unit,
+        source_type="nrv_assessment_reversal",
+        source_id=str(assessment.pk),
+        created_by=created_by,
+        warehouse=assessment.warehouse,
+        movement_date=reversal.entry_date,
+    )
     assessment.reversal_journal_entry = reversal
     assessment.status = InventoryValuationAssessment.Status.REVERSED
     assessment.save(update_fields=["reversal_journal_entry", "status"])

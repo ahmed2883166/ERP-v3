@@ -353,6 +353,12 @@ def _avg_unit_cost(stock, product) -> Decimal:
     return product.purchase_price
 
 
+def log_stock_movement(**kwargs):
+    """تسجيل حركة مخزون من خارج محرك التكلفة (عكس تقييم NRV مثلًا) —
+    نفس المسار الوحيد لسجل الحركة، فلا سجل ثانٍ يفوته التقييم."""
+    return _log_movement(**kwargs)
+
+
 def _log_movement(
     *,
     company,
@@ -412,7 +418,7 @@ def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:
     return product.purchase_price
 
 
-def stock_values_for_rows(*, company, stocks) -> dict:
+def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
     """قيمة كل صف مخزون كما يحسبها `stock_value` — باستعلامات مجمّعة.
 
     `stock_value` تُنادى صفًا صفًا في تقرير المخزون (استعلامان لكل صف:
@@ -431,6 +437,11 @@ def stock_values_for_rows(*, company, stocks) -> dict:
     stocks = list(stocks)
     if not stocks:
         return {}
+    # صفوف تُقيَّم على نطاقها هي لا على إجمالي الفرع: الصف القديم بلا مخزن
+    # يُقيَّم عادةً بإجمالي الفرع (فيحمل كمية مخازنه معه)، وهو صحيح كقيمة
+    # وحيدة للصنف ومضاعفٌ للرصيد إن وُجد صف مخزن بجانبه. هذه الصفوف
+    # تُقيَّم بكميتها وطبقاتها هي، بنفس الاستعلامات المجمّعة (بلا N+1).
+    own_scope_ids = set(own_scope_ids or ())
     branch_ids = {stock.branch_id for stock in stocks}
     product_ids = {stock.product_id for stock in stocks}
     branch_qty = defaultdict(Decimal)
@@ -476,6 +487,25 @@ def stock_values_for_rows(*, company, stocks) -> dict:
     for stock in stocks:
         product = stock.product
         method = product.cost_method or default_method
+        if stock.pk in own_scope_ids:
+            own_key = (stock.branch_id, stock.warehouse_id, stock.product_id)
+            own_scope = scope_qty.get(own_key, Decimal("0"))
+            own_layered = layer_qty.get(own_key, Decimal("0"))
+            own_layered_value = layer_value.get(own_key, Decimal("0"))
+            if own_scope <= 0:
+                values[stock.pk] = Decimal("0")
+                continue
+            if method == "FIFO":
+                total = own_layered_value
+                uncovered = own_scope - own_layered
+                if uncovered > 0:
+                    total += uncovered * (product.purchase_price or Decimal("0"))
+            elif method == "AVG":
+                total = sum((stock.quantity * _avg_unit_cost(stock, product) for _ in (0,)), Decimal("0"))
+            else:
+                total = own_scope * standard_unit_cost(product)
+            values[stock.pk] = total.quantize(CENT, rounding=ROUND_HALF_UP)
+            continue
         if stock.warehouse_id is None:
             branch_key = (stock.branch_id, stock.product_id)
             scope = branch_qty[branch_key]
@@ -1583,6 +1613,8 @@ def remove_receipt_layers(
     insufficient_layer_message=None,
     removed_layers=None,
     movement_date=None,
+    at_average=False,
+    price_difference_out=None,
 ) -> Decimal:
     """إلغاء استلام: سحب الكمية المستلمة من المخزون.
 
@@ -1590,6 +1622,16 @@ def remove_receipt_layers(
       قد صُرف بالفعل (بِيع مثلًا).
     - AVG/STD: البضاعة قابلة للتبادل — يُسحب المبلغ بتكلفة الاستلام الأصلية
       ويُعاد حساب المتوسط (AVG) وفقًا لذلك.
+    - at_average (AVG فقط): تُسحب الكمية بمتوسط المخزون الحالي، فيبقى
+      المتوسط كما هو. مرتجع بضاعة قابلة للتبادل ليس إلغاءً للاستلام بل
+      إخراج بضاعة بتكلفتها الدفترية؛ السحب بتكلفة الاستلام القديمة كان
+      يحرّف المتوسط (١٠×١٠٠ + ١٠٠ تكلفة إضافية → متوسط ١١٠، ومرتجع
+      وحدة بتكلفة ١٠٠ كان يجعل المتوسط ١١١.١١ والمخزون ١٠٠٠ بدل ٩٩٠).
+      الفرق بين القيمة المسحوبة وتكلفة الاستلام لنفس الكمية يُعاد في
+      price_difference_out (قائمة، موجب = خرجت بأعلى من سعر المورد)
+      ليُرحَّل على 5100 فرق سعر — لا يُحمَّل على المخزون ولا على هامش
+      البيع. عكس الاستلام (إلغاء فاتورة/إذن) يبقى بلا at_average لأنه
+      يلغي ما أُضيف بالضبط.
     يعيد إجمالي قيمة الكمية المسحوبة. ويمكن للمرتجع حفظ شرائح FIFO
     بإرسال قائمة removed_layers لاستعادتها بعينها لاحقًا.
     """
@@ -1640,6 +1682,25 @@ def remove_receipt_layers(
             layer.save(update_fields=["quantity"])
             remaining -= take
         total = total.quantize(CENT, rounding=ROUND_HALF_UP)
+    elif method == "AVG" and at_average:
+        # السحب بمتوسط المخزون الحالي: المتوسط لا يتغيّر، والفرق عن تكلفة
+        # الاستلام فرق سعر يُرحَّل على 5100.
+        old_qty = stock.quantity
+        old_avg = _avg_unit_cost(stock, product)
+        total = (quantity * old_avg).quantize(CENT, rounding=ROUND_HALF_UP)
+        # الفرق = القيمة المسحوبة − تكلفة الاستلام لنفس الكمية. موجب يعني أن
+        # البضاعة خرجت من المخزون بأعلى من سعر المورد (فرق يُحمَّل على 5100
+        # مدينًا)، وسالب يعني أنها خرجت بأقل منه (5100 دائنًا).
+        difference = ((old_avg - unit_cost) * quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        if price_difference_out is not None and difference != 0:
+            price_difference_out.append(
+                {
+                    "amount": difference,
+                    "quantity": str(quantity),
+                    "receipt_unit_cost": str(unit_cost),
+                    "average_unit_cost": str(old_avg),
+                }
+            )
     else:
         total = (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         if method == "AVG":

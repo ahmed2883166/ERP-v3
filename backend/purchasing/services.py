@@ -7,9 +7,12 @@ from django.db.models import Q
 from django.utils import timezone
 
 from accounting.services import (
+    EFFECTIVE_STATUSES,
     effective_linked_journal_q,
+    entry_active_as_of,
     get_account,
     get_or_create_account,
+    journal_reversal_flips,
     post_journal,
     reverse_journal,
     treasury_journal_is_effective,
@@ -1842,21 +1845,85 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     returns_qs = PurchaseReturn.objects.filter(
         company=company,
         supplier=supplier,
-        status=PurchaseReturn.Status.POSTED,
         purchase_invoice__isnull=False,
         **({"branch": branch} if branch is not None else {}),
-    ).filter(effective_linked_journal_q("journal_entry"))
-    if as_of_date is not None:
-        returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+    )
+    if as_of_date is None:
+        returns_qs = returns_qs.filter(status=PurchaseReturn.Status.POSTED).filter(
+            effective_linked_journal_q("journal_entry")
+        )
+    else:
+        # مرتجع معكوس: يخصم من فاتورته في الفترات السابقة لتاريخ عكسه
+        # فقط، فلا تنتفخ أعمار تلك الفترة عن رصيد 2000 في الأستاذ.
+        candidates = list(
+            returns_qs.filter(status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED))
+            .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+            .filter(return_date__lte=as_of_date)
+            .select_related("journal_entry")
+        )
+        return_flips = journal_reversal_flips([ret.journal_entry_id for ret in candidates])
+        returns_qs = PurchaseReturn.objects.filter(
+            pk__in=[
+                ret.pk
+                for ret in candidates
+                if entry_active_as_of(
+                    ret.journal_entry_id,
+                    return_flips,
+                    as_of_date,
+                    entry_status=ret.journal_entry.status if ret.journal_entry_id else None,
+                )
+            ]
+        )
     returns, returns_wht = _returns_net_of_wht(returns_qs)
+    # مدفوعات فعّالة حتى التاريخ: الدفعة المعكوسة كانت فعّالة قبل تاريخ
+    # قيد عكسها، فتخصم من فواتيرها في تقرير تاريخي سابق للعكس — وإلا
+    # اختلفت الأعمار عن رصيد 2000 في الأستاذ لنفس الفترة (فاتورة 10,000
+    # ودفعة 4,000 عُكست في مارس: أعمار فبراير 6,000 لا 10,000). ومن تاريخ
+    # العكس فصاعدًا تُستبعد. بلا as_of_date السلوك كما كان: المعكوسة
+    # مستبعدة تمامًا لأنها ليست دينًا قائمًا الآن.
+    payment_qs = SupplierPayment.objects.filter(
+        company=company, supplier=supplier, **({"branch": branch} if branch is not None else {})
+    )
+    if as_of_date is None:
+        active_payment_ids = set(
+            payment_qs.filter(status=SupplierPayment.Status.POSTED)
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .values_list("pk", flat=True)
+        )
+    else:
+        candidates = list(
+            payment_qs.filter(status__in=(SupplierPayment.Status.POSTED, SupplierPayment.Status.REVERSED))
+            .filter(
+                Q(treasury_transaction__isnull=True)
+                | Q(treasury_transaction__journal_entry__isnull=True)
+                | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
+            .select_related("treasury_transaction__journal_entry")
+        )
+        payment_flips = journal_reversal_flips(
+            [p.treasury_transaction.journal_entry_id if p.treasury_transaction_id else None for p in candidates]
+        )
+        active_payment_ids = {
+            p.pk
+            for p in candidates
+            if p.payment_date <= as_of_date
+            and entry_active_as_of(
+                p.treasury_transaction.journal_entry_id if p.treasury_transaction_id else None,
+                payment_flips,
+                as_of_date,
+                entry_status=(
+                    p.treasury_transaction.journal_entry.status
+                    if p.treasury_transaction_id and p.treasury_transaction.journal_entry_id
+                    else None
+                ),
+            )
+        }
     stored_qs = PaymentAllocation.objects.filter(
-        payment__status=SupplierPayment.Status.POSTED,
+        payment_id__in=active_payment_ids,
         invoice__supplier_id=supplier.pk,
         invoice__company=company,
         **({"payment__branch": branch} if branch is not None else {}),
-    ).filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
-    if as_of_date is not None:
-        stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
+    )
     stored = {
         row["invoice_id"]: row["total"] or Decimal("0")
         for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
@@ -1885,23 +1952,12 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
         allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
     allocated_ids = set(allocated_qs.values_list("payment_id", flat=True))
     pool_qs = (
-        SupplierPayment.objects.filter(
-            company=company,
-            supplier=supplier,
-            status=SupplierPayment.Status.POSTED,
-            **({"branch": branch} if branch is not None else {}),
-        )
+        SupplierPayment.objects.filter(company=company, supplier=supplier, pk__in=active_payment_ids)
         .exclude(pk__in=allocated_ids)
         .select_related("treasury_transaction__journal_entry")
     )
-    if as_of_date is not None:
-        pool_qs = pool_qs.filter(payment_date__lte=as_of_date)
     pool = sum(
-        (
-            (pay.settled_base if pay.settled_base is not None else pay.amount)
-            for pay in pool_qs
-            if treasury_journal_is_effective(pay.treasury_transaction)
-        ),
+        ((pay.settled_base if pay.settled_base is not None else pay.amount) for pay in pool_qs),
         Decimal("0"),
     )
     # opening_balance: قيمة تاريخية من تقرير الأعمار (مرآة العملاء).

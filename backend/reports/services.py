@@ -17,6 +17,7 @@ from accounting.services import (
     branch_line_q,
     effective_journal_lines,
     effective_linked_journal_q,
+    journal_reversal_flips,
     trial_balance,
 )
 from hr.models import PayrollCycle, TaxTableVersion
@@ -3993,6 +3994,20 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             return ret.total - (net_sales * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         return ret.total
 
+    def _moves(flips, journal_id, doc_date, delta, label, reverse_label):
+        """حركات المستند على الذمة: الأصل في تاريخه وكل قلبة عكس بتاريخها.
+
+        المستند المعكوس لا يُحذف من الكشف التاريخي: كان فعّالًا من تاريخه
+        حتى تاريخ العكس، ثم يظهر العكس بتاريخه هو. بلا هذا كان كشف
+        فبراير يُسقط دفعة فبراير لأنها عُكست في مارس، فيزيد الرصيد عن
+        رصيد 1100/2000 في الأستاذ لنفس الفترة.
+        """
+        out = [(doc_date, delta, label)]
+        for flip_date, sign in flips.get(journal_id, []):
+            # العكس (اتجاه −1) يقلب أثر المستند، وعكس العكس (‎+1) يعيده.
+            out.append((flip_date, delta * sign, reverse_label if sign < 0 else label))
+        return out
+
     if partner_type == "customer":
         invoices = SalesInvoice.objects.filter(
             company=company,
@@ -4001,30 +4016,72 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             status=SalesInvoice.Status.POSTED,
             **({"branch": branch} if branch is not None else {}),
         )
-        returns = SalesReturn.objects.filter(
-            company=company,
-            customer=partner,
-            status=SalesReturn.Status.POSTED,
-            treasury_account__isnull=True,
-            **({"branch": branch} if branch is not None else {}),
+        returns = (
+            SalesReturn.objects.filter(
+                company=company,
+                customer=partner,
+                status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
+                treasury_account__isnull=True,
+                **({"branch": branch} if branch is not None else {}),
+            )
+            .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+            .select_related("sales_invoice")
         )
         receipts = (
             CustomerReceipt.objects.filter(
-                company=company, customer=partner, **({"branch": branch} if branch is not None else {})
+                company=company,
+                customer=partner,
+                status__in=(CustomerReceipt.Status.POSTED, CustomerReceipt.Status.REVERSED),
+                **({"branch": branch} if branch is not None else {}),
             )
-            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .filter(
+                Q(treasury_transaction__isnull=True)
+                | Q(treasury_transaction__journal_entry__isnull=True)
+                | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
             .select_related("treasury_transaction__journal_entry")
+        )
+        doc_flips = journal_reversal_flips(
+            [ret.journal_entry_id for ret in returns]
+            + [
+                rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None
+                for rcpt in receipts
+            ]
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
             ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
             Decimal("0"),
         )
-        opening -= sum((_return_net(ret) for ret in returns.filter(return_date__lt=date_from)), Decimal("0"))
-        opening -= sum(
+        opening += sum(
             (
-                _gl_amount(rcpt.treasury_transaction, "1100", "credit") or _settled_amount(rcpt)
-                for rcpt in receipts.filter(receipt_date__lt=date_from)
+                delta
+                for ret in returns
+                for move_date, delta, _label in _moves(
+                    doc_flips,
+                    ret.journal_entry_id,
+                    ret.return_date,
+                    -_return_net(ret),
+                    "مرتجع مبيعات",
+                    "عكس مرتجع مبيعات",
+                )
+                if move_date < date_from
+            ),
+            Decimal("0"),
+        )
+        opening += sum(
+            (
+                delta
+                for rcpt in receipts
+                for move_date, delta, _label in _moves(
+                    doc_flips,
+                    rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None,
+                    rcpt.receipt_date,
+                    -(_gl_amount(rcpt.treasury_transaction, "1100", "credit") or _settled_amount(rcpt)),
+                    "إيصال تحصيل",
+                    "عكس إيصال تحصيل",
+                )
+                if move_date < date_from
             ),
             Decimal("0"),
         )
@@ -4214,14 +4271,48 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
             amount = inv.total - (inv.wht_amount or Decimal("0"))
             events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number, amount, Decimal("0"), amount))
-        for ret in returns.filter(return_date__gte=date_from, return_date__lte=date_to):
-            amount = _return_net(ret)
-            events.append((ret.return_date, 2, "مرتجع مبيعات", ret.number, Decimal("0"), amount, -amount))
-        for rcpt in receipts.filter(receipt_date__gte=date_from, receipt_date__lte=date_to):
+        for ret in returns:
+            for move_date, delta, label in _moves(
+                doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مبيعات", "عكس مرتجع مبيعات"
+            ):
+                if date_from <= move_date <= date_to:
+                    # العميل مدين بالفاتورة ودائن بالمرتجع/التحصيل:
+                    # الأثر السالب على ذمته دائن لا مدين.
+                    events.append(
+                        (
+                            move_date,
+                            2,
+                            label,
+                            ret.number,
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
+        for rcpt in receipts:
             amount = _gl_amount(rcpt.treasury_transaction, "1100", "credit")
             if amount is None:
                 amount = _settled_amount(rcpt)
-            events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number, Decimal("0"), amount, -amount))
+            for move_date, delta, label in _moves(
+                doc_flips,
+                rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None,
+                rcpt.receipt_date,
+                -amount,
+                "إيصال تحصيل",
+                "عكس إيصال تحصيل",
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            3,
+                            label,
+                            rcpt.number,
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         # تخصيص دفعة مقدمة على فاتورة يسدّد ذمة 1100 (دائن) في تاريخه،
         # وعكس قيده يعيد فتحها — بلا هذين السطرين لا يطابق رصيد الكشف
         # رصيد 1100 بعد أي تخصيص.
@@ -4353,32 +4444,63 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             status=PurchaseInvoice.Status.POSTED,
             **({"branch": branch} if branch is not None else {}),
         )
-        returns = PurchaseReturn.objects.filter(
-            company=company,
-            supplier=partner,
-            status=PurchaseReturn.Status.POSTED,
-            **({"branch": branch} if branch is not None else {}),
+        returns = (
+            PurchaseReturn.objects.filter(
+                company=company,
+                supplier=partner,
+                status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED),
+                **({"branch": branch} if branch is not None else {}),
+            )
+            .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+            .select_related("purchase_invoice")
         )
         payments = (
             SupplierPayment.objects.filter(
                 company=company,
                 supplier=partner,
-                status=SupplierPayment.Status.POSTED,
+                status__in=(SupplierPayment.Status.POSTED, SupplierPayment.Status.REVERSED),
                 **({"branch": branch} if branch is not None else {}),
             )
-            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .filter(
+                Q(treasury_transaction__isnull=True)
+                | Q(treasury_transaction__journal_entry__isnull=True)
+                | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
             .select_related("treasury_transaction__journal_entry")
+        )
+        doc_flips = journal_reversal_flips(
+            [ret.journal_entry_id for ret in returns]
+            + [pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None for pay in payments]
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
             ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
             Decimal("0"),
         )
-        opening -= sum((_return_net(ret) for ret in returns.filter(return_date__lt=date_from)), Decimal("0"))
-        opening -= sum(
+        opening += sum(
             (
-                _gl_amount(pay.treasury_transaction, "2000", "debit") or _settled_amount(pay)
-                for pay in payments.filter(payment_date__lt=date_from)
+                delta
+                for ret in returns
+                for move_date, delta, _label in _moves(
+                    doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مورّد", "عكس مرتجع مورّد"
+                )
+                if move_date < date_from
+            ),
+            Decimal("0"),
+        )
+        opening += sum(
+            (
+                delta
+                for pay in payments
+                for move_date, delta, _label in _moves(
+                    doc_flips,
+                    pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None,
+                    pay.payment_date,
+                    -(_gl_amount(pay.treasury_transaction, "2000", "debit") or _settled_amount(pay)),
+                    "دفعة لمورّد",
+                    "عكس دفعة لمورّد",
+                )
+                if move_date < date_from
             ),
             Decimal("0"),
         )
@@ -4457,14 +4579,46 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
             amount = inv.total - (inv.wht_amount or Decimal("0"))
             events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number, Decimal("0"), amount, amount))
-        for ret in returns.filter(return_date__gte=date_from, return_date__lte=date_to):
-            amount = _return_net(ret)
-            events.append((ret.return_date, 2, "مرتجع مورّد", ret.number, amount, Decimal("0"), -amount))
-        for pay in payments.filter(payment_date__gte=date_from, payment_date__lte=date_to):
+        for ret in returns:
+            for move_date, delta, label in _moves(
+                doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مورّد", "عكس مرتجع مورّد"
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            2,
+                            label,
+                            ret.number,
+                            -delta if delta < 0 else Decimal("0"),
+                            delta if delta > 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
+        for pay in payments:
             amount = _gl_amount(pay.treasury_transaction, "2000", "debit")
             if amount is None:
                 amount = _settled_amount(pay)
-            events.append((pay.payment_date, 3, "دفعة لمورّد", pay.number, amount, Decimal("0"), -amount))
+            for move_date, delta, label in _moves(
+                doc_flips,
+                pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None,
+                pay.payment_date,
+                -amount,
+                "دفعة لمورّد",
+                "عكس دفعة لمورّد",
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            3,
+                            label,
+                            pay.number,
+                            -delta if delta < 0 else Decimal("0"),
+                            delta if delta > 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for move_date, order, label, number, diff in _fx_revaluation_moves(
             company, partner=partner, partner_type="supplier", branch=branch
         ):

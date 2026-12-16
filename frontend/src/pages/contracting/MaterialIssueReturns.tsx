@@ -1,21 +1,23 @@
 // مرتجع صرفية مواد (بند ١٠): إرجاع جزء من مواد صرفية المشروع للمخزن المستلم.
 // الصرفية تبقى مرحّلة، والمرتجع مستند مستقل بتاريخه وقيده العكسي.
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   apiGet,
+  companyIdOf,
   contractingApi,
   fmtMoney,
   type MaterialIssue,
   type MaterialIssueReturn,
 } from "../../api";
+import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, LoadError, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtDateDMY } from "../../dates";
-import { StatusPill, today, useContractingLookups } from "./shared";
+import { StatusPill, today } from "./shared";
 
 interface WarehouseOption {
   id: number;
@@ -36,13 +38,104 @@ function estimateValue(quantity: string, unitCost: number | undefined): number {
 }
 
 export default function MaterialIssueReturnsPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  return (
+    <div>
+      <PageHeader
+        title="مرتجع صرفية مواد"
+        subtitle="إرجاع جزء من مواد صرفية مشروع إلى المخزن المستلم، والمرتجع مستند مستقل بقيده"
+      />
+      {companyId != null && <IssuePicker key={companyId} companyId={companyId} />}
+    </div>
+  );
+}
+
+function IssuePicker({ companyId }: { companyId: number }) {
+  const [params, setParams] = useSearchParams();
+  const selectedId = params.get("issue") ?? "";
+  const [search, setSearch] = useState("");
+  const issues = useLoad<MaterialIssue[]>(
+    () => contractingApi.materialIssues.list(companyId),
+    [companyId],
+  );
+  // حتى الصرفية المستنفدة أو المعكوسة لها مرتجعات يُرجع إليها.
+  const available = (issues.data ?? []).filter(
+    (issue) => issue.status === "POSTED" || issue.status === "REVERSED",
+  );
+  const selected = available.find((issue) => String(issue.id) === selectedId);
+  const term = search.trim();
+  const visible = available.filter(
+    (issue) => issue === selected || !term ||
+      [issue.number, issue.project_name, issue.product_name].some((value) => value?.includes(term)),
+  );
+
+  return (
+    <>
+      <Card title="اختيار الصرفية">
+        <div className="form-grid">
+          <label className="field">
+            <span>بحث بالرقم أو المشروع أو الصنف</span>
+            <input
+              type="search"
+              value={search}
+              placeholder="رقم الصرفية أو اسم المشروع"
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>الصرفية</span>
+            <select
+              value={selected ? selectedId : ""}
+              onChange={(e) => {
+                const next = new URLSearchParams(params);
+                if (e.target.value) next.set("issue", e.target.value);
+                else next.delete("issue");
+                setParams(next);
+              }}
+            >
+              <option value="">اختر صرفية</option>
+              {visible.map((issue) => (
+                <option key={issue.id} value={String(issue.id)}>
+                  {issue.number ?? `#${issue.id}`}{issue.project_name ? ` · ${issue.project_name}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {issues.loading ? <Loading /> : issues.error ? (
+          <LoadError error={issues.error} onRetry={issues.retry} />
+        ) : selectedId && !selected ? (
+          <ErrorBox message="الصرفية غير متاحة في نطاق العرض الحالي." />
+        ) : available.length === 0 ? (
+          <EmptyState title="لا توجد صرفيات مرحّلة أو معكوسة." />
+        ) : !selected ? (
+          <p className="muted small">اختر صرفية لعرض مرتجعاتها.</p>
+        ) : null}
+      </Card>
+      {selected && (
+        <IssueReturns
+          key={selected.id}
+          companyId={companyId}
+          selected={selected}
+          issueLoading={issues.loading || Boolean(issues.error)}
+          refreshIssue={issues.retry}
+        />
+      )}
+    </>
+  );
+}
+
+function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
+  companyId: number;
+  selected: MaterialIssue;
+  issueLoading: boolean;
+  refreshIssue: () => void;
+}) {
   const { hasPerm } = usePermissions();
   const canReturn = hasPerm("contracting:reverse");
-  const { companyId, projects } = useContractingLookups();
-  const [params] = useSearchParams();
-
-  const [selectedId, setSelectedId] = useState<string>(params.get("issue") ?? "");
-  const [search, setSearch] = useState("");
+  const remaining = Number(selected.remaining_quantity ?? selected.quantity);
+  const canCreateReturn = canReturn && selected.status === "POSTED" && remaining > 0;
   const [quantity, setQuantity] = useState("");
   const [warehouse, setWarehouse] = useState("");
   const [returnDate, setReturnDate] = useState(today());
@@ -51,64 +144,42 @@ export default function MaterialIssueReturnsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
-  const [saved, setSaved] = useState<(MaterialIssueReturn & { remaining_quantity?: string }) | null>(null);
+  const [saved, setSaved] = useState<(MaterialIssueReturn & { remaining_quantity: string }) | null>(null);
+  const estimate = estimateValue(quantity, selected.unit_cost);
 
-  const issues = useLoad<MaterialIssue[]>(
-    () => contractingApi.materialIssues.list(companyId ?? 0),
-    [companyId],
-  );
   const returns = useLoad<MaterialIssueReturn[]>(
-    () => contractingApi.materialIssueReturns.list(companyId ?? 0),
-    [companyId],
+    () => contractingApi.materialIssueReturns.list(companyId, { material_issue: selected.id }),
+    [companyId, selected.id],
   );
   const warehouses = useLoad<WarehouseOption[]>(
-    () => apiGet<WarehouseOption[]>(`/warehouses/warehouses/?company=${companyId ?? ""}`),
-    [companyId],
+    () => canCreateReturn
+      ? apiGet<WarehouseOption[]>(`/warehouses/warehouses/?company=${companyId}&branch=${selected.branch}`)
+      : Promise.resolve([]),
+    [canCreateReturn, companyId, selected.branch],
   );
 
-  // الصرفيات القابلة للإرجاع: مرحّلة ومتبقيها أكبر من صفر — المتبقي من الخادم.
-  const returnable = (issues.data ?? []).filter(
-    (issue) =>
-      issue.status === "POSTED" && Number(issue.remaining_quantity ?? issue.quantity) > 0,
-  );
-  const term = search.trim();
-  const visible = term
-    ? returnable.filter((issue) =>
-        [issue.number, issue.project_name, issue.product_name]
-          .filter(Boolean)
-          .some((value) => String(value).includes(term)),
-      )
-    : returnable;
-  const selected = returnable.find((issue) => String(issue.id) === selectedId) ?? null;
-  const remaining = Number(selected?.remaining_quantity ?? selected?.quantity ?? 0);
-  const estimate = estimateValue(quantity, selected?.unit_cost);
-
-  useEffect(() => {
-    // اختيار الصرفية من رابط «مرتجع جزئي» في شاشة الصرفيات.
-    const fromUrl = params.get("issue");
-    if (fromUrl && fromUrl !== selectedId) setSelectedId(fromUrl);
-  }, [params, selectedId]);
-
-  const refresh = async () => {
-    issues.setData(await contractingApi.materialIssues.list(companyId ?? 0));
-    returns.setData(await contractingApi.materialIssueReturns.list(companyId ?? 0));
+  const refresh = () => {
+    refreshIssue();
+    returns.retry();
   };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selected) return setFormError("اختر صرفية مرحّلة لها متبقٍ.");
+    if (!canCreateReturn || issueLoading || saving || busyId != null) return;
     const qty = Number(quantity);
     if (!(qty > 0)) return setFormError("أدخل كمية مرتجعة أكبر من صفر.");
     if (qty > remaining) {
       return setFormError(`الكمية أكبر من المتبقي (${remaining.toFixed(3)}).`);
     }
-    if (!warehouse) return setFormError("اختر المخزن المستلم.");
-    const warehouseName =
-      (warehouses.data ?? []).find((w) => String(w.id) === warehouse)?.name ?? "—";
+    const receivingWarehouse = (warehouses.data ?? []).find((w) => String(w.id) === warehouse);
+    if (!receivingWarehouse) return setFormError("اختر المخزن المستلم.");
+    if (!returnDate || returnDate < selected.issue_date) {
+      return setFormError("اختر تاريخ مرتجع لا يسبق تاريخ الصرفية.");
+    }
     const confirmed = window.confirm(
       `تأكيد المرتجع:\nالكمية: ${qty.toFixed(3)}\nالقيمة التقديرية: ${fmtMoney(
         estimate / 100,
-      )}\nالمخزن المستلم: ${warehouseName}\nتاريخ القيد: ${returnDate}`,
+      )}\nالمخزن المستلم: ${receivingWarehouse.name}\nتاريخ القيد: ${returnDate}`,
     );
     if (!confirmed) return;
     setFormError(null);
@@ -116,14 +187,14 @@ export default function MaterialIssueReturnsPage() {
     try {
       const document = await contractingApi.materialIssues.partialReturn(selected.id, {
         quantity: qty.toFixed(3),
-        warehouse: Number(warehouse),
+        warehouse: receivingWarehouse.id,
         return_date: returnDate,
         notes: notes || undefined,
       });
       setSaved(document);
       setQuantity("");
       setNotes("");
-      await refresh();
+      refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ المرتجع.");
     } finally {
@@ -137,7 +208,8 @@ export default function MaterialIssueReturnsPage() {
     setActionError(null);
     try {
       await contractingApi.materialIssueReturns.reverse(document.id);
-      await refresh();
+      setSaved(null);
+      refresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "تعذّر عكس المرتجع.");
     } finally {
@@ -146,74 +218,31 @@ export default function MaterialIssueReturnsPage() {
   };
 
   return (
-    <div>
-      <PageHeader
-        title="مرتجع صرفية مواد"
-        subtitle="إرجاع جزء من مواد صرفية مشروع إلى المخزن المستلم — الصرفية تبقى مرحّلة والمرتجع مستند بقيده"
-      />
-      <Card title="اختيار الصرفية">
-        <div className="form-grid">
-          <label className="field">
-            <span>بحث بالرقم أو المشروع أو الصنف</span>
-            <input
-              type="search"
-              value={search}
-              placeholder="MI-0001 أو اسم المشروع…"
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>الصرفية</span>
-            <select value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
-              <option value="">— اختر صرفية بمتبقٍ —</option>
-              {visible.map((issue) => (
-                <option key={issue.id} value={String(issue.id)}>
-                  {`${issue.number ?? `#${issue.id}`} — ${issue.project_name ?? ""} — ${
-                    issue.product_name ?? ""
-                  } (متبقٍ ${Number(issue.remaining_quantity ?? issue.quantity).toFixed(3)})`}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {issues.loading ? (
-          <Loading />
-        ) : issues.error ? (
-          <ErrorBox message={issues.error} />
-        ) : returnable.length === 0 ? (
-          <EmptyState title="لا توجد صرفيات مرحّلة لها متبقٍ قابل للإرجاع." />
-        ) : null}
-        {selected && (
-          <div className="kpi-row" style={{ marginTop: "0.75rem" }}>
-            <div className="kpi">
-              <span>المشروع</span>
-              <strong>{selected.project_name ?? "—"}</strong>
-            </div>
-            <div className="kpi">
-              <span>الصنف</span>
-              <strong>{selected.product_name ?? "—"}</strong>
-            </div>
-            <div className="kpi">
-              <span>المصروف</span>
-              <strong>{Number(selected.quantity).toFixed(3)}</strong>
-            </div>
-            <div className="kpi">
-              <span>المرتجع سابقًا</span>
-              <strong>{Number(selected.returned_quantity ?? 0).toFixed(3)}</strong>
-            </div>
-            <div className="kpi">
-              <span>المتبقي</span>
-              <strong>{remaining.toFixed(3)}</strong>
-            </div>
-            <div className="kpi">
-              <span>تكلفة الوحدة</span>
-              <strong>{fmtMoney(selected.unit_cost)}</strong>
-            </div>
+    <>
+      <Card title={`بيانات الصرفية ${selected.number ?? `#${selected.id}`}`}>
+        <p className="muted small">
+          المشروع: <strong>{selected.project_name ?? "—"}</strong>{" · "}
+          الصنف: <strong>{selected.product_name ?? "—"}</strong>{" · "}
+          تاريخ الصرفية: <strong>{fmtDateDMY(selected.issue_date)}</strong>{" · "}
+          <StatusPill status={selected.status} labels={RETURN_STATUS_AR} />
+        </p>
+        <div className="kpi-row">
+          <div className="kpi">
+            <span>المصروف</span>
+            <strong>{Number(selected.quantity).toFixed(3)}</strong>
           </div>
-        )}
+          <div className="kpi">
+            <span>المرتجع سابقًا</span>
+            <strong>{Number(selected.returned_quantity ?? 0).toFixed(3)}</strong>
+          </div>
+          <div className="kpi">
+            <span>المتبقي</span>
+            <strong>{remaining.toFixed(3)}</strong>
+          </div>
+        </div>
       </Card>
 
-      {selected && canReturn && (
+      {canCreateReturn && (
         <Card title="بيانات المرتجع">
           <form onSubmit={submit}>
             <div className="form-grid">
@@ -224,13 +253,19 @@ export default function MaterialIssueReturnsPage() {
                   step="0.001"
                   min="0.001"
                   max={remaining}
+                  required
                   value={quantity}
                   onChange={(e) => setQuantity(e.target.value)}
                 />
               </label>
               <label className="field">
                 <span>المخزن المستلم *</span>
-                <select value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
+                <select
+                  value={warehouse}
+                  onChange={(e) => setWarehouse(e.target.value)}
+                  required
+                  disabled={warehouses.loading || Boolean(warehouses.error)}
+                >
                   <option value="">— اختر المخزن —</option>
                   {(warehouses.data ?? []).map((w) => (
                     <option key={w.id} value={String(w.id)}>
@@ -241,7 +276,7 @@ export default function MaterialIssueReturnsPage() {
               </label>
               <label className="field">
                 <span>تاريخ المرتجع</span>
-                <DateInput value={returnDate} onChange={setReturnDate} />
+                <DateInput value={returnDate} onChange={setReturnDate} required />
               </label>
               <label className="field">
                 <span>ملاحظات</span>
@@ -253,9 +288,14 @@ export default function MaterialIssueReturnsPage() {
               تكلفة الوحدة التي أرسلها الخادم؛ القيمة النهائية تُحسب من شرائح الطبقات عند
               الترحيل وتظهر في بطاقة النتيجة.
             </div>
+            <LoadError error={warehouses.error} onRetry={warehouses.retry} />
             <ErrorBox message={formError} />
             <div className="form-actions" style={{ marginTop: "0.75rem" }}>
-              <Button variant="primary" type="submit" disabled={saving}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={saving || issueLoading || busyId != null || warehouses.loading || Boolean(warehouses.error)}
+              >
                 {saving ? "جارٍ الترحيل…" : "حفظ وترحيل المرتجع"}
               </Button>
             </div>
@@ -274,14 +314,14 @@ export default function MaterialIssueReturnsPage() {
         </Card>
       )}
 
-      <Card title="مرتجعات سابقة">
+      <Card title="مرتجعات هذه الصرفية">
         <ErrorBox message={actionError} />
         {returns.loading ? (
           <Loading />
         ) : returns.error ? (
-          <ErrorBox message={returns.error} />
+          <LoadError error={returns.error} onRetry={returns.retry} />
         ) : (returns.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد مرتجعات بعد." />
+          <EmptyState title="لا توجد مرتجعات لهذه الصرفية." />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -319,7 +359,7 @@ export default function MaterialIssueReturnsPage() {
                           variant="outline-danger"
                           size="sm"
                           type="button"
-                          disabled={busyId === row.id}
+                          disabled={busyId != null || saving}
                           onClick={() => void reverseReturn(row)}
                         >
                           {busyId === row.id ? "جارٍ…" : "عكس المرتجع"}
@@ -333,7 +373,6 @@ export default function MaterialIssueReturnsPage() {
           </div>
         )}
       </Card>
-      {projects.error && <ErrorBox message={projects.error} />}
-    </div>
+    </>
   );
 }

@@ -593,16 +593,45 @@ class MaterialIssueReturnApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 201, getattr(response, "data", None))
 
+    def test_return_detail_matches_posted_document(self):
+        response = self._partial_return("3.000")
+        self.assertEqual(response.status_code, 201, response.data)
+        detail = self.client.get(f"/api/contracting/material-issue-returns/{response.data['id']}/")
+        self.assertEqual(detail.status_code, 200, detail.data)
+        for field in ("number", "material_issue", "quantity", "status", "warehouse", "journal_entry"):
+            self.assertEqual(detail.data[field], response.data[field], field)
+
     def test_returns_list_filters_by_issue(self):
-        self.client.post(
-            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
-            {"quantity": "2.000", "warehouse": self.warehouse.pk},
+        first = self._partial_return("2.000")
+        self.assertEqual(first.status_code, 201, first.data)
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("100"),
+            source_type="test",
+            source_id="api-recv-second-issue",
+        )
+        other = MaterialIssue.objects.create(
+            company=self.company,
+            branch=self.branch,
+            project=self.project,
+            product=self.product,
+            quantity=Decimal("10"),
+            issue_date=self.issue.issue_date,
+        )
+        post_material_issue(other.pk, company=self.company, actor=self.user)
+        second = self.client.post(
+            f"/api/contracting/material-issues/{other.pk}/partial-return/",
+            {"quantity": "3.000", "warehouse": self.warehouse.pk},
             format="json",
         )
+        self.assertEqual(second.status_code, 201, second.data)
         response = self.client.get(
             f"/api/contracting/material-issue-returns/?company={self.company.pk}&material_issue={self.issue.pk}"
         )
         self.assertEqual(response.status_code, 200, response.data)
         rows = response.data["results"] if isinstance(response.data, dict) else response.data
-        self.assertEqual(len(rows), 1)
+        self.assertEqual([row["id"] for row in rows], [first.data["id"]])
         self.assertEqual(Decimal(rows[0]["quantity"]), Decimal("2.000"))

@@ -254,19 +254,16 @@ export default function MaterialIssuesPage() {
                           {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
                         </Button>
                       )}{" "}
-                      {it.status === "POSTED" &&
-                        canReverse &&
-                        Number(it.remaining_quantity ?? it.quantity ?? 0) > 0 && (
-                          <Button
-                            variant="outline-secondary"
-                            size="sm"
-                            type="button"
-                            title="مرتجع جزئي"
-                            onClick={() => navigate(`/contracting/material-issue-returns?issue=${it.id}`)}
-                          >
-                            مرتجع
-                          </Button>
-                        )}{" "}
+                      {(it.status === "POSTED" || it.status === "REVERSED") && (
+                        <Link
+                          className="btn btn-outline-secondary btn-sm"
+                          to={`/contracting/material-issue-returns?issue=${it.id}`}
+                        >
+                          {canReverse && it.status === "POSTED" && Number(it.remaining_quantity ?? it.quantity) > 0
+                            ? "مرتجع جزئي"
+                            : "المرتجعات"}
+                        </Link>
+                      )}{" "}
                       {it.status === "POSTED" && canReverse && (
                         <Button variant="outline-danger" size="sm" type="button" disabled={busy(it.id, "reverse")} onClick={() => void act(it, "reverse")}>
                           {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}

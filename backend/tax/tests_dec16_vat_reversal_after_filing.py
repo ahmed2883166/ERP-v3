@@ -16,6 +16,7 @@ import calendar
 import datetime
 from decimal import Decimal
 
+from accounting.models import JournalEntry
 from partners.services import create_customer_with_opening
 from retail.costing import receive_stock
 from tax.services import (
@@ -25,6 +26,7 @@ from tax.services import (
     vat_account_balance,
     vat_preview,
 )
+from tax.models import VatReturn
 from tax.tests import VatReturnTests
 
 
@@ -183,3 +185,62 @@ class VatReversalAndConsecutiveReturnsTests(VatReturnTests):
         settle_vat_return(january, treasury_account=self.cash, settlement_date=feb_end, user=self.user)
         settle_vat_return(february, treasury_account=self.cash, settlement_date=feb_end, user=self.user)
         self.assertEqual(vat_account_balance(self.company), Decimal("0.00"))
+
+    # ------------------------------------------------------------------
+    # إقفال إقرار مقدَّم مقابل رصيد دائن — إجراء صريح بسبب مكتوب
+    # ------------------------------------------------------------------
+    def test_offset_action_closes_the_filed_return_without_cash(self):
+        jan_start, jan_end = _month(2026, 1)
+        invoice = self._sales_invoice(jan_start + datetime.timedelta(days=4), "1000.00")
+        january = create_vat_return(self.company, jan_start, jan_end, user=self.user)
+        submit_vat_return(january, user=self.user)
+        self._reverse(invoice["id"])
+        self.assertEqual(vat_account_balance(self.company), Decimal("0.00"))
+        entries_before = JournalEntry.objects.count()
+
+        # بلا سبب مكتوب: مرفوض.
+        resp = self.client.post(f"/api/tax/vat-returns/{january.pk}/offset/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+        resp = self.client.post(
+            f"/api/tax/vat-returns/{january.pk}/offset/",
+            {"reason": "الفاتورة عُكست بعد التقديم والرصيد صفر — الإقفال مقابل الرصيد الدائن"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        january.refresh_from_db()
+        self.assertEqual(january.status, VatReturn.Status.OFFSET)
+        self.assertIn("عُكست", january.offset_reason)
+        self.assertIsNotNone(january.offset_settled_at)
+        # بلا حركة نقدية وبلا قيد: الدفتر صافٍ أصلًا.
+        self.assertIsNone(january.settlement_entry_id)
+        self.assertEqual(JournalEntry.objects.count(), entries_before)
+        self.assertEqual(vat_account_balance(self.company), Decimal("0.00"))
+        # لا يقبل الإقفال مرتين.
+        again = self.client.post(f"/api/tax/vat-returns/{january.pk}/offset/", {"reason": "مرة ثانية"}, format="json")
+        self.assertEqual(again.status_code, 400, again.content)
+
+    def test_offset_refused_when_the_balance_covers_the_amount(self):
+        jan_start, jan_end = _month(2026, 1)
+        self._sales_invoice(jan_start + datetime.timedelta(days=4), "1000.00")
+        january = create_vat_return(self.company, jan_start, jan_end, user=self.user)
+        submit_vat_return(january, user=self.user)
+        # 2100 يحمل 140 فعلًا: التسوية نقدًا لا إقفالًا.
+        resp = self.client.post(f"/api/tax/vat-returns/{january.pk}/offset/", {"reason": "محاولة"}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    # ------------------------------------------------------------------
+    # ترتيب التقديم: لا إقرار شهر قبل الشهر السابق
+    # ------------------------------------------------------------------
+    def test_later_month_cannot_be_submitted_before_the_earlier_one(self):
+        jan_start, jan_end = _month(2026, 1)
+        feb_start, feb_end = _month(2026, 2)
+        self._sales_invoice(jan_start + datetime.timedelta(days=4), "1000.00")
+        self._sales_invoice(feb_start + datetime.timedelta(days=4), "1000.00")
+        february = create_vat_return(self.company, feb_start, feb_end, user=self.user)
+        with self.assertRaisesMessage(ValueError, "2026-01"):
+            submit_vat_return(february, user=self.user)
+        january = create_vat_return(self.company, jan_start, jan_end, user=self.user)
+        submit_vat_return(january, user=self.user)
+        submit_vat_return(february, user=self.user)
+        self.assertEqual(february.status, VatReturn.Status.SUBMITTED)

@@ -152,6 +152,10 @@ class VatReturn(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         SUBMITTED = "SUBMITTED", "مقدَّم"
+        # إقرار مقدَّم لم يُسدد نقدًا لأن رصيد 2100 صفر أو دائن: الضريبة
+        # أُلغيت بقيد عكس مستندها. الإقفال إجراء صريح يقرره المحاسب بسبب
+        # مكتوب — لا يقع تلقائيًا أبدًا.
+        OFFSET = "OFFSET", "مسوّى مقابل رصيد دائن"
 
     company = models.ForeignKey(
         "core.Company",
@@ -183,6 +187,17 @@ class VatReturn(models.Model):
         blank=True,
         verbose_name="قيد التسوية",
         related_name="vat_return_settlement",
+    )
+    # إقفال مقابل رصيد دائن (بلا حركة نقدية): مَن قرره ومتى ولماذا.
+    offset_reason = models.CharField("سبب الإقفال مقابل الرصيد الدائن", max_length=300, blank=True)
+    offset_settled_at = models.DateTimeField("وقت الإقفال مقابل الرصيد الدائن", null=True, blank=True)
+    offset_settled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أقفل الإقرار مقابل الرصيد الدائن",
+        related_name="offset_settled_vat_returns",
     )
     filed_record = models.OneToOneField(
         "alerts.TaxFilingRecord",

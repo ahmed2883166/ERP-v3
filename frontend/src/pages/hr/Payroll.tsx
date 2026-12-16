@@ -6,6 +6,7 @@ import {
   fmtMoney,
   hrApi,
   type PayrollCycle,
+  type PayrollPreview,
   type PayrollRuleSet,
   type TreasuryAccount,
 } from "../../api";
@@ -54,9 +55,24 @@ export default function PayrollPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [acting, setActing] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PayrollPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [payAccount, setPayAccount] = useState("");
+
+  const runPreview = async (cycleId: number) => {
+    setPreviewError(null);
+    setActing(`${cycleId}:preview`);
+    try {
+      setPreview(await hrApi.cycles.preview(cycleId));
+    } catch (err) {
+      setPreview(null);
+      setPreviewError(err instanceof Error ? err.message : "تعذّر تنفيذ المعاينة");
+    } finally {
+      setActing(null);
+    }
+  };
 
   const [periodStart, setPeriodStart] = useState("");
   const [periodEnd, setPeriodEnd] = useState("");
@@ -271,6 +287,16 @@ export default function PayrollPage() {
                     {acting === `${cycle.id}:calculate` ? "جارٍ الاحتساب…" : "احتساب"}
                   </Button>
                 )}
+                {(cycle.status === "draft" || cycle.status === "calculated" || cycle.status === "review") && (
+                  <Button
+                    variant="outline-secondary"
+                    type="button"
+                    disabled={acting === `${cycle.id}:preview`}
+                    onClick={() => void runPreview(cycle.id)}
+                  >
+                    {acting === `${cycle.id}:preview` ? "جارٍ الحساب…" : "معاينة بدون حفظ"}
+                  </Button>
+                )}
                 {canPost && cycle.status === "calculated" && (
                   <Button variant="primary" type="button" disabled={acting === `${cycle.id}:review`} onClick={() => void runAction(cycle.id, "review", () => hrApi.cycles.sendToReview(cycle.id))}
                   >
@@ -332,6 +358,50 @@ export default function PayrollPage() {
               )}
 
               <ErrorBox message={actionError} />
+
+              <ErrorBox message={previewError} />
+              {preview && (
+                <>
+                  <h3 className="card-subtitle">معاينة بدون حفظ</h3>
+                  <div className="success-box" role="status">
+                    أرقام المعاينة من نفس محرك الاحتساب ولم تُحفظ: لا نتائج ولا اعتماد. اضغط «احتساب» لتثبيتها.
+                  </div>
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th style={{ minWidth: "13rem" }}>الموظف</th>
+                          <th className="num">الأساسي</th>
+                          <th className="num">الاستحقاقات</th>
+                          <th className="num">الاستقطاعات</th>
+                          <th className="num">الصافي</th>
+                          <th className="num">تكلفة الشركة</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {preview.employees.map((row) => (
+                          <tr key={row.employee}>
+                            <td>{row.code} — {row.name}</td>
+                            <td className="num">{fmtMoney(row.basic_salary)}</td>
+                            <td className="num">{fmtMoney(row.earnings)}</td>
+                            <td className="num">{fmtMoney(row.deductions)}</td>
+                            <td className="num">{fmtMoney(row.net_pay)}</td>
+                            <td className="num">{fmtMoney(row.company_cost)}</td>
+                          </tr>
+                        ))}
+                        <tr>
+                          <th>الإجمالي ({preview.employees.length} موظف)</th>
+                          <th className="num">{fmtMoney(preview.totals.basic_salary)}</th>
+                          <th className="num">{fmtMoney(preview.totals.earnings)}</th>
+                          <th className="num">{fmtMoney(preview.totals.deductions)}</th>
+                          <th className="num">{fmtMoney(preview.totals.net_pay)}</th>
+                          <th className="num">{fmtMoney(preview.totals.company_cost)}</th>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
 
               <h3 className="card-subtitle">نتائج الاحتساب</h3>
               {(cycle.results ?? []).length === 0 ? (

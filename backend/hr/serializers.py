@@ -326,6 +326,8 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
         PayrollComponent.Method.PROGRESSIVE_TAX,
     )
 
+    used_in_bonus_runs = serializers.SerializerMethodField()
+
     class Meta:
         model = PayrollComponent
         fields = [
@@ -335,6 +337,8 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "name_ar",
             "kind",
             "method",
+            "base",
+            "formula",
             "default_value",
             "affects_taxable_base",
             "affects_insurance_base",
@@ -342,8 +346,13 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "is_active",
             "expense_account",
             "payable_account",
+            "used_in_bonus_runs",
         ]
-        read_only_fields = ["company"]
+        read_only_fields = ["company", "used_in_bonus_runs"]
+
+    def get_used_in_bonus_runs(self, obj):
+        """هل البند مستخدم في دورات مكافآت؟ الشاشة تقفل حقل التأمين عليه."""
+        return obj.bonus_runs.exists() if obj.pk else False
 
     # أكواد يحجزها محرك الاحتساب: بند مستخدم بنفس الكود يُخلط بسطر النظام
     # في القسيمة والترحيل (سطرا BASIC أو INS-EMP مكرران بنفس الاسم).

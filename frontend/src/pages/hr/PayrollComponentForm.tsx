@@ -15,8 +15,10 @@ import { usePermissions } from "../../permissions";
 import { AccountPicker } from "../../components/AccountPicker";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import {
+  COMPONENT_BASE_LABELS,
   COMPONENT_KIND_LABELS,
   COMPONENT_METHOD_LABELS,
+  FORMULA_VARIABLES,
   isSystemComponent,
   methodLabel,
   valueHint,
@@ -28,6 +30,8 @@ interface ComponentForm {
   name_ar: string;
   kind: string;
   method: string;
+  base: string;
+  formula: string;
   default_value: string;
   affects_taxable_base: boolean;
   affects_insurance_base: boolean;
@@ -42,6 +46,8 @@ const EMPTY_FORM: ComponentForm = {
   name_ar: "",
   kind: "earning",
   method: "fixed",
+  base: "basic",
+  formula: "",
   default_value: "0",
   affects_taxable_base: false,
   affects_insurance_base: false,
@@ -57,6 +63,8 @@ function toForm(component: PayrollComponent): ComponentForm {
     name_ar: component.name_ar,
     kind: component.kind,
     method: component.method,
+    base: component.base ?? "basic",
+    formula: component.formula ?? "",
     default_value: String(component.default_value ?? 0),
     affects_taxable_base: component.affects_taxable_base === true,
     affects_insurance_base: component.affects_insurance_base === true,
@@ -176,6 +184,9 @@ function PayrollComponentForm({
   // البند المرتبط بالنظام: النوع وطريقة الحساب مقفلان — يحسبه النظام من
   // قواعد التأمينات والضرائب، وتغييرهما من هنا يغيّر المرتب بصمت.
   const locked = initial !== null && isSystemComponent(initial);
+  // بند مستخدم في دورات مكافآت: «يؤثر في أجر التأمين» مقفول — المكافأة
+  // لا تدخل أجر الاشتراك، والخادم يرفض تفعيله أصلًا.
+  const usedInBonusRuns = initial?.used_in_bonus_runs === true;
 
   const [form, setForm] = useState<ComponentForm>(() =>
     initial ? toForm(initial) : EMPTY_FORM,
@@ -233,6 +244,8 @@ function PayrollComponentForm({
         name_ar: form.name_ar.trim(),
         kind: form.kind,
         method: form.method,
+        base: form.base,
+        formula: form.formula,
         default_value: Number(form.default_value || 0),
         affects_taxable_base: form.affects_taxable_base,
         affects_insurance_base: form.affects_insurance_base,
@@ -314,6 +327,51 @@ function PayrollComponentForm({
             ))}
           </select>
         </label>
+        {(form.method === "percent_basic" || form.method === "formula") && (
+          <label className="field">
+            <span>أساس الاحتساب</span>
+            <select value={form.base} onChange={(e) => setF("base", e.target.value)}>
+              {Object.entries(COMPONENT_BASE_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <small className="muted">
+              النسبة تُحسب على الأساس المختار، لا على الأساسي وحده.
+            </small>
+          </label>
+        )}
+        {form.method === "formula" && (
+          <div className="field" style={{ gridColumn: "span 2" }}>
+            <span>المعادلة *</span>
+            <textarea
+              rows={2}
+              dir="ltr"
+              value={form.formula}
+              onChange={(e) => setF("formula", e.target.value)}
+              placeholder="basic * 0.1 + days * 100"
+            />
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", marginTop: "0.35rem" }}>
+              {FORMULA_VARIABLES.map((variable) => (
+                <Button
+                  key={variable.key}
+                  variant="outline-secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() =>
+                    setF("formula", `${form.formula}${form.formula ? " " : ""}${variable.key}`)
+                  }
+                >
+                  {variable.label}
+                </Button>
+              ))}
+            </div>
+            <small className="muted">
+              الحساب على الخادم بمتغيّرات محددة فقط (+ − × ÷ وأقواس)؛ أي اسم أو نداء دالة يُرفض.
+            </small>
+          </div>
+        )}
         <label className="field">
           <span>القيمة الافتراضية</span>
           <input
@@ -372,8 +430,14 @@ function PayrollComponentForm({
           <input
             type="checkbox"
             checked={form.affects_insurance_base}
+            disabled={usedInBonusRuns}
             onChange={(e) => setF("affects_insurance_base", e.target.checked)}
           />
+          {usedInBonusRuns && (
+            <small className="muted">
+              البند مستخدم في دورات مكافآت: المكافأة لا تدخل أجر الاشتراك، والحقل مقفول.
+            </small>
+          )}
         </label>
         <label className="field">
           <span>يُصرف أثناء الإجازة بدون راتب</span>

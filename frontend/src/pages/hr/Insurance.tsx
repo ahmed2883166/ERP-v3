@@ -1,0 +1,447 @@
+// التأمينات الاجتماعية: حدود الأجر التأميني والنسب كفترات سريان مؤرخة.
+// كل فترة هي نفس مصدر المحرك (قواعد المرتبات)، والاحتساب يقرأ الفترة
+// الواقعة فيها نهاية فترة الدورة لا آخر قيم — فدورة قديمة تبقى بنسبها.
+import { useEffect, useState, type FormEvent } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import {
+  apiGet,
+  companyIdOf,
+  fmtMoney,
+  hrApi,
+  type Employee,
+  type InsurancePeriod,
+  type InsurancePreview,
+  type InsuranceSettings,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Button } from "../../components/Button";
+import { DateInput } from "../../components/DateInput";
+import { fmtDateDMY, todayISO } from "../../dates";
+
+type Flash = { flash?: string };
+
+interface PeriodForm {
+  name: string;
+  effective_from: string;
+  effective_to: string;
+  min_base: string;
+  max_base: string;
+  employee_rate: string;
+  employer_rate: string;
+}
+
+const EMPTY_FORM: PeriodForm = {
+  name: "",
+  effective_from: todayISO(),
+  effective_to: "",
+  min_base: "",
+  max_base: "",
+  employee_rate: "",
+  employer_rate: "",
+};
+
+function formOf(period: InsurancePeriod): PeriodForm {
+  return {
+    name: period.name,
+    effective_from: period.effective_from,
+    effective_to: period.effective_to ?? "",
+    min_base: period.insurance.min_base,
+    max_base: period.insurance.max_base,
+    employee_rate: period.insurance.employee_rate,
+    employer_rate: period.insurance.employer_rate,
+  };
+}
+
+/** حالة الفترة بالنسبة لتاريخ اليوم: سارية / منتهية / قادمة. */
+function periodStatus(period: InsurancePeriod, today: string): string {
+  if (period.effective_from > today) return "قادمة";
+  if (period.effective_to && period.effective_to < today) return "منتهية";
+  return "سارية";
+}
+
+export default function InsurancePage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const companyId = companyIdOf(user);
+  const canEdit = hasPerm("hr:edit") && hasPerm("hr:create");
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [flash, setFlash] = useState<string | null>(() => (location.state as Flash | null)?.flash ?? null);
+
+  const [settings, setSettings] = useState<InsuranceSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [mode, setMode] = useState<"view" | "new" | "edit">("view");
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [form, setForm] = useState<PeriodForm>(EMPTY_FORM);
+
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [previewEmployee, setPreviewEmployee] = useState("");
+  const [previewDate, setPreviewDate] = useState(todayISO());
+  const [preview, setPreview] = useState<InsurancePreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const today = todayISO();
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      setSettings(await hrApi.insurance.get(companyId ?? 0));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تحميل إعدادات التأمينات");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyId]);
+
+  useEffect(() => {
+    if (location.state) navigate(location.pathname, { replace: true, state: null });
+  }, [location.pathname, location.state, navigate]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        setEmployees(await apiGet<Employee[]>(`/hr/employees/?company=${companyId ?? 0}`));
+      } catch {
+        setEmployees([]);
+      }
+    })();
+  }, [companyId]);
+
+  const current = settings?.periods.find((period) => period.id === settings.current_id) ?? null;
+  const editing = settings?.periods.find((period) => period.id === editingId) ?? null;
+
+  const startNew = () => {
+    const last = settings?.periods[0] ?? null;
+    setMode("new");
+    setEditingId(null);
+    setForm({
+      ...EMPTY_FORM,
+      effective_from: today,
+      min_base: last?.insurance.min_base ?? "",
+      max_base: last?.insurance.max_base ?? "",
+      employee_rate: last?.insurance.employee_rate ?? "",
+      employer_rate: last?.insurance.employer_rate ?? "",
+    });
+  };
+
+  const startEdit = (period: InsurancePeriod) => {
+    setMode("edit");
+    setEditingId(period.id);
+    setForm(formOf(period));
+  };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const body = {
+        name: form.name || undefined,
+        effective_from: form.effective_from,
+        effective_to: form.effective_to || null,
+        min_base: form.min_base,
+        max_base: form.max_base,
+        employee_rate: form.employee_rate,
+        employer_rate: form.employer_rate,
+      };
+      if (mode === "edit" && editingId) {
+        await hrApi.insurance.update(editingId, body);
+        setFlash("تم حفظ تعديل فترة التأمينات.");
+      } else {
+        await hrApi.insurance.create(body);
+        setFlash("تمت إضافة فترة تأمينات جديدة بتاريخ سريانها.");
+      }
+      setMode("view");
+      setEditingId(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر حفظ فترة التأمينات");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runPreview = async () => {
+    if (!previewEmployee) return;
+    setPreviewError(null);
+    try {
+      setPreview(await hrApi.insurance.preview(Number(previewEmployee), previewDate));
+    } catch (err) {
+      setPreview(null);
+      setPreviewError(err instanceof Error ? err.message : "تعذّر حساب المعاينة");
+    }
+  };
+
+  const field = (key: keyof PeriodForm) => ({
+    value: form[key],
+    onChange: (event: { target: { value: string } }) =>
+      setForm((previous) => ({ ...previous, [key]: event.target.value })),
+  });
+
+  return (
+    <div>
+      <PageHeader
+        title="التأمينات الاجتماعية"
+        subtitle="حدود الأجر التأميني ونسب الموظف وصاحب العمل — كل تعديل يُحفظ كفترة سريان مؤرخة"
+      />
+
+      {flash && (
+        <div className="success-box" role="status">
+          {flash}
+        </div>
+      )}
+      <ErrorBox message={error} />
+
+      {loading ? (
+        <Loading />
+      ) : (
+        <>
+          <Card title="الفترة السارية الآن">
+            {current ? (
+              <>
+                <div className="form-grid">
+                  <div className="field">
+                    <span>الحد الأدنى لأجر التأمين</span>
+                    <strong>{fmtMoney(current.insurance.min_base)}</strong>
+                  </div>
+                  <div className="field">
+                    <span>الحد الأقصى لأجر التأمين</span>
+                    <strong>{fmtMoney(current.insurance.max_base)}</strong>
+                  </div>
+                  <div className="field">
+                    <span>نسبة حصة الموظف</span>
+                    <strong>{current.insurance.employee_rate}%</strong>
+                  </div>
+                  <div className="field">
+                    <span>نسبة حصة صاحب العمل</span>
+                    <strong>{current.insurance.employer_rate}%</strong>
+                  </div>
+                  <div className="field">
+                    <span>سارية من</span>
+                    <strong>{fmtDateDMY(current.effective_from)}</strong>
+                  </div>
+                  <div className="field">
+                    <span>سارية حتى</span>
+                    <strong>{current.effective_to ? fmtDateDMY(current.effective_to) : "مفتوحة"}</strong>
+                  </div>
+                </div>
+                <p className="muted small" style={{ marginTop: "0.75rem" }}>
+                  وعاء التأمين = الأجر التأميني في بيانات الموظف بعد تطبيق الحد الأدنى والأقصى، مضافًا إليه
+                  البنود المعلّم عليها «يؤثر في أجر التأمين» فقط. المكافآت لا تدخل الوعاء.
+                </p>
+                {canEdit && (
+                  <div className="form-actions">
+                    {!current.locked && (
+                      <Button variant="outline-secondary" type="button" onClick={() => startEdit(current)}>
+                        تعديل الأرقام
+                      </Button>
+                    )}
+                    <Button variant="primary" type="button" onClick={startNew}>
+                      فترة جديدة بتاريخ سريان
+                    </Button>
+                  </div>
+                )}
+                {current.locked && (
+                  <p className="muted small">
+                    هذه الفترة استُخدمت في {current.linked_cycles} دورة مرتبات؛ أرقامها لا تُعدَّل بأثر رجعي —
+                    أضف فترة جديدة بالنسب الجديدة.
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="muted">لا توجد فترة تأمينات سارية اليوم. أضف فترة بتاريخ سريانها.</p>
+            )}
+          </Card>
+
+          {mode !== "view" && (
+            <Card title={mode === "edit" ? "تعديل فترة التأمينات" : "فترة تأمينات جديدة"}>
+              <form onSubmit={save}>
+                <div className="form-grid">
+                  <label className="field">
+                    <span>سارية من *</span>
+                    <DateInput value={form.effective_from} onChange={(value) => setForm({ ...form, effective_from: value })} required />
+                  </label>
+                  <label className="field">
+                    <span>سارية حتى (فارغ = مفتوحة)</span>
+                    <DateInput value={form.effective_to} onChange={(value) => setForm({ ...form, effective_to: value })} />
+                  </label>
+                  <label className="field">
+                    <span>الحد الأدنى لأجر التأمين *</span>
+                    <input type="number" step="0.01" min="0" required {...field("min_base")} />
+                  </label>
+                  <label className="field">
+                    <span>الحد الأقصى لأجر التأمين *</span>
+                    <input type="number" step="0.01" min="0" required {...field("max_base")} />
+                  </label>
+                  <label className="field">
+                    <span>نسبة حصة الموظف % *</span>
+                    <input type="number" step="0.01" min="0" max="100" required {...field("employee_rate")} />
+                  </label>
+                  <label className="field">
+                    <span>نسبة حصة صاحب العمل % *</span>
+                    <input type="number" step="0.01" min="0" max="100" required {...field("employer_rate")} />
+                  </label>
+                  <label className="field field-wide">
+                    <span>اسم الفترة (اختياري)</span>
+                    <input {...field("name")} placeholder="تأمينات 2027" />
+                  </label>
+                </div>
+                <p className="muted small">
+                  الفترات لا تتداخل: أغلق الفترة السابقة بتاريخ نهاية أولًا. أي دورة مرتبات تقرأ الفترة الواقعة
+                  في تاريخها.
+                </p>
+                <div className="form-actions">
+                  <Button variant="primary" type="submit" disabled={saving}>
+                    {saving ? "جارٍ الحفظ…" : "حفظ"}
+                  </Button>
+                  <Button
+                    variant="outline-secondary"
+                    type="button"
+                    onClick={() => {
+                      setMode("view");
+                      setEditingId(null);
+                    }}
+                  >
+                    إلغاء
+                  </Button>
+                </div>
+              </form>
+              {mode === "edit" && editing?.locked && (
+                <p className="muted small">الفترة مستخدمة في دورات — يُسمح بتعديل تاريخ النهاية فقط.</p>
+              )}
+            </Card>
+          )}
+
+          <Card title="فترات التأمينات">
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>سارية من</th>
+                    <th>سارية حتى</th>
+                    <th>الحد الأدنى</th>
+                    <th>الحد الأقصى</th>
+                    <th>نسبة الموظف</th>
+                    <th>نسبة صاحب العمل</th>
+                    <th>دورات مرتبطة</th>
+                    <th>الحالة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(settings?.periods ?? []).map((period) => (
+                    <tr key={period.id}>
+                      <td className="nowrap">{fmtDateDMY(period.effective_from)}</td>
+                      <td className="nowrap">{period.effective_to ? fmtDateDMY(period.effective_to) : "—"}</td>
+                      <td className="num">{fmtMoney(period.insurance.min_base)}</td>
+                      <td className="num">{fmtMoney(period.insurance.max_base)}</td>
+                      <td className="num">{period.insurance.employee_rate}%</td>
+                      <td className="num">{period.insurance.employer_rate}%</td>
+                      <td className="num">{period.linked_cycles}</td>
+                      <td>{periodStatus(period, today)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          <Card title="الربط ببنود المرتب">
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>البند</th>
+                    <th>طريقة الاحتساب</th>
+                    <th>يقرأ من</th>
+                    <th>الحالة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(current?.components ?? []).map((component) => (
+                    <tr key={component.id}>
+                      <td>
+                        {component.code} — {component.name_ar}
+                      </td>
+                      <td>
+                        {component.method === "employee_insurance"
+                          ? "تأمينات الموظف حسب القواعد"
+                          : "تأمينات صاحب العمل حسب القواعد"}
+                      </td>
+                      <td>الفترة السارية في تاريخ الدورة</td>
+                      <td>{component.is_active ? "نشط" : "موقوف"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="muted small">
+              نسبة هذين البندين لا تُكتب فيهما: تُقرأ من إعدادات التأمينات أعلاه، وأساسهما مقفول على الأجر
+              التأميني بعد الحدين.
+            </p>
+          </Card>
+
+          <Card title="معاينة على الخادم">
+            <div className="form-grid">
+              <label className="field">
+                <span>موظف</span>
+                <select value={previewEmployee} onChange={(event) => setPreviewEmployee(event.target.value)}>
+                  <option value="">— اختر موظفًا —</option>
+                  {employees.map((employee) => (
+                    <option key={employee.id} value={String(employee.id)}>
+                      {employee.code} — {employee.full_name_ar}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>تاريخ الاحتساب</span>
+                <DateInput value={previewDate} onChange={setPreviewDate} />
+              </label>
+            </div>
+            <ErrorBox message={previewError} />
+            <div className="form-actions">
+              <Button variant="outline-secondary" type="button" onClick={runPreview} disabled={!previewEmployee}>
+                احسب المعاينة
+              </Button>
+            </div>
+            {preview && (
+              <div className="table-wrap" style={{ marginTop: "0.75rem" }}>
+                <table className="table">
+                  <tbody>
+                    <tr>
+                      <th>الأجر التأميني</th>
+                      <td className="num">{fmtMoney(preview.insurance_wage)}</td>
+                    </tr>
+                    <tr>
+                      <th>الوعاء بعد الحدين ({fmtMoney(preview.min_base)} — {fmtMoney(preview.max_base)})</th>
+                      <td className="num">{fmtMoney(preview.base)}</td>
+                    </tr>
+                    <tr>
+                      <th>حصة الموظف ({preview.employee_rate}%)</th>
+                      <td className="num">{fmtMoney(preview.employee_share)}</td>
+                    </tr>
+                    <tr>
+                      <th>حصة صاحب العمل ({preview.employer_rate}%)</th>
+                      <td className="num">{fmtMoney(preview.employer_share)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}

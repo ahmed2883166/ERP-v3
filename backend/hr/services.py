@@ -31,6 +31,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.models import FiscalYear
 from core.services import assert_not_self_approval
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -150,7 +151,7 @@ def _config_decimal(section, key):
         raise ValidationError(f"قيمة إعداد القاعدة القانونية ({key}) غير صحيحة.") from exc
 
 
-def resolve_tax_config(country, on_date):
+def resolve_tax_config(country, on_date, company=None):
     """إعدادات ضريبة الدخل السارية لبلد في تاريخ معين.
 
     مصر: من الإصدار الساري للجدول (يرفض بصوت عالٍ إن لم يوجد).
@@ -160,8 +161,102 @@ def resolve_tax_config(country, on_date):
     pack = get_tax_pack(country)
     if not pack["has_income_tax"]:
         return None
-    version = TaxTableVersion.effective_for(country, on_date)
+    version = TaxTableVersion.effective_for(country, on_date, company=company)
     return version.tax_config()
+
+
+def annual_taxable_base(monthly_base, exemption, one_off=Decimal("0")):
+    """الوعاء السنوي الخاضع: (الشهري × 12) + المبالغ غير الدورية − الإعفاء،
+    مقرّبًا لأقرب 10 جنيه لأسفل كما في حساب الضريبة الشهري."""
+    annual = max(Decimal("0"), monthly_base * Decimal("12") + one_off - exemption)
+    return (annual / Decimal("10")).to_integral_value(rounding=ROUND_DOWN) * Decimal("10")
+
+
+def annual_income_tax(annual_taxable, tax):
+    """الضريبة السنوية على وعاء سنوي: مجموعة الشرائح المناسبة للدخل إن وُجدت
+    (قاعدة الـ600 ألف في مصر) وإلا الشرائح الأساسية. ترفض إعدادًا ناقصًا."""
+    bracket_groups = tax.get("annual_bracket_groups")
+    if isinstance(bracket_groups, list) and bracket_groups:
+        selected_group = next(
+            (
+                group
+                for group in bracket_groups
+                if group.get("income_max") in (None, "") or annual_taxable <= Decimal(str(group["income_max"]))
+            ),
+            None,
+        )
+        brackets = selected_group.get("brackets") if selected_group else None
+    else:
+        brackets = tax.get("annual_brackets")
+    if not isinstance(brackets, list) or not brackets:
+        raise ValidationError("شرائح ضريبة المرتبات غير مكتملة أو لا تغطي الوعاء السنوي.")
+    lower = Decimal("0")
+    annual_tax = Decimal("0")
+    has_open_ended_bracket = False
+    covered = annual_taxable == 0
+    for bracket in brackets:
+        if not isinstance(bracket, dict) or "rate" not in bracket:
+            raise ValidationError("تعريف شريحة الضريبة غير صحيح.")
+        rate = Decimal(str(bracket["rate"]))
+        if rate < 0 or rate > 100:
+            raise ValidationError("نسبة شريحة الضريبة يجب أن تكون بين صفر و100.")
+        upper_value = bracket.get("up_to")
+        if upper_value in (None, ""):
+            has_open_ended_bracket = True
+            annual_tax += max(Decimal("0"), annual_taxable - lower) * rate / Decimal("100")
+            break
+        upper = Decimal(str(upper_value))
+        if upper <= lower:
+            raise ValidationError("حدود شرائح الضريبة يجب أن تكون تصاعدية.")
+        annual_tax += max(Decimal("0"), min(annual_taxable, upper) - lower) * rate / Decimal("100")
+        if annual_taxable <= upper:
+            covered = True
+            break
+        lower = upper
+    if not has_open_ended_bracket and not covered and annual_taxable > lower:
+        raise ValidationError("شرائح الضريبة لا تغطي كامل الوعاء السنوي.")
+    return annual_tax
+
+
+def bonus_marginal_tax(monthly_base, prior_one_off, new_one_off, rule_configuration):
+    """ضريبة مبلغ غير دوري (مكافأة) بالفرق السنوي في شهر الصرف.
+
+    تُحسب الضريبة السنوية مرة على الوعاء العادي، ومرة أخرى على الوعاء نفسه
+    مضافًا إليه المكافأة الجديدة (والمكافآت التي صُرفت له في دورات سابقة من
+    نفس السنة المالية)، والفرق هو ما يُستقطع مرة واحدة. لا تُضرب المكافأة في
+    12: مبلغ يُصرف مرة واحدة لا يُعامَل معاملة الأجر الشهري المتكرر.
+    """
+    tax = rule_configuration.get("tax") or {}
+    if not tax:
+        return Decimal("0.00")
+    exemption = _config_decimal(tax, "annual_personal_exemption")
+    without_new = annual_taxable_base(monthly_base, exemption, prior_one_off)
+    with_new = annual_taxable_base(monthly_base, exemption, prior_one_off + new_one_off)
+    return money(annual_income_tax(with_new, tax) - annual_income_tax(without_new, tax))
+
+
+def component_base_amount(component, *, basic_salary, earnings, insurance_wage, rule_configuration):
+    """قيمة أساس الاحتساب المختار على البند.
+
+    الأساسي، أو الأجر التأميني بعد تطبيق الحد الأدنى والأقصى، أو الأساسي
+    مضافًا إليه البدلات المحسوبة قبله في نفس الدورة، أو إجمالي الاستحقاقات
+    حتى لحظته. ترتيب البنود هو ترتيب الإسناد، فبند يعتمد على البدلات يرى
+    ما حُسب قبله فقط — لا حلقة ولا اعتماد دائري.
+    """
+    base = getattr(component, "base", None) or "basic"
+    if base == "insurance_wage":
+        insurance = (rule_configuration or {}).get("insurance") or {}
+        minimum = _config_decimal(insurance, "min_base")
+        maximum = _config_decimal(insurance, "max_base")
+        wage = insurance_wage or Decimal("0")
+        if wage <= 0:
+            return Decimal("0")
+        return min(max(wage, minimum), maximum) if maximum >= minimum else wage
+    if base == "basic_plus_allowances":
+        return basic_salary + max(Decimal("0"), earnings - basic_salary)
+    if base == "gross":
+        return earnings
+    return basic_salary
 
 
 def calculate_component(
@@ -175,16 +270,36 @@ def calculate_component(
     rule_configuration=None,
     taxable_base=None,
     insurance_base=None,
+    base_amount=None,
+    formula_values=None,
 ):
     """احتساب قيمة عنصر المرتب وفق نوعه وقواعده ومدخلاته."""
     value = assigned_value if assigned_value is not None else component.default_value
     rule_configuration = rule_configuration or {}
     taxable_base = taxable_base if taxable_base is not None else basic_salary
     insurance_base = insurance_base if insurance_base is not None else basic_salary
+    calc_base = base_amount if base_amount is not None else basic_salary
     if component.method == component.Method.FIXED:
         amount = value
     elif component.method == component.Method.PERCENT_BASIC:
-        amount = basic_salary * value / Decimal("100")
+        amount = calc_base * value / Decimal("100")
+    elif component.method == component.Method.FORMULA:
+        from .formula import evaluate_formula
+
+        variables = {
+            "basic": basic_salary,
+            "insurance_wage": insurance_base,
+            "base": calc_base,
+            "allowances": max(Decimal("0"), (formula_values or {}).get("gross", basic_salary) - basic_salary),
+            "gross": (formula_values or {}).get("gross", basic_salary),
+            "days": Decimal(str(payable_days or 0)),
+            "hours": Decimal(str(overtime_hours or 0)),
+            "daily_rate": (basic_salary / daily_divisor) if daily_divisor else Decimal("0"),
+            "friday_days": Decimal(str(friday_days or 0)),
+            "value": value,
+            "percent": value,
+        }
+        amount = evaluate_formula(component.formula, variables)
     elif component.method == component.Method.PER_DAY:
         amount = value * payable_days
     elif component.method == component.Method.PER_HOUR:
@@ -207,49 +322,9 @@ def calculate_component(
     elif component.method == component.Method.PROGRESSIVE_TAX:
         tax = rule_configuration.get("tax") or {}
         exemption = _config_decimal(tax, "annual_personal_exemption")
-        annual_taxable = max(Decimal("0"), taxable_base * Decimal("12") - exemption)
-        annual_taxable = (annual_taxable / Decimal("10")).to_integral_value(rounding=ROUND_DOWN) * Decimal("10")
-        bracket_groups = tax.get("annual_bracket_groups")
-        if isinstance(bracket_groups, list) and bracket_groups:
-            selected_group = next(
-                (
-                    group
-                    for group in bracket_groups
-                    if group.get("income_max") in (None, "") or annual_taxable <= Decimal(str(group["income_max"]))
-                ),
-                None,
-            )
-            brackets = selected_group.get("brackets") if selected_group else None
-        else:
-            brackets = tax.get("annual_brackets")
-        if exemption < 0 or not isinstance(brackets, list) or not brackets:
-            raise ValidationError("شرائح ضريبة المرتبات غير مكتملة أو لا تغطي الوعاء السنوي.")
-        lower = Decimal("0")
-        annual_tax = Decimal("0")
-        has_open_ended_bracket = False
-        covered = annual_taxable == 0
-        for bracket in brackets:
-            if not isinstance(bracket, dict) or "rate" not in bracket:
-                raise ValidationError("تعريف شريحة الضريبة غير صحيح.")
-            rate = Decimal(str(bracket["rate"]))
-            if rate < 0 or rate > 100:
-                raise ValidationError("نسبة شريحة الضريبة يجب أن تكون بين صفر و100.")
-            upper_value = bracket.get("up_to")
-            if upper_value in (None, ""):
-                has_open_ended_bracket = True
-                annual_tax += max(Decimal("0"), annual_taxable - lower) * rate / Decimal("100")
-                break
-            upper = Decimal(str(upper_value))
-            if upper <= lower:
-                raise ValidationError("حدود شرائح الضريبة يجب أن تكون تصاعدية.")
-            annual_tax += max(Decimal("0"), min(annual_taxable, upper) - lower) * rate / Decimal("100")
-            if annual_taxable <= upper:
-                covered = True
-                break
-            lower = upper
-        if not has_open_ended_bracket and not covered and annual_taxable > lower:
-            raise ValidationError("شرائح الضريبة لا تغطي كامل الوعاء السنوي.")
-        amount = annual_tax / Decimal("12")
+        if exemption < 0:
+            raise ValidationError("الإعفاء الشخصي السنوي لا يمكن أن يكون سالبًا.")
+        amount = annual_income_tax(annual_taxable_base(taxable_base, exemption), tax) / Decimal("12")
     else:
         amount = value
     return money(amount)
@@ -295,7 +370,7 @@ def _rule_configuration_for(cycle, employee):
     if cycle.company.country == "SA":
         configuration["tax"] = None
     else:
-        configuration["tax"] = resolve_tax_config(cycle.company.country, cycle.period_end)
+        configuration["tax"] = resolve_tax_config(cycle.company.country, cycle.period_end, company=cycle.company)
     return configuration
 
 
@@ -393,6 +468,117 @@ def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None)
 
 
 @transaction.atomic
+def _fiscal_bounds(cycle):
+    """حدود السنة المالية التي تقع فيها نهاية فترة الدورة (وإلا السنة الميلادية)."""
+    fiscal = FiscalYear.objects.filter(
+        company=cycle.company,
+        start_date__lte=cycle.period_end,
+        end_date__gte=cycle.period_end,
+    ).first()
+    if fiscal:
+        return fiscal.start_date, fiscal.end_date
+    return date(cycle.period_end.year, 1, 1), date(cycle.period_end.year, 12, 31)
+
+
+def _prior_bonus_taxable(cycle, employee):
+    """مجموع المكافآت الخاضعة للضريبة التي صُرفت لهذا الموظف في دورات مرحّلة
+    سابقة داخل نفس السنة المالية — أساس حساب ضريبة المكافأة تراكميًا.
+
+    تُقرأ من لقطة سطور النتائج (bonus_line_id) لا من الدورة نفسها، فتبقى
+    صحيحة حتى لو تغيّر البند بعد ذلك؛ وتُستثنى الدورة الحالية لأن نتائجها
+    تُمسح وتُعاد كتابتها.
+    """
+    start, end = _fiscal_bounds(cycle)
+    snapshots = (
+        PayrollResultLine.objects.filter(
+            result__employee=employee,
+            result__cycle__company=cycle.company,
+            result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+            result__cycle__period_start__gte=start,
+            result__cycle__period_start__lte=end,
+        )
+        .exclude(result__cycle=cycle)
+        .filter(calculation_snapshot__method="bonus_run")
+        .values_list("calculation_snapshot", flat=True)
+    )
+    bonus_line_ids = [snap.get("bonus_line_id") for snap in snapshots if snap and snap.get("bonus_line_id")]
+    if not bonus_line_ids:
+        return Decimal("0")
+    lines = BonusLine.objects.filter(pk__in=bonus_line_ids).select_related("run__component")
+    return sum((line.amount for line in lines if line.run.component.affects_taxable_base), Decimal("0"))
+
+
+class _PreviewRollback(Exception):
+    """إشارة داخلية لإلغاء معاملة المعاينة — لا تُرفع خارج الدالة."""
+
+
+def preview_payroll_cycle(cycle_id, actor=None):
+    """معاينة احتساب دورة مرتبات بلا حفظ.
+
+    تُشغّل نفس محرك الاحتساب (calculate_payroll_cycle) داخل معاملة تُلغى في
+    النهاية، فالأرقام والقواعد هي نفسها بالحرف — لا نسخة ثانية من الحساب
+    تختلف عنها مع الوقت — ولا يُكتب سطر نتيجة ولا تُقفل مكافأة ولا يُسجَّل
+    تدقيق. تُستدعى على دورة مسودة/محسوبة/تحت المراجعة فقط (نفس شرط إعادة
+    الاحتساب).
+    """
+    payload = {}
+    try:
+        with transaction.atomic():
+            calculate_payroll_cycle(cycle_id, actor=actor)
+            cycle = PayrollCycle.objects.select_related("company").get(pk=cycle_id)
+            rows = []
+            totals = {
+                "basic_salary": Decimal("0"),
+                "earnings": Decimal("0"),
+                "deductions": Decimal("0"),
+                "net_pay": Decimal("0"),
+                "company_cost": Decimal("0"),
+            }
+            for result in (
+                PayrollResult.objects.filter(cycle=cycle)
+                .select_related("employee")
+                .prefetch_related("lines")
+                .order_by("employee__code")
+            ):
+                rows.append(
+                    {
+                        "employee": result.employee_id,
+                        "code": result.employee.code,
+                        "name": result.employee.full_name_ar,
+                        "basic_salary": str(result.basic_salary_snapshot),
+                        "earnings": str(result.earnings_total),
+                        "deductions": str(result.employee_deductions_total),
+                        "net_pay": str(result.net_pay),
+                        "company_cost": str(result.company_cost),
+                        "lines": [
+                            {
+                                "code": line.code_snapshot,
+                                "name": line.name_snapshot,
+                                "kind": line.kind_snapshot,
+                                "amount": str(line.amount),
+                            }
+                            for line in result.lines.all()
+                        ],
+                    }
+                )
+                totals["basic_salary"] += result.basic_salary_snapshot
+                totals["earnings"] += result.earnings_total
+                totals["deductions"] += result.employee_deductions_total
+                totals["net_pay"] += result.net_pay
+                totals["company_cost"] += result.company_cost
+            payload = {
+                "cycle": cycle.pk,
+                "period_start": str(cycle.period_start),
+                "period_end": str(cycle.period_end),
+                "status": cycle.status,
+                "employees": rows,
+                "totals": {key: str(value) for key, value in totals.items()},
+            }
+            raise _PreviewRollback()
+    except _PreviewRollback:
+        return payload
+
+
 def calculate_payroll_cycle(cycle_id, actor=None):
     """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين."""
     cycle = PayrollCycle.objects.select_for_update(of=("self",)).select_related("company", "rule_set").get(pk=cycle_id)
@@ -730,6 +916,14 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 rule_configuration,
                 taxable_base,
                 insurance_base,
+                component_base_amount(
+                    component,
+                    basic_salary=effective_basic_salary,
+                    earnings=earnings,
+                    insurance_wage=employee.insurance_wage if employee.is_insured else Decimal("0"),
+                    rule_configuration=rule_configuration,
+                ),
+                {"gross": earnings},
             )
             # البدلات الثابتة تُنسب بأيام الاستحقاق دائمًا، لا في الإجازة
             # بدون راتب وحدها: استقالة/تعيين في نص الشهر كان يعطي البدل
@@ -780,6 +974,10 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     },
                 )
             )
+        # المكافآت الخاضعة للضريبة: ما صُرف في دورات سابقة مرحّلة من نفس
+        # السنة المالية (لحساب الفرق السنوي تراكميًا) وما يُصرف في هذه الدورة.
+        prior_bonus_taxable = _prior_bonus_taxable(cycle, employee)
+        cycle_bonus_taxable = Decimal("0")
         # دورات المكافآت المعتمدة: تُسحب في أول احتساب يشمل الموظف،
         # وكل سطر مرة واحدة — يُقفل على هذه الدورة الآن، ويُؤكَّد
         # إدراجه عند اعتمادها، فلا تسحبه دورة أخرى أبدًا.
@@ -801,10 +999,12 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 continue
             amount = money(bonus_line.amount)
             earnings += amount
+            # قرار 16/12/2026: المكافأة لا تدخل وعاء التأمين إطلاقًا (الوعاء
+            # = الأجر التأميني + البنود المعلّم عليها فقط)، ولا تُضاف للوعاء
+            # الشهري الخاضع للضريبة لأن الأخير يُضرب × 12 فيُضخَّم مبلغ
+            # يُصرف مرة واحدة؛ تُجمع هنا لتُحسب ضريبتها بالفرق السنوي.
             if component.affects_taxable_base:
-                taxable_base += amount
-            if component.affects_insurance_base:
-                insurance_base += amount
+                cycle_bonus_taxable += amount
             lines.append(
                 (
                     component,
@@ -898,6 +1098,38 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     },
                 )
             )
+            if component.method == component.Method.PROGRESSIVE_TAX and cycle_bonus_taxable > 0:
+                tax_config = rule_configuration.get("tax") or {}
+                exemption = _config_decimal(tax_config, "annual_personal_exemption")
+                bonus_tax = bonus_marginal_tax(
+                    taxable_base, prior_bonus_taxable, cycle_bonus_taxable, rule_configuration
+                )
+                if bonus_tax > 0:
+                    deductions += bonus_tax
+                    lines.append(
+                        (
+                            component,
+                            f"{component.code}-BONUS",
+                            "ضريبة المكافأة — فرق سنوي",
+                            component.kind,
+                            bonus_tax,
+                            False,
+                            {
+                                "method": "bonus_marginal_tax",
+                                "bonus_taxable": str(cycle_bonus_taxable),
+                                "prior_bonus_taxable": str(prior_bonus_taxable),
+                                "taxable_base": str(taxable_base),
+                                "annual_taxable_without_bonus": str(
+                                    annual_taxable_base(taxable_base, exemption, prior_bonus_taxable)
+                                ),
+                                "annual_taxable_with_bonus": str(
+                                    annual_taxable_base(
+                                        taxable_base, exemption, prior_bonus_taxable + cycle_bonus_taxable
+                                    )
+                                ),
+                            },
+                        )
+                    )
         # تأمينات الشهر بلا أجر/بالأيام: الالتزام للمصلحة كامل دائمًا.
         # الشركة تتحمل حصتها بنسبة أيام العمل فقط، والباقي مديونية على
         # الموظف (لا مصروف) — وشهر بلا أجر: الحصتان عليه والشركة صفر.

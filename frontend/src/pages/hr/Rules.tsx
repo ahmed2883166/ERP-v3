@@ -49,14 +49,12 @@ export default function RulesPage() {
   const companyWide = hasPerm("core:branch_all");
   const canCreate = hasPerm("hr:create") && companyWide;
   const canEdit = hasPerm("hr:edit") && companyWide;
-  const canCreateTaxVersion = user?.is_superuser === true;
   const companyId = companyIdOf(user);
 
   const [formError, setFormError] = useState<string | null>(null);
   // شاشتان: قائمة مجموعات القواعد ومسار إنشاء مجموعة.
   const isNew = Boolean(useMatch("/hr/rules/new"));
   const navigate = useNavigate();
-  const [taxError, setTaxError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<PayrollRuleSet | null>(null);
 
@@ -67,12 +65,6 @@ export default function RulesPage() {
   const [divisor, setDivisor] = useState("");
   const [insurance, setInsurance] = useState<InsuranceFields>(EMPTY_INS);
   const [insuranceExpat, setInsuranceExpat] = useState<InsuranceFields>(EMPTY_INS);
-
-  const [taxTable, setTaxTable] = useState("");
-  const [taxFrom, setTaxFrom] = useState(today());
-  const [taxTo, setTaxTo] = useState("");
-  const [exemption, setExemption] = useState("0");
-  const [bracketGroups, setBracketGroups] = useState("[]");
 
   const company = useLoad<Company[]>(
     () => apiGet<Company[]>("/core/companies/"),
@@ -177,40 +169,6 @@ export default function RulesPage() {
       navigate("/hr/rules");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ مجموعة القواعد");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const submitTaxVersion = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!canCreateTaxVersion) return;
-    setTaxError(null);
-    let groups: unknown;
-    try {
-      groups = JSON.parse(bracketGroups);
-    } catch {
-      setTaxError("مجموعات الشرائح ليست JSON صحيحًا — راجع الأقواس والفواصل.");
-      return;
-    }
-    if (!Array.isArray(groups)) {
-      setTaxError("مجموعات الشرائح يجب أن تكون قائمة JSON (تبدأ بـ [ وتنتهي بـ ]).");
-      return;
-    }
-    setSaving(true);
-    try {
-      await hrApi.taxTableVersions.create({
-        tax_table: Number(taxTable),
-        valid_from: taxFrom,
-        valid_to: taxTo || null,
-        annual_personal_exemption: Number(exemption),
-        bracket_groups: groups,
-      });
-      setTaxTo("");
-      setBracketGroups("[]");
-      taxVersions.setData(await hrApi.taxTableVersions.list());
-    } catch (err) {
-      setTaxError(err instanceof Error ? err.message : "تعذّر حفظ إصدار الجدول الضريبي");
     } finally {
       setSaving(false);
     }
@@ -446,50 +404,6 @@ export default function RulesPage() {
           </div>
         )}
 
-        {canCreateTaxVersion && (
-          <form className="form-grid" onSubmit={submitTaxVersion}>
-            <h3 className="card-subtitle">إضافة إصدار جديد</h3>
-            <label className="field">
-              <span>الجدول الضريبي *</span>
-              <select value={taxTable} onChange={(e) => setTaxTable(e.target.value)} required>
-                <option value="">— اختر الجدول —</option>
-                {(taxTables.data ?? []).map((t) => (
-                  <option key={t.id} value={String(t.id)}>
-                    {t.code} — {t.name_ar}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>سارٍ من *</span>
-              <DateInput value={taxFrom} onChange={(v) => setTaxFrom(v)} required />
-            </label>
-            <label className="field">
-              <span>سارٍ حتى (فارغ = ما زال ساريًا)</span>
-              <DateInput value={taxTo} onChange={(v) => setTaxTo(v)} />
-            </label>
-            <label className="field">
-              <span>الإعفاء الشخصي السنوي *</span>
-              <input type="number" step="0.01" min="0" value={exemption} onChange={(e) => setExemption(e.target.value)} required />
-            </label>
-            <label className="field field-wide">
-              <span>مجموعات الشرائح (JSON) *</span>
-              <textarea
-                value={bracketGroups}
-                onChange={(e) => setBracketGroups(e.target.value)}
-                rows={6}
-                dir="ltr"
-                placeholder='[{"from": 0, "to": 600000, "rate": 0}, ...]'
-              />
-            </label>
-            <div className="form-actions">
-              <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الحفظ…" : "إضافة الإصدار"}
-              </Button>
-            </div>
-          </form>
-        )}
-        <ErrorBox message={taxError} />
       </Card>
         </>
       )}

@@ -396,6 +396,13 @@ class PayrollComponent(CompanyScopedModel):
         EMPLOYER_INSURANCE = "employer_insurance", "تأمينات صاحب العمل حسب القواعد"
         PROGRESSIVE_TAX = "progressive_tax", "ضريبة شرائح حسب القواعد"
         MANUAL = "manual", "إدخال يدوي"
+        FORMULA = "formula", "معادلة بمتغيّرات"
+
+    class Base(models.TextChoices):
+        BASIC = "basic", "الراتب الأساسي"
+        INSURANCE_WAGE = "insurance_wage", "الأجر التأميني (بعد الحد الأدنى والأقصى)"
+        BASIC_PLUS_ALLOWANCES = "basic_plus_allowances", "الأساسي + البدلات المحسوبة"
+        GROSS = "gross", "إجمالي الاستحقاقات حتى الآن"
 
     code = models.CharField("الكود", max_length=32)
     name_ar = models.CharField("الاسم", max_length=160)
@@ -405,6 +412,20 @@ class PayrollComponent(CompanyScopedModel):
         max_length=20,
         choices=Method.choices,
         default=Method.FIXED,
+    )
+    base = models.CharField(
+        "أساس الاحتساب",
+        max_length=24,
+        choices=Base.choices,
+        default=Base.BASIC,
+        help_text="يُستخدم في النسبة والمعادلة: الأساسي، أو الأجر التأميني، أو الأساسي + البدلات، أو الإجمالي.",
+    )
+    formula = models.CharField(
+        "المعادلة",
+        max_length=300,
+        blank=True,
+        default="",
+        help_text="متغيّرات فقط: basic, insurance_wage, allowances, gross, days, hours, daily_rate…",
     )
     default_value = models.DecimalField("القيمة الافتراضية", max_digits=18, decimal_places=4, default=0)
     affects_taxable_base = models.BooleanField("يؤثر في الوعاء الضريبي", default=False)
@@ -436,6 +457,42 @@ class PayrollComponent(CompanyScopedModel):
             account = getattr(self, field, None)
             if account and account.company_id != self.company_id:
                 raise ValidationError({field: "الحساب المحاسبي يجب أن يتبع نفس الشركة."})
+        statutory_labels = {
+            self.Method.PROGRESSIVE_TAX: "ضريبة شرائح",
+            self.Method.EMPLOYEE_INSURANCE: "تأمينات موظف",
+            self.Method.EMPLOYER_INSURANCE: "تأمينات صاحب عمل",
+        }
+        if self.company_id and self.method in statutory_labels and self.is_active:
+            duplicate = (
+                PayrollComponent.objects.filter(
+                    company_id=self.company_id,
+                    method=self.method,
+                    is_active=True,
+                )
+                .exclude(pk=self.pk)
+                .first()
+            )
+            if duplicate is not None:
+                raise ValidationError(
+                    {
+                        "method": f"يوجد بند «{statutory_labels[self.method]}» بالفعل في الشركة "
+                        f"({duplicate.code} — {duplicate.name_ar}). عدّل الموجود بدل ما تعمل واحد جديد: "
+                        "بندان بنفس الطريقة يُحتسبان معًا فيُخصم من الموظف ضعف المستحق."
+                    }
+                )
+        if self.method == self.Method.FORMULA:
+            from .formula import validate_formula
+
+            if not (self.formula or "").strip():
+                raise ValidationError({"formula": "طريقة «معادلة» تحتاج معادلة مكتوبة."})
+            validate_formula(self.formula)
+        if self.affects_insurance_base and self.pk and self.bonus_runs.exists():
+            raise ValidationError(
+                {
+                    "affects_insurance_base": "هذا البند مستخدم في دورات مكافآت، والمكافأة لا تدخل أجر "
+                    "الاشتراك؛ أوقف «يؤثر في أجر التأمين» على بند المكافآت."
+                }
+            )
         if self.company_id and self.company.country == "SA" and self.method == self.Method.PROGRESSIVE_TAX:
             raise ValidationError(
                 {
@@ -743,6 +800,17 @@ class TaxTableVersion(models.Model):
     tax_table = models.ForeignKey(TaxTable, on_delete=models.PROTECT, related_name="versions")
     valid_from = models.DateField("سارٍ من")
     valid_to = models.DateField("سارٍ حتى", null=True, blank=True)
+    # إصدار الشركة يتقدّم على الإصدار العام: الجداول المبذورة عامة
+    # (company = NULL) تبقى مرجعًا لكل الشركات، وللمالك إصدار خاص بشركته
+    # بتاريخ سريانه دون أن يغيّر أرقام شركة أخرى على نفس الخادم.
+    company = models.ForeignKey(
+        "core.Company",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="tax_table_versions",
+        verbose_name="الشركة (فارغ = إصدار عام)",
+    )
     annual_personal_exemption = models.DecimalField("الإعفاء الشخصي السنوي", max_digits=18, decimal_places=4, default=0)
     bracket_groups = models.JSONField("مجموعات الشرائح", default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -763,6 +831,7 @@ class TaxTableVersion(models.Model):
         if self.pk is None:
             overlapping = TaxTableVersion.objects.filter(
                 tax_table=self.tax_table,
+                company=self.company_id,
                 valid_from__lte=self.valid_to or date.max,
             ).filter(Q(valid_to__isnull=True) | Q(valid_to__gte=self.valid_from))
             if overlapping.exists():
@@ -771,23 +840,30 @@ class TaxTableVersion(models.Model):
                 )
 
     @classmethod
-    def effective_for(cls, country, on_date):
-        """الإصدار الساري لبلد في تاريخ معين — يرفض بصوت عالٍ إن لم يوجد."""
+    def effective_for(cls, country, on_date, company=None):
+        """الإصدار الساري لبلد في تاريخ معين — يرفض بصوت عالٍ إن لم يوجد.
+
+        إصدار الشركة (إن وُجد ساريًا في التاريخ) يتقدّم على الإصدار العام،
+        فيبقى للمالك تحكم في أرقام شركته دون المساس ببيانات الشركات الأخرى.
+        """
         from .tax_packs import get_tax_pack
 
         pack = get_tax_pack(country)
         if not pack["has_income_tax"]:
             return None
-        version = (
-            cls.objects.filter(
-                tax_table__code=pack["tax_table_code"],
-                tax_table__country=country,
-                valid_from__lte=on_date,
-            )
-            .filter(Q(valid_to__isnull=True) | Q(valid_to__gte=on_date))
-            .order_by("-valid_from")
-            .first()
-        )
+        candidates = cls.objects.filter(
+            tax_table__code=pack["tax_table_code"],
+            tax_table__country=country,
+            valid_from__lte=on_date,
+        ).filter(Q(valid_to__isnull=True) | Q(valid_to__gte=on_date))
+        if company is not None:
+            scoped = candidates.filter(company=company).order_by("-valid_from").first()
+            if scoped is not None:
+                return scoped
+            candidates = candidates.filter(company__isnull=True)
+        else:
+            candidates = candidates.filter(company__isnull=True)
+        version = candidates.order_by("-valid_from").first()
         if version is None:
             raise ValidationError(
                 f"لا يوجد إصدار سارٍ من جدول ضريبة الدخل ({country}) "

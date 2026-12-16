@@ -233,10 +233,7 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         from django.db.models import Count
 
         qs = self.apply_branch_filter(self.get_company_queryset())
-        counts = {
-            row["source_type"]: row["total"]
-            for row in qs.values("source_type").annotate(total=Count("id"))
-        }
+        counts = {row["source_type"]: row["total"] for row in qs.values("source_type").annotate(total=Count("id"))}
         groups = []
         for key, label, types in SOURCE_GROUPS:
             total = sum(counts.get(t, 0) for t in types)

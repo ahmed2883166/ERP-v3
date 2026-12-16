@@ -120,6 +120,9 @@ const TripProfitabilityPage = lazy(() =>
 const VehiclesPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.VehiclesDriversPage })));
 const WaybillsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.WaybillsPage })));
 const RoutePricesPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.RoutePricesPage })));
+const CommissionTypesPage = lazy(() =>
+  import("./pages/logistics/commissionTypes").then((m) => ({ default: m.CommissionTypesPage })),
+);
 const OwnerSettlementsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.OwnerSettlementsPage })));
 const LogisticsClaimsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.ClaimsPage })));
 const LogisticsReportsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.LogisticsReportsPage })));
@@ -943,6 +946,7 @@ export default function App() {
                   <Route path="/logistics/waybills/new" element={<WaybillsPage />} />
                   <Route path="/logistics/waybills/from-shipment" element={<WaybillFromShipmentPage />} />
                   <Route path="/logistics/route-prices" element={<RoutePricesPage />} />
+                  <Route path="/logistics/commission-types" element={<CommissionTypesPage />} />
                   <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/owner-settlements/new" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/owner-settlements/movements" element={<OwnerSettlementsPage />} />

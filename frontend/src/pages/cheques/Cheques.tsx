@@ -582,23 +582,32 @@ export default function ChequesPage() {
                       >
                         {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
                       </button>{" "}
-                      <RowActions>
+                      <RowActions
+                        primary={
+                          <>
+                            {(c.status === "PENDING" || c.status === "DUE") && (
+                              <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
+                                  runAction(
+                                    c,
+                                    "deposit",
+                                    `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
+                                  )
+                                }
+                              >
+                                إيداع
+                              </Button>
+                            )}
+                            {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
+                              >
+                                تحصيل/صرف
+                              </Button>
+                            )}
+                          </>
+                        }
+                      >
                       {(c.status === "PENDING" || c.status === "DUE") && (
                         <>
-                          <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-                              runAction(
-                                c,
-                                "deposit",
-                                `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
-                              )
-                            }
-                          >
-                            إيداع
-                          </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
-                          >
-                            تحصيل/صرف
-                          </Button>
                           <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
                               runAction(
                                 c,
@@ -623,10 +632,6 @@ export default function ChequesPage() {
                       )}
                       {c.status === "UNDER_COLLECTION" && (
                         <>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
-                          >
-                            تحصيل/صرف
-                          </Button>
                           <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
                               runAction(
                                 c,

@@ -1044,12 +1044,22 @@ export default function InvoicesPage() {
                             <td className="row-actions">
                               <RowActions
                                 primary={
-                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
-                                  >
-                                    {expandedId === inv.id
-                                      ? "إخفاء التفاصيل"
-                                      : "التفاصيل"}
-                                  </Button>
+                                  <>
+                                    {(inv.status === "APPROVED" ||
+                                      (inv.status === "DRAFT" && !approvalRequired)) &&
+                                      canPost && (
+                                        <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
+                                        >
+                                          ترحيل
+                                        </Button>
+                                      )}
+                                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
+                                    >
+                                      {expandedId === inv.id
+                                        ? "إخفاء التفاصيل"
+                                        : "التفاصيل"}
+                                    </Button>
+                                  </>
                                 }
                               >
                               {approvalRequired &&
@@ -1068,14 +1078,6 @@ export default function InvoicesPage() {
                                     اعتماد
                                   </Button>
                                 )}
-                              {(inv.status === "APPROVED" ||
-                                (inv.status === "DRAFT" && !approvalRequired)) &&
-                                canPost && (
-                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
-                                >
-                                  ترحيل
-                                </Button>
-                              )}
                               {inv.status === "APPROVED" && canApprove && (
                                 <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void returnToDraft(inv)}
                                   title="إلغاء الاعتماد وإعادة الفاتورة مسودة للتعديل — يلزم سبب مكتوب"
@@ -1104,18 +1106,12 @@ export default function InvoicesPage() {
                                   {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
                                 </Button>
                               )}
-                              {canView && <>
-                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
-                              >
-                                {expandedId === inv.id
-                                  ? "إخفاء التفاصيل"
-                                  : "التفاصيل"}
-                              </Button>
+                              {canView && (
                               <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}
                               >
                                 طباعة
                               </Button>
-                              </>}
+                              )}
                               {overLimitId === inv.id && canPost && canApprove && (
                                 <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void actOverrideLimit(inv)}
                                   title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"

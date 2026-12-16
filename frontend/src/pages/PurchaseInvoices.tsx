@@ -587,22 +587,24 @@ export default function PurchaseInvoicesPage() {
                         <td className="row-actions">
                           <RowActions
                             primary={
-                              canView ? (
-                                <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
-                                >
-                                  تفاصيل
-                                </Button>
-                              ) : null
+                              <>
+                                {canPost && inv.status === "DRAFT" && (
+                                  <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
+                                      void actions.act(inv.id, "post", inv.number)
+                                    }
+                                  >
+                                    ترحيل
+                                  </Button>
+                                )}
+                                {canView && (
+                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
+                                  >
+                                    تفاصيل
+                                  </Button>
+                                )}
+                              </>
                             }
                           >
-                          {canPost && inv.status === "DRAFT" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
-                                void actions.act(inv.id, "post", inv.number)
-                              }
-                            >
-                              ترحيل
-                            </Button>
-                          )}
                           {canReverse && inv.status === "POSTED" && (
                             <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
                                 void actions.act(inv.id, "reverse", inv.number)

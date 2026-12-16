@@ -1,14 +1,14 @@
 """بند ١٠ — مرتجع جزئي من صرفية مواد: توزيع الطبقات، الترحيل، والحراس."""
 
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-
 from django.test import TestCase
 from rest_framework.test import APIClient
 from django.utils import timezone
 
 from accounting.services import seed_default_chart
-from core.models import Branch, User
+from core.models import Branch, Period, User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
 from permissions.services import assign_role, seed_default_roles
@@ -23,6 +23,7 @@ from .services import (
     material_return_breakdown,
     post_material_issue,
     post_material_issue_return,
+    reverse_material_issue,
     reverse_material_issue_return,
 )
 
@@ -197,6 +198,46 @@ class MaterialIssueReturnTests(TestCase):
         total = sum(Decimal(c["quantity"]) for document in (first, second) for c in document.layer_breakdown)
         self.assertEqual(total, Decimal("7.000"))
 
+    def test_returning_the_exact_remaining_then_any_more_is_rejected(self):
+        """الحد الأقصى: 6 ثم 4 تساوي المصروف كله، وأي زيادة بعدها مرفوضة."""
+        issue = self._posted_issue()
+        self._return(issue, "6")
+        self._return(issue, "4")
+        issue.refresh_from_db()
+        self.assertEqual(issue.returned_quantity, Decimal("10.000"))
+        self.assertEqual(issue.remaining_quantity, Decimal("0.000"))
+        with self.assertRaises(ValueError):
+            self._return(issue, "1")
+        issue.refresh_from_db()
+        self.assertEqual(issue.returned_quantity, Decimal("10.000"))
+        self.assertEqual(MaterialIssueReturn.objects.filter(status="POSTED").count(), 2)
+
+    def test_reversed_issue_cannot_be_returned(self):
+        """صرفية معكوسة: العكس رد المواد كلها للمخزن، فلا مرتجع جزئي عليها."""
+        issue = self._posted_issue()
+        reverse_material_issue(issue.pk, company=self.company, actor=self.user)
+        issue.refresh_from_db()
+        self.assertEqual(issue.status, MaterialIssue.Status.REVERSED)
+        with self.assertRaises(ValueError) as ctx:
+            self._return(issue, "1")
+        self.assertIn("معكوسة", str(ctx.exception))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
+    def test_return_date_before_issue_date_is_rejected(self):
+        """مرتجع بتاريخ قبل الصرفية مرفوض — مفيش إرجاع قبل الصرف."""
+        issue = self._posted_issue()
+        with self.assertRaises(ValueError) as ctx:
+            create_material_issue_return(
+                company=self.company,
+                material_issue=issue,
+                quantity=Decimal("1"),
+                warehouse=self.warehouse,
+                return_date=issue.issue_date - timedelta(days=1),
+                user=self.user,
+            )
+        self.assertIn("قبل تاريخ الصرفية", str(ctx.exception))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
     def test_warehouse_from_another_branch_is_rejected(self):
         issue = self._posted_issue()
         with self.assertRaises(ValueError):
@@ -368,7 +409,7 @@ class MaterialIssueReturnApiTests(TestCase):
             username="admin", password="x", role=User.Role.ADMIN, company=company, branch=branch
         )
         assign_role(user, roles["admin"], company, branch)
-        self.company, self.branch, self.user = company, branch, user
+        self.company, self.branch, self.user, self.roles = company, branch, user, roles
         self.client = APIClient()
         self.client.force_authenticate(user=user)
         customer = create_customer_with_opening(company=company, name="عميل", opening_balance=0)
@@ -451,6 +492,106 @@ class MaterialIssueReturnApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Decimal(response.data["returned_quantity"]), Decimal("0"))
         self.assertEqual(Decimal(response.data["remaining_quantity"]), Decimal("10.000"))
+
+    def _partial_return(self, quantity, warehouse=None, client=None):
+        return (client or self.client).post(
+            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
+            {"quantity": quantity, "warehouse": (warehouse or self.warehouse).pk},
+            format="json",
+        )
+
+    def test_returning_to_the_limit_then_one_more_is_400(self):
+        """مرتجعان حتى الحد (6 ثم 4 من 10) يمران، والثالث يُرفض 400."""
+        first = self._partial_return("6.000")
+        self.assertEqual(first.status_code, 201, first.data)
+        self.assertEqual(Decimal(first.data["remaining_quantity"]), Decimal("4.000"))
+        second = self._partial_return("4.000")
+        self.assertEqual(second.status_code, 201, second.data)
+        self.assertEqual(Decimal(second.data["remaining_quantity"]), Decimal("0.000"))
+        third = self._partial_return("1.000")
+        self.assertEqual(third.status_code, 400, getattr(third, "data", None))
+        self.assertEqual(MaterialIssueReturn.objects.filter(status="POSTED").count(), 2)
+
+    def test_reversed_issue_partial_return_is_400(self):
+        reverse_material_issue(self.issue.pk, company=self.company, actor=self.user)
+        response = self._partial_return("1.000")
+        self.assertEqual(response.status_code, 400, getattr(response, "data", None))
+        self.assertIn("معكوسة", str(response.data))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
+    def test_warehouse_of_another_branch_is_400_via_api(self):
+        branch_b = Branch.objects.create(company=self.company, name="فرع ب")
+        other_warehouse = Warehouse.objects.create(company=self.company, branch=branch_b, code="WB", name="مخزن ب")
+        response = self._partial_return("1.000", warehouse=other_warehouse)
+        self.assertEqual(response.status_code, 400, getattr(response, "data", None))
+        self.assertIn("فرع آخر", str(response.data))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
+    def test_other_branch_user_cannot_partial_return_or_see_returns(self):
+        """مستخدم محدود بفرع آخر: لا يرى الصرفية ولا يرجع منها ولا يرى مرتجعاتها."""
+        branch_b = Branch.objects.create(company=self.company, name="فرع ب")
+        other_user = User.objects.create_user(
+            username="branch_b_user", password="x", company=self.company, branch=branch_b
+        )
+        assign_role(other_user, self.roles["accountant"], self.company, branch_b)
+        client_b = APIClient()
+        client_b.force_authenticate(user=other_user)
+        detail = client_b.get(f"/api/contracting/material-issues/{self.issue.pk}/")
+        self.assertEqual(detail.status_code, 404, detail.content[:300])
+        response = self._partial_return("1.000", client=client_b)
+        self.assertEqual(response.status_code, 404, response.content[:300])
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+        listed = client_b.get("/api/contracting/material-issue-returns/")
+        self.assertEqual(listed.status_code, 200)
+        rows = listed.data["results"] if isinstance(listed.data, dict) else listed.data
+        self.assertEqual(list(rows), [])
+
+    def test_user_without_reverse_permission_cannot_partial_return(self):
+        """الإرجاع صلاحية عكس: مستخدم «مشاهد» لا يرجع مواد."""
+        viewer = User.objects.create_user(username="viewer", password="x", company=self.company, branch=self.branch)
+        assign_role(viewer, self.roles["viewer"], self.company, self.branch)
+        client = APIClient()
+        client.force_authenticate(user=viewer)
+        response = self._partial_return("1.000", client=client)
+        self.assertEqual(response.status_code, 403, response.content[:300])
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
+    def test_failed_posting_leaves_no_draft_return(self):
+        """فشل الترحيل (فترة مقفلة) لا يترك مسودة مرتجع معلّقة."""
+        today = timezone.localdate()
+        Period.objects.filter(fiscal_year__company=self.company, start_date__lte=today, end_date__gte=today).update(
+            is_closed=True
+        )
+        response = self._partial_return("1.000")
+        self.assertEqual(response.status_code, 400, getattr(response, "data", None))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+        self.issue.refresh_from_db()
+        self.assertEqual(self.issue.returned_quantity, Decimal("0"))
+
+    def test_return_date_before_issue_date_is_400(self):
+        """الـAPI يرفض 400 بتاريخ قبل الصرفية برسالة عربية واضحة."""
+        yesterday = self.issue.issue_date - timedelta(days=1)
+        response = self.client.post(
+            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
+            {"quantity": "1.000", "warehouse": self.warehouse.pk, "return_date": str(yesterday)},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, getattr(response, "data", None))
+        self.assertIn("قبل تاريخ الصرفية", str(response.data))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
+    def test_return_on_the_issue_date_is_allowed(self):
+        """حد اليوم نفسه مسموح: المرتجع بنفس تاريخ الصرفية يمر."""
+        response = self.client.post(
+            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
+            {
+                "quantity": "1.000",
+                "warehouse": self.warehouse.pk,
+                "return_date": str(self.issue.issue_date),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, getattr(response, "data", None))
 
     def test_returns_list_filters_by_issue(self):
         self.client.post(

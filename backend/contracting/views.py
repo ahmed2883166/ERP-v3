@@ -7,6 +7,7 @@ import functools
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Sum
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -938,22 +939,26 @@ class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin,
         payload = MaterialIssueReturnCreateSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
-        document = create_material_issue_return(
-            company=self.get_company(),
-            material_issue=issue,
-            quantity=data["quantity"],
-            warehouse=data["warehouse"],
-            return_date=data.get("return_date") or timezone.localdate(),
-            notes=data.get("notes", ""),
-            user=request.user,
-            branch_scope=write_branch_from_request(request),
-        )
-        document = post_material_issue_return(
-            document.pk,
-            company=self.get_company(),
-            actor=request.user,
-            branch_scope=write_branch_from_request(request),
-        )
+        # الإنشاء والترحيل معاملة واحدة: فشل الترحيل (فترة مقفلة، مخزون،
+        # قيد) لا يترك مسودة مرتجع معلّقة لا تُحذف من الواجهة ولا تخفض
+        # المتبقي — مستند يبدو كمرتجع ولا يُحتسب.
+        with transaction.atomic():
+            document = create_material_issue_return(
+                company=self.get_company(),
+                material_issue=issue,
+                quantity=data["quantity"],
+                warehouse=data["warehouse"],
+                return_date=data.get("return_date") or timezone.localdate(),
+                notes=data.get("notes", ""),
+                user=request.user,
+                branch_scope=write_branch_from_request(request),
+            )
+            document = post_material_issue_return(
+                document.pk,
+                company=self.get_company(),
+                actor=request.user,
+                branch_scope=write_branch_from_request(request),
+            )
         issue.refresh_from_db()
         body = MaterialIssueReturnSerializer(document).data
         body["remaining_quantity"] = str(issue.remaining_quantity)

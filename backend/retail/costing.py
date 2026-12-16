@@ -30,9 +30,11 @@ layer_id (AVG/STD/مخزون قديم) أو بعد حذف الطبقة. التف
 الافتراضي) توافقًا للخلف.
 """
 
+import datetime
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 
 from .models import Product, Stock, StockCostLayer, StockMovement
 
@@ -46,6 +48,36 @@ COST4 = Decimal("0.0001")
 _NO_WAREHOUSE = object()
 # قيمة حارسة لمحاذاة الطبقات بالتشغيلة: غياب التشغيلة ≠ «بلا تشغيلة».
 _ANY_BATCH = object()
+
+
+def _movement_date(value):
+    """تاريخ الحركة من تاريخ المستند — None تعني «بلا تاريخ مستند».
+
+    الحركة بلا تاريخ مستند تبقى على السلوك القديم: تاريخ الإنشاء، لأن
+    الاستعلامات تدمج `movement_date` مع تاريخ `created_at` — فلا تتغير
+    أرقام المسارات التي لا تمرر تاريخًا.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime.datetime):
+        return timezone.localtime(value).date() if timezone.is_aware(value) else value.date()
+    if isinstance(value, datetime.date):
+        return value
+    return datetime.date.fromisoformat(str(value)[:10])
+
+
+def _movement_date_expr():
+    """تعبير تاريخ الحركة: تاريخ المستند، وإلا تاريخ الإنشاء (بتوقيت الشركة)."""
+    from django.db.models.functions import Coalesce, TruncDate
+
+    return Coalesce("movement_date", TruncDate("created_at"))
+
+
+def _layer_date_expr():
+    """تعبير تاريخ طبقة التكلفة — ترتيب FIFO يمشي على تاريخ المستند لا الإنشاء."""
+    from django.db.models.functions import Coalesce, TruncDate
+
+    return Coalesce("received_date", TruncDate("created_at"))
 
 
 def _resolve_warehouse(company, branch, warehouse=None, *, allow_inactive=False):
@@ -330,6 +362,7 @@ def _log_movement(
     created_by=None,
     warehouse=None,
     location=None,
+    movement_date=None,
 ):
     return StockMovement.objects.create(
         company=company,
@@ -343,6 +376,7 @@ def _log_movement(
         source_type=source_type,
         source_id=str(source_id),
         created_by=created_by,
+        movement_date=_movement_date(movement_date),
     )
 
 
@@ -366,7 +400,7 @@ def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:
             warehouse=resolved,
         )
         .filter(quantity__gt=0)
-        .order_by("-created_at", "-id")
+        .order_by(_layer_date_expr().desc(), "-id")
         .first()
     )
     if layer is not None:
@@ -532,6 +566,7 @@ def receive_stock(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    movement_date=None,
 ) -> dict:
     """استلام كمية بتكلفة وحدة معروفة.
 
@@ -577,6 +612,7 @@ def receive_stock(
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                received_date=_movement_date(movement_date),
             )
             StockCostLayer.objects.create(
                 company=company,
@@ -588,6 +624,7 @@ def receive_stock(
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                received_date=_movement_date(movement_date),
             )
         else:
             StockCostLayer.objects.create(
@@ -600,6 +637,7 @@ def receive_stock(
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                received_date=_movement_date(movement_date),
             )
     elif method == "AVG":
         old_qty = stock.quantity
@@ -626,6 +664,7 @@ def receive_stock(
         created_by=created_by,
         warehouse=resolved,
         location=location,
+        movement_date=movement_date,
     )
     inventory_value = (quantity * unit_cost - variance).quantize(CENT, rounding=ROUND_HALF_UP)
     return {"variance": variance, "unit_cost": unit_cost, "inventory_value": inventory_value}
@@ -648,6 +687,7 @@ def _consume_detail(
     layer_source=None,
     strict_layers=False,
     entry_date=None,
+    movement_date=None,
 ):
     """الاستهلاك الداخلي: يعيد (الإجمالي، قائمة شرائح).
 
@@ -662,6 +702,7 @@ def _consume_detail(
     نفسها إلى مخزنها لا متوسطًا مخلوطًا في مخزن آخر يغيّر ترتيب
     FIFO وتكلفة الصرف اللاحق.
     """
+    movement_date = movement_date or entry_date
     quantity = Decimal(str(quantity))
     if quantity <= 0:
         raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
@@ -697,7 +738,7 @@ def _consume_detail(
             # عكس مستند: الطبقات المقصودة هي طبقات المستند الأصلي
             # (source_type/source_id) لا أقدم طبقة في المخزن.
             layers_qs = layers_qs.filter(source_type=layer_source[0], source_id=str(layer_source[1]))
-        layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by("created_at", "id"))
+        layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by(_layer_date_expr(), "id"))
         for layer in layers:
             if remaining <= 0:
                 break
@@ -790,6 +831,7 @@ def _consume_detail(
         created_by=created_by,
         warehouse=resolved,
         location=location,
+        movement_date=movement_date,
     )
     return total, chunks
 
@@ -809,6 +851,7 @@ def consume_stock(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    movement_date=None,
 ) -> Decimal:
     """صرف كمية — يعيد إجمالي التكلفة (COGS) حسب طريقة المنتج."""
     total, _ = _consume_detail(
@@ -824,6 +867,7 @@ def consume_stock(
         location=location,
         allow_inactive_warehouse=allow_inactive_warehouse,
         batch=batch,
+        movement_date=movement_date,
     )
     return total
 
@@ -842,6 +886,7 @@ def consume_stock_detail(
     warehouse=None,
     location=None,
     batch=None,
+    movement_date=None,
 ):
     """صرف كمية مع تفصيل الشرائح المستهلَكة — للعكس الدقيق لاحقًا.
 
@@ -862,6 +907,7 @@ def consume_stock_detail(
         warehouse=warehouse,
         location=location,
         batch=batch,
+        movement_date=movement_date,
     )
     breakdown = []
     for chunk in chunks:
@@ -895,6 +941,7 @@ def consume_stock_at_cost(
     batch=None,
     entry_date=None,
     layer_source=None,
+    movement_date=None,
 ) -> Decimal:
     """صرف كمية بتكلفة وحدة محددة (عجز تشغيلة بعينها) — يعيد الإجمالي.
 
@@ -910,6 +957,7 @@ def consume_stock_at_cost(
     - STD: القيمة الدفترية للمخزون هي المعيارية، فيُصرف بها (فرق
       تكلفة التشغيلة عن المعيارية لا يدخل قيمة المخزون أصلًا).
     """
+    movement_date = movement_date or entry_date
     quantity = Decimal(str(quantity))
     unit_cost = Decimal(str(unit_cost))
     if quantity <= 0:
@@ -946,7 +994,7 @@ def consume_stock_at_cost(
         )
         if layer_source is not None:
             layers_qs = layers_qs.filter(source_type=layer_source[0], source_id=str(layer_source[1]))
-        layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by("created_at", "id"))
+        layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by(_layer_date_expr(), "id"))
         # طبقات بنفس تكلفة التشغيلة أولًا، ثم الأقدم.
         layers.sort(key=lambda layer: layer.unit_cost != unit_cost)
         remaining = quantity
@@ -1006,6 +1054,7 @@ def consume_stock_at_cost(
         created_by=created_by,
         warehouse=resolved,
         location=location,
+        movement_date=movement_date,
     )
     if cost_variance != 0:
         _post_cost_variance_journal(
@@ -1123,6 +1172,7 @@ def restore_stock_layers(
     source_id="",
     created_by=None,
     warehouse=None,
+    movement_date=None,
 ) -> list[dict]:
     """إعادة شرائح مستهلَكة بعينها (عكس صرف): طبقة FIFO المستهلَكة
     تُزاد كميتها كما كانت فيبقى ترتيبها وتكلفتها، لا طبقة جديدة
@@ -1301,6 +1351,7 @@ def restore_stock(
     created_by=None,
     warehouse=None,
     location=None,
+    movement_date=None,
 ) -> dict:
     """إعادة كمية للمخزون بتكلفة وحدة معروفة (مرتجع/عكس) — كاستلام موثّق."""
     return receive_stock(
@@ -1339,6 +1390,7 @@ def transfer_stock(
     strict_layers=False,
     unit_cost_override=None,
     entry_date=None,
+    movement_date=None,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
@@ -1346,6 +1398,7 @@ def transfer_stock(
     لا يتغير، والطبقات تنتقل من مخزن لآخر.
     يعيد إجمالي التكلفة المنقولة.
     """
+    movement_date = movement_date or entry_date
     _assert_serial_whole(product, quantity, label="كمية التحويل")
     resolved_from = _resolve_warehouse(company, from_branch, from_warehouse)
     resolved_to = _resolve_warehouse(company, to_branch, to_warehouse)
@@ -1414,6 +1467,7 @@ def transfer_stock(
             source_type=source_type,
             source_id=str(source_id),
             batch=to_batch,
+            received_date=_movement_date(movement_date),
         )
     # تكلفة تحويل واحدة دقيقة للطرفين: مجموع طبقات الوجهة يساوي
     # القيمة المصروفة من المصدر تمامًا (بكسر القرش أيضًا)، وفرق
@@ -1427,7 +1481,7 @@ def transfer_stock(
             product=product,
             source_type=source_type,
             source_id=str(source_id),
-        ).order_by("created_at", "id"),
+        ).order_by(_layer_date_expr(), "id"),
         exact_total,
     )
     if method == "AVG":
@@ -1453,6 +1507,7 @@ def transfer_stock(
         source_id=source_id,
         created_by=created_by,
         warehouse=resolved_to,
+        movement_date=movement_date,
     )
     if detail:
         return {
@@ -1491,6 +1546,7 @@ def _align_layer_values(layers, target_total):
             source_type=largest.source_type,
             source_id=largest.source_id,
             batch=largest.batch,
+            received_date=largest.received_date,
         )
     else:
         largest.unit_cost = (largest.unit_cost + difference).quantize(COST4, rounding=ROUND_HALF_UP)
@@ -1511,6 +1567,7 @@ def remove_receipt_layers(
     warehouse=None,
     insufficient_layer_message=None,
     removed_layers=None,
+    movement_date=None,
 ) -> Decimal:
     """إلغاء استلام: سحب الكمية المستلمة من المخزون.
 
@@ -1548,7 +1605,7 @@ def remove_receipt_layers(
                 source_id=str(source_id),
                 quantity__gt=0,
             )
-            .order_by("created_at", "id")
+            .order_by(_layer_date_expr(), "id")
         )
         remaining_in_layers = sum((l.quantity for l in layers), Decimal("0"))
         if remaining_in_layers < quantity:
@@ -1596,6 +1653,7 @@ def remove_receipt_layers(
         source_id=source_id,
         created_by=created_by,
         warehouse=resolved,
+        movement_date=movement_date,
     )
     return total
 
@@ -1613,6 +1671,7 @@ def restore_receipt_layers(
     created_by=None,
     warehouse=None,
     removed_layers=None,
+    movement_date=None,
 ) -> Decimal:
     """عكس إزالة استلام بعينه: الكمية تعود لطبقتها الأصلية (FIFO)
     أو بتكلفتها الأصلية مع إعادة حساب المتوسط (AVG) — استعادة دقيقة
@@ -1643,7 +1702,7 @@ def restore_receipt_layers(
         _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
         .select_for_update()
         .filter(source_type=source_type, source_id=str(source_id))
-        .order_by("created_at", "id")
+        .order_by(_layer_date_expr(), "id")
     )
     if removed_layers:
         by_id = {layer.pk: layer for layer in layers}
@@ -1672,6 +1731,7 @@ def restore_receipt_layers(
                     source_id=source_id,
                     created_by=created_by,
                     warehouse=warehouse,
+                    movement_date=movement_date,
                 )
                 restored_qty += chunk_qty
                 created_total += chunk_qty * chunk_cost
@@ -1736,6 +1796,7 @@ def restore_receipt_layers(
         source_id=source_id,
         created_by=created_by,
         warehouse=resolved,
+        movement_date=movement_date,
     )
     return total
 
@@ -1756,6 +1817,7 @@ def apply_nrv_write_down(
     source_type="nrv_assessment",
     source_id="",
     created_by=None,
+    movement_date=None,
 ) -> dict:
     """تخفيض تكلفة مخزون منتج إلى صافي القيمة البيعية للوحدة.
 
@@ -1799,7 +1861,7 @@ def apply_nrv_write_down(
         )
         if warehouse is not None:
             layers_qs = layers_qs.filter(warehouse=resolved)
-        layers = list(layers_qs.order_by("created_at", "id"))
+        layers = list(layers_qs.order_by(_layer_date_expr(), "id"))
         layer_qty = sum((layer.quantity for layer in layers), Decimal("0"))
         if layer_qty < total_qty:
             # رصيد قديم بلا طبقات كافية: طبقة بسعر الشراء للجزء غير
@@ -1899,6 +1961,7 @@ def apply_nrv_write_down(
         source_id=source_id,
         created_by=created_by,
         warehouse=resolved,
+        movement_date=movement_date,
     )
     return {
         "quantity": total_qty,
@@ -2068,7 +2131,7 @@ def adjust_stock_value(
         _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
         .select_for_update()
         .filter(source_type=source_type, source_id=str(source_id), quantity__gt=0)
-        .order_by("created_at", "id")
+        .order_by(_layer_date_expr(), "id")
     )
     if not layers:
         # لا رجوع لطبقة أخرى: تعديل قيمة استلام بلا طبقته كان يرفع
@@ -2146,7 +2209,7 @@ def reverse_stock_value_adjustment(
         _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
         .select_for_update()
         .filter(source_type=source_type, source_id=str(source_id), quantity__gt=0)
-        .order_by("created_at", "id")
+        .order_by(_layer_date_expr(), "id")
     )
     if not layers:
         raise ValueError(
@@ -2287,6 +2350,7 @@ def consume_stock_layers(
     created_by=None,
     warehouse=None,
     entry_date=None,
+    movement_date=None,
 ):
     """خصم شرائح طبقات بعينها (عكس مرتجع أعادها) — لا FIFO عام قد
     يسحب طبقة أخرى أقدم. شريحة بلا layer_id أو طبقتها حُذفت
@@ -2367,6 +2431,7 @@ def allocate_by_ratio(amount, parts):
     وحدةَ 0.001 على أكبر الكسور، وعند التساوي الأسبق في الترتيب —
     فمجموع الأنصبة يساوي `amount` بالضبط ونتيجة التوزيع حتمية.
     """
+    movement_date = movement_date or entry_date
     amount = Decimal(str(amount))
     rows = [(key, Decimal(str(qty))) for key, qty in parts if Decimal(str(qty)) > 0]
     total = sum((qty for _, qty in rows), Decimal("0"))

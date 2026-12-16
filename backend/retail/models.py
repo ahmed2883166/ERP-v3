@@ -265,6 +265,10 @@ class StockCostLayer(models.Model):
     )
     quantity = models.DecimalField("الكمية المتبقية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
+    # تاريخ استلام الطبقة (تاريخ المستند) — ترتيب FIFO يمشي عليه:
+    # استلام مؤرخ في الماضي رُحّل متأخرًا يُصرف قبل استلام أقدم منه
+    # ترحيلًا وأحدث تاريخًا. NULL = بلا تاريخ مستند (تاريخ الإنشاء).
+    received_date = models.DateField("تاريخ الاستلام", null=True, blank=True, db_index=True)
     source_type = models.CharField("نوع المصدر", max_length=64, blank=True)
     source_id = models.CharField("رقم المصدر", max_length=64, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -336,6 +340,11 @@ class StockMovement(models.Model):
     kind = models.CharField("نوع الحركة", max_length=24, choices=Kind.choices)
     quantity = models.DecimalField("الكمية (موجبة=دخول، سالبة=خروج)", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    # تاريخ الحركة الفعلي: تاريخ المستند الذي أنشأ الحركة، مستقل عن
+    # تاريخ إنشائها. مستند مؤرخ في الماضي رُحّل متأخرًا يبقى في الدفتر
+    # وترتيب FIFO بتاريخه هو، لا بتاريخ الترحيل. NULL = مستند بلا
+    # تاريخ — تُقرأ الحركة بتاريخ إنشائها (السلوك القديم نفسه).
+    movement_date = models.DateField("تاريخ الحركة", null=True, blank=True, db_index=True)
     source_type = models.CharField("نوع المصدر", max_length=64, blank=True)
     source_id = models.CharField("رقم المصدر", max_length=64, blank=True)
     created_by = models.ForeignKey(

@@ -58,6 +58,7 @@ type RestoreTicket = {
  */
 export default function BackupPage() {
   const { hasPerm } = usePermissions();
+  const canView = hasPerm("backup:view");
   const canManage = hasPerm("backup:manage");
   const { user } = useAuth();
   const companyId = companyIdOf(user);
@@ -68,6 +69,9 @@ export default function BackupPage() {
     () => apiGet<BackupStatus>("/backup/status/"),
     [reloadKey],
   );
+  const st = status.data;
+  const isSystemAdmin = canManage && Boolean(st?.system_admin);
+  const canHandleFullBackup = isSystemAdmin && user?.is_superuser === true;
 
   // -- النسخ المجدولة --
   const schedules = useLoad<BackupSchedule[]>(
@@ -87,6 +91,7 @@ export default function BackupPage() {
 
   const saveSchedule = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isSystemAdmin) return;
     setSchedError(null);
     setSchedBusy(true);
     try {
@@ -108,6 +113,7 @@ export default function BackupPage() {
   };
 
   const toggleSchedule = async (s: BackupSchedule) => {
+    if (!isSystemAdmin) return;
     try {
       await apiPatch(`/backup/schedules/${s.id}/`, { is_active: !s.is_active });
       setReloadKey((k) => k + 1);
@@ -117,6 +123,7 @@ export default function BackupPage() {
   };
 
   const deleteSchedule = async (s: BackupSchedule) => {
+    if (!isSystemAdmin) return;
     if (!window.confirm("حذف هذا الجدول؟")) return;
     try {
       await apiDelete(`/backup/schedules/${s.id}/`);
@@ -132,6 +139,7 @@ export default function BackupPage() {
   const [dlError, setDlError] = useState<string | null>(null);
 
   const downloadBackup = async () => {
+    if (!canHandleFullBackup) return;
     setDlBusy(true);
     setDlError(null);
     try {
@@ -157,6 +165,7 @@ export default function BackupPage() {
 
   const saveSecondary = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isSystemAdmin) return;
     setSecondaryMsg(null);
     setSecondaryError(null);
     setSecondaryBusy(true);
@@ -190,6 +199,7 @@ export default function BackupPage() {
 
   const uploadRestore = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canHandleFullBackup) return;
     if (!restoreFile) return;
     setRestoreBusy(true);
     setRestoreError(null);
@@ -210,6 +220,7 @@ export default function BackupPage() {
   };
 
   const confirmRestore = async () => {
+    if (!canHandleFullBackup) return;
     if (!restoreTicket) return;
     setRestoreConfirmBusy(true);
     setRestoreError(null);
@@ -245,6 +256,7 @@ export default function BackupPage() {
   const [resetDone, setResetDone] = useState<ResetSummary | null>(null);
 
   const requestReset = async () => {
+    if (!isSystemAdmin) return;
     setReqBusy(true);
     setReqError(null);
     try {
@@ -261,6 +273,7 @@ export default function BackupPage() {
   };
 
   const confirmReset = async () => {
+    if (!isSystemAdmin) return;
     if (!resetReq) return;
     setConfirmBusy(true);
     setConfirmError(null);
@@ -279,7 +292,7 @@ export default function BackupPage() {
     }
   };
 
-  if (!canManage) {
+  if (!canView) {
     return (
       <div>
         <PageHeader
@@ -287,7 +300,7 @@ export default function BackupPage() {
           subtitle="نسخة كاملة من قاعدة البيانات، واستعادتها، وتصفير البرنامج"
         />
         <Card>
-          <p>هذه الصفحة لمدير النظام فقط — ليس لديك صلاحية النسخ الاحتياطي.</p>
+          <p>ليس لديك صلاحية عرض النسخ الاحتياطي.</p>
         </Card>
       </div>
     );
@@ -295,11 +308,7 @@ export default function BackupPage() {
 
   if (status.loading) return <Loading label="جارٍ تحميل حالة النسخ…" />;
   if (status.error) return <ErrorBox message={status.error} />;
-  const st = status.data;
-  // عمليات تتجاوز الفرع (تنزيل نسخة كاملة، استعادة، تصفير، جداول النسخ،
-  // وجهة النسخة الثانية): الخادم يرفضها لدور مقيّد بفرع، فتُخفى أزرارها هنا
-  // بدل أن يجربها المستخدم ويُرد برسالة رفض.
-  const isSystemAdmin = Boolean(st?.system_admin);
+
 
   return (
     <div>
@@ -311,9 +320,8 @@ export default function BackupPage() {
       {!isSystemAdmin ? (
         <Card title="صلاحية محدودة">
           <p className="muted">
-            التنزيل والاستعادة والتصفير وجداول النسخ ووجهة النسخة الثانية متاحة
-            لدور إداري على مستوى الشركة كلها فقط — دورك الحالي مقيّد بفرع،
-            فأزرار هذه العمليات مخفية. راجع مدير النظام لو كنت تحتاجها.
+            إدارة جداول النسخ والتصفير ووجهة النسخة الثانية تحتاج صلاحية إدارة النسخ على مستوى الشركة.
+            تنزيل نسخة قاعدة البيانات الكاملة واستعادتها متاحان للمشرف العام فقط.
           </p>
         </Card>
       ) : null}
@@ -327,7 +335,7 @@ export default function BackupPage() {
           </p>
           <p className="muted">
             النسخة الاحتياطية التلقائية محفوظة: {resetDone.backup.filename} (
-            {fmtSize(resetDone.backup.size)}) — حمّلها من الأسفل إن احتجتها.
+            {fmtSize(resetDone.backup.size)}). تنزيلها متاح للمشرف العام.
           </p>
           <Button variant="primary" type="button" onClick={() => navigate("/setup", { replace: true })}
           >
@@ -337,17 +345,17 @@ export default function BackupPage() {
       ) : (
         <>
           <Card title="النسخة الاحتياطية">
-            <p className="muted">
+            {st?.database && <p className="muted">
               قاعدة البيانات: <strong>{st?.database}</strong>
               {st?.host ? ` (${st.host})` : ""} — الحجم الحالي:{" "}
               <strong>{fmtSize(st?.size_bytes)}</strong>
-            </p>
-            {!st?.pg_tools.pg_dump || !st?.pg_tools.pg_restore ? (
+            </p>}
+            {canHandleFullBackup && (!st?.pg_tools?.pg_dump || !st.pg_tools.pg_restore) ? (
               <ErrorBox message="أدوات PostgreSQL (pg_dump/pg_restore) غير متوفرة في بيئة التشغيل — راجع Dockerfile." />
             ) : null}
-            {isSystemAdmin ? (
+            {canHandleFullBackup ? (
               <div className="row-between">
-                <Button variant="primary" type="button" disabled={dlBusy || !st?.pg_tools.pg_dump} onClick={downloadBackup}>
+                <Button variant="primary" type="button" disabled={dlBusy || !st?.pg_tools?.pg_dump} onClick={downloadBackup}>
                   {dlBusy ? "جارٍ إنشاء النسخة…" : "تحميل نسخة احتياطية"}
                 </Button>
                 {dlInfo ? (
@@ -367,7 +375,7 @@ export default function BackupPage() {
                       <th>الملف</th>
                       <th>الحجم</th>
                       <th>التاريخ</th>
-                      <th />
+                      {canHandleFullBackup && <th />}
                     </tr>
                   </thead>
                   <tbody>
@@ -376,14 +384,14 @@ export default function BackupPage() {
                         <td>{b.filename}</td>
                         <td>{fmtSize(b.size)}</td>
                         <td className="nowrap">{fmtDateTimeDMY(b.created_at)}</td>
-                        <td>
+                        {canHandleFullBackup && b.download_url && <td>
                           <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
                               apiDownload(b.download_url, b.filename)
                             }
                           >
                             تحميل
                           </Button>
-                        </td>
+                        </td>}
                       </tr>
                     ))}
                   </tbody>
@@ -540,8 +548,7 @@ export default function BackupPage() {
                       <td className="nowrap">{s.last_success_at ? fmtDateTimeDMY(s.last_success_at) : "—"}</td>
                       <td className="nowrap">{s.next_due_at ? fmtDateTimeDMY(s.next_due_at) : "—"}</td>
                       <td>{s.is_active ? "مفعّل" : "موقوف"}</td>
-                      <td>
-                        {isSystemAdmin ? (
+                      {isSystemAdmin ? <td>
                           <div className="row-actions">
                             <Button variant="primary" size="sm" type="button" onClick={() => toggleSchedule(s)}>
                               {s.is_active ? "إيقاف" : "تفعيل"}
@@ -551,8 +558,7 @@ export default function BackupPage() {
                               حذف
                             </Button>
                           </div>
-                        ) : null}
-                      </td>
+                      </td> : null}
                     </tr>
                   ))}
                 </tbody>
@@ -594,11 +600,11 @@ export default function BackupPage() {
             )}
           </Card>
 
-          {isSystemAdmin ? (
+          {canHandleFullBackup ? (
             <Card title="استعادة نسخة احتياطية">
               <p className="muted">
                 الاستعادة تستبدل قاعدة البيانات كلها (كل الشركات) بالنسخة
-                المرفوعة، ولا تتم على خطوتين: رفع الملف وإصدار رمز تأكيد (بلا أي
+                المرفوعة، وتتم على خطوتين: رفع الملف وإصدار رمز تأكيد (بلا أي
                 تغيير)، ثم كلمة سر المشرف العام وكتابة اسم قاعدة البيانات. تُرفض
                 أي نسخة ليست من هذا البرنامج، وتُحفظ القاعدة الحالية باسم احتياطي
                 قبل التبديل. سيُقطع اتصال المستخدمين الآخرين أثناء الاستعادة.
@@ -671,7 +677,7 @@ export default function BackupPage() {
           {isSystemAdmin ? (
             <Card title="تصفير البرنامج — منطقة خطر">
               <p className="muted">
-                يمسح <strong>كل</strong> بيانات العمل: كل الشركات ومعاملاتها
+                يمسح <strong>بيانات العمل في الشركة الحالية</strong> ومعاملاتها
                 وملفاتها ومستنداتها. يُحتفظ فقط بحسابات المستخدمين (ومنها حسابك)
                 وإعدادات النظام اللازمة للدخول والبدء من جديد. قبل أي مسح،
                 يأخذ البرنامج <strong>نسخة احتياطية تلقائية</strong> ويعرضها لك
@@ -691,7 +697,7 @@ export default function BackupPage() {
                     {resetReq.backup.filename} ({fmtSize(resetReq.backup.size)}،{" "}
                     {fmtDateTimeDMY(resetReq.backup.created_at)})
                   </p>
-                  <Button variant="outline-secondary" type="button" onClick={() =>
+                  {canHandleFullBackup && resetReq.backup.download_url && <Button variant="outline-secondary" type="button" onClick={() =>
                       apiDownload(
                         resetReq.backup.download_url,
                         resetReq.backup.filename,
@@ -699,7 +705,7 @@ export default function BackupPage() {
                     }
                   >
                     حمّل النسخة الاحتياطية قبل التصفير
-                  </Button>
+                  </Button>}
                   <p className="muted">
                     سيُمسح {resetReq.counts.total_rows} صفًا من الشركة «
                     {resetReq.company_name}»

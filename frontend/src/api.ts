@@ -1083,10 +1083,10 @@ export interface BackupSchedulerStatus {
 }
 
 export interface BackupStatus {
-  database: string;
-  host: string;
-  size_bytes: number | null;
-  pg_tools: { pg_dump: boolean; pg_restore: boolean };
+  database?: string;
+  host?: string;
+  size_bytes?: number | null;
+  pg_tools?: { pg_dump: boolean; pg_restore: boolean };
   /**
    * هل يملك الطالب صلاحية إدارية على مستوى الشركة كلها؟ (تنزيل نسخة كاملة /
    * استعادة / تصفير / جداول النسخ). false لدور مقيّد بفرع، والواجهة تخفي به

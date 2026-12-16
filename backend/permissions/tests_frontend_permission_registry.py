@@ -185,3 +185,19 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             for name in names:
                 with self.subTest(document=name):
                     self.assertEqual(DOCUMENTS[name].permission, (module, "view"))
+
+    def test_generic_crud_screens_use_distinct_grants_for_all_write_methods(self):
+        from django.urls import resolve
+
+        source = (FRONTEND / "pages" / "Stubs.tsx").read_text(encoding="utf-8")
+        stubs = re.findall(r'<Stub\s+[^>]*?endpoint="([^"]+)"(.*?)fields=', source, re.DOTALL)
+        self.assertTrue(stubs)
+        for endpoint, props in stubs:
+            declared = dict(re.findall(r'(create|edit|delete)Perm="([^"]+)"', props))
+            for method, prop in (("post", "create"), ("patch", "edit"), ("delete", "delete")):
+                with self.subTest(endpoint=endpoint, method=method):
+                    callback = resolve(f"/api{endpoint}" + ("" if method == "post" else "1/")).func
+                    self.assertEqual(
+                        declared.get(prop), ":".join(callback.cls.permission_map[callback.actions[method]])
+                    )
+            self.assertEqual("requireAllBranches" in props, endpoint == "/restaurant/menu-items/")

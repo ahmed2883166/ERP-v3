@@ -9,13 +9,15 @@ function Stub({
   createPerm,
   editPerm,
   deletePerm,
+  requireAllBranches,
 }: {
   title: string;
   endpoint: string;
   fields: FieldDef[];
-  createPerm?: string;
-  editPerm?: string;
-  deletePerm?: string;
+  createPerm: string;
+  editPerm: string;
+  deletePerm: string;
+  requireAllBranches?: boolean;
 }) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
@@ -29,6 +31,7 @@ function Stub({
       createPerm={createPerm}
       editPerm={editPerm}
       deletePerm={deletePerm}
+      requireAllBranches={requireAllBranches}
     />
   );
 }
@@ -63,6 +66,9 @@ export function VehiclesPage() {
     <Stub
       title="المركبات"
       endpoint="/logistics/vehicles/"
+      createPerm="logistics:create"
+      editPerm="logistics:edit"
+      deletePerm="logistics:delete"
       fields={[
         { key: "plate_number", label: "رقم اللوحة", type: "text", required: true },
         { key: "model", label: "الموديل", type: "text" },
@@ -79,6 +85,8 @@ export function ShipmentsPage() {
       title="الشحنات"
       endpoint="/logistics/shipments/"
       createPerm="logistics:create"
+      editPerm="logistics:edit"
+      deletePerm="logistics:delete"
       fields={[
         { key: "customer", label: "العميل", type: "select", optionsEndpoint: "/partners/customers/?company=0" },
         { key: "origin", label: "من", type: "text" },
@@ -96,6 +104,9 @@ export function TripsPage() {
     <Stub
       title="الرحلات"
       endpoint="/logistics/trips/"
+      createPerm="logistics:create"
+      editPerm="logistics:edit"
+      deletePerm="logistics:delete"
       fields={[
         { key: "vehicle", label: "المركبة", type: "select", optionsEndpoint: "/logistics/vehicles/?company=0", optionLabelKey: "plate_number" },
         { key: "driver_name", label: "اسم السائق", type: "text" },
@@ -114,6 +125,9 @@ export function ContractingProjectsPage() {
     <Stub
       title="مشاريع المقاولات"
       endpoint="/contracting/projects/"
+      createPerm="contracting:create"
+      editPerm="contracting:edit"
+      deletePerm="contracting:delete"
       fields={[
         { key: "name", label: "اسم المشروع", type: "text", required: true },
         { key: "client", label: "العميل", type: "select", optionsEndpoint: "/partners/customers/?company=0" },
@@ -132,6 +146,9 @@ export function ContractingContractsPage() {
     <Stub
       title="عقود المقاولات"
       endpoint="/contracting/contracts/"
+      createPerm="contracting:create"
+      editPerm="contracting:edit"
+      deletePerm="contracting:delete"
       fields={[
         { key: "project", label: "المشروع", type: "select", optionsEndpoint: "/contracting/projects/?company=0", required: true },
         { key: "number", label: "رقم العقد", type: "text" },
@@ -150,6 +167,9 @@ export function BoqItemsPage() {
     <Stub
       title="بنود المقايسة (BOQ)"
       endpoint="/contracting/boq-items/"
+      createPerm="contracting:create"
+      editPerm="contracting:edit"
+      deletePerm="contracting:delete"
       fields={[
         { key: "project", label: "المشروع", type: "select", optionsEndpoint: "/contracting/projects/?company=0", required: true },
         { key: "code", label: "الكود", type: "text" },
@@ -168,6 +188,9 @@ export function SubcontractorsPage() {
     <Stub
       title="مقاولو الباطن"
       endpoint="/contracting/subcontractors/"
+      createPerm="contracting:create"
+      editPerm="contracting:edit"
+      deletePerm="contracting:delete"
       fields={[
         { key: "name", label: "الاسم", type: "text", required: true },
         { key: "phone", label: "الهاتف", type: "text" },
@@ -192,6 +215,9 @@ export function BillingsPage() {
     <Stub
       title="المستخلصات"
       endpoint="/contracting/billings/"
+      createPerm="contracting:create"
+      editPerm="contracting:edit"
+      deletePerm="contracting:delete"
       fields={[
         { key: "project", label: "المشروع", type: "select", optionsEndpoint: "/contracting/projects/?company=0", required: true },
         { key: "contract", label: "العقد", type: "select", optionsEndpoint: "/contracting/contracts/?company=0", optionLabelKey: "title" },
@@ -221,6 +247,7 @@ export function MenuItemsPage() {
       createPerm="restaurant:create"
       editPerm="restaurant:edit"
       deletePerm="restaurant:delete"
+      requireAllBranches
       fields={[
         { key: "name", label: "اسم الصنف", type: "text", required: true },
         { key: "category", label: "الفئة", type: "text" },

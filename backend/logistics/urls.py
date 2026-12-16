@@ -10,6 +10,7 @@ from .views import (
     LogisticsUnbilledRevenueView,
     OwnerAdvanceViewSet,
     OwnerAgreementViewSet,
+    OwnerProfileViewSet,
     OwnerClaimViewSet,
     OwnerSettlementViewSet,
     RoutePriceViewSet,
@@ -35,6 +36,7 @@ router.register("shipments", ShipmentViewSet)
 router.register("trips", TripViewSet)
 router.register("trip-expenses", TripExpenseViewSet, basename="trip-expense")
 router.register("shipper-profiles", ShipperProfileViewSet)
+router.register("owner-profiles", OwnerProfileViewSet)
 router.register("owner-agreements", OwnerAgreementViewSet)
 router.register("route-prices", RoutePriceViewSet)
 router.register("waybills", WaybillViewSet)

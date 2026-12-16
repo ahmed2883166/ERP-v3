@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("accounting", "0021_chartofaccount_control_role"),
-        ("retail", "0042_stock_movement_date_and_layer_received_date"),
+        ("retail", "0043_category_cogs_account_category_inventory_account_and_more"),
     ]
 
     operations = [

@@ -224,15 +224,19 @@ export function peekApiCache<T>(path: string): T | undefined {
 
 export async function apiGet<T>(
   path: string,
-  opts?: { auth?: boolean },
+  opts?: { auth?: boolean; cache?: boolean },
 ): Promise<T> {
   const withToken = opts?.auth !== false;
+  // حساب سعر لحظي (شرائح الكمية، قوائم الأسعار) لا يُخزَّن: نتيجة المسار
+  // نفسه تتغير بتغيّر القائمة، وسطران بنفس المنتج بكميتين مختلفتين
+  // يمرّان بنفس المفتاح فيأخذ الثاني سعر الأول.
+  const cacheable = opts?.cache !== false;
   const key = getCacheKey(path, withToken);
-  const cached = getCache.get(key);
+  const cached = cacheable ? getCache.get(key) : undefined;
   // مدّة 0 تعني «بلا كاش» (تستخدمها الاختبارات).
   if (cached && Date.now() - cached.at < getCacheTtlMs) return cached.data as T;
   // طلب جارٍ لنفس المسار: يُعاد وعده بدل إرسال طلب ثانٍ.
-  const inflight = getInflight.get(key);
+  const inflight = cacheable ? getInflight.get(key) : undefined;
   if (inflight) return inflight as Promise<T>;
 
   const job = (async (): Promise<T> => {
@@ -242,7 +246,7 @@ export async function apiGet<T>(
     });
     const data = await handle<unknown>(res);
     if (!isPaginated(data)) {
-      getCache.set(key, { at: Date.now(), data });
+      if (cacheable) getCache.set(key, { at: Date.now(), data });
       return data as T;
     }
     // غلاف تصفح الخادم (100/صفحة): نفكّه لقائمة كما تتوقع الشاشات،
@@ -259,14 +263,14 @@ export async function apiGet<T>(
       rows.push(...page.results);
       next = page.next;
     }
-    getCache.set(key, { at: Date.now(), data: rows });
+    if (cacheable) getCache.set(key, { at: Date.now(), data: rows });
     return rows as T;
   })();
-  getInflight.set(key, job);
+  if (cacheable) getInflight.set(key, job);
   try {
     return await job;
   } finally {
-    getInflight.delete(key);
+    if (cacheable) getInflight.delete(key);
   }
 }
 
@@ -3841,6 +3845,7 @@ export async function resolvePrice(
   }
   const resolved = await apiGet<{ price?: string | number }>(
     `/price_lists/price-lists/resolve/?${params.toString()}`,
+    { cache: false },
   );
   if (resolved.price == null || resolved.price === "") return null;
   const price = Number(resolved.price);

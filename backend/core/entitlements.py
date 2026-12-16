@@ -136,6 +136,27 @@ def activity_limit(license_obj: licensing.License | None) -> set[str] | None:
     return allowed or None
 
 
+def assert_activity_allowed(activity_code: str, *, label: str = "") -> None:
+    """يرفض تفعيل نشاط خارج ترخيص الجهاز — وقت التنفيذ لا وقت الإعداد وحده.
+
+    نشاط يُفعّل لاحقًا من شاشة الأنشطة يفتح موديولاته وشاشاته وقواعده
+    المحاسبية، ففحص الترخيص عند إنشاء الشركة وحده يترك بابًا لتفعيل نشاط
+    غير مرخّص. بلا فحص حين الترخيص متوقف (LICENSE_ENFORCEMENT=off) أو
+    حين لا يحدد الترخيص أنشطة.
+    """
+    if not enforcement_on():
+        return
+    code = (activity_code or "").strip()
+    if not code:
+        return
+    allowed = activity_limit(load_saved())
+    if allowed is None:
+        return
+    if code not in allowed:
+        name = label or code
+        raise EntitlementError(f"نشاط «{name}» غير مشمول في ترخيص هذا الجهاز — راجع المورّد لإضافته قبل تفعيله.")
+
+
 def branch_limit(license_obj: licensing.License | None) -> int:
     return 0 if license_obj is None else _claim_int(license_obj, "branches")
 

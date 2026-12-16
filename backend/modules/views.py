@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import log_action
+from core.entitlements import EntitlementError
 from core.permissions import assert_company_wide_admin, company_from_request
 
 from .models import ActivityType, Module
@@ -92,6 +93,8 @@ class ActivateModuleView(APIView):
         was_active = is_module_active(company, code)
         try:
             activate_module(company, code)
+        except EntitlementError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         _log_module_change(request, company, code, old_value=was_active, new_value=True, event="module_activated")
@@ -138,6 +141,8 @@ class ActivateActivityView(APIView):
         old_activities = list(company.activities or [])
         try:
             activate_activity(company, activity)
+        except EntitlementError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         if activity not in (company.activities or []):

@@ -13,9 +13,12 @@ from django.db.models import Sum as models_Sum
 from django.utils import timezone
 
 from accounting.services import (
+    EFFECTIVE_STATUSES,
     effective_linked_journal_q,
+    entry_active_as_of,
     get_account,
     get_or_create_account,
+    journal_reversal_flips,
     post_journal,
     reverse_journal,
     treasury_journal_is_effective,
@@ -473,12 +476,30 @@ def _customer_invoice_carrying_remaining(
     returns_qs = SalesReturn.objects.filter(
         company=company,
         customer=customer,
-        status=SalesReturn.Status.POSTED,
         sales_invoice__isnull=False,
         treasury_account__isnull=True,
-    ).filter(effective_linked_journal_q("journal_entry"))
-    if as_of_date is not None:
-        returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+    )
+    if as_of_date is None:
+        returns_qs = returns_qs.filter(status=SalesReturn.Status.POSTED).filter(
+            effective_linked_journal_q("journal_entry")
+        )
+    else:
+        # مرتجع معكوس يخصم من فاتورته في الفترات السابقة لتاريخ عكسه فقط.
+        return_candidates = list(
+            returns_qs.filter(status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED))
+            .filter(
+                models_Q(journal_entry__isnull=True) | models_Q(journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
+            .filter(return_date__lte=as_of_date)
+        )
+        return_flips = journal_reversal_flips([ret.journal_entry_id for ret in return_candidates])
+        returns_qs = SalesReturn.objects.filter(
+            pk__in=[
+                ret.pk
+                for ret in return_candidates
+                if entry_active_as_of(ret.journal_entry_id, return_flips, as_of_date)
+            ]
+        )
     if branch is not None:
         returns_qs = returns_qs.filter(branch=branch)
     # بصافي خصم المنبع لا بالإجمالي: المستحق الأصلي صافي الخصم
@@ -486,11 +507,44 @@ def _customer_invoice_carrying_remaining(
     returns = {}
     for ret in returns_qs.select_related("sales_invoice"):
         returns[ret.sales_invoice_id] = returns.get(ret.sales_invoice_id, Decimal("0")) + sales_return_net_amount(ret)
-    stored_qs = ReceiptAllocation.objects.filter(invoice__customer_id=customer.pk, invoice__company=company).filter(
-        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+    # إيصالات فعّالة حتى التاريخ — نفس قاعدة تقرير الأعمار: المعكوسة
+    # تخصم قبل تاريخ عكسها فقط.
+    receipt_qs = CustomerReceipt.objects.filter(company=company, customer=customer)
+    if as_of_date is None:
+        active_receipt_ids = set(
+            receipt_qs.filter(status=CustomerReceipt.Status.POSTED)
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .values_list("pk", flat=True)
+        )
+    else:
+        receipt_candidates = list(
+            receipt_qs.filter(status__in=(CustomerReceipt.Status.POSTED, CustomerReceipt.Status.REVERSED))
+            .filter(
+                models_Q(treasury_transaction__isnull=True)
+                | models_Q(treasury_transaction__journal_entry__isnull=True)
+                | models_Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
+            .filter(receipt_date__lte=as_of_date)
+            .select_related("treasury_transaction")
+        )
+        receipt_flips = journal_reversal_flips(
+            [
+                rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None
+                for rcpt in receipt_candidates
+            ]
+        )
+        active_receipt_ids = {
+            rcpt.pk
+            for rcpt in receipt_candidates
+            if entry_active_as_of(
+                rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None,
+                receipt_flips,
+                as_of_date,
+            )
+        }
+    stored_qs = ReceiptAllocation.objects.filter(
+        invoice__customer_id=customer.pk, invoice__company=company, receipt_id__in=active_receipt_ids
     )
-    if as_of_date is not None:
-        stored_qs = stored_qs.filter(receipt__receipt_date__lte=as_of_date)
     if branch is not None:
         stored_qs = stored_qs.filter(invoice__branch=branch)
     # استرداد نقدي على إيصال يعيد فتح ما سدده (A4)، والرصيد الافتتاحي
@@ -533,21 +587,15 @@ def _customer_invoice_carrying_remaining(
         "invoice_id", "net"
     ):
         stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
-    pool_qs = CustomerReceipt.objects.filter(company=company, customer=customer).select_related(
+    pool_qs = CustomerReceipt.objects.filter(company=company, pk__in=active_receipt_ids).select_related(
         "treasury_transaction__journal_entry"
     )
-    if as_of_date is not None:
-        pool_qs = pool_qs.filter(receipt_date__lte=as_of_date)
-    if branch is not None:
-        pool_qs = pool_qs.filter(branch=branch)
     pool = Decimal("0")
     # فواتير أجنبية: نصيب المتبقي غير المخصص من فروق إعادة التقييم يحتاج
     # معالجة مستقلة، فيُبقى السلوك السابق (الإيصال غير المخصص كاملًا فقط)
     # حتى لا يُخصم المتبقي من القيمة الدفترية مرتين.
     fx_customer = any(inv.currency_id for inv in posted)
     for receipt in pool_qs:
-        if not treasury_journal_is_effective(receipt.treasury_transaction):
-            continue
         receipt_total = receipt.amount
         refund = refunds.get((customer.pk, receipt.pk), Decimal("0"))
         cash = max(Decimal("0"), receipt_total - refund)
@@ -601,18 +649,26 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         posted[invoice.customer_id].append(invoice)
 
     returns = defaultdict(dict)
-    returns_qs = (
-        SalesReturn.objects.filter(
-            company=company,
-            status=SalesReturn.Status.POSTED,
-            sales_invoice__isnull=False,
-            treasury_account__isnull=True,
+    returns_qs = SalesReturn.objects.filter(
+        company=company,
+        sales_invoice__isnull=False,
+        treasury_account__isnull=True,
+    ).select_related("sales_invoice")
+    if as_of_date is None:
+        returns_qs = returns_qs.filter(status=SalesReturn.Status.POSTED).filter(
+            effective_linked_journal_q("journal_entry")
         )
-        .filter(effective_linked_journal_q("journal_entry"))
-        .select_related("sales_invoice")
-    )
-    if as_of_date is not None:
-        returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+    else:
+        # مرتجع معكوس يخصم من فاتورته في الفترات السابقة لتاريخ عكسه فقط.
+        candidates = list(
+            returns_qs.filter(status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED))
+            .filter(models_Q(journal_entry__isnull=True) | models_Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+            .filter(return_date__lte=as_of_date)
+        )
+        return_flips = journal_reversal_flips([ret.journal_entry_id for ret in candidates])
+        returns_qs = SalesReturn.objects.filter(
+            pk__in=[ret.pk for ret in candidates if entry_active_as_of(ret.journal_entry_id, return_flips, as_of_date)]
+        ).select_related("sales_invoice")
     if branch is not None:
         returns_qs = returns_qs.filter(branch=branch)
     for ret in returns_qs:
@@ -621,11 +677,48 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
             sales_return_net_amount(ret)
         )
 
-    stored_qs = ReceiptAllocation.objects.filter(invoice__company=company).filter(
-        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+    # إيصالات فعّالة حتى التاريخ: المعكوسة كانت فعّالة قبل تاريخ عكسها،
+    # فتُخصم من فواتيرها في تقرير تاريخي سابق للعكس (وإلا انتفخت ذمم 1100
+    # عن رصيد الأستاذ)، وتُستبعد من تاريخ العكس فصاعدًا. بلا as_of_date
+    # السلوك كما كان: المعكوسة مستبعدة تمامًا.
+    receipt_qs = CustomerReceipt.objects.filter(
+        company=company, **({"branch": branch} if branch is not None else {})
     )
-    if as_of_date is not None:
-        stored_qs = stored_qs.filter(receipt__receipt_date__lte=as_of_date)
+    if as_of_date is None:
+        active_receipt_ids = set(
+            receipt_qs.filter(status=CustomerReceipt.Status.POSTED)
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .values_list("pk", flat=True)
+        )
+    else:
+        receipt_candidates = list(
+            receipt_qs.filter(status__in=(CustomerReceipt.Status.POSTED, CustomerReceipt.Status.REVERSED))
+            .filter(
+                models_Q(treasury_transaction__isnull=True)
+                | models_Q(treasury_transaction__journal_entry__isnull=True)
+                | models_Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
+            .select_related("treasury_transaction")
+        )
+        receipt_flips = journal_reversal_flips(
+            [
+                rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None
+                for rcpt in receipt_candidates
+            ]
+        )
+        active_receipt_ids = {
+            rcpt.pk
+            for rcpt in receipt_candidates
+            if rcpt.receipt_date <= as_of_date
+            and entry_active_as_of(
+                rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None,
+                receipt_flips,
+                as_of_date,
+            )
+        }
+    stored_qs = ReceiptAllocation.objects.filter(
+        invoice__company=company, receipt_id__in=active_receipt_ids
+    )
     if branch is not None:
         stored_qs = stored_qs.filter(invoice__branch=branch)
     # استرداد نقدي على إيصال يعيد فتح ما سدده (A4) — يُخصم تناسبيًا من
@@ -671,15 +764,11 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         for row in rows:
             allocated_by_receipt[(customer_id, row["receipt_id"])] += row["total"] or Decimal("0")
     pool = defaultdict(Decimal)
-    pool_qs = CustomerReceipt.objects.filter(company=company).select_related("treasury_transaction__journal_entry")
-    if as_of_date is not None:
-        pool_qs = pool_qs.filter(receipt_date__lte=as_of_date)
-    if branch is not None:
-        pool_qs = pool_qs.filter(branch=branch)
+    pool_qs = CustomerReceipt.objects.filter(company=company, pk__in=active_receipt_ids).select_related(
+        "treasury_transaction__journal_entry"
+    )
     for receipt in pool_qs:
         if receipt.pk in allocated.get(receipt.customer_id, ()):
-            continue
-        if not treasury_journal_is_effective(receipt.treasury_transaction):
             continue
         # النقد المحصَّل = مبلغ الإيصال، ناقص استرداداته، ناقص ما سدده من
         # فواتير — والمتبقي يدخل المجمع (A13).

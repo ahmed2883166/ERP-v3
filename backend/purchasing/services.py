@@ -1845,12 +1845,25 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     returns_qs = PurchaseReturn.objects.filter(
         company=company,
         supplier=supplier,
-        status=PurchaseReturn.Status.POSTED,
         purchase_invoice__isnull=False,
         **({"branch": branch} if branch is not None else {}),
-    ).filter(effective_linked_journal_q("journal_entry"))
-    if as_of_date is not None:
-        returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+    )
+    if as_of_date is None:
+        returns_qs = returns_qs.filter(status=PurchaseReturn.Status.POSTED).filter(
+            effective_linked_journal_q("journal_entry")
+        )
+    else:
+        # مرتجع معكوس: يخصم من فاتورته في الفترات السابقة لتاريخ عكسه
+        # فقط، فلا تنتفخ أعمار تلك الفترة عن رصيد 2000 في الأستاذ.
+        candidates = list(
+            returns_qs.filter(status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED))
+            .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+            .filter(return_date__lte=as_of_date)
+        )
+        return_flips = journal_reversal_flips([ret.journal_entry_id for ret in candidates])
+        returns_qs = PurchaseReturn.objects.filter(
+            pk__in=[ret.pk for ret in candidates if entry_active_as_of(ret.journal_entry_id, return_flips, as_of_date)]
+        )
     returns, returns_wht = _returns_net_of_wht(returns_qs)
     # مدفوعات فعّالة حتى التاريخ: الدفعة المعكوسة كانت فعّالة قبل تاريخ
     # قيد عكسها، فتخصم من فواتيرها في تقرير تاريخي سابق للعكس — وإلا

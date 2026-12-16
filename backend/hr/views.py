@@ -146,6 +146,9 @@ from .services import (
 )
 
 HR_READ = ("hr", "view")
+# شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12):
+# من يملك hr:view وحده لا يرى المرتبات، ومن يملك مشاهدة المرتبات لا يفتح النسخ.
+HR_PAYROLL_READ = ("hr", "view_payroll")
 
 # حقول تُسجَّل في سجل التدقيق عند تغييرها — قيم قديمة ← جديدة، والفاعل
 # والوقت من الحدث نفسه. كل نوع له نوع مستند مستقل ليُقرأ السجل وحده.
@@ -621,7 +624,7 @@ class EmployeeSalaryHistoryViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixi
     queryset = EmployeeSalaryHistory.objects.select_related("employee").all()
     serializer_class = EmployeeSalaryHistorySerializer
     company_field = "employee__company"
-    permission_map = {"list": HR_READ, "retrieve": HR_READ}
+    permission_map = {"list": HR_PAYROLL_READ, "retrieve": HR_PAYROLL_READ}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -638,8 +641,8 @@ class PayrollComponentViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVi
     queryset = PayrollComponent.objects.all()
     serializer_class = PayrollComponentSerializer
     permission_map = {
-        "list": HR_READ,
-        "retrieve": HR_READ,
+        "list": HR_PAYROLL_READ,
+        "retrieve": HR_PAYROLL_READ,
         "create": ("hr", "create"),
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
@@ -684,8 +687,8 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
     serializer_class = EmployeeComponentSerializer
     company_field = "employee__company"
     permission_map = {
-        "list": HR_READ,
-        "retrieve": HR_READ,
+        "list": HR_PAYROLL_READ,
+        "retrieve": HR_PAYROLL_READ,
         "create": ("hr", "create"),
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
@@ -1152,8 +1155,8 @@ class PayrollRuleSetViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelView
     queryset = PayrollRuleSet.objects.all()
     serializer_class = PayrollRuleSetSerializer
     permission_map = {
-        "list": HR_READ,
-        "retrieve": HR_READ,
+        "list": HR_PAYROLL_READ,
+        "retrieve": HR_PAYROLL_READ,
         "create": ("hr", "create"),
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
@@ -1186,8 +1189,8 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     queryset = PayrollCycle.objects.select_related("rule_set").all()
     serializer_class = PayrollCycleSerializer
     permission_map = {
-        "list": HR_READ,
-        "retrieve": HR_READ,
+        "list": HR_PAYROLL_READ,
+        "retrieve": HR_PAYROLL_READ,
         "create": ("hr", "create"),
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
@@ -1199,9 +1202,9 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "pay": ("hr", "post"),
         "reverse_payment": ("hr", "reverse"),
         "reverse_posting": ("hr", "reverse"),
-        "payslips": HR_READ,
-        "payslips_print": HR_READ,
-        "bank_file": HR_READ,
+        "payslips": HR_PAYROLL_READ,
+        "payslips_print": HR_PAYROLL_READ,
+        "bank_file": HR_PAYROLL_READ,
     }
 
     def _assert_company_wide_cycle(self, verb):
@@ -1461,13 +1464,13 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
     # بلا حقل فرع) — نفس نمط حركات الخزينة (treasury_account__branch).
     branch_field = "treasury_account__branch"
     permission_map = {
-        "list": HR_READ,
-        "retrieve": HR_READ,
+        "list": HR_PAYROLL_READ,
+        "retrieve": HR_PAYROLL_READ,
         "create": ("hr", "post"),
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
-        "available_balance": HR_READ,
+        "available_balance": HR_PAYROLL_READ,
         "reverse": ("hr", "reverse"),
     }
 

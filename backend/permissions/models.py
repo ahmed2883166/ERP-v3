@@ -22,6 +22,10 @@ class Permission(models.Model):
         # إجراء مستقل لتقارير الرواتب/التأمينات: بيانات أفراد، لا تُمنح
         # مع reports:view العام.
         VIEW_PAYROLL = "view_payroll", "عرض بيانات الرواتب"
+        # النسخ الاحتياطي ثلاث صلاحيات منفصلة (قرار 16/12): رؤية الشاشة
+        # والقائمة (view)، تحميل نسخة (download)، استعادة نسخة (restore).
+        DOWNLOAD = "download", "تحميل نسخة"
+        RESTORE = "restore", "استعادة نسخة"
 
     module = models.ForeignKey(
         "modules.Module",

@@ -421,6 +421,23 @@ class MaterialIssueReturnApiTests(TestCase):
         self.assertEqual(Decimal(response.data["remaining_quantity"]), Decimal("7.000"))
         self.assertEqual(response.data["warehouse"], self.warehouse.pk)
 
+    def test_create_return_document_directly_is_405_not_500(self):
+        """لا إنشاء مستقل لمرتجع الصرفية: 405 برسالة مفهومة لا 500 من قاعدة البيانات."""
+        response = self.client.post(
+            "/api/contracting/material-issue-returns/",
+            {
+                "material_issue": self.issue.pk,
+                "product": self.product.pk,
+                "quantity": "1.000",
+                "warehouse": self.warehouse.pk,
+                "return_date": str(timezone.localdate()),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 405, getattr(response, "data", None))
+        self.assertIn("partial-return", str(response.data))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
     def test_over_return_is_400(self):
         response = self.client.post(
             f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",

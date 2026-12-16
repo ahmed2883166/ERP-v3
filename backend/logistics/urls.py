@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     CityViewSet,
+    CommissionTypeViewSet,
     DriverCustodyViewSet,
     DriverViewSet,
     InsuranceReleaseViewSet,
@@ -38,6 +39,7 @@ router.register("trip-expenses", TripExpenseViewSet, basename="trip-expense")
 router.register("shipper-profiles", ShipperProfileViewSet)
 router.register("owner-profiles", OwnerProfileViewSet)
 router.register("owner-agreements", OwnerAgreementViewSet)
+router.register("commission-types", CommissionTypeViewSet)
 router.register("route-prices", RoutePriceViewSet)
 router.register("waybills", WaybillViewSet)
 router.register("waybill-additions", WaybillExtraChargeViewSet)

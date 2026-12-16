@@ -1280,3 +1280,85 @@ class TransportInvoiceAdjustment(models.Model):
     def signed_tax(self):
         tax = (self.amount * self.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
         return tax if self.kind == TransportInvoiceAdjustmentItem.Kind.ADDITION else -tax
+
+
+class CommissionType(models.Model):
+    """نوع عمولة على الشحنة: نسبة أو مبلغ مقطوع، ومن يتحملها، وطبيعتها.
+
+    الطبيعة تحدد نوع الحساب المسموح في دليل الحسابات (إيراد ليّا ← حساب
+    إيرادات، التزام عليّا ← حساب خصوم أو مصروفات)، والاتجاه يحدد الطرف
+    المقابل في القيد (ذمة العميل، أو مستحق صاحب العربية، أو تكلفة على
+    المكتب). الحساب إلزامي، ولا ينشئ البرنامج حسابًا بنفسه: غيابه يوقف
+    الحفظ والترحيل برسالة تسمّي النوع الناقص.
+    """
+
+    class CalcMethod(models.TextChoices):
+        PERCENT = "PERCENT", "نسبة من سعر الشحنة"
+        FIXED = "FIXED", "مبلغ مقطوع"
+
+    class Direction(models.TextChoices):
+        CUSTOMER = "CUSTOMER", "على العميل"
+        OWNER = "OWNER", "على صاحب العربية"
+        OFFICE = "OFFICE", "على المكتب"
+
+    class Nature(models.TextChoices):
+        REVENUE = "REVENUE", "إيراد ليّا"
+        LIABILITY = "LIABILITY", "التزام عليّا"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="commission_types",
+    )
+    name = models.CharField("الاسم", max_length=128)
+    calc_method = models.CharField(
+        "طريقة الحساب", max_length=12, choices=CalcMethod.choices, default=CalcMethod.PERCENT
+    )
+    rate = models.DecimalField("النسبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    amount = models.DecimalField("المبلغ المقطوع", **MONEY, default=Decimal("0"))
+    direction = models.CharField("الاتجاه", max_length=12, choices=Direction.choices, default=Direction.CUSTOMER)
+    nature = models.CharField("الطبيعة", max_length=12, choices=Nature.choices, default=Nature.REVENUE)
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب العمولة",
+        related_name="commission_types",
+    )
+    is_active = models.BooleanField("نشط", default=True)
+    notes = models.CharField("ملاحظات", max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "نوع عمولة"
+        verbose_name_plural = "أنواع العمولات"
+        ordering = ["name", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["company", "name"], name="uniq_commission_type_name"),
+            models.CheckConstraint(
+                condition=models.Q(rate__gte=0) & models.Q(rate__lte=100),
+                name="ck_commission_type_rate",
+            ),
+            models.CheckConstraint(condition=models.Q(amount__gte=0), name="ck_commission_type_amount"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    def clean(self):
+        # الفحص نفسه المستخدم عند الترحيل، فلا يُحفظ نوع لا يمكن ترحيل قيده.
+        from django.core.exceptions import ValidationError
+
+        from .commissions import validate_commission_type
+
+        try:
+            validate_commission_type(self)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def save(self, *args, **kwargs):
+        # الحفظ نفسه يمر بالفحص: لا نوع بلا حساب أو بحساب شركة أخرى حتى
+        # من مسار لا يمر بالواجهة (إدارة، سكربت، أمر إداري).
+        self.clean()
+        return super().save(*args, **kwargs)

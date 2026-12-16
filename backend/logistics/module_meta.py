@@ -15,6 +15,12 @@ MODULE_META = {
         {"key": "owners", "label_ar": "أصحاب العربيات", "path": "/logistics/owners", "icon": "truck"},
         {"key": "route_prices", "label_ar": "أسعار خطوط السير", "path": "/logistics/route-prices", "icon": "route"},
         {
+            "key": "commission_types",
+            "label_ar": "أنواع العمولات",
+            "path": "/logistics/commission-types",
+            "icon": "percent",
+        },
+        {
             "key": "owner_settlements",
             "label_ar": "تسويات أصحاب العربيات",
             "path": "/logistics/owner-settlements",

@@ -387,13 +387,13 @@ export default function RFQsPage() {
                         <Button variant="primary" size="sm" type="button" onClick={() => openRfq(r)}>
                           {expandedId === r.id ? "إخفاء" : "العروض والمقارنة"}
                         </Button>{" "}
-                        {r.status === "DRAFT" && (
+                        {r.status === "DRAFT" && canEdit && (
                           <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "send")} onClick={() => actions.act(r.id, "send")}
                           >
                             إرسال للموردين
                           </Button>
                         )}{" "}
-                        {(r.status === "DRAFT" || r.status === "SENT" || r.status === "QUOTED") && (
+                        {(r.status === "DRAFT" || r.status === "SENT" || r.status === "QUOTED") && canApprove && (
                           <Button variant="primary" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
                           >
                             إلغاء

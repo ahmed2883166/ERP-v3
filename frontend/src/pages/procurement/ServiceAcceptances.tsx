@@ -36,6 +36,8 @@ export default function ServiceAcceptancesPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("procurement:create");
   const canApprove = hasPerm("procurement:approve");
+  // الإلغاء في الخادم procurement:edit — لا approve.
+  const canEdit = hasPerm("procurement:edit");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/procurement/service-acceptances/new"));
@@ -331,7 +333,7 @@ export default function ServiceAcceptancesPage() {
                             اعتماد الاستلام
                           </Button>
                         )}{" "}
-                        {a.status === "DRAFT" && (
+                        {a.status === "DRAFT" && canEdit && (
                           <Button variant="primary" size="sm" type="button" disabled={actions.busy(a.id, "cancel")} onClick={() => actions.act(a.id, "cancel")}
                           >
                             إلغاء

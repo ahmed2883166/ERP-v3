@@ -31,6 +31,8 @@ export default function StockCountsPage() {
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
   const canApprove = hasPerm("retail:approve");
+  // إلغاء جلسة الجرد يمر على retail:edit في الخادم لا على اعتماد/ترحيل.
+  const canEdit = hasPerm("retail:edit");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/stock-counts/new"));
@@ -314,7 +316,7 @@ export default function StockCountsPage() {
                             اعتماد وترحيل الفروق
                           </Button>
                         )}{" "}
-                        {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") && (
+                        {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") && canEdit && (
                           <Button variant="primary" size="sm" type="button" disabled={actions.busy(s.id, "cancel")} onClick={() => actions.act(s.id, "cancel")}
                           >
                             إلغاء

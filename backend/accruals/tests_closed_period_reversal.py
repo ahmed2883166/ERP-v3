@@ -58,7 +58,7 @@ class ClosedPeriodReversalTests(TestCase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("100000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2026, 1, 1),
             description="تمويل الصندوق",
         )
         self.expense = get_account(self.company, "6000")
@@ -81,17 +81,19 @@ class ClosedPeriodReversalTests(TestCase):
         )
 
     def _record_amortization(self):
+        # الشهر غير مستقبلي: ترحيل قسط شهر لم يأتِ بعد مرفوض بالسياسة
+        # الجديدة (بند ٦/١٣)، وموضوع هذا الملف عكس القسط في فترة مقفلة.
         prep = record_prepayment(
             company=self.company,
             expense_account=self.expense,
             total_amount=Decimal("12000"),
             months=12,
-            start_month=datetime.date(2027, 1, 1),
+            start_month=datetime.date(2026, 11, 1),
             description="إيجار سنة",
             treasury_account=self.cash,
-            record_date=datetime.date(2027, 1, 1),
+            record_date=datetime.date(2026, 11, 1),
         )
-        return amortize_prepayment(prep, 2027, 1)
+        return amortize_prepayment(prep, 2026, 11)
 
     def test_reverse_accrual_in_closed_period_posts_in_first_open_period(self):
         accrual = self._record_accrual()
@@ -110,16 +112,16 @@ class ClosedPeriodReversalTests(TestCase):
 
     def test_reverse_amortization_in_closed_period_posts_in_first_open_period(self):
         row = self._record_amortization()
-        self.assertEqual(row.journal_entry.entry_date, datetime.date(2027, 1, 31))
-        self._close_month(2027, 1)
+        self.assertEqual(row.journal_entry.entry_date, datetime.date(2026, 11, 30))
+        self._close_month(2026, 11)
 
         reversed_row = reverse_amortization(row.pk)
 
         reversal = JournalEntry.objects.get(reversal_of=row.journal_entry)
         self.assertEqual(reversed_row.status, Amortization.Status.REVERSED)
-        self.assertEqual(reversal.entry_date, datetime.date(2027, 2, 1))
-        self.assertEqual(gl_balance(self.company, "6000", through=datetime.date(2027, 1, 31)), Decimal("1000"))
-        self.assertEqual(gl_balance(self.company, "1300", through=datetime.date(2027, 1, 31)), Decimal("11000"))
+        self.assertEqual(reversal.entry_date, datetime.date(2026, 12, 1))
+        self.assertEqual(gl_balance(self.company, "6000", through=datetime.date(2026, 11, 30)), Decimal("1000"))
+        self.assertEqual(gl_balance(self.company, "1300", through=datetime.date(2026, 11, 30)), Decimal("11000"))
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1300"), Decimal("12000"))
 
@@ -134,11 +136,11 @@ class ClosedPeriodReversalTests(TestCase):
 
     def test_explicit_reversal_date_in_closed_period_is_refused(self):
         row = self._record_amortization()
-        self._close_month(2027, 1)
-        self._close_month(2027, 2)
+        self._close_month(2026, 11)
+        self._close_month(2026, 12)
 
         with self.assertRaisesMessage(ValidationError, "داخل فترة مقفلة"):
-            reverse_amortization(row.pk, reversal_date=datetime.date(2027, 2, 15))
+            reverse_amortization(row.pk, reversal_date=datetime.date(2026, 12, 15))
 
         row.refresh_from_db()
         self.assertEqual(row.status, Amortization.Status.POSTED)

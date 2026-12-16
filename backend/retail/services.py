@@ -370,6 +370,58 @@ def sales_return_net_amount(sales_return) -> Decimal:
     return sales_return.total
 
 
+def _returned_revaluation_portions(returns) -> dict:
+    """نصيب فروق إعادة التقييم الذي خرج مع مرتجعات سابقة — {invoice_id: مبلغ}.
+
+    كل مرتجع مرحّل خفّض الذمة بقيمتها الدفترية (دائن 1100 في قيده)، لا
+    بصافيها الأصلي؛ والفرق هو نصيب المرتجع من فرق إعادة التقييم، وقد خرج
+    معه فلا يبقى في القيمة الدفترية للمتبقي ولا يُعاد تقييمه ثانيةً.
+    مرتجع محلي: الدائن يساوي الصافي فلا نصيب. نفس قاعدة
+    _returned_revaluation_portion للموردين.
+    """
+    from accounting.models import JournalLine
+
+    entries = {ret.journal_entry_id: ret for ret in returns if ret.journal_entry_id}
+    if not entries:
+        return {}
+    credits = {
+        row["entry_id"]: row["total"] or Decimal("0")
+        for row in JournalLine.objects.filter(entry_id__in=list(entries), account__code="1100")
+        .values("entry_id")
+        .annotate(total=models_Sum("credit"))
+    }
+    portions = {}
+    for entry_id, ret in entries.items():
+        portion = (credits.get(entry_id, Decimal("0")) - sales_return_net_amount(ret)).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        if portion != 0:
+            portions[ret.sales_invoice_id] = portions.get(ret.sales_invoice_id, Decimal("0")) + portion
+    return portions
+
+
+def _sales_return_carrying_portion(company, invoice, refund_fc, rate) -> Decimal:
+    """القيمة الدفترية للجزء المرتجع من ذمة فاتورة أجنبية.
+
+    المتبقي بالقيمة الدفترية (الأصلي + فرق إعادة التقييم التراكمي −
+    نصيب التسويات السابقة) × نسبة المبلغ الأجنبي المرتجع من المتبقي
+    الأجنبي — نفس قاعدة مرتجع الموردين، فلا تنفصل ذمة العميل الفرعية
+    عن رصيد 1100 في الأستاذ عند تغيّر سعر الصرف.
+    """
+    base = (Decimal(str(refund_fc)) * Decimal(str(rate))).quantize(CENT, rounding=ROUND_HALF_UP)
+    customer = getattr(invoice, "customer", None)
+    if customer is None or Decimal(str(rate)) <= 0:
+        return base
+    row = _customer_invoice_carrying_remaining(company, customer).get(invoice.pk)
+    if row is None:
+        return base
+    _owed, remaining_carrying, remaining_orig = row
+    remaining_fc = (remaining_orig / Decimal(str(rate))).quantize(CENT, rounding=ROUND_HALF_UP)
+    if remaining_fc <= 0:
+        return base
+    return (remaining_carrying * Decimal(str(refund_fc)) / remaining_fc).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def _customer_refunds_by_receipt(company, *, customer=None, customer_ids=None, as_of_date=None, branch=None):
     """مبالغ الاسترداد النقدي للعميل المرحّلة، مجمّعة على إيصال التحصيل.
 
@@ -447,6 +499,7 @@ def _customer_invoice_carrying_remaining(
         # بلا استعلام لكل عميل — انظر _carrying_prefetch.
         posted = prefetched["posted"].get(customer.pk, [])
         returns = prefetched["returns"].get(customer.pk, {})
+        returned_portions = prefetched.get("returned_portions", {}).get(customer.pk, {})
         stored = prefetched["stored"]
         pool = prefetched["pool"].get(customer.pk, Decimal("0"))
         return _carrying_from_parts(
@@ -454,6 +507,7 @@ def _customer_invoice_carrying_remaining(
             customer,
             posted=posted,
             returns=returns,
+            returned_portions=returned_portions,
             stored=stored,
             pool=pool,
             as_of_date=as_of_date,
@@ -512,8 +566,10 @@ def _customer_invoice_carrying_remaining(
     # بصافي خصم المنبع لا بالإجمالي: المستحق الأصلي صافي الخصم
     # أصلًا، وقيد المرتجع دائن 1100 بالصافي فقط.
     returns = {}
-    for ret in returns_qs.select_related("sales_invoice"):
+    return_rows = list(returns_qs.select_related("sales_invoice"))
+    for ret in return_rows:
         returns[ret.sales_invoice_id] = returns.get(ret.sales_invoice_id, Decimal("0")) + sales_return_net_amount(ret)
+    returned_portions = _returned_revaluation_portions(return_rows)
     # إيصالات فعّالة حتى التاريخ — نفس قاعدة تقرير الأعمار: المعكوسة
     # تخصم قبل تاريخ عكسها فقط.
     receipt_qs = CustomerReceipt.objects.filter(company=company, customer=customer)
@@ -626,6 +682,7 @@ def _customer_invoice_carrying_remaining(
         customer,
         posted=posted,
         returns=returns,
+        returned_portions=returned_portions,
         stored=stored,
         pool=pool,
         as_of_date=as_of_date,
@@ -688,6 +745,13 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         per_customer[ret.sales_invoice_id] = per_customer.get(ret.sales_invoice_id, Decimal("0")) + (
             sales_return_net_amount(ret)
         )
+    # نصيب فروق إعادة التقييم الذي خرج مع المرتجعات السابقة، لكل عميل وفاتورة.
+    returned_portions = defaultdict(dict)
+    invoice_customers = {ret.sales_invoice_id: ret.customer_id for ret in return_rows}
+    for invoice_id, portion in _returned_revaluation_portions(return_rows).items():
+        customer_id = invoice_customers.get(invoice_id)
+        if customer_id is not None:
+            returned_portions[customer_id][invoice_id] = portion
 
     # إيصالات فعّالة حتى التاريخ: المعكوسة كانت فعّالة قبل تاريخ عكسها،
     # فتُخصم من فواتيرها في تقرير تاريخي سابق للعكس (وإلا انتفخت ذمم 1100
@@ -830,6 +894,7 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     return {
         "posted": posted,
         "returns": returns,
+        "returned_portions": returned_portions,
         "stored": stored,
         "pool": pool,
         "refund_leftover": refund_leftover,
@@ -848,6 +913,7 @@ def _carrying_from_parts(
     branch=None,
     opening_balance=None,
     refund_leftover=Decimal("0"),
+    returned_portions=None,
 ):
     """حساب المتبقي بالقيمة الدفترية من أجزاء محمّلة — بلا أي استعلام."""
     from currency.services import _cumulative_invoice_difference, _settled_revaluation_portion
@@ -897,15 +963,17 @@ def _carrying_from_parts(
         unsettled_orig = owed_orig - settled
         cumulative = Decimal("0")
         settled_portion = Decimal("0")
+        returned_portion = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
             cumulative = _cumulative_invoice_difference("SALES", inv.pk, as_of_date=as_of_date)
             settled_portion = _settled_revaluation_portion("SALES", inv.pk, as_of_date=as_of_date)
+            returned_portion = (returned_portions or {}).get(inv.pk, Decimal("0"))
         # التجمع نقد محصّل فعلًا، وقيدُه خفّض 1100 بكامل النقد؛ فيُوزَّع
         # على القيمة الدفترية غير المسددة لا على الأصلي. توزيع فرق
         # إعادة التقييم تناسبيًا بعد خصم النقد كاملًا من الأصلي كان
         # يخصم نصيب التحصيل من الفرق مرتين (مثال: دفترية 1,050,000
         # وتحصيل غير مخصص 210,000 فيظهر 829,500 بدل 840,000).
-        carrying_unsettled = unsettled_orig + cumulative - settled_portion
+        carrying_unsettled = unsettled_orig + cumulative - settled_portion - returned_portion
         pool_take = (
             min(pool, max(carrying_unsettled, Decimal("0"))) if unsettled_orig > 0 and pool > 0 else Decimal("0")
         )
@@ -3216,11 +3284,10 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 "مرتجع بيع بلا فاتورة أصل يتطلب اعتماد مدير — صلاحية الترحيل وحدها لا تكفي. "
                 "اربط المرتجع بفاتورته الأصلية، أو رحّله من حساب مدير يملك صلاحية اعتماد المبيعات."
             )
-    # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
-    # منسوخة من الفاتورة بعملتها، وترحيلها كأنها بالأساسي يرحّل
-    # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
-    if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.currency_id is not None:
-        raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
+    # مرتجع فاتورة بعملة أجنبية مدعوم: بنود المرتجع بعملة الفاتورة،
+    # وإجمالياته تُحوَّل للأساسي بسعر صرفها عند الترحيل، وذمة العميل
+    # تُخفَّض بقيمتها الدفترية (الأصلية + نصيبها من إعادة التقييم)
+    # والفرق فرق عملة — كما في مرتجع الموردين.
     # الفاتورة الأصلية يجب أن تكون مرحّلة: مرتجع على مسودة لم تُرحَّل بعد
     # كان يُرحَّل ويصرف نقدًا مقابل بيع لم يدخل الدفاتر ولا خرج من المخزون.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.status != SalesInvoice.Status.POSTED:
@@ -3283,8 +3350,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     f"نسبة ضريبة بند المرتجع ({line.tax_rate}%) لا تساوي نسبة ضريبة بند الفاتورة "
                     f"({line.invoice_line.tax_rate}%) للمنتج {line.product.name} — المرتجع يعكس ضريبة البيع."
                 )
-        if line.invoice_line_id and line.invoice_line.invoice.currency_id is not None:
-            raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
         if line.invoice_line_id and line.invoice_line.invoice.status != SalesInvoice.Status.POSTED:
             raise ValueError("بند الفاتورة الأصلية غير مرحّل — لا يُرحَّل مرتجع عليه.")
         # سقف كمية المنتج على الفاتورة: بنود هذا المرتجع (مرتبطة أو لا)
@@ -3326,6 +3391,29 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     )
     assign_number(sales_return, "sales_return_counter", "SR")
     compute_return_totals(sales_return)
+    # مرتجع فاتورة أجنبية: compute_return_totals يحسب بعملة الفاتورة
+    # (بنود المرتجع منسوخة من بنودها بعملتها). الدفاتر بالأساسي دائمًا
+    # كالفاتورة: تُحوَّل الإجماليات هنا بسعر صرف الفاتورة قبل أي فحص
+    # سقف أو قيد، وتبقى الإجماليات الأجنبية محفوظة للقيد.
+    fx_invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    fx_rate = _invoice_exchange_rate(fx_invoice) if fx_invoice is not None else Decimal("1")
+    is_fc = fx_invoice is not None and fx_rate != Decimal("1")
+    totals_fc = None
+    if is_fc:
+        totals_fc = {
+            "subtotal": sales_return.subtotal,
+            "discount_total": sales_return.discount_total,
+            "adjustments_total": sales_return.adjustments_total or Decimal("0"),
+            "tax_total": sales_return.tax_total,
+            "total": sales_return.total,
+        }
+        for field, value in totals_fc.items():
+            setattr(sales_return, field, (Decimal(str(value)) * fx_rate).quantize(CENT, rounding=ROUND_HALF_UP))
+        # سطور بنود الإضافة/الخصم المرنة بعملة الفاتورة كذلك.
+        sales_return._adjustment_account_lines = [
+            (account, (Decimal(str(amount)) * fx_rate).quantize(CENT, rounding=ROUND_HALF_UP))
+            for account, amount in getattr(sales_return, "_adjustment_account_lines", [])
+        ]
 
     # لا يمكن رد كمية أكبر مما بِيع في بند الفاتورة الأصلي.
     # BUG-037: قفل بنود الفاتورة الأصلية أولًا — مرتجعان متزامنان
@@ -3510,17 +3598,35 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # على 1140، والمردود للعميل/الخزينة هو الصافي بعد الخصم فقط.
     # أساس الخصم يشمل البنود المرنة كما في الفاتورة الأصلية.
     wht_return = Decimal("0")
+    wht_return_fc = Decimal("0")
     if sales_return.sales_invoice_id and (sales_return.sales_invoice.wht_rate or Decimal("0")) > 0:
-        wht_return = (net_sales * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(
-            CENT, rounding=ROUND_HALF_UP
-        )
+        if is_fc:
+            # خصم المنبع نسبة على صافي بعملة الفاتورة، ويُحوَّل بسعرها.
+            net_sales_fc = totals_fc["subtotal"] - totals_fc["discount_total"]
+            wht_return_fc = (net_sales_fc * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+            wht_return = (wht_return_fc * fx_rate).quantize(CENT, rounding=ROUND_HALF_UP)
+        else:
+            wht_return = (net_sales * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+            wht_return_fc = wht_return
     refund_total = sales_return.total - wht_return
+    refund_fc = (totals_fc["total"] - wht_return_fc) if is_fc else refund_total
     journal_lines = []
     if product_net != 0:
         # الإيراد المعكوس على حساب إيراد كل صنف (منتج > فئة > 4000)،
         # وصافي كل بند يوزّع ليجمّع إلى صافي المرتجع بالضبط.
         resolver = ProductAccountResolver(company)
-        net_shares = distribute_total([(line.line_total or Decimal("0")) for line in lines], product_net)
+        # بنود المرتجع بعملة الفاتورة؛ صافي الإيراد للأساسي يوزَّع على
+        # صافي كل بند محوَّلًا بسعر الفاتورة (كترحيل الفاتورة نفسها).
+        gross_basis = (
+            [((line.line_total or Decimal("0")) * fx_rate).quantize(CENT, rounding=ROUND_HALF_UP) for line in lines]
+            if is_fc
+            else [(line.line_total or Decimal("0")) for line in lines]
+        )
+        net_shares = distribute_total(gross_basis, product_net)
         revenue_groups = {}
         for line, share in zip(lines, net_shares):
             if share == 0:
@@ -3557,6 +3663,12 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 "credit": -sales_return.tax_total if sales_return.tax_total < 0 else Decimal("0"),
             }
         )
+    # سطر المقابل (الذمة أو الخزينة): للفاتورة الأجنبية هو القيمة الدفترية
+    # للجزء المرتجع (الأصلية + نصيبه من إعادة التقييم) في مرتجع على
+    # الذمة، وقيمة النقد الخارجة بسعر تاريخ المرتجع في الرد النقدي —
+    # والفرق عن عكس الإيراد بسعر الفاتورة فرق عملة.
+    counterpart = refund_total
+    counterpart_fc = Decimal("0")
     if sales_return.treasury_account is not None:
         # رد نقدي من الخزينة — تحقق من الرصيد وحدّثه.
         from treasury.models import TreasuryAccount
@@ -3567,18 +3679,64 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         # الرصيد السالب نفسها في post_journal (رصيد الأستاذ حتى تاريخ
         # المرتجع) فيتوقف برد 409 يطلب تأكيدًا صريحًا بدل حظر دائم.
         refund_account = locked.account
+        if is_fc:
+            from currency.services import get_rate_for_date
+
+            cash_rate = get_rate_for_date(company, fx_invoice.currency, sales_return.return_date) or fx_rate
+            counterpart = (refund_fc * Decimal(str(cash_rate))).quantize(CENT, rounding=ROUND_HALF_UP)
+            counterpart_fc = refund_fc
     elif sales_return.customer is not None:
         refund_account = get_account(company, "1100")
+        if is_fc:
+            counterpart = _sales_return_carrying_portion(company, fx_invoice, refund_fc, fx_rate)
+            counterpart_fc = refund_fc
     else:
         raise ValueError("المرتجع يحتاج عميلًا أو حساب خزينة لرد المبلغ.")
-    if refund_total != 0:
-        journal_lines.append(
-            {
-                "account": refund_account,
-                "debit": -refund_total if refund_total < 0 else Decimal("0"),
-                "credit": refund_total if refund_total > 0 else Decimal("0"),
-            }
-        )
+    if counterpart != 0:
+        counterpart_line = {
+            "account": refund_account,
+            "debit": -counterpart if counterpart < 0 else Decimal("0"),
+            "credit": counterpart if counterpart > 0 else Decimal("0"),
+        }
+        if counterpart_fc > 0 and counterpart > 0:
+            counterpart_line["credit_fc"] = counterpart_fc
+        elif counterpart_fc < 0 and counterpart < 0:
+            counterpart_line["debit_fc"] = -counterpart_fc
+        journal_lines.append(counterpart_line)
+    if is_fc:
+        # عكس الإيراد والضريبة بسعر الفاتورة (ما سُجّل فعلًا)، والمقابل
+        # بالقيمة الدفترية أو نقد اليوم: الفرق فرق عملة. الجزء الناتج عن
+        # إعادة تقييم سابقة يُعكس على حساب الفرق غير المحقق (4720/5720)
+        # فلا يبقى رصيد معلّق على فاتورة اختفت، والباقي فرق محقق
+        # (4710/5710) — نفس حسابي الفرق المستخدمين في التحصيل والسداد.
+        from currency.services import _cumulative_invoice_difference
+
+        original_portion = (refund_fc * fx_rate).quantize(CENT, rounding=ROUND_HALF_UP)
+        reval_share = (counterpart - original_portion).quantize(CENT, rounding=ROUND_HALF_UP)
+        if reval_share != 0:
+            cumulative = _cumulative_invoice_difference("SALES", fx_invoice.pk)
+            # لا يُعكس من غير المحقق أكثر مما حُمّل عليه فعلًا.
+            if reval_share > 0:
+                reval_share = min(reval_share, max(cumulative, Decimal("0")))
+            else:
+                reval_share = max(reval_share, min(cumulative, Decimal("0")))
+        if reval_share > 0:
+            journal_lines.append(
+                {"account": get_or_create_account(company, "4720"), "debit": reval_share, "credit": Decimal("0")}
+            )
+        elif reval_share < 0:
+            journal_lines.append(
+                {"account": get_or_create_account(company, "5720"), "debit": Decimal("0"), "credit": -reval_share}
+            )
+        realized = (counterpart - original_portion - reval_share).quantize(CENT, rounding=ROUND_HALF_UP)
+        if realized > 0:
+            journal_lines.append(
+                {"account": get_or_create_account(company, "5710"), "debit": realized, "credit": Decimal("0")}
+            )
+        elif realized < 0:
+            journal_lines.append(
+                {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": -realized}
+            )
     if wht_return != 0:
         journal_lines.append(
             {
@@ -3602,11 +3760,17 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         source_type="sales_return",
         source_id=str(sales_return.pk),
         created_by=created_by,
+        currency=fx_invoice.currency if is_fc else None,
+        # سعر القيد = القيمة الدفترية لكل وحدة أجنبية مرتجعة، فيتسق سطر
+        # الذمة (بالقيمة الدفترية) مع مبلغه الأجنبي كما في مرتجع الموردين.
+        exchange_rate=(
+            (counterpart / refund_fc) if is_fc and refund_fc > 0 and counterpart > 0 else (fx_rate if is_fc else None)
+        ),
         branch=sales_return.branch,
     )
     if sales_return.treasury_account is not None:
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
-        locked.current_balance -= refund_total
+        locked.current_balance -= counterpart
         locked.save(update_fields=["current_balance"])
     sales_return.journal_entry = entry
     sales_return.status = SalesReturn.Status.POSTED

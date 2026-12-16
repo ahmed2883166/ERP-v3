@@ -346,6 +346,28 @@ def _kind_net(rows, kind):
     return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _clearing_codes(company):
+    """أكواد حساب جاري بين الفروع (1900) وفروعه.
+
+    1900 أصل في الدليل لأن رصيده المدين مستحق على الفرع المستلم؛ لكن
+    الفرع المستلم نفسه يحمل الرصيد دائنًا (عليه للفرع المرسل)، فتصنيفه
+    أصلًا يُظهره بأصل سالب. ميزانية الفرع تعيد تصنيفه حسب اتجاه الرصيد،
+    بينما يبقى موحدًا على مستوى الشركة (طرفا التحويل يتقاصّان = صفر).
+    """
+    accounts = list(ChartOfAccount.objects.filter(company=company).values("code", "parent__code"))
+    parent_of = {a["code"]: a["parent__code"] for a in accounts}
+    codes = set()
+    for code in parent_of:
+        node, seen = code, set()
+        while node and node not in seen:
+            if node == "1900":
+                codes.add(code)
+                break
+            seen.add(node)
+            node = parent_of.get(node)
+    return codes
+
+
 def balance_sheet(company, as_of_date, branch=None) -> dict:
     """الميزانية في تاريخ: أصول = خصوم + حقوق ملكية + صافي ربح كل الفترات.
 
@@ -359,6 +381,18 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     assets = _kind_net(rows, "asset")
     liabilities = _kind_net(rows, "liability")
     equity = _kind_net(rows, "equity")
+    if branch is not None:
+        # جاري بين الفروع في ميزانية الفرع: دائن (الفرع المستلم) التزامٌ
+        # عليه للفرع المرسل لا أصل سالب، ومدين (المرسل) يبقى أصلًا.
+        # الإعادة تصنيف لا تُغيّر المعادلة: النقل بين البندين متساوٍ.
+        clearing_codes = _clearing_codes(company)
+        clearing = Decimal("0")
+        for row in rows:
+            if row["code"] in clearing_codes:
+                clearing += Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+        if clearing < 0:
+            assets -= clearing
+            liabilities += -clearing
     # صافي ربح كل الفترات = إيرادات − كل المصروفات.
     revenue = _kind_net(rows, "revenue")
     expenses = _kind_net(rows, "expense")

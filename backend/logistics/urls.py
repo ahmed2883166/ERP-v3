@@ -2,6 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    CityViewSet,
     DriverCustodyViewSet,
     DriverViewSet,
     InsuranceReleaseViewSet,
@@ -27,6 +28,7 @@ from .views import (
 )
 
 router = DefaultRouter()
+router.register("cities", CityViewSet)
 router.register("vehicles", VehicleViewSet)
 router.register("drivers", DriverViewSet)
 router.register("shipments", ShipmentViewSet)

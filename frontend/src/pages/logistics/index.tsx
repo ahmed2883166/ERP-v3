@@ -77,7 +77,9 @@ function useCommon() {
   const treasury = useLoad<TreasuryAccount[]>(() => apiGet(`/treasury/accounts/?company=${companyId ?? 0}`), [companyId]);
   const vehicles = useLoad<Row[]>(() => apiGet(`/logistics/vehicles/?company=${companyId ?? 0}`), [companyId]);
   const drivers = useLoad<Row[]>(() => apiGet(`/logistics/drivers/?company=${companyId ?? 0}`), [companyId]);
-  return { companyId, customers, suppliers, branches, employees, treasury, vehicles, drivers };
+  // أسماء البلاد: مصدر «من/إلى» في أسعار الخطوط (وفي الشحنة الجديدة).
+  const cities = useLoad<Row[]>(() => apiGet(`/logistics/cities/?company=${companyId ?? 0}`), [companyId]);
+  return { companyId, customers, suppliers, branches, employees, treasury, vehicles, drivers, cities };
 }
 
 function Select({ label, value, onChange, options, required }: { label: string; value: string; onChange: (v: string) => void; options: { id: number | string; name: string }[]; required?: boolean }) {
@@ -500,7 +502,7 @@ export function RoutePricesPage() {
   const prices = useLoad<Row[]>(() => apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`), [common.companyId]);
   const profiles = useLoad<Row[]>(() => apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`), [common.companyId]);
   const agreements = useLoad<Row[]>(() => apiGet(`/logistics/owner-agreements/?company=${common.companyId ?? 0}`), [common.companyId]);
-  const [price, setPrice] = useState<Row>({ branch: "", shipper: "", origin: "", destination: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" });
+  const [price, setPrice] = useState<Row>({ branch: "", shipper: "", from_city: "", to_city: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" });
   const [profile, setProfile] = useState<Row>({ customer: "", delegate: "", notes: "" });
   const [agreement, setAgreement] = useState<Row>({ owner: "", withholding_type: "INSURANCE", withholding_rate: "0", withholding_fixed: "0", release_month: "12", release_day: "31", notes: "" });
   // معرّف السجل الجاري تعديله لكل نموذج: null = إضافة جديدة.
@@ -534,8 +536,8 @@ export function RoutePricesPage() {
     setPrice({
       branch: p.branch ? String(p.branch) : "",
       shipper: String(p.shipper ?? ""),
-      origin: p.origin ?? "",
-      destination: p.destination ?? "",
+      from_city: p.from_city ? String(p.from_city) : "",
+      to_city: p.to_city ? String(p.to_city) : "",
       vehicle_type: p.vehicle_type ?? "",
       price: String(p.price ?? ""),
       effective_from: p.effective_from ?? today(),
@@ -560,15 +562,15 @@ export function RoutePricesPage() {
     });
   };
   return <div><PageHeader title="أسعار خطوط السير وبيانات الشركات" subtitle="لكل شركة أسعارها ومندوبها وبنود إضافات وخصومات فاتورتها؛ الأسعار القديمة تبقى محفوظة ولا تغيّر بوالص سابقة." /><ErrorBox message={error} />{notice && <div className="success-box">{notice}</div>}
-    <Card title={priceEdit !== null ? "تعديل سعر خط" : "سعر خط جديد"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/route-prices/", { ...price, branch: price.branch ? Number(price.branch) : null, shipper: Number(price.shipper), effective_to: price.effective_to || null }, "تم حفظ سعر الخط", async () => prices.setData(await apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`)), priceEdit)}>
+    <Card title={priceEdit !== null ? "تعديل سعر خط" : "سعر خط جديد"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/route-prices/", { ...price, branch: price.branch ? Number(price.branch) : null, shipper: Number(price.shipper), from_city: price.from_city ? Number(price.from_city) : null, to_city: price.to_city ? Number(price.to_city) : null, effective_to: price.effective_to || null }, "تم حفظ سعر الخط", async () => prices.setData(await apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`)), priceEdit)}>
       <Select label="الشركة" required value={price.shipper} onChange={(v) => setPrice({ ...price, shipper: v })} options={common.customers.data ?? []} /><Select label="الفرع" value={price.branch} onChange={(v) => setPrice({ ...price, branch: v })} options={common.branches.data ?? []} />
-      <Field label="من" required value={price.origin} onChange={(v) => setPrice({ ...price, origin: v })} /><Field label="إلى" required value={price.destination} onChange={(v) => setPrice({ ...price, destination: v })} />
+      <Select label="من (بلد)" required value={price.from_city} onChange={(v) => setPrice({ ...price, from_city: v })} options={(common.cities.data ?? []).map((c) => ({ id: c.id, name: c.name }))} /><Select label="إلى (بلد)" required value={price.to_city} onChange={(v) => setPrice({ ...price, to_city: v })} options={(common.cities.data ?? []).map((c) => ({ id: c.id, name: c.name }))} />
       <Field label="نوع العربية" value={price.vehicle_type} onChange={(v) => setPrice({ ...price, vehicle_type: v })} /><Field label="السعر" required type="number" value={price.price} onChange={(v) => setPrice({ ...price, price: v })} />
       <DateField label="ساري من" value={price.effective_from} onChange={(v) => setPrice({ ...price, effective_from: v })} /><DateField label="ساري إلى" value={price.effective_to} onChange={(v) => setPrice({ ...price, effective_to: v })} />
       <button type="submit" className="btn btn-primary" disabled={priceEdit !== null ? !canEdit : !canCreate}>{priceEdit !== null ? "حفظ التعديل" : "حفظ السعر"}</button>
-      {priceEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setPriceEdit(null); setPrice({ branch: "", shipper: "", origin: "", destination: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" }); }}>إلغاء التعديل</button>}
+      {priceEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setPriceEdit(null); setPrice({ branch: "", shipper: "", from_city: "", to_city: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" }); }}>إلغاء التعديل</button>}
     </form></Card>
-    <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th>{canEdit && <th></th>}</tr></thead><tbody>{(prices.data ?? []).map((p) => <tr key={p.id}><td className="nowrap"><strong>{p.shipper_name}</strong></td><td>{p.origin} ← {p.destination}</td><td>{p.vehicle_type || "الكل"}</td><td>{money(p.price)}</td><td>{fmtDateDMY(p.effective_from)}</td><td>{p.effective_to ? fmtDateDMY(p.effective_to) : "مفتوح"}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startPriceEdit(p)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
+    <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th>{canEdit && <th></th>}</tr></thead><tbody>{(prices.data ?? []).map((p) => <tr key={p.id}><td className="nowrap"><strong>{p.shipper_name}</strong></td><td>{(p.from_city_name || p.origin) || "—"} ← {(p.to_city_name || p.destination) || "—"}</td><td>{p.vehicle_type || "الكل"}</td><td>{money(p.price)}</td><td>{fmtDateDMY(p.effective_from)}</td><td>{p.effective_to ? fmtDateDMY(p.effective_to) : "مفتوح"}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startPriceEdit(p)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
     <Card title={profileEdit !== null ? "تعديل مندوب الشركة" : "مندوب كل شركة"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/shipper-profiles/", { customer: Number(profile.customer), delegate: profile.delegate ? Number(profile.delegate) : null, notes: profile.notes }, "تم حفظ مندوب الشركة", async () => profiles.setData(await apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`)), profileEdit)}>
       <Select label="الشركة" required value={profile.customer} onChange={(v) => setProfile({ ...profile, customer: v })} options={common.customers.data ?? []} /><Select label="المندوب من طرفنا" value={profile.delegate} onChange={(v) => setProfile({ ...profile, delegate: v })} options={(common.employees.data ?? []).map((x) => ({ id: x.id, name: x.full_name_ar }))} /><button type="submit" className="btn btn-primary" disabled={profileEdit !== null ? !canEdit : !canCreate}>{profileEdit !== null ? "حفظ التعديل" : "حفظ المندوب"}</button>
       {profileEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setProfileEdit(null); setProfile({ customer: "", delegate: "", notes: "" }); }}>إلغاء التعديل</button>}

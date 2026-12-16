@@ -29,6 +29,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { DocumentChatter } from "../components/DocumentChatter";
 import { AttachmentsCard } from "../components/Attachments";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
@@ -56,6 +57,7 @@ export default function SalesOrdersPage() {
 
   // مستند مفتوح لقائمة مرفقاته (كان أمر البيع بلا واجهة مرفقات أصلًا).
   const [attachFor, setAttachFor] = useState<{ id: number; number?: string | null } | null>(null);
+  const [historyFor, setHistoryFor] = useState<{ id: number; number?: string | null } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -299,6 +301,13 @@ export default function SalesOrdersPage() {
                         >
                           {attachFor?.id === o.id ? "إخفاء" : "مرفقات"}
                         </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary"
+                          onClick={() => setHistoryFor(historyFor?.id === o.id ? null : o)}
+                        >
+                          {historyFor?.id === o.id ? "إخفاء السجل" : "سجل"}
+                        </button>
                       </td>
                       {showActions && (
                         <td className="row-actions">
@@ -342,6 +351,11 @@ export default function SalesOrdersPage() {
               </table>
             </div>
           )}
+        </Card>
+      )}
+      {historyFor && (
+        <Card title={`سجل أمر البيع ${historyFor.number ?? historyFor.id}`}>
+          <DocumentChatter endpoint={`/retail/orders/${historyFor.id}/history/`} />
         </Card>
       )}
       {attachFor && (

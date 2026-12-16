@@ -5073,6 +5073,10 @@ def post_stock_adjustment(
                 f"المنتج {line.product.name} متتبع بالسيريال — التسوية "
                 "الكمية غير مدعومة له؛ أدر سيريالاته بالبيع/المرتجع/التحويل."
             )
+        # منتج خدمة لا مخزون له: التسوية كانت تُنشئ له رصيدًا وقيد 1200/4200
+        # وهميًا — نفس ما يرفضه الافتتاحي وإذن الاستلام.
+        if line.product.is_service:
+            raise ValueError(f"المنتج {line.product.name} منتج خدمة بلا مخزون — لا تُسوّى كميًا.")
     gain_value = Decimal("0")
     loss_value = Decimal("0")
     gain_entries = []

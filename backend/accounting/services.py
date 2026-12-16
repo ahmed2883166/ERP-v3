@@ -244,18 +244,29 @@ def journal_reversal_flips(entry_ids) -> dict:
     return flips
 
 
-def entry_active_as_of(entry_id, flips, as_of_date) -> bool:
+def entry_active_as_of(entry_id, flips, as_of_date, entry_status=None) -> bool:
     """هل القيد فعّال في تاريخ معيّن؟ (القلبات المؤرخة حتى التاريخ فقط).
 
     قيد بلا رابط فعّال دائمًا، وقيد عُكس لاحقًا كان فعّالًا قبل تاريخ
     العكس، وقيد عُكس ثم أُعيد (عكس العكس) عاد فعّالًا من تاريخ الإعادة.
+    العكس في يوم الحركة نفسه يلغيها من ذلك اليوم (القلبة تُحتسب عند
+    تاريخها لا بعده).
+
+    entry_status: حالة القيد. قيد حالته REVERSED بلا قيد عكس مسجَّل
+    (بيانات قديمة/عكس خارج المسار) لا يُعرف تاريخ عكسه، فيُعامل
+    كملغًى من تاريخ حركته نفسه — وهو سلوك الفلتر القديم، فلا يظهر
+    خصمًا في أعمار اليوم.
     """
     if entry_id is None:
         return True
     net = 1
+    recorded = False
     for flip_date, sign in flips.get(entry_id, []):
+        recorded = True
         if flip_date <= as_of_date:
             net += sign
+    if not recorded and entry_status == JournalEntry.Status.REVERSED:
+        return False
     return net > 0
 
 

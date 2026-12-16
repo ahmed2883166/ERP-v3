@@ -4271,14 +4271,16 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مبيعات", "عكس مرتجع مبيعات"
             ):
                 if date_from <= move_date <= date_to:
+                    # العميل مدين بالفاتورة ودائن بالمرتجع/التحصيل:
+                    # الأثر السالب على ذمته دائن لا مدين.
                     events.append(
                         (
                             move_date,
                             2,
                             label,
                             ret.number,
-                            -delta if delta < 0 else Decimal("0"),
                             delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
                             delta,
                         )
                     )
@@ -4301,8 +4303,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             3,
                             label,
                             rcpt.number,
-                            -delta if delta < 0 else Decimal("0"),
                             delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
                             delta,
                         )
                     )

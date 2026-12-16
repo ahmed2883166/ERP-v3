@@ -1859,10 +1859,20 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
             returns_qs.filter(status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED))
             .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
             .filter(return_date__lte=as_of_date)
+            .select_related("journal_entry")
         )
         return_flips = journal_reversal_flips([ret.journal_entry_id for ret in candidates])
         returns_qs = PurchaseReturn.objects.filter(
-            pk__in=[ret.pk for ret in candidates if entry_active_as_of(ret.journal_entry_id, return_flips, as_of_date)]
+            pk__in=[
+                ret.pk
+                for ret in candidates
+                if entry_active_as_of(
+                    ret.journal_entry_id,
+                    return_flips,
+                    as_of_date,
+                    entry_status=ret.journal_entry.status if ret.journal_entry_id else None,
+                )
+            ]
         )
     returns, returns_wht = _returns_net_of_wht(returns_qs)
     # مدفوعات فعّالة حتى التاريخ: الدفعة المعكوسة كانت فعّالة قبل تاريخ
@@ -1888,7 +1898,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
                 | Q(treasury_transaction__journal_entry__isnull=True)
                 | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
             )
-            .select_related("treasury_transaction")
+            .select_related("treasury_transaction__journal_entry")
         )
         payment_flips = journal_reversal_flips(
             [p.treasury_transaction.journal_entry_id if p.treasury_transaction_id else None for p in candidates]
@@ -1901,6 +1911,11 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
                 p.treasury_transaction.journal_entry_id if p.treasury_transaction_id else None,
                 payment_flips,
                 as_of_date,
+                entry_status=(
+                    p.treasury_transaction.journal_entry.status
+                    if p.treasury_transaction_id and p.treasury_transaction.journal_entry_id
+                    else None
+                ),
             )
         }
     stored_qs = PaymentAllocation.objects.filter(

@@ -70,7 +70,7 @@ from .tax_data import (
     EGYPT_LAW_7_2024_EXEMPTION,
     EGYPT_LAW_7_2024_VALID_FROM,
 )
-from .tax_packs import get_tax_pack, pack_insurance_config
+from .tax_packs import contract_types_for_country, get_tax_pack, named_contract_type_codes, pack_insurance_config
 
 CENT = Decimal("0.01")
 
@@ -2938,6 +2938,167 @@ def _assert_company_document_branch(branch, *, scope, department, employees, doc
         raise ValidationError(f"{document} تضم موظفًا من فرع آخر خارج نطاقك.")
 
 
+def resolve_contract_type_filter(company, contract_type):
+    """يتحقق أن نوع العقد معرّف لبلد الشركة، ويعيد (الكود، هل هو «أخرى» اليدوي).
+
+    أنواع العقود تخص البلد (hr/tax_packs.py): شركة بلا تعريف لبلدها لا تقبل
+    نوعًا ولا تعرض الفلتر — فلا تتسرب أنواع مصرية إلى شركة سعودية.
+    """
+    code = (contract_type or "").strip()
+    if not code:
+        return "", False
+    entries = contract_types_for_country(company.country)
+    if not entries:
+        raise ValidationError(
+            {
+                "contract_type": (
+                    f"لا أنواع عقود معرّفة لبلد الشركة ({company.country})؛ قرار الزيادة بنوع عقد غير متاح لهذه الشركة."
+                )
+            }
+        )
+    entry = next((item for item in entries if item["code"] == code), None)
+    if entry is None:
+        names = "، ".join(item["name_ar"] for item in entries)
+        raise ValidationError({"contract_type": f"نوع العقد ({code}) غير معرّف لبلد الشركة؛ المتاح: {names}."})
+    return code, bool(entry.get("manual"))
+
+
+def contract_type_matches(company, employee, code, manual):
+    """هل الموظف داخل نوع العقد المطلوب؟ «أخرى» = من نوعه خارج الأنواع المسماة."""
+    if not code:
+        return True
+    if manual:
+        return employee.contract_type not in named_contract_type_codes(company.country)
+    return employee.contract_type == code
+
+
+def _resolve_salary_increase_employees(
+    company, *, scope, department, listed, contract_type, excluded_ids=(), branch=None
+):
+    """موظفو قرار الزيادة: النطاق، ثم نوع العقد، ثم الفرع، ثم الاستبعادات.
+
+    مصدر واحد للتطبيق والمعاينة، فلا يختلف ما يراه المستخدم قبل الاعتماد
+    عمّا يُطبَّق فعلًا.
+    """
+    code, manual = resolve_contract_type_filter(company, contract_type)
+    if manual and scope != SalaryIncreaseDecision.Scope.LIST:
+        raise ValidationError(
+            {"contract_type": "نوع العقد «أخرى» اختيار يدوي للموظفين؛ اختر النطاق «قائمة موظفين» وعلّم الموظفين."}
+        )
+    employees = list(_scope_employees(company, scope, department, listed))
+    if code:
+        if scope == SalaryIncreaseDecision.Scope.LIST:
+            # اختيار يدوي خارج النوع = خطأ صريح، لا إسقاط صامت لموظف علّمه المستخدم.
+            outside = [emp for emp in employees if not contract_type_matches(company, emp, code, manual)]
+            if outside:
+                names = "، ".join(f"{emp.code} {emp.full_name_ar}" for emp in outside[:5])
+                more = " وآخرون" if len(outside) > 5 else ""
+                raise ValidationError(
+                    {"employees": f"موظفون خارج نوع العقد المختار: {names}{more}؛ راجع القائمة أو غيّر نوع العقد."}
+                )
+        else:
+            employees = [emp for emp in employees if contract_type_matches(company, emp, code, manual)]
+    if branch is not None:
+        employees = [emp for emp in employees if emp.branch_id == branch.pk]
+    excluded = set(excluded_ids or ())
+    employees = [emp for emp in employees if emp.pk not in excluded]
+    return employees
+
+
+def _increase_new_salary(previous, increase_type, value):
+    """الراتب الجديد من الأساسي: نسبة من الأساسي، أو مبلغ ثابت يُضاف إليه."""
+    if increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT:
+        return money(previous * (Decimal("1") + value / Decimal("100")))
+    return money(previous + value)
+
+
+def preview_salary_increase(
+    company,
+    *,
+    scope,
+    increase_type,
+    value,
+    effective_year,
+    effective_month,
+    department=None,
+    employees=(),
+    excluded_employees=(),
+    contract_type="",
+    branch=None,
+):
+    """معاينة أثر قرار الزيادة قبل الاعتماد — بلا أي كتابة في قاعدة البيانات.
+
+    نفس موظفي التطبيق ونفس الحساب: الأساس هو الراتب الساري قبل السريان
+    بيوم، والزيادة تُحسب لموظفي نوع العقد المختار فقط.
+    """
+    decision = SalaryIncreaseDecision(
+        company=company,
+        scope=scope,
+        department=department,
+        contract_type=(contract_type or "").strip(),
+        increase_type=increase_type,
+        value=value,
+        effective_year=effective_year,
+        effective_month=effective_month,
+    )
+    decision.clean()
+    resolved = _resolve_salary_increase_employees(
+        company,
+        scope=scope,
+        department=department,
+        listed=list(employees),
+        contract_type=decision.contract_type,
+        excluded_ids=[emp.pk for emp in excluded_employees],
+        branch=branch,
+    )
+    effective = decision.effective_date
+    day_before = effective - timedelta(days=1)
+    rows = []
+    blockers = []
+    total_previous = Decimal("0")
+    total_increase = Decimal("0")
+    total_new = Decimal("0")
+    for employee in resolved:
+        previous = money(salary_for_date(employee, day_before))
+        new_salary = _increase_new_salary(previous, increase_type, value)
+        increase = money(new_salary - previous)
+        total_previous += previous
+        total_increase += increase
+        total_new += new_salary
+        rows.append(
+            {
+                "employee": employee.pk,
+                "code": employee.code,
+                "name": employee.full_name_ar,
+                "contract_type": employee.contract_type,
+                "previous_salary": str(previous),
+                "increase": str(increase),
+                "new_salary": str(new_salary),
+            }
+        )
+        if employee.salary_history.filter(effective_date__gte=effective).exists():
+            blockers.append(
+                {
+                    "employee": employee.pk,
+                    "code": employee.code,
+                    "name": employee.full_name_ar,
+                    "message": "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ التطبيق سيرفض حتى يُحل.",
+                }
+            )
+    return {
+        "contract_type": decision.contract_type,
+        "effective_date": effective,
+        "count": len(rows),
+        "rows": rows,
+        "totals": {
+            "previous": str(money(total_previous)),
+            "increase": str(money(total_increase)),
+            "new": str(money(total_new)),
+        },
+        "blockers": blockers,
+    }
+
+
 @transaction.atomic
 def approve_salary_increase(decision_id, actor=None, branch=None):
     decision = SalaryIncreaseDecision.objects.select_for_update().get(pk=decision_id)
@@ -2973,6 +3134,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
 
     الراتب السابق = الساري في اليوم قبل السريان (salary_for_date)، فمرتبات
     الشهور السابقة لشهر السريان تبقى بالراتب القديم، وشهر السريان بالجديد.
+    ونوع العقد يضيّق من يدخل القرار (وحده أو داخل النطاق) ويُحفظ على السطر.
     """
     decision = (
         SalaryIncreaseDecision.objects.select_for_update(of=("self",))
@@ -2990,15 +3152,17 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         employees=decision.employees,
         document="قرار الزيادة",
     )
-    employees = list(
-        _scope_employees(decision.company, decision.scope, decision.department, list(decision.employees.all()))
+    employees = _resolve_salary_increase_employees(
+        decision.company,
+        scope=decision.scope,
+        department=decision.department,
+        listed=list(decision.employees.all()),
+        contract_type=decision.contract_type,
+        excluded_ids=decision.excluded_employees.values_list("pk", flat=True),
+        branch=branch,
     )
-    if branch is not None:
-        employees = [emp for emp in employees if emp.branch_id == branch.pk]
-    excluded_ids = set(decision.excluded_employees.values_list("pk", flat=True))
-    employees = [emp for emp in employees if emp.pk not in excluded_ids]
     if not employees:
-        raise ValidationError("لا موظفين في نطاق القرار بعد الاستبعادات؛ لم يُطبَّق شيء.")
+        raise ValidationError("لا موظفين في نطاق القرار بعد نوع العقد والاستبعادات؛ لم يُطبَّق شيء.")
     effective = decision.effective_date
     day_before = effective - timedelta(days=1)
     for employee in employees:
@@ -3009,10 +3173,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
                 "(الثانية تُحسب من الراتب الأصلي فتمحو الأولى)."
             )
         previous = money(salary_for_date(employee, day_before))
-        if decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT:
-            new_salary = money(previous * (Decimal("1") + decision.value / Decimal("100")))
-        else:
-            new_salary = money(previous + decision.value)
+        new_salary = _increase_new_salary(previous, decision.increase_type, decision.value)
         history = EmployeeSalaryHistory.objects.create(
             employee=employee,
             effective_date=effective,
@@ -3032,7 +3193,12 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             employee.save(update_fields=("basic_salary", "updated_at"))
             sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
         SalaryIncreaseLine.objects.create(
-            decision=decision, employee=employee, previous_salary=previous, new_salary=new_salary, history=history
+            decision=decision,
+            employee=employee,
+            contract_type=employee.contract_type,
+            previous_salary=previous,
+            new_salary=new_salary,
+            history=history,
         )
     decision.status = SalaryIncreaseDecision.Status.APPLIED
     decision.applied_by = actor
@@ -3045,7 +3211,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         resource_type="salary_increase_decision",
         object_id=decision.pk,
         label=decision.title,
-        details={"employees": len(employees)},
+        details={"employees": len(employees), "contract_type": decision.contract_type},
     )
     return decision
 

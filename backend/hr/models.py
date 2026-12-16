@@ -15,6 +15,7 @@ from django.db.models import Q
 
 from core.country_features import is_feature_available
 from core.fields import EncryptedCharField
+from hr.tax_packs import contract_type_entry
 
 
 class CompanyScopedModel(models.Model):
@@ -1430,7 +1431,7 @@ class RecruitmentOffer(models.Model):
 
 
 class SalaryIncreaseDecision(CompanyScopedModel):
-    """قرار زيادة راتب جماعية: نسبة أو مبلغ ثابت، بنطاق ومستبعدين وشهر سريان.
+    """قرار زيادة راتب جماعية: نسبة أو مبلغ ثابت، بنطاق ونوع عقد ومستبعدين وشهر سريان.
 
     مسودة ← معتمد ← مُطبَّق (مرة واحدة فقط). التطبيق يكتب سجل راتب مؤرخ
     بسريان أول شهر السريان — فلا يظهر في مرتبات الشهور السابقة.
@@ -1455,6 +1456,12 @@ class SalaryIncreaseDecision(CompanyScopedModel):
     increase_type = models.CharField("نوع الزيادة", max_length=10, choices=IncreaseType.choices)
     value = models.DecimalField("القيمة (نسبة % أو مبلغ)", max_digits=18, decimal_places=4)
     scope = models.CharField("النطاق", max_length=12, choices=Scope.choices, default=Scope.ALL)
+    # نوع العقد الذي يقتصر عليه القرار: فلتر داخل النطاق المختار، والحساب
+    # يجرى لموظفي هذا النوع فقط. حقل نصي بلا choices لأن الأنواع تخص البلد
+    # (hr/tax_packs.py) لا الموديل: شركة سعودية بلا تعريف لأنواع العقود
+    # لا ترى الفلتر ولا تُقبل فيها أنواع مصرية. فاضي = كل الأنواع، وهي
+    # حالة القرارات المحفوظة قبل ربط النطاق بنوع العقد فتبقى تعمل كما هي.
+    contract_type = models.CharField("نوع العقد", max_length=16, blank=True)
     department = models.ForeignKey(
         Department, null=True, blank=True, on_delete=models.PROTECT, related_name="salary_increase_decisions"
     )
@@ -1512,6 +1519,12 @@ class SalaryIncreaseDecision(CompanyScopedModel):
             raise ValidationError({"department": "اختر الإدارة لنطاق «إدارة محددة»."})
         if self.department_id and self.department.company_id != self.company_id:
             raise ValidationError({"department": "الإدارة يجب أن تتبع نفس الشركة."})
+        if self.contract_type:
+            entry = contract_type_entry(self.company.country, self.contract_type)
+            if entry is None:
+                raise ValidationError({"contract_type": "نوع العقد غير معرّف لبلد الشركة."})
+            if entry.get("manual") and self.scope != self.Scope.LIST:
+                raise ValidationError({"contract_type": "نوع العقد «أخرى» يُحدَّد فيه الموظفون يدويًا (قائمة موظفين)."})
 
 
 class SalaryIncreaseLine(models.Model):
@@ -1519,6 +1532,9 @@ class SalaryIncreaseLine(models.Model):
 
     decision = models.ForeignKey(SalaryIncreaseDecision, on_delete=models.PROTECT, related_name="lines")
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="salary_increase_lines")
+    # نوع عقد الموظف وقت التطبيق: القرار يبقى موثقًا بالنوع الذي حُسب عليه
+    # حتى لو تغيّر نوع عقد الموظف بعدين.
+    contract_type = models.CharField("نوع العقد وقت التطبيق", max_length=16, blank=True)
     previous_salary = models.DecimalField("الراتب قبل الزيادة", max_digits=18, decimal_places=4)
     new_salary = models.DecimalField("الراتب بعد الزيادة", max_digits=18, decimal_places=4)
     history = models.ForeignKey(

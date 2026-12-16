@@ -32,6 +32,15 @@ COUNTRY_PACKS = {
             "employee_rate": "11",
             "employer_rate": "18.75",
         },
+        # أنواع العقود التي يُبنى عليها نطاق قرار زيادة الراتب (قانون العمل
+        # المصري). «أخرى» ليست فلترًا تلقائيًا: المستخدم يعلّم الموظفين بنفسه،
+        # والاختيار محصور في من نوعه خارج الأنواع الثلاثة المسماة.
+        "contract_types": [
+            {"code": "permanent", "name_ar": "دائم"},
+            {"code": "fixed", "name_ar": "محدد المدة"},
+            {"code": "temporary", "name_ar": "موقت"},
+            {"code": "other", "name_ar": "أخرى", "manual": True},
+        ],
     },
     "SA": {
         "code": "SA",
@@ -54,6 +63,9 @@ COUNTRY_PACKS = {
             "employee_rate": "0",
             "employer_rate": "2",
         },
+        # لا أنواع عقود معرّفة للسعودية بعد: شاشة قرار الزيادة لا تعرض
+        # فلتر نوع العقد لشركة سعودية، ولا تُقبل فيها أنواع مصرية. تُضاف
+        # حزمة السعودية هنا حين تُعرَّف أنواعها.
     },
 }
 
@@ -71,6 +83,25 @@ GOSI_PENSION_STEPS = [
 ]
 
 GOSI_OLD_PENSION_RATE = "9"
+
+
+def contract_types_for_country(country):
+    """أنواع العقود المعرّفة لبلد — قائمة فارغة لبلد بلا تعريف."""
+    pack = COUNTRY_PACKS.get(country) or {}
+    return [dict(item) for item in (pack.get("contract_types") or [])]
+
+
+def contract_type_entry(country, code):
+    """مدخل نوع العقد في حزمة البلد — None إن لم يكن معرّفًا هناك."""
+    for item in contract_types_for_country(country):
+        if item["code"] == code:
+            return item
+    return None
+
+
+def named_contract_type_codes(country):
+    """أنواع العقود المسماة (كل ما ليس «أخرى» يدويًا)."""
+    return [item["code"] for item in contract_types_for_country(country) if not item.get("manual")]
 
 
 def get_tax_pack(country):

@@ -88,6 +88,7 @@ from .serializers import (
     RecruitmentOfferSerializer,
     RecruitmentRequestSerializer,
     SalaryIncreaseDecisionSerializer,
+    SalaryIncreasePreviewSerializer,
     EmployeeBonusSerializer,
     EmployeeComponentSerializer,
     EmployeeContractSerializer,
@@ -106,11 +107,13 @@ from .serializers import (
     TaxTableSerializer,
     TaxTableVersionSerializer,
 )
+from .tax_packs import contract_types_for_country
 from .services import (
     approve_bonus_run,
     approve_cycle,
     approve_salary_increase,
     apply_salary_increase,
+    preview_salary_increase,
     create_eos_settlement,
     create_recruitment_offer,
     decide_recruitment_offer,
@@ -1978,6 +1981,8 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
         **_HR_CRUD_PERMISSIONS,
         "approve": ("hr", "approve"),
         "apply": ("hr", "post"),
+        "preview": HR_READ,
+        "contract_types": HR_READ,
         "history": HR_READ,
     }
 
@@ -2023,6 +2028,43 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
         before = audit_values(serializer.instance, self.audit_fields)
         decision = serializer.save()
         self.log_audit("update", decision, before=before)
+
+    @action(detail=False, methods=["get"], url_path="contract-types")
+    def contract_types(self, request):
+        """أنواع العقود المعرّفة لبلد الشركة — فارغة يعني لا فلتر لنوع العقد.
+
+        الأنواع تخص البلد (hr/tax_packs.py): شركة سعودية بلا تعريف لا ترى
+        الأنواع المصرية، والشاشة تخفي الفلتر بدل أن تعرض أنواعًا لا تخصها.
+        """
+        company = self.get_company()
+        return Response({"country": company.country, "contract_types": contract_types_for_country(company.country)})
+
+    @_service_error
+    @action(detail=False, methods=["post"])
+    def preview(self, request):
+        """معاينة أثر القرار قبل الاعتماد: الأساس والزيادة والناتج لكل موظف.
+
+        الحساب نفسه الذي يجرى عند التطبيق، وموظفو نوع العقد المختار فقط.
+        لا تُكتب أي بيانات.
+        """
+        serializer = SalaryIncreasePreviewSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        return Response(
+            preview_salary_increase(
+                self.get_company(),
+                scope=data["scope"],
+                department=data.get("department"),
+                employees=data.get("employees", []),
+                excluded_employees=data.get("excluded_employees", []),
+                contract_type=data.get("contract_type", ""),
+                increase_type=data["increase_type"],
+                value=data["value"],
+                effective_year=data["effective_year"],
+                effective_month=data["effective_month"],
+                branch=_document_branch(request, self.get_company()),
+            )
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])

@@ -1918,6 +1918,11 @@ def post_sales_invoice(
                 created_by=created_by,
                 warehouse=warehouse,
                 location=location,
+                # تشغيلة محددة: الصرف من طبقاتها هي لا من أقدم طبقة FIFO.
+                batch=line.batch
+                if tracking == Product.TrackingMode.BATCH
+                and _batch_has_cost_layers(invoice.company, invoice.branch, line.product, line.batch)
+                else None,
             )
             line.layer_breakdown = breakdown
             line_consumed_cogs = cogs
@@ -2241,6 +2246,35 @@ def _invoice_receipts_policy(invoice: SalesInvoice):
     return allocations
 
 
+def _batch_has_cost_layers(company, branch, product, batch) -> bool:
+    """هل لتشغيلة البند طبقات تكلفة موسومة بها؟
+
+    الطبقات تُوسم بالتشغيلة عند الاستلام، لكن بيانات قديمة (أو استلامات
+    سبقت ربط الطبقة بالتشغيلة) قد تحمل رصيد تشغيلة بلا طبقات موسومة.
+    الصرف بمحدِّد التشغيلة عندئذٍ يُرفض بـ«الطبقات غير كافية» فيتوقف
+    البيع. فيُمرَّر محدد التشغيلة فقط إن كانت لها طبقات موسومة؛ وإلا
+    صرف عادي بالطريقة المعتادة (سلوك ما قبل الربط).
+    """
+    from .models import StockCostLayer
+
+    return StockCostLayer.objects.filter(
+        company=company, branch=branch, product=product, batch=batch, quantity__gt=0
+    ).exists()
+
+
+def _invoice_returns(invoice: SalesInvoice):
+    """مرتجعات الفاتورة: بربط الرأس أو بربط بند المرتجع ببندها.
+
+    الربط بالرأس وحده كان يُخفي المرتجع المرتبط بندًا فقط (بلا ربط رأس)،
+    فيُعكس أصل الفاتورة وفيها مرتجع مرحّل: 1100 تنقلب دائنًا و1200 يتضخّم.
+    """
+    return list(
+        SalesReturn.objects.filter(
+            models_Q(sales_invoice=invoice) | models_Q(sales_invoice__isnull=True, lines__invoice_line__invoice=invoice)
+        ).distinct()
+    )
+
+
 def _invoice_returns_policy(invoice: SalesInvoice):
     """سياسة عكس فاتورة بيع لها مرتجعات (موثقة):
 
@@ -2251,7 +2285,7 @@ def _invoice_returns_policy(invoice: SalesInvoice):
       (reverse_sales_return) أو استخدم المسار المرتبط
       reverse_sales_invoice_and_returns الذي يعكس المرتجعات ثم الفاتورة.
     """
-    returns = list(invoice.returns.all())
+    returns = _invoice_returns(invoice)
     draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
     if draft:
         numbers = ", ".join(r.number for r in draft)
@@ -2466,7 +2500,7 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None)
     مرتجع مسودة يرفض المسار كله (رحّله أو احذفه أولًا)."""
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
-    returns = list(invoice.returns.all())
+    returns = _invoice_returns(invoice)
     draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
     if draft:
         numbers = ", ".join(r.number for r in draft)
@@ -3204,12 +3238,34 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # لمن أُنشئ مرتجعه خارج المسلسل.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.customer_id != sales_return.customer_id:
         raise ValueError("عميل المرتجع لا يطابق عميل الفاتورة الأصلية — يُردّ المرتجع على عميل البيع نفسه.")
+    # كمية المباع لكل (فاتورة، منتج) في نطاق هذا المرتجع: فاتورة الرأس
+    # (إن وُجدت) وكل فاتورة يربط بندًا من بنود المرتجع أحد بنودها.
+    return_invoice_ids = sorted(
+        {line.invoice_line.invoice_id for line in lines if line.invoice_line_id}
+        | ({sales_return.sales_invoice_id} if sales_return.sales_invoice_id else set())
+    )
     invoiced_products = {}
-    if sales_return.sales_invoice_id is not None:
-        for invoice_line in sales_return.sales_invoice.lines.all():
-            invoiced_products[invoice_line.product_id] = invoiced_products.get(
-                invoice_line.product_id, Decimal("0")
-            ) + Decimal(str(invoice_line.quantity))
+    if return_invoice_ids:
+        for invoice_line in SalesInvoiceLine.objects.filter(invoice_id__in=return_invoice_ids):
+            key = (invoice_line.invoice_id, invoice_line.product_id)
+            invoiced_products[key] = invoiced_products.get(key, Decimal("0")) + Decimal(str(invoice_line.quantity))
+    # المرتجعات المرحّلة السابقة على هذه الفواتير — مرتبطة بندًا كانت أو
+    # غير مرتبطة. بلا طرحها كان مرتجعان بلا ربط بند (بسعر صفر) يمرّان
+    # كلٌّ على حدة فوق المباع: السقف كان يقارن بمباع الفاتورة وحده.
+    prior_returned = {}
+    for row in (
+        SalesReturnLine.objects.filter(sales_return__status=SalesReturn.Status.POSTED)
+        .filter(
+            models_Q(sales_return__sales_invoice_id__in=return_invoice_ids)
+            | models_Q(sales_return__sales_invoice__isnull=True, invoice_line__invoice_id__in=return_invoice_ids)
+        )
+        .exclude(sales_return=sales_return)
+        .values("product_id", "quantity", "sales_return__sales_invoice_id", "invoice_line__invoice_id")
+    ):
+        key = (row["invoice_line__invoice_id"] or row["sales_return__sales_invoice_id"], row["product_id"])
+        if key[0] is None:
+            continue
+        prior_returned[key] = prior_returned.get(key, Decimal("0")) + Decimal(str(row["quantity"]))
     requested_by_product = {}
     for line in lines:
         if line.invoice_line_id and line.invoice_line.invoice.branch_id != sales_return.branch_id:
@@ -3231,21 +3287,25 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
         if line.invoice_line_id and line.invoice_line.invoice.status != SalesInvoice.Status.POSTED:
             raise ValueError("بند الفاتورة الأصلية غير مرحّل — لا يُرحَّل مرتجع عليه.")
-        # بند بلا ربط ببند فاتورة: منتجه يجب أن يكون في الفاتورة الأصلية
-        # وبكمية لا تتجاوز المباع، وإلا عاد للمخزون ما لم يخرج منها.
-        if sales_return.sales_invoice_id is not None and not line.invoice_line_id:
-            sold = invoiced_products.get(line.product_id)
+        # سقف كمية المنتج على الفاتورة: بنود هذا المرتجع (مرتبطة أو لا)
+        # + المرتجعات المرحّلة السابقة ≤ المباع. البند غير المرتبط ببند
+        # فاتورة يُحسب على منتجه، والبند المرتبط يُحسب أيضًا حتى لا يتجاوز
+        # مجموعهما المباع. سطران لنفس المنتج يُجمعان (A8).
+        # بنود الخدمات (نقل بضائع وغيره) مرتجعها بالمال لا بالكمية: سطر
+        # النقل في الفاتورة كميته 1 مهما كان عدد البوالص، والمرتجع الجزئي
+        # يُسجَّل كميةً 1 بمبلغ في unit_price. سقفها سقف إجمالي الفاتورة
+        # أدناه، فلا يُقاس عليها سقف الكمية.
+        cap_invoice_id = line.invoice_line.invoice_id if line.invoice_line_id else sales_return.sales_invoice_id
+        if cap_invoice_id is not None and not line.product.is_service:
+            sold = invoiced_products.get((cap_invoice_id, line.product_id))
             if sold is None:
                 raise ValueError(f"المنتج {line.product.name} ليس في الفاتورة الأصلية — لا يمكن ردّه عليها.")
-            # سطران لنفس المنتج يُجمعان: مرتجعان بـ2 على مباع 2 كانا
-            # يمرّان كلٌّ على حدة فيُرد 4 من 2 (A8).
-            requested_by_product[line.product_id] = requested_by_product.get(line.product_id, Decimal("0")) + Decimal(
-                str(line.quantity)
-            )
-            if requested_by_product[line.product_id] > sold:
+            key = (cap_invoice_id, line.product_id)
+            requested_by_product[key] = requested_by_product.get(key, Decimal("0")) + Decimal(str(line.quantity))
+            total_returned = prior_returned.get(key, Decimal("0")) + requested_by_product[key]
+            if total_returned > sold:
                 raise ValueError(
-                    f"كمية المرتجع من {line.product.name} ({requested_by_product[line.product_id]}) "
-                    f"تتجاوز الكمية المباعة ({sold})."
+                    f"كمية المرتجع من {line.product.name} ({total_returned}) تتجاوز الكمية المباعة ({sold})."
                 )
     # قفل الفاتورة الأصلية يسلسل المرتجعات الجزئية عليها، فلا يعكس
     # مرتجعان متزامنان نصيب البنود المرنة نفسه مرتين.
@@ -3273,8 +3333,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # ما يتجاوز المباع؛ بلا قفل كان كلاهما يقرأ «مرتجع سابق = صفر»
     # فيمرّان معًا ويُرد أكثر مما بِيع.
     from django.db.models import Sum as _Sum
-
-    from .models import SalesInvoiceLine, SalesReturnLine
 
     invoice_line_ids = sorted({line.invoice_line_id for line in lines if line.invoice_line_id})
     locked_invoice_lines = {}
@@ -5520,6 +5578,11 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
             created_by=created_by,
             warehouse=warehouse,
             location=location,
+            # تشغيلة محددة: الصرف من طبقاتها هي لا من أقدم طبقة FIFO.
+            batch=line.batch
+            if tracking == Product.TrackingMode.BATCH
+            and _batch_has_cost_layers(note.company, note.branch, line.product, line.batch)
+            else None,
         )
         line.layer_breakdown = breakdown
         line.total_cost = cogs

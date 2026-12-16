@@ -939,6 +939,38 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     return invoice
 
 
+def _invoice_payments_policy(invoice: PurchaseInvoice):
+    """سياسة عكس فاتورة شراء عليها دفعة مخصَّصة (موثقة).
+
+    التخصيص المخزَّن يربط الدفعة بهذه الفاتورة. عكسها وهو قائم يترك
+    التخصيص معلّقًا على فاتورة ملغاة، ويصير 2000 مدينًا بالمبلغ المدفوع
+    بلا مستند يقابله (مستحق المورد صفر)، بينما تقارير أعمار الموردين
+    تقرأ التخصيص على فاتورة معكوسة. فيُرفض العكس حتى تُعكس الدفعة أو
+    يُلغى تخصيصها — نفس قاعدة عكس فاتورة البيع عليها تحصيل مخصص.
+    """
+    # التخصيص الساري وحده يمنع العكس: دفعة معكوسة (أو قيدها معكوس) تخصيصها
+    # لم يعد قائمًا، فحارسها يمنع عكسًا مشروعًا. يُقرأ الحالة الحيّة لا
+    # سجل التخصيص وحده.
+    allocations = [
+        row
+        for row in PaymentAllocation.objects.filter(
+            invoice=invoice,
+            payment__status=SupplierPayment.Status.POSTED,
+            payment__reversal_entry__isnull=True,
+        ).select_related("payment", "payment__treasury_transaction__journal_entry")
+        if row.payment.treasury_transaction is None
+        or row.payment.treasury_transaction.journal_entry is None
+        or row.payment.treasury_transaction.journal_entry.status == "POSTED"
+    ]
+    if allocations:
+        numbers = ", ".join(sorted({row.payment.number for row in allocations}))
+        raise ValueError(
+            f"الفاتورة عليها دفعة مخصَّصة ({numbers}) — اعكس الدفعة أو ألغِ تخصيصها أولًا، "
+            "ثم اعكس الفاتورة. عكسها الآن يترك التخصيص على فاتورة ملغاة ويفصل الموردين (2000) عن مستحق المورّد."
+        )
+    return allocations
+
+
 @transaction.atomic
 def reverse_purchase_invoice(
     invoice: PurchaseInvoice, user=None, *, _asset_replacement_reversal=False
@@ -961,6 +993,9 @@ def reverse_purchase_invoice(
             "هذه الفاتورة مرتبطة باستبدال مكوّن أصل — لا يمكن عكسها من مسار عكس الفاتورة العادي؛ "
             "اعكس عملية الاستبدال كاملة من مسارها المخصص في الأصول الثابتة."
         )
+    # دفعة مخصَّصة على الفاتورة: عكسها وحدها يترك التخصيص على فاتورة
+    # ملغاة ويفصل 2000 عن مستحق المورّد — يُرفض كجانب المبيعات.
+    _invoice_payments_policy(invoice)
     # مستند تكاليف إضافية مرحّل على الفاتورة يرفع تكلفة طبقاتها/متوسطها
     # ويسجّل دائنًا للمورّد على 2000. عكس الفاتورة وحدها يترك التكلفة
     # الإضافية ودائن 2000 قائمين بلا مخزون يقابلهما (A5) — يُعكس المستند
@@ -1459,6 +1494,50 @@ def _grn_warehouse(invoice_line, company=None, branch=None):
     return None
 
 
+# حدّ انحراف سعر المرتجع المستقل عن التكلفة الدفترية: فرق أكبر يلزمه
+# مستند مرجعي (فاتورة الشراء أو اعتماد صريح) لا سعر يكتبه المستخدم.
+INDEPENDENT_RETURN_PRICE_TOLERANCE = Decimal("0.20")
+
+
+def _validate_independent_return_prices(pr, lines, resolved_invoice_lines) -> None:
+    """مرتجع مستقل بلا فاتورة: سعره تكلفته الدفترية، لا سعر حر.
+
+    مرتجع بلا فاتورة أصل لا مستند يثبت سعر الشراء، فسعر يكتبه المستخدم
+    كان يخفّض ذمة المورّد بما لم يُشترَ ويفتح 4200 «إيراد مرتجعات» وهميًا
+    (10 × 1,000 على مخزون تكلفته 100 = 9,000 إيراد). القاعدة:
+    - سعر صفر/غير محدد: يُملأ بالتكلفة الدفترية الحالية للصنف.
+    - سعر مختلف في حدود 20%: مسموح، وفرقه يُقيَّد على 5100 (فرق سعر)
+      لا على 4200/5200 إيرادًا أو مصروفًا.
+    - فرق أكبر من 20%: يُرفض — لا سبب اقتصادي لمرتجع بضعف التكلفة،
+      ويلزم ربط المرتجع بفاتورة الشراء أو مستند مرجعي.
+    القيد نفسه يُبنى دائمًا على التكلفة الفعلية المسحوبة من المخزون،
+    فهذا الفحص بوابة على السعر المُدخل لا مصدرًا للتكلفة.
+    """
+    from retail.costing import current_unit_cost
+
+    for line in lines:
+        if resolved_invoice_lines.get(line.pk) is not None:
+            continue
+        if line.product.is_service:
+            continue
+        book_unit = Decimal(str(current_unit_cost(pr.company, pr.branch, line.product) or 0)).quantize(
+            Decimal("0.0001"), rounding=ROUND_HALF_UP
+        )
+        unit_cost = Decimal(str(line.unit_cost or 0))
+        if unit_cost <= 0:
+            line.unit_cost = book_unit
+            line.save(update_fields=["unit_cost"])
+            continue
+        if book_unit <= 0:
+            continue
+        if abs(unit_cost - book_unit) > (book_unit * INDEPENDENT_RETURN_PRICE_TOLERANCE):
+            raise ValueError(
+                f"سعر مرتجع {line.product.name} ({unit_cost}) يختلف عن تكلفته الدفترية ({book_unit}) "
+                f"بأكثر من {int(INDEPENDENT_RETURN_PRICE_TOLERANCE * 100)}% — مرتجع بلا فاتورة أصل يُردّ "
+                "بتكلفته الدفترية؛ اربط المرتجع بفاتورة الشراء أو أرفق مستندًا مرجعيًا."
+            )
+
+
 @transaction.atomic
 def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """ترحيل مرتجع مورّد: خصم المخزون وتخفيض الذمم بسعر الفاتورة.
@@ -1509,9 +1588,22 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # سقف كمية بند الفاتورة الأصلية قبل أي خصم مخزون (AVG/STD
     # يسحبان من الرصيد العام فلا يحميهما رصيد المخزن وحده).
     resolved_invoice_lines = _validate_return_quantities(pr, lines)
+    # مرتجع مستقل (بند بلا فاتورة شراء أصل) بسعر حر: صلاحية الترحيل وحدها
+    # لا تكفي — المرتجع المستقل يخفّض ذمة المورّد ويصرف مخزونًا بلا سند
+    # شراء، فبسعر يكتبه المستخدم صار 2000 مدينًا بما لم يُشترَ و4200
+    # إيرادًا وهميًا. يلزم اعتماد مشتريات كما في مرتجع البيع المستقل.
+    if any(invoice_line is None for invoice_line in resolved_invoice_lines.values()):
+        from permissions.services import user_has_permission
+
+        if user is None or not user_has_permission(user, pr.company, "purchasing", "approve"):
+            raise ValueError(
+                "مرتجع مورّد ببند بلا فاتورة شراء أصل يتطلب اعتماد مدير — صلاحية الترحيل وحدها لا تكفي. "
+                "اربط البند بفاتورته الأصلية، أو رحّل المرتجع من حساب مدير يملك صلاحية اعتماد المشتريات."
+            )
     _validate_return_prices(lines, resolved_invoice_lines)
     # تشغيلة/سيريال من استلام بند الفاتورة نفسه — قبل أي خصم مخزون.
     _validate_return_tracking(lines, resolved_invoice_lines)
+    _validate_independent_return_prices(pr, lines, resolved_invoice_lines)
     # مرتجع فاتورة أجنبية: بنود المرتجع بعملة الفاتورة؛ الإجماليات
     # بالأساسي بسعر صرف الفاتورة الأصلي، والذمة تُخفَّض بقيمتها
     # الدفترية (الأصلي + إعادة التقييم التراكمية) والفرق عملة محقق.
@@ -1770,11 +1862,14 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         entry_lines.append(
             {"account": get_account(pr.company, "5100"), "debit": -variance_diff, "credit": Decimal("0")}
         )
+    # فرق سعر المرتجع المستقل عن تكلفته الدفترية فرق تكلفة (5100) —
+    # لا إيراد مرتجعات (4200) ولا مصروف مرتجعات (5200): إرجاع بضاعة
+    # بتكلفتها لا يولّد إيرادًا، والفرق الصغير فرق شراء يُسوّى على 5100.
     other_diff = other_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if other_diff > 0:
-        entry_lines.append({"account": get_account(pr.company, "4200"), "debit": Decimal("0"), "credit": other_diff})
+        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": other_diff})
     elif other_diff < 0:
-        entry_lines.append({"account": get_account(pr.company, "5200"), "debit": -other_diff, "credit": Decimal("0")})
+        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": -other_diff, "credit": Decimal("0")})
 
     entry = post_journal(
         company=pr.company,

@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry, JournalLine
 from accounting.services import get_account
-from purchasing.models import SupplierPayment
+from purchasing.models import PurchaseInvoice, SupplierPayment
 from purchasing.services import create_supplier_payment, reverse_supplier_payment, supplier_outstanding
 from purchasing.tests import make_company
 from retail.models import Product
@@ -116,10 +116,19 @@ class SupplierPaymentReversalTests(TestCase):
         self.assertEqual(resp.status_code, 400)
 
     def test_reverse_refused_when_allocated_invoice_reversed(self):
+        """تغيير سياسة مقصود (١٦ ديسمبر ٢٠٢٦): عكس فاتورة عليها تخصيص حيّ
+        مرفوض — كان يترك التخصيص على فاتورة ملغاة ويفصل 2000 عن مستحق
+        المورّد. يُعكس التخصيص أولًا (بعكس الدفعة) ثم تُعكس الفاتورة."""
         payment = self._pay_allocated()
         resp = self.client.post(f"/api/purchasing/invoices/{self.invoice_id}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("دفعة مخصَّصة", str(resp.data["detail"]))
+        # لا أثر: الفاتورة ما زالت مرحّلة والدفعة قائمة.
+        self.assertEqual(PurchaseInvoice.objects.get(pk=self.invoice_id).status, PurchaseInvoice.Status.POSTED)
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("0.00"))
+
+        # بعد عكس الدفعة لم يعد التخصيص ساريًا، فالعكس يمرّ.
+        reverse_supplier_payment(payment, user=self.user)
+        resp = self.client.post(f"/api/purchasing/invoices/{self.invoice_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        with self.assertRaises(ValueError):
-            reverse_supplier_payment(payment, user=self.user)
-        payment.refresh_from_db()
-        self.assertEqual(payment.status, SupplierPayment.Status.POSTED)
+        self.assertEqual(PurchaseInvoice.objects.get(pk=self.invoice_id).status, PurchaseInvoice.Status.REVERSED)

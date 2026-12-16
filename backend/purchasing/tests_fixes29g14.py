@@ -1,4 +1,9 @@
-"""عكس قيد استهلاك دفعة مقدمة من شاشة القيود يزامن الكشف والأستاذ."""
+"""عكس استهلاك دفعة مقدمة: المسار الصحيح يزامن الكشف والأستاذ، وشاشة اليومية ممنوعة.
+
+عكس قيد الاستهلاك من شاشة القيود مرفوض بقصد: يعكس القيد وحده ويترك فرق
+العملة المحقق وإعادة التصنيف المرتبطين به معلّقين. المسار الصحيح هو عكس
+الاستهلاك نفسه (reverse_supplier_advance_consumption) أو عكس الفاتورة.
+"""
 
 import datetime
 from decimal import Decimal
@@ -11,7 +16,11 @@ from accounting.models import JournalLine
 from accounting.services import get_account
 from partners.services import create_supplier_with_opening
 from purchasing.models import PurchaseInvoice, SupplierAdvance
-from purchasing.services import create_supplier_advance, supplier_outstanding
+from purchasing.services import (
+    create_supplier_advance,
+    reverse_supplier_advance_consumption,
+    supplier_outstanding,
+)
 from purchasing.tests import make_company
 from reports.services import partner_statement
 from retail.models import Product
@@ -50,7 +59,7 @@ class AdvanceConsumptionJournalReversalTests(TestCase):
         )
         return (agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0"))
 
-    def test_journal_screen_reversal_restores_statement_and_advance(self):
+    def test_journal_screen_reversal_blocked_and_consumption_reversal_restores_statement_and_advance(self):
         advance = create_supplier_advance(
             company=self.company,
             branch=self.branch,
@@ -79,8 +88,16 @@ class AdvanceConsumptionJournalReversalTests(TestCase):
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("8000"))
         self.assertEqual(self._gl2000(), Decimal("8000"))
 
+        # شاشة اليومية ممنوعة بقصد: عكس القيد وحده يترك فرق العملة المحقق
+        # وإعادة التصنيف معلّقين، فيُرفض ويُوجَّه لمسار المستند.
         resp = self.client.post(f"/api/accounting/journals/{consumption.journal_entry_id}/reverse/", {}, format="json")
-        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        consumption.refresh_from_db()
+        self.assertFalse(consumption.reversed)
+        self.assertEqual(self._gl2000(), Decimal("8000"))
+
+        # المسار الصحيح: عكس الاستهلاك نفسه — يزامن السلفة والكشف والأستاذ.
+        reverse_supplier_advance_consumption(consumption, user=self.user)
 
         consumption.refresh_from_db()
         advance.refresh_from_db()

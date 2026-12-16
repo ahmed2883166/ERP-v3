@@ -5,6 +5,7 @@ import functools
 import os
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Q
 from django.http import FileResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -18,6 +19,7 @@ from rest_framework.views import APIView
 from audit.history import DocumentHistoryMixin
 from audit.mixins import AuditLogMixin
 from core.list_filters import filter_by_date_range, filter_by_status
+from core.models import Company
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -38,6 +40,7 @@ from .models import (
     OwnerAdvance,
     OwnerAgreement,
     OwnerClaim,
+    OwnerProfile,
     OwnerSettlement,
     RoutePrice,
     ShipperProfile,
@@ -58,6 +61,7 @@ from .serializers import (
     OwnerAdvanceSerializer,
     OwnerAgreementSerializer,
     OwnerClaimSerializer,
+    OwnerProfileSerializer,
     InsuranceReleaseCreateSerializer,
     OwnerSettlementCreateSerializer,
     OwnerSettlementSerializer,
@@ -237,6 +241,29 @@ class TripViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
         serializer.save(company=self.get_company())
 
 
+class OwnerProfileViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """أصحاب العربيات: ملف تعريف لكل صاحب (بلده وملاحظاته) وعربياته تحته.
+
+    العربيات تُقرأ من Vehicle (مالكها) — لا قائمة مخزَّنة هنا، فلا تتعارض
+    نسختان من نفس العربية. البلد حقل واحد على الملف يُقرأ من مصدر البلاد
+    الوحيد في النظام (Company.Country) عبر إجراء countries أدناه.
+    """
+
+    queryset = OwnerProfile.objects.select_related("owner").prefetch_related("owner__vehicles").all()
+    serializer_class = OwnerProfileSerializer
+    permission_map = {**BASE, "countries": READ}
+    filter_backends = [SearchFilter]
+    search_fields = ["owner__name", "owner__phone", "country"]
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    @action(detail=False, methods=["get"])
+    def countries(self, request):
+        """خيارات بلد صاحب العربية — مصدر البلاد الوحيد في النظام اليوم."""
+        return Response([{"value": code, "label": label} for code, label in Company.Country.choices])
+
+
 class ShipperProfileViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ShipperProfile.objects.select_related("customer", "delegate").all()
     serializer_class = ShipperProfileSerializer
@@ -329,6 +356,7 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
         "create_invoice": POST,
         "release_invoice": POST,
         "history": READ,
+        "available_shipments": READ,
     }
 
     def get_queryset(self):
@@ -357,6 +385,36 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
         fill_branch(serializer, self)
         serializer.save(company=self.get_company(), created_by=self.request.user)
         self.log_audit("create", serializer.instance)
+
+    @action(detail=False, methods=["get"], url_path="available-shipments")
+    def available_shipments(self, request):
+        """الشحنات التي بلا بوليصة بعد: مصدر اختيار الشحنة في شاشة البوليصة.
+
+        الفلتر على الخادم لا في الواجهة وحدها: الشحنة التي أخذت بوليصة
+        تخرج من القائمة فورًا، ولا يعتمد على تنزيل كل الشحنات في المتصفح.
+        """
+        qs = Shipment.objects.filter(company=self.get_company(), waybill__isnull=True)
+        qs = qs.select_related("customer")
+        search = request.query_params.get("search")
+        if search:
+            qs = qs.filter(
+                Q(origin__icontains=search) | Q(destination__icontains=search) | Q(customer__name__icontains=search)
+            )
+        rows = [
+            {
+                "id": s.pk,
+                "customer": s.customer_id,
+                "customer_name": s.customer.name if s.customer_id else "",
+                "origin": s.origin,
+                "destination": s.destination,
+                "price": str(s.price),
+                "weight": str(s.weight),
+                "shipment_date": s.shipment_date.isoformat() if s.shipment_date else None,
+                "status": s.status,
+            }
+            for s in qs.order_by("-id")[:500]
+        ]
+        return Response(rows)
 
     def perform_destroy(self, instance):
         if instance.status != Waybill.Status.DRAFT:

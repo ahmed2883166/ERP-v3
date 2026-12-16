@@ -7,6 +7,7 @@ from .models import (
     OwnerAdvance,
     OwnerAgreement,
     OwnerClaim,
+    OwnerProfile,
     OwnerSettlement,
     RoutePrice,
     ShipperProfile,
@@ -45,6 +46,12 @@ class TripAdmin(admin.ModelAdmin):
 @admin.register(ShipperProfile)
 class ShipperProfileAdmin(admin.ModelAdmin):
     list_display = ["customer", "company", "delegate", "is_active"]
+
+
+@admin.register(OwnerProfile)
+class OwnerProfileAdmin(admin.ModelAdmin):
+    list_display = ["owner", "company", "country"]
+    list_filter = ["company", "country"]
 
 
 @admin.register(OwnerAgreement)

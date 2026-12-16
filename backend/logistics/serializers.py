@@ -21,6 +21,7 @@ from .models import (
     OwnerAdvance,
     OwnerAgreement,
     OwnerClaim,
+    OwnerProfile,
     OwnerSettlement,
     RoutePrice,
     ShipperProfile,
@@ -243,6 +244,88 @@ class DriverSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
         _check_branch_move(self, attrs)
         if vehicle is not None and owner is not None and vehicle.owner_id not in (None, owner.pk):
             raise serializers.ValidationError({"vehicle": "العربية تابعة لصاحب عربية آخر."})
+        return attrs
+
+
+# منتج الشحنة/وصف حمولتها: الاسم المعتمد على موديل الشحنة هو product_name،
+# ومعاه product (FK اختياري) كبديل. أي اسم آخر يضاف هنا بلا تعديل البوليصة،
+# والنسخ من الشحنة يبقى يعمل لو موديل الشحنة لسه بلا هذه الحقول.
+_SHIPMENT_CARGO_FIELDS = ("product_name", "cargo_description", "goods_description")
+
+
+def shipment_route(shipment):
+    """(من, إلى) كما هما على الشحنة.
+
+    موديل الشحنة عنده from_city/to_city (FK للبلاد/المدن) وorigin/destination
+    القديمان؛ نقرأ الـFK إن وُجد ونرجع للنص القديم لو الحقل لسه فاضي، فلا
+    تنكسر البوليصة على أي من الحالتين.
+    """
+    origin = getattr(shipment, "from_city", None) or getattr(shipment, "origin", "")
+    destination = getattr(shipment, "to_city", None) or getattr(shipment, "destination", "")
+    return str(origin or ""), str(destination or "")
+
+
+def shipment_cargo(shipment):
+    """منتج/وصف حمولة الشحنة كما هو على الشحنة (فارغ إن لم يكن للموديل حقل بعد)."""
+    for field in _SHIPMENT_CARGO_FIELDS:
+        value = getattr(shipment, field, None)
+        if value:
+            return str(value)
+    product = getattr(shipment, "product", None)
+    return str(product) if product else ""
+
+
+class OwnerVehicleSerializer(serializers.ModelSerializer):
+    """عربية في قائمة صاحبها: بيانات المركبة نفسها من Vehicle، بلا تكرار."""
+
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = Vehicle
+        fields = ["id", "plate_number", "vehicle_type", "capacity_kg", "status", "status_display"]
+
+
+class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    owner_phone = serializers.CharField(source="owner.phone", read_only=True)
+    country_display = serializers.CharField(source="get_country_display", read_only=True)
+    vehicles = serializers.SerializerMethodField()
+    vehicles_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OwnerProfile
+        fields = [
+            "id",
+            "company",
+            "owner",
+            "owner_name",
+            "owner_phone",
+            "country",
+            "country_display",
+            "notes",
+            "vehicles",
+            "vehicles_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def _vehicles(self, obj):
+        # عربيات صاحب العربية من Vehicle (مالكها) لا من قائمة مخزَّنة هنا.
+        return [v for v in obj.owner.vehicles.all() if v.company_id == obj.company_id]
+
+    def get_vehicles(self, obj):
+        return OwnerVehicleSerializer(self._vehicles(obj), many=True).data
+
+    def get_vehicles_count(self, obj):
+        return len(self._vehicles(obj))
+
+    def validate(self, attrs):
+        # بلا فرع: ملف التعريف يخصّ صاحب العربية على مستوى الشركة، لا مستندًا فرعيًا.
+        company = _company(self, attrs)
+        if company is not None:
+            attrs["company"] = company
+        _check(company, "owner", attrs.get("owner", getattr(self.instance, "owner", None)))
         return attrs
 
 
@@ -735,6 +818,7 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
     withholding_type_display = serializers.CharField(source="get_withholding_type_display", read_only=True)
     invoice_number = serializers.CharField(source="sales_invoice.number", read_only=True)
     invoice_status = serializers.CharField(source="sales_invoice.status", read_only=True)
+    shipment_label = serializers.SerializerMethodField()
     settlement_number = serializers.CharField(source="settlement.number", read_only=True)
     extra_charges = WaybillExtraChargeSerializer(many=True, read_only=True)
     additions = WaybillExtraChargeSerializer(many=True, read_only=True, source="extra_charges")
@@ -754,6 +838,8 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "branch",
             "branch_name",
             "number",
+            "shipment",
+            "shipment_label",
             "shipper",
             "shipper_name",
             "delegate",
@@ -811,6 +897,16 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "created_at",
             "updated_at",
         ]
+        extra_kwargs = {
+            # هذه الثلاثة تُقرأ من الشحنة حين تُختار، فليست مطلوبة في الطلب؛
+            # إلزامها لمن لا شحنة له يجري في validate بعد النسخ.
+            "shipper": {"required": False},
+            "origin": {"required": False},
+            "destination": {"required": False},
+            # رسالة التكرار تُصاغ في validate برسالة عربية واضحة (وتستثني
+            # البوليصة نفسها عند التعديل)؛ القيد في قاعدة البيانات يبقى حارسًا.
+            "shipment": {"validators": []},
+        }
         read_only_fields = [
             "company",
             "number",
@@ -843,6 +939,10 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
                 "owner_gross": Decimal("0"),
                 "extras": {"CLIENT": Decimal("0"), "OWNER": Decimal("0"), "USER": Decimal("0")},
             }
+
+    def get_shipment_label(self, obj):
+        shipment = obj.shipment
+        return f"{shipment.origin} ← {shipment.destination}" if shipment is not None else ""
 
     def get_additions_subtotal(self, obj):
         return str(self._amounts(obj)["additions_subtotal"])
@@ -882,6 +982,7 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             # فتعديلها لاحقًا يغيّر مستندًا مُثبتًا بلا أثر عكسي.
             protected = {
                 "branch",
+                "shipment",
                 "shipper",
                 "delegate",
                 "owner",
@@ -904,6 +1005,53 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             }
             if protected.intersection(attrs):
                 raise serializers.ValidationError("لا يمكن تعديل بيانات بوليصة مسلمة/مفوترة/مسوّاة/ملغاة.")
+        # البوليصة من شحنة: الشحنة هي مصدر بياناتها (الشركة المشحون لها، من/إلى،
+        # السعر، المنتج) — تُنسخ هنا ولا تُقبل من الطلب. سعر صاحب العربية وحده
+        # يُدخَل في البوليصة، والباقي قراءة فقط فلا يختلف مستندان على نفس الواقعة.
+        shipment = attrs.get("shipment", getattr(inst, "shipment", None))
+        if inst is not None and "shipment" in attrs and attrs.get("shipment") != inst.shipment:
+            raise serializers.ValidationError({"shipment": "لا تُغيَّر شحنة البوليصة بعد إنشائها."})
+        price_from_shipment = False
+        if shipment is not None:
+            _check(company, "shipment", shipment)
+            duplicate = Waybill.objects.filter(shipment=shipment)
+            if inst is not None:
+                duplicate = duplicate.exclude(pk=inst.pk)
+            if duplicate.exists():
+                raise serializers.ValidationError(
+                    {"shipment": "هذه الشحنة لها بوليصة بالفعل — بوليصة واحدة لكل شحنة لمكان واحد."}
+                )
+            if shipment.customer_id:
+                if attrs.get("shipper") not in (None, shipment.customer):
+                    raise serializers.ValidationError(
+                        {"shipper": "الشركة المشحون لها تُقرأ من الشحنة — لا تُعدَّل في البوليصة."}
+                    )
+                attrs["shipper"] = shipment.customer
+            shipment_origin, shipment_destination = shipment_route(shipment)
+            for field, label, value in (
+                ("origin", "من", shipment_origin),
+                ("destination", "إلى", shipment_destination),
+            ):
+                if attrs.get(field) not in (None, "", value):
+                    raise serializers.ValidationError({field: f"«{label}» تُقرأ من الشحنة — لا تُعدَّل في البوليصة."})
+                attrs[field] = value
+            if shipment.price is not None:
+                sent_price = attrs.get("client_price")
+                if sent_price not in (None, "") and Decimal(str(sent_price)) != shipment.price:
+                    raise serializers.ValidationError(
+                        {"client_price": "سعر الشركة يُقرأ من الشحنة — لا يُعدَّل في البوليصة."}
+                    )
+                attrs["client_price"] = shipment.price
+                price_from_shipment = True
+            if shipment.weight is not None and attrs.get("weight") in (None, ""):
+                attrs["weight"] = shipment.weight
+            cargo = shipment_cargo(shipment)
+            if cargo:
+                if attrs.get("cargo_description") not in (None, "", cargo):
+                    raise serializers.ValidationError(
+                        {"cargo_description": "وصف الحمولة يُقرأ من الشحنة — لا يُعدَّل في البوليصة."}
+                    )
+                attrs["cargo_description"] = cargo
         vals = {
             f: attrs.get(f, getattr(inst, f, None))
             for f in (
@@ -922,6 +1070,13 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
                 "commission_rate",
             )
         }
+        if inst is None:
+            # بلا شحنة: هذه الثلاثة تُرسل في الطلب كما كانت قبل شاشة الشحنة.
+            missing = {
+                field: "هذا الحقل مطلوب." for field in ("shipper", "origin", "destination") if not vals.get(field)
+            }
+            if missing:
+                raise serializers.ValidationError(missing)
         for f in ("branch", "shipper", "delegate", "owner", "vehicle", "driver"):
             _check(company, f, vals[f])
         # العربية والسائق على فرع البوليصة نفسه: بلا هذا كان يمكن إنشاء بوليصة
@@ -941,6 +1096,10 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         ):
             raise serializers.ValidationError({"driver": "السائق تابع لصاحب عربية آخر."})
         explicit = "client_price" in attrs and attrs.get("client_price") not in (None, "")
+        if price_from_shipment:
+            # السعر جاء من الشحنة لا من سعر الخط: لا يُستبدل بسعر الخط أدناه،
+            # ويُعلَّم «معدّلًا» فقط إن خالف سعر الخط (سعر الشحنة هو الحاكم).
+            explicit = True
         if company is not None and vals["shipper"] is not None and vals["origin"] and vals["destination"]:
             route = lookup_route_price(
                 company=company,
@@ -962,6 +1121,13 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             elif explicit:
                 attrs["route_price"] = None
                 attrs["price_overridden"] = True
+        if price_from_shipment:
+            # سعر الشحنة هو الحاكم: لا يوصف بأنه «معدّل يدويًا» إلا إذا خالف
+            # سعر خط مسجّلًا فعليًا.
+            route_price = attrs.get("route_price")
+            attrs["price_overridden"] = route_price is not None and (
+                Decimal(str(attrs["client_price"])) != route_price.price
+            )
         probe = Waybill(
             company=company,
             shipper=vals["shipper"],
@@ -982,14 +1148,27 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         return attrs
 
     def create(self, validated_data):
-        from django.db import transaction
+        from django.db import IntegrityError, transaction
 
         with transaction.atomic():
             # بلا رقم: الرقم يُمنح عند أول خروج من المسودة (التأكيد)
             # في logistics.services.transition_waybill.
             wb = Waybill(**validated_data)
             refresh_waybill_snapshots(wb)
-            wb.save()
+            try:
+                with transaction.atomic():
+                    wb.save()
+            except IntegrityError as exc:
+                # طلبان متزامنان لنفس الشحنة: القيد الفريد في القاعدة هو
+                # الحكم الأخير، ورسالته العربية لا خطأ خادم.
+                if (
+                    validated_data.get("shipment_id")
+                    and Waybill.objects.filter(shipment_id=validated_data["shipment_id"]).exists()
+                ):
+                    raise serializers.ValidationError(
+                        {"shipment": "هذه الشحنة لها بوليصة بالفعل — بوليصة واحدة لكل شحنة لمكان واحد."}
+                    ) from exc
+                raise
             return wb
 
     # بوليصة تم تسليمها/فوترتها/تسويتها مستند منتهٍ: تعديل ملحوظاتها كان

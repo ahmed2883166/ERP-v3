@@ -107,6 +107,12 @@ const ServiceOrdersPage = lazy(() => import("./pages/services").then((m) => ({ d
 const ServiceReportsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceReportsPage })));
 const ShipmentsPage = lazy(() => import("./pages/logistics/shipments").then((m) => ({ default: m.ShipmentsPage })));
 const CitiesPage = lazy(() => import("./pages/logistics/cities").then((m) => ({ default: m.CitiesPage })));
+const OwnerProfilesPage = lazy(() =>
+  import("./pages/logistics/owners").then((m) => ({ default: m.OwnerProfilesPage })),
+);
+const WaybillFromShipmentPage = lazy(() =>
+  import("./pages/logistics/waybill-from-shipment").then((m) => ({ default: m.WaybillFromShipmentPage })),
+);
 const TripsPage = lazy(() => import("./pages/logistics/trips").then((m) => ({ default: m.TripsPage })));
 const TripProfitabilityPage = lazy(() =>
   import("./pages/logistics/trips").then((m) => ({ default: m.TripProfitabilityPage })),
@@ -936,6 +942,7 @@ export default function App() {
                   <Route path="/services/reports" element={<ServiceReportsPage />} />
                   <Route path="/logistics/waybills" element={<WaybillsPage />} />
                   <Route path="/logistics/waybills/new" element={<WaybillsPage />} />
+                  <Route path="/logistics/waybills/from-shipment" element={<WaybillFromShipmentPage />} />
                   <Route path="/logistics/route-prices" element={<RoutePricesPage />} />
                   <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/owner-settlements/new" element={<OwnerSettlementsPage />} />
@@ -945,6 +952,7 @@ export default function App() {
                   <Route path="/logistics/reports" element={<LogisticsReportsPage />} />
                   <Route path="/logistics/shipments" element={<ShipmentsPage />} />
                   <Route path="/logistics/cities" element={<CitiesPage />} />
+                  <Route path="/logistics/owners" element={<OwnerProfilesPage />} />
                   <Route path="/logistics/trips" element={<TripsPage />} />
                   <Route path="/logistics/trip-profitability" element={<TripProfitabilityPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />

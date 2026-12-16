@@ -1,6 +1,6 @@
 """نماذج نقل البضائع كوسيط: بوالص، أسعار خطوط، تسويات أصحاب عربيات."""
 
-from core.models import NumberedDocumentMixin
+from core.models import Company, NumberedDocumentMixin
 
 from decimal import Decimal
 
@@ -452,6 +452,40 @@ class ShipperProfile(models.Model):
         ordering = ["customer__name"]
 
 
+class OwnerProfile(models.Model):
+    """ملف تعريف صاحب عربية: ما يخصّه هو، لا ما يخصّ كل عربية من عربياته.
+
+    البلد هنا مرة واحدة لكل صاحب عربية — لا حقلًا مكررًا على كل مركبة ولا
+    على المورّد العام (المورّد قد يكون مورّد قطع غيار لا صاحب عربية).
+    العربية نفسها تبقى في Vehicle بمالكها (Vehicle.owner)، وشاشة صاحب
+    العربية تقرأ عربياته من هناك فلا تُخزَّن القائمة مرتين.
+
+    البلد يُقرأ من مصدر البلاد الوحيد في النظام اليوم (Company.Country).
+    عند وصول موديل قائمة البلاد يصبح هذا الحقل FK عليه في هجرة واحدة
+    (وواجهة الخيارات في OwnerProfileViewSet.countries تُقرأ منه كذلك).
+    """
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="owner_profiles")
+    owner = models.OneToOneField(
+        "partners.Supplier",
+        on_delete=models.CASCADE,
+        verbose_name="صاحب العربية",
+        related_name="logistics_profile",
+    )
+    country = models.CharField("البلد", max_length=2, choices=Company.Country.choices, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "صاحب عربية"
+        verbose_name_plural = "أصحاب العربيات"
+        ordering = ["owner__name"]
+
+    def __str__(self):
+        return str(self.owner)
+
+
 class OwnerAgreement(models.Model):
     """اتفاق صاحب عربية: تأمين/ادخار محتجَز يُرد لاحقًا (التزام لا إيراد).
 
@@ -624,6 +658,17 @@ class Waybill(NumberedDocumentMixin, models.Model):
         related_name="waybills",
     )
     number = models.CharField("رقم البوليصة", max_length=32, blank=True)
+    # الشحنة التي جاءت منها البوليصة: شحنة واحدة ← بوليصة واحدة لمكان واحد.
+    # OneToOne = قيد unique على الخادم (بلا تكرار)، وnull للبوالص القديمة
+    # التي أُنشئت قبل وجود الشحنة أو بلا شحنة أصلًا.
+    shipment = models.OneToOneField(
+        "Shipment",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الشحنة",
+        related_name="waybill",
+    )
     shipper = models.ForeignKey(
         "partners.Customer",
         on_delete=models.PROTECT,

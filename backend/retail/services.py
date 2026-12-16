@@ -6386,6 +6386,8 @@ def post_nrv_assessment(
         source_type="nrv_assessment",
         source_id=str(assessment.pk),
         created_by=created_by,
+        # تاريخ التقييم لا تاريخ الترحيل: الحركة في فترة قيدها.
+        movement_date=assessment.assessment_date,
     )
     entry = post_journal(
         company=assessment.company,

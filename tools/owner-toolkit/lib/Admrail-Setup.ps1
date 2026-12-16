@@ -248,6 +248,10 @@ function Initialize-ErpInstallation {
         BACKUP_ENCRYPTION_KEY_PREVIOUS = ""
         BACKUP_SECONDARY_ROOT          = ""
         DEBUG                          = "true"
+        # كوكي CSRF والجلسة: بلا SameSite=Lax يرفضها المتصفح لأن القيمة
+        # الافتراضية مع CORS صريحة تصبح None، وNone بلا Secure لا تُخزَّن على HTTP.
+        SESSION_COOKIE_SAMESITE        = "Lax"
+        SECURE_COOKIES                 = "false"
         DATABASE_URL                   = (New-DatabaseUrl -User $RoleName -Password $rolePassword -Port $pgPort -Database $DatabaseName)
         ALLOWED_HOSTS                  = "localhost,127.0.0.1"
         CORS_ALLOWED_ORIGINS           = "http://localhost:5173"

@@ -72,6 +72,18 @@ class AvailableModulesView(APIView):
     def get(self, request):
         company = _resolve_company(request)
         modules = Module.objects.filter(is_available=True).order_by("is_core", "code")
+        if company is not None:
+            # الموديول المخصص لبلاد أخرى لا يُعرض لغيرها (والسيرفر يرفض
+            # تفعيله أيضًا في ActivateModuleView).
+            from core.country_features import module_supports_country
+
+            from .registry import REGISTRY_BY_CODE
+
+            modules = [
+                module
+                for module in modules
+                if module_supports_country(company.country, REGISTRY_BY_CODE.get(module.code) or {})
+            ]
         data = ModuleSerializer(modules, many=True, context={"company": company}).data
         return Response(data)
 

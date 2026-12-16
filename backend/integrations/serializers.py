@@ -46,6 +46,29 @@ class IntegrationSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers
         ]
         read_only_fields = ["company", "updated_at"]
 
+    def validate_authority(self, value):
+        """جهة الربط تتبع بلد الشركة: ETA لمصر وZATCA للسعودية.
+
+        اختيار جهة بلد آخر كان يُقبل ويُحفظ ثم يُرسل مستند شركة مصرية إلى
+        بوابة سعودية (أو العكس)؛ الرفض هنا من جدول بنود البلد الواحد
+        (core/country_features) لا من شرط محلي.
+        """
+        from core.country_features import (
+            CountryFeatureError,
+            EINVOICE_AUTHORITY_FEATURES,
+            assert_feature_available,
+        )
+
+        feature_code = EINVOICE_AUTHORITY_FEATURES.get(value)
+        company = self._company()
+        if not feature_code or company is None:
+            return value
+        try:
+            assert_feature_available(company.country, feature_code)
+        except CountryFeatureError as exc:
+            raise serializers.ValidationError(str(exc)) from None
+        return value
+
     def validate_api_base_url(self, value):
         """العنوان اليدوي يُفحص قبل الحفظ: https فقط ومضيف عام.
 

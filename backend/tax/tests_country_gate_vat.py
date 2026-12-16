@@ -1,0 +1,122 @@
+"""بوابة البلد على واجهات الضرائب: إقرار القيمة المضافة وخصم المنبع لمصر وحدها.
+
+شركة سعودية لا ترى الشاشتين في القوائم (اختبارات
+core/tests_country_features) ولا يقبل السيرفر أي طلب عليهما — وهذا ما
+نثبته هنا. الأكواد الضريبية شاشة عامة فتبقى مفتوحة للبلدين.
+"""
+
+import datetime
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.services import seed_default_chart
+from core.models import User
+from core.services import create_company_with_setup, create_fiscal_year
+from core.testing import unique_company_name
+from modules.services import activate_core_modules
+from permissions.services import assign_role, seed_default_roles
+
+VAT_URL = "/api/tax/vat-returns/"
+WHT_RATES_URL = "/api/tax/wht-rates/"
+WHT_REPORT_URL = "/api/tax/wht-report/"
+TAX_CODES_URL = "/api/tax/tax-codes/"
+
+
+def make_company(country):
+    currency = "SAR" if country == "SA" else "EGP"
+    company = create_company_with_setup(name=unique_company_name(), country=country, currency_code=currency)
+    seed_default_chart(company)
+    activate_core_modules(company)
+    roles = seed_default_roles(company)
+    branch = company.branches.filter(is_main=True).first()
+    user = User.objects.create_user(
+        username="admin",
+        password="pass1234",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
+    )
+    assign_role(user, roles["admin"], company, branch)
+    return company, branch, user
+
+
+def last_full_month():
+    today = datetime.date.today()
+    first = today.replace(day=1)
+    end = first - datetime.timedelta(days=1)
+    return end.replace(day=1), end
+
+
+class EgyptTaxScreensTests(TestCase):
+    """شركة مصر: الإقرار وخصم المنبع يعملان."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company("EG")
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.month_start, self.month_end = last_full_month()
+        create_fiscal_year(self.company, self.month_start.year)
+
+    def test_vat_return_can_be_created(self):
+        resp = self.client.post(
+            VAT_URL,
+            {"period_start": str(self.month_start), "period_end": str(self.month_end)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_wht_rates_are_available(self):
+        resp = self.client.get(WHT_RATES_URL)
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+    def test_wht_report_is_available(self):
+        resp = self.client.get(
+            WHT_REPORT_URL, {"date_from": str(self.month_start), "date_to": str(self.month_end)}
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+
+class SaudiTaxScreensTests(TestCase):
+    """شركة سعودية: الإقرار وخصم المنبع مرفوضان على السيرفر (بندان مصريان)."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company("SA")
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.month_start, self.month_end = last_full_month()
+
+    def test_vat_return_list_is_rejected(self):
+        resp = self.client.get(VAT_URL)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("القيمة المضافة", str(resp.data["detail"]))
+
+    def test_vat_return_create_is_rejected(self):
+        resp = self.client.post(
+            VAT_URL,
+            {"period_start": str(self.month_start), "period_end": str(self.month_end)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_vat_preview_is_rejected(self):
+        resp = self.client.get(
+            f"{VAT_URL}preview/", {"period_start": str(self.month_start), "period_end": str(self.month_end)}
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_wht_rates_are_rejected(self):
+        resp = self.client.get(WHT_RATES_URL)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("خصم المنبع", str(resp.data["detail"]))
+
+    def test_wht_report_is_rejected(self):
+        resp = self.client.get(
+            WHT_REPORT_URL, {"date_from": str(self.month_start), "date_to": str(self.month_end)}
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_tax_codes_screen_stays_open_for_every_country(self):
+        # شاشة عامة: البلد غير المصري يُدخل أكواده الضريبية بنفسه.
+        resp = self.client.get(TAX_CODES_URL)
+        self.assertEqual(resp.status_code, 200, resp.content)

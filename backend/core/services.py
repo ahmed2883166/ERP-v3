@@ -4,10 +4,11 @@ import calendar
 from datetime import date
 
 from django.db import transaction
-
-from .models import Branch, Company, Currency, FiscalYear, Period, Sequence
 from django.utils import timezone
-from core.dates_ar import fmt_date_ar
+
+from .country_features import is_known_country
+from .dates_ar import fmt_date_ar
+from .models import Branch, Company, Currency, FiscalYear, Period, Sequence
 
 
 def get_or_create_currency(code: str) -> Currency:
@@ -160,7 +161,7 @@ def create_company_with_setup(
             email=email,
             address=address,
             currency=currency,
-            country=country if country in ("EG", "SA") else "EG",
+            country=country if is_known_country(country) else "EG",
             activities=list(activities or []),
             prevent_self_approval=prevent_self_approval,
         )

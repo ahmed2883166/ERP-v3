@@ -4,9 +4,15 @@ from django.db import transaction
 from django.utils import timezone
 
 from core import entitlements
+from core.activity_scope import visible_menus_for_company
+from core.country_features import (
+    CountryFeatureError,
+    assert_module_supports_country,
+    module_supports_country,
+)
 
 from .models import ActivityType, CompanyModule, Module
-from .registry import ACTIVITIES, REGISTRY, VALID_ACTIVITIES
+from .registry import ACTIVITIES, REGISTRY, REGISTRY_BY_CODE, VALID_ACTIVITIES
 
 __all__ = [
     "VALID_ACTIVITIES",
@@ -97,12 +103,27 @@ def _activate_with_deps(company, module, _seen=None):
 
 @transaction.atomic
 def activate_module(company, code: str):
-    """تفعيل موديول لشركة (مع اعتماداته). يرفع ValueError للكود غير المعروف."""
+    """تفعيل موديول لشركة (مع اعتماداته). يرفع ValueError للكود غير المعروف
+    أو للموديول الذي يخص بلدًا غير بلد الشركة."""
     module = Module.objects.filter(code=code).first()
     if module is None:
         raise ValueError(f"موديول غير معروف: {code}")
+    _assert_module_country(company, module)
     _activate_with_deps(company, module)
     return module
+
+
+def _assert_module_country(company, module):
+    """حارس البلد: الموديول المخصص لبلاد أخرى لا يُفعّل على السيرفر.
+
+    البيان من السجل (registry) لا من صف قاعدة البيانات، فالسجل هو المصدر
+    الوحيد لتعريف الموديول. البند بلا ``countries`` موديول عام.
+    """
+    meta = REGISTRY_BY_CODE.get(module.code) or {}
+    try:
+        assert_module_supports_country(company.country, meta)
+    except CountryFeatureError as exc:
+        raise ValueError(str(exc)) from None
 
 
 @transaction.atomic
@@ -149,6 +170,9 @@ def activate_activity(company, activity_code: str):
     _ensure_registry()
     modules = Module.objects.filter(activity__code=activity_code, is_available=True)
     for module in modules:
+        # نشاط فيه موديول مخصص لبلد آخر (مستقبلًا): لا يُفعّل بالخطأ.
+        if not module_supports_country(company.country, REGISTRY_BY_CODE.get(module.code) or {}):
+            continue
         _activate_with_deps(company, module)
 
 
@@ -157,6 +181,9 @@ def activate_core_modules(company):
     """تفعيل كل موديولات النواة لشركة جديدة."""
     _ensure_registry()
     for module in Module.objects.filter(is_core=True, is_available=True):
+        # موديول نواة مخصص لبلد آخر (مستقبلًا) لا يُفعّل تلقائيًا لغير بلده.
+        if not module_supports_country(company.country, REGISTRY_BY_CODE.get(module.code) or {}):
+            continue
         _activate_with_deps(company, module)
 
 
@@ -170,10 +197,14 @@ def get_active_modules(company):
 
 
 def get_company_menus(company):
-    """قوائم التنقل للشركة — من الموديولات المفعّلة فقط، بالترتيب."""
+    """قوائم التنقل للشركة — من الموديولات المفعّلة فقط، وببنود بلدها وحدها.
+
+    تصفية البلد هنا وحدها: البند الذي يحمل ``feature`` ليس من بنود بلد
+    الشركة لا يصل للواجهة إطلاقًا (ضريبة الزكاة لشركة مصر مثلًا).
+    """
     menus = []
     for module in get_active_modules(company).order_by("is_core", "code"):
-        for menu in module.menus or []:
+        for menu in visible_menus_for_company(company, module.menus or []):
             menus.append(
                 {
                     "key": menu.get("key"),

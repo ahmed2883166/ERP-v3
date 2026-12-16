@@ -53,3 +53,18 @@ class ModuleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
         if company is None:
             return False
         return obj.company_activations.filter(company=company, is_active=True).exists()
+
+    def to_representation(self, instance):
+        """بنود القائمة ببلد الشركة فقط.
+
+        شاشة إدارة الموديولات تعرض بنود كل موديول؛ بلا هذه التصفية كان
+        بند كضريبة الزكاة يُعرَض لشركة مصر في شاشة التفعيل برغم أن
+        القائمة الجانبية لا تُظهره لها.
+        """
+        data = super().to_representation(instance)
+        company = self.context.get("company")
+        if company is not None and isinstance(data.get("menus"), list):
+            from core.activity_scope import visible_menus_for_company
+
+            data["menus"] = visible_menus_for_company(company, data["menus"])
+        return data

@@ -372,6 +372,9 @@ class StockMovement(models.Model):
         # تخفيض قيمة مخزون لصافي القيمة البيعية (NRV) — حركة بكمية صفر
         # توثّق إعادة التقييم؛ الكمية لا تتغير، التكلفة فقط.
         NRV_WRITE_DOWN = "NRV_WRITE_DOWN", "تخفيض قيمة مخزون (NRV)"
+        # عكس التخفيض: حركة بكمية صفر تعيد القيمة المخفَّضة — بدونها لا
+        # يظهر ردّ التقييم في دفتر الحركة ولا يُطابق رصيد الفترة.
+        NRV_REVERSAL = "NRV_REVERSAL", "عكس تخفيض قيمة مخزون (NRV)"
         SERVICE_ISSUE = "SERVICE_ISSUE", "صرف خامة لأمر شغل خدمة"
 
     company = models.ForeignKey(

@@ -647,6 +647,11 @@ function Show-InputDialog {
 
 function Get-PgAdminFromUi {
     <# يطلب كلمة سر مدير PostgreSQL إن لم تكن في الذاكرة ويتحقق منها #>
+    # اكتشاف المنفذ أولًا: الاختبار على 5432 دائمًا يرفض كلمة السر الصحيحة لو التثبيت على منفذ آخر.
+    try {
+        $localPostgres = Get-PostgresLocalStatus
+        if ($localPostgres.Port -gt 0) { Set-PgEndpoint -Port $localPostgres.Port }
+    } catch { }
     if (-not [string]::IsNullOrEmpty($script:PgAdminPassword)) {
         Set-PgAdminCredential -Password $script:PgAdminPassword
         if (Test-PgAdminCredential) { return $true }
@@ -657,7 +662,8 @@ function Get-PgAdminFromUi {
     if (-not (Test-PgAdminCredential)) {
         Clear-PgAdminCredential
         $script:PgAdminPassword = $null
-        Show-UiError "كلمة سر مدير PostgreSQL غير صحيحة." "دخول غير ناجح"
+        $endpoint = Get-PgEndpoint
+        Show-UiError ("كلمة سر مدير PostgreSQL غير صحيحة — جرّبنا المستخدم «postgres» على " + $endpoint.HostName + ":" + $endpoint.Port + ". اكتب كلمة السر التي اخترتها وقت تثبيت PostgreSQL.") "دخول غير ناجح"
         return $false
     }
     $script:PgAdminPassword = $password

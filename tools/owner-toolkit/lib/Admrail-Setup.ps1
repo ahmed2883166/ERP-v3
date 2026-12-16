@@ -174,6 +174,7 @@ function Initialize-ErpInstallation {
     #>
     param(
         [Parameter(Mandatory = $true)][string]$AdminPassword,
+        [string]$AdminUser = "postgres",
         [string]$DatabaseName = "erp_v3",
         [string]$RoleName = "erp",
         [switch]$CreateSuperuser,
@@ -192,18 +193,20 @@ function Initialize-ErpInstallation {
     if (-not (Test-PgName $DatabaseName)) { throw "اسم قاعدة البيانات غير صالح: حروف إنجليزية وأرقام وشرطة سفلية، ويبدأ بحرف (3 أحرف على الأقل)." }
     if (-not (Test-PgName $RoleName)) { throw "اسم مستخدم قاعدة البيانات غير صالح." }
 
-    Say "الخطوة 1 من 7: التحقق من PostgreSQL ..."
-    Set-PgAdminCredential -Password $AdminPassword
-    if (-not (Test-PgAdminCredential)) {
-        Clear-PgAdminCredential
-        throw "كلمة سر مدير PostgreSQL غير صحيحة (المستخدم postgres). جرّب مرة أخرى."
-    }
-    $version = Assert-PgVersionSupported
-    # المنفذ من التثبيت الموجود فعليًا (قد لا يكون 5432) — لا نفترض الافتراضي
+    Say "الخطوة 1 من 7: اكتشاف PostgreSQL على هذا الجهاز ..."
+    # المنفذ من التثبيت الموجود فعليًا (قد لا يكون 5432) — الاكتشاف قبل اختبار كلمة السر،
+    # وإلا رُفضت كلمة السر الصحيحة لمجرد أن الخادم على منفذ آخر.
     $localPostgres = Get-PostgresLocalStatus
     $pgPort = 5432
     if ($localPostgres.Port -gt 0) { $pgPort = $localPostgres.Port }
     Set-PgEndpoint -Port $pgPort
+    Set-PgAdminCredential -Password $AdminPassword -User $AdminUser
+    if (-not (Test-PgAdminCredential)) {
+        Clear-PgAdminCredential
+        $endpoint = Get-PgEndpoint
+        throw ("كلمة سر مدير PostgreSQL غير صحيحة — جرّبنا المستخدم «" + $AdminUser + "» على " + $endpoint.HostName + ":" + $endpoint.Port + ". اكتب كلمة السر التي اخترتها وقت تثبيت PostgreSQL، لا كلمة سر ويندوز ولا كلمة سر مستخدم البرنامج. وإن كان مدير قاعدتك باسم آخر، غيّره في الإعدادات.")
+    }
+    $version = Assert-PgVersionSupported
     Say ("PostgreSQL " + $version + " جاهز على المنفذ " + $pgPort + ".")
 
     # 1) الدور

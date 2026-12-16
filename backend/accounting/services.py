@@ -617,11 +617,15 @@ def _check_period_open(company: Company, entry_date):
 
 
 def _assert_reconciliation_period_not_closed(company, entry_date, prepared):
-    """لا ترحيل بتاريخ داخل شهر مطابقة بنكية مكتملة على أحد حسابات القيد.
+    """لا ترحيل بتاريخ يسبق مطابقة بنكية مكتملة أو يقع داخل شهرها.
 
     المطابقة المكتملة لقطة مصدَّقة على الشهر (رصيد الكشف، المعلّق،
-    الفرق). قيد رجعي يتسلل بعدها بنفس الشهر يجعل أرقامها المعتمدة
-    باطلة بلا أثر ظاهر، فيُرفض الترحيل حتى تُعاد المطابقة للفتح.
+    الفرق) — وفي حساب بنكي هي لقطة على **كل** ما قبلها أيضًا: رصيد
+    الدفتر آخر الشهر يجمع كل قيد تاريخه ≤ نهاية الشهر. فقيد مؤرخ في
+    يناير يُرحَّل بعد إكمال مطابقة فبراير يغيّر لقطة فبراير المعتمدة
+    (رصيدها الدفتري المحفوظ) ولا يظهر في مطابقة مارس (لا هو معلّق مرحّل
+    من فبراير ولا حركة مارس)، فيصير غير مطابق وغير مرئي. لذلك يُرفض
+    الترحيل قبل نهاية أي شهر مطابقة مكتملة على أحد حسابات القيد أو داخله.
     """
     if isinstance(entry_date, str):
         entry_date = date.fromisoformat(entry_date)
@@ -634,18 +638,19 @@ def _assert_reconciliation_period_not_closed(company, entry_date, prepared):
         BankReconciliation.objects.filter(
             company=company,
             status=BankReconciliation.Status.COMPLETED,
-            year=entry_date.year,
-            month=entry_date.month,
             treasury_account__account_id__in=account_ids,
         )
+        .filter(Q(year__gt=entry_date.year) | Q(year=entry_date.year, month__gte=entry_date.month))
         .select_related("treasury_account")
+        .order_by("year", "month")
         .first()
     )
     if recon is None:
         return
     raise ValueError(
         f"مطابقة بنكية مكتملة لحساب «{recon.treasury_account.name}» عن "
-        f"{recon.year}/{recon.month:02d} — لا يمكن الترحيل بتاريخ {entry_date} داخلها. "
+        f"{recon.year}/{recon.month:02d} — لا يمكن الترحيل بتاريخ {entry_date} قبلها أو داخلها: "
+        "القيد يغيّر رصيدها الدفتري المعتمد ولا يظهر في المطابقة التالية. "
         "أعد فتح المطابقة ثم أعد إكمالها بعد الترحيل."
     )
 

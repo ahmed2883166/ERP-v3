@@ -4319,12 +4319,17 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         return out
 
     if partner_type == "customer":
-        invoices = SalesInvoice.objects.filter(
-            company=company,
-            customer=partner,
-            payment_method=SalesInvoice.PaymentMethod.CREDIT,
-            status=SalesInvoice.Status.POSTED,
-            **({"branch": branch} if branch is not None else {}),
+        # المعكوسة داخلة بقيد عكسها: الفاتورة كانت فعّالة من تاريخها حتى
+        # تاريخ العكس، فاستبعادها كليًا يُسقطها من كشف الشهر القديم نفسه
+        # ويجعل الكشف التاريخي لا يطابق ميزان مراجعة الشهر كما في تاريخه.
+        invoices = list(
+            SalesInvoice.objects.filter(
+                company=company,
+                customer=partner,
+                payment_method=SalesInvoice.PaymentMethod.CREDIT,
+                status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
+                **({"branch": branch} if branch is not None else {}),
+            )
         )
         returns = (
             SalesReturn.objects.filter(
@@ -4352,7 +4357,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .select_related("treasury_transaction__journal_entry")
         )
         doc_flips = journal_reversal_flips(
-            [ret.journal_entry_id for ret in returns]
+            [inv.journal_entry_id for inv in invoices]
+            + [ret.journal_entry_id for ret in returns]
             + [
                 rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None
                 for rcpt in receipts
@@ -4360,7 +4366,19 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
-            ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
+            (
+                delta
+                for inv in invoices
+                for move_date, delta, _label in _moves(
+                    doc_flips,
+                    inv.journal_entry_id,
+                    inv.invoice_date,
+                    inv.total - (inv.wht_amount or Decimal("0")),
+                    "فاتورة مبيعات",
+                    "عكس فاتورة مبيعات",
+                )
+                if move_date < date_from
+            ),
             Decimal("0"),
         )
         opening += sum(
@@ -4578,9 +4596,23 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             (delta for ev_date, _o, _t, _n, delta in all_advance_events if ev_date < date_from), Decimal("0")
         )
         advance_events.extend(ev for ev in all_advance_events if date_from <= ev[0] <= date_to)
-        for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
+        for inv in invoices:
             amount = inv.total - (inv.wht_amount or Decimal("0"))
-            events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number, amount, Decimal("0"), amount))
+            for move_date, delta, label in _moves(
+                doc_flips, inv.journal_entry_id, inv.invoice_date, amount, "فاتورة مبيعات", "عكس فاتورة مبيعات"
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            1,
+                            label,
+                            inv.number,
+                            delta if delta > 0 else Decimal("0"),
+                            -delta if delta < 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for ret in returns:
             for move_date, delta, label in _moves(
                 doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مبيعات", "عكس مرتجع مبيعات"
@@ -4748,11 +4780,14 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 )
             )
     else:
-        invoices = PurchaseInvoice.objects.filter(
-            company=company,
-            supplier=partner,
-            status=PurchaseInvoice.Status.POSTED,
-            **({"branch": branch} if branch is not None else {}),
+        # المعكوسة داخلة بقيد عكسها — نفس منطق فواتير العميل أعلاه.
+        invoices = list(
+            PurchaseInvoice.objects.filter(
+                company=company,
+                supplier=partner,
+                status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
+                **({"branch": branch} if branch is not None else {}),
+            )
         )
         returns = (
             PurchaseReturn.objects.filter(
@@ -4779,12 +4814,25 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .select_related("treasury_transaction__journal_entry")
         )
         doc_flips = journal_reversal_flips(
-            [ret.journal_entry_id for ret in returns]
+            [inv.journal_entry_id for inv in invoices]
+            + [ret.journal_entry_id for ret in returns]
             + [pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None for pay in payments]
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
-            ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
+            (
+                delta
+                for inv in invoices
+                for move_date, delta, _label in _moves(
+                    doc_flips,
+                    inv.journal_entry_id,
+                    inv.invoice_date,
+                    inv.total - (inv.wht_amount or Decimal("0")),
+                    "فاتورة شراء",
+                    "عكس فاتورة شراء",
+                )
+                if move_date < date_from
+            ),
             Decimal("0"),
         )
         opening += sum(
@@ -4886,9 +4934,23 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             events.append(
                 (row.refund_date, 1, "استرداد نقدي من المورّد", row.number, Decimal("0"), row.amount, row.amount)
             )
-        for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
+        for inv in invoices:
             amount = inv.total - (inv.wht_amount or Decimal("0"))
-            events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number, Decimal("0"), amount, amount))
+            for move_date, delta, label in _moves(
+                doc_flips, inv.journal_entry_id, inv.invoice_date, amount, "فاتورة شراء", "عكس فاتورة شراء"
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            1,
+                            label,
+                            inv.number,
+                            Decimal("0") if delta >= 0 else -delta,
+                            delta if delta >= 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for ret in returns:
             for move_date, delta, label in _moves(
                 doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مورّد", "عكس مرتجع مورّد"

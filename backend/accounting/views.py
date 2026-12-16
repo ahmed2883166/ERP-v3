@@ -23,6 +23,7 @@ from core.permissions import (
     report_branch_from_request,
 )
 
+from .journal_sources import GROUP_TYPES, KNOWN_TYPES, SOURCE_GROUPS
 from .models import ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
 from .serializers import (
@@ -182,6 +183,7 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         "create": ("accounting", "post"),
         "destroy": ("accounting", "delete"),
         "reverse": ("accounting", "reverse"),
+        "source_groups": ("accounting", "view"),
     }
 
     def perform_destroy(self, instance):
@@ -207,7 +209,46 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "entry_date")
+        qs = self._filter_source(qs)
         return self.apply_branch_filter(qs)
+
+    def _filter_source(self, qs):
+        """قيود وحدة واحدة: ?source_group=sales، أو نوع محدد ?source_type=…"""
+        source_type = (self.request.query_params.get("source_type") or "").strip()
+        if source_type:
+            return qs.filter(source_type=source_type)
+        group = (self.request.query_params.get("source_group") or "").strip()
+        if not group:
+            return qs
+        if group == "other":
+            return qs.exclude(source_type__in=sorted(KNOWN_TYPES))
+        types = GROUP_TYPES.get(group)
+        if not types:
+            return qs.none()
+        return qs.filter(source_type__in=types)
+
+    @action(detail=False, methods=["get"], url_path="source-groups")
+    def source_groups(self, request):
+        """مجموعات المصادر المتاحة فعليًا لهذه الشركة، بعدد قيود كل مجموعة."""
+        from django.db.models import Count
+
+        qs = self.apply_branch_filter(self.get_company_queryset())
+        counts = {
+            row["source_type"]: row["total"]
+            for row in qs.values("source_type").annotate(total=Count("id"))
+        }
+        groups = []
+        for key, label, types in SOURCE_GROUPS:
+            total = sum(counts.get(t, 0) for t in types)
+            if total:
+                groups.append({"key": key, "label": label, "count": total})
+        other = sum(total for source, total in counts.items() if source not in KNOWN_TYPES)
+        if other:
+            groups.append({"key": "other", "label": "مصادر أخرى", "count": other})
+        return Response({"groups": groups, "total": sum(counts.values())})
+
+    def get_company_queryset(self):
+        return JournalEntry.objects.filter(company=self.get_company())
 
     def create(self, request, *args, **kwargs):
         """قيد يدوي — يمر عبر post_journal (متوازن + فترة مفتوحة)."""

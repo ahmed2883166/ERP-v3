@@ -46,6 +46,7 @@ const CREATE_PERMISSIONS_BY_PATH: Readonly<Record<string, readonly string[]>> = 
   "treasury/movements/new": ["treasury:post"],
   "treasury/transfers/new": ["treasury:post"],
   "treasury/fx/new": ["treasury:post"],
+  "accounting/journals/new": ["accounting:post"],
   "currency/new": ["currency:manage", "core:branch_all"],
   "tax/tax-codes/new": ["tax:manage", "core:branch_all"],
   "tax/vat-return/new": ["tax:manage", "core:branch_all"],

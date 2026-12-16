@@ -15,7 +15,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, CreateLink, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
@@ -92,6 +92,8 @@ export default function JournalsPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // قيود كل وحدة وحدها: المجموعات تأتي من الخادم بعدد قيودها الفعلي.
+  const [sourceGroup, setSourceGroup] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
@@ -99,13 +101,18 @@ export default function JournalsPage() {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (status) q.set("status", status);
+    if (sourceGroup) q.set("source_group", sourceGroup);
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
     return `/accounting/journals/?${q.toString()}`;
   };
   const journals = useLoad<Journal[]>(
     () => apiGet<Journal[]>(listUrl()),
-    [companyId, debouncedSearch, status, dateFrom, dateTo],
+    [companyId, debouncedSearch, status, sourceGroup, dateFrom, dateTo],
+  );
+  const sourceGroups = useLoad<{ groups: { key: string; label: string; count: number }[]; total: number }>(
+    () => apiGet(`/accounting/journals/source-groups/?company=${companyId}`),
+    [companyId, journals.data],
   );
   const accounts = useLoad<Account[]>(
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
@@ -355,7 +362,25 @@ export default function JournalsPage() {
       {!isNew && (
         <>
           <Card title="قيود اليومية">
+            {canPost && (
+              <div style={{ marginBottom: "0.75rem" }}>
+                <CreateLink className="btn btn-primary" to="/accounting/journals/new">+ قيد يومية جديد</CreateLink>
+              </div>
+            )}
             <ErrorBox message={rowError} />
+            {(sourceGroups.data?.groups ?? []).length > 0 && (
+              <div className="form-grid" style={{ marginBottom: "0.75rem", maxWidth: "22rem" }}>
+                <label className="field">
+                  <span>قيود وحدة معينة</span>
+                  <select value={sourceGroup} onChange={(e) => setSourceGroup(e.target.value)}>
+                    <option value="">كل الوحدات ({sourceGroups.data?.total ?? journals.data?.length ?? 0})</option>
+                    {(sourceGroups.data?.groups ?? []).map((g) => (
+                      <option key={g.key} value={g.key}>{g.label} ({g.count})</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
             <ListFilters
               search={search}
               onSearchChange={setSearch}
@@ -372,6 +397,7 @@ export default function JournalsPage() {
               onClear={() => {
                 setSearch("");
                 setStatus("");
+                setSourceGroup("");
                 setDateFrom("");
                 setDateTo("");
               }}

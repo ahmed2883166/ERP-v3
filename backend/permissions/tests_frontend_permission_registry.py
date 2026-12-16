@@ -82,6 +82,7 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             "contracting/sub-payments/new": "/api/contracting/subcontractor-payments/",
             "contracting/subcontractors/new": "/api/contracting/subcontractors/",
             "cost-centers/new": "/api/cost_centers/cost-centers/",
+            "accounting/journals/new": "/api/accounting/journals/",
             "currency/new": "/api/currency/rates/",
             "custody/new": "/api/custody/custodies/",
             "hr/attendance/new": "/api/hr/attendance/",

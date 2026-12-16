@@ -38,6 +38,7 @@ export default function FiscalYearsPage() {
   const companyWide = hasPerm("core:branch_all");
   const canPreviewClose = hasPerm("accounting:view") && companyWide;
   const canClose = hasPerm("accounting:post") && companyWide;
+  const canCreate = hasPerm("accounting:create") && companyWide;
   const companyId = companyIdOf(user);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [preview, setPreview] = useState<ClosingPreview | null>(null);
@@ -46,6 +47,9 @@ export default function FiscalYearsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [creatingYear, setCreatingYear] = useState(false);
+  const [createYearError, setCreateYearError] = useState<string | null>(null);
+  const [createYearForm, setCreateYearForm] = useState({ name: "", start_date: "", end_date: "" });
   const [reloadKey, setReloadKey] = useState(0);
 
   // فترات الشهر: قفل الفترة يمنع أي ترحيل بتاريخ داخلها، فالتحكم فيه
@@ -91,6 +95,48 @@ export default function FiscalYearsPage() {
   );
 
   const selected = (years.data ?? []).find((y) => y.id === selectedId) ?? null;
+
+  const createFiscalYear = async () => {
+    const name = createYearForm.name.trim();
+    const { start_date, end_date } = createYearForm;
+    setCreateYearError(null);
+    setActionError(null);
+    setActionMsg(null);
+    if (!companyId) return;
+    if (!name) {
+      setCreateYearError("اكتب اسم السنة المالية.");
+      return;
+    }
+    if (!start_date || !end_date) return;
+    if (end_date < start_date) {
+      setCreateYearError("تاريخ النهاية يجب أن يكون في تاريخ البداية أو بعده.");
+      return;
+    }
+    const overlap = (years.data ?? []).find((year) => start_date <= year.end_date && end_date >= year.start_date);
+    if (overlap) {
+      setCreateYearError(`الفترة تتداخل مع السنة المالية «${overlap.name}» (${fmtDateDMY(overlap.start_date)} – ${fmtDateDMY(overlap.end_date)}).`);
+      return;
+    }
+    setCreatingYear(true);
+    try {
+      const created = await apiPost<FiscalYear>(`/core/fiscal-years/?company=${companyId}`, {
+        name,
+        start_date,
+        end_date,
+      });
+      setActionMsg(`تم إنشاء السنة المالية ${created.name}، وتم إنشاء فتراتها الشهرية تلقائيًا.`);
+      setCreateYearForm({ name: "", start_date: "", end_date: "" });
+      setSelectedId(null);
+      setPreview(null);
+      setReloadKey((k) => k + 1);
+      setPeriodYear(String(created.id));
+      setPeriodsKey((k) => k + 1);
+    } catch (e) {
+      setCreateYearError(e instanceof Error ? e.message : "تعذّر إنشاء السنة المالية.");
+    } finally {
+      setCreatingYear(false);
+    }
+  };
 
   const loadPreview = async (id: number) => {
     if (!canPreviewClose) return;
@@ -170,6 +216,63 @@ export default function FiscalYearsPage() {
       </div>
       <ErrorBox message={actionError} />
       {actionMsg && <p style={{ color: "var(--success)" }}>{actionMsg}</p>}
+      {canCreate && companyId && (
+        <Card title="إنشاء سنة مالية جديدة">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void createFiscalYear();
+            }}
+          >
+            <div className="form-grid">
+              <label className="field">
+                <span>اسم السنة المالية</span>
+                <input
+                  type="text"
+                  value={createYearForm.name}
+                  required
+                  maxLength={32}
+                  onChange={(event) => {
+                    setCreateYearError(null);
+                    setCreateYearForm((form) => ({ ...form, name: event.target.value }));
+                  }}
+                />
+              </label>
+              <label className="field">
+                <span>تاريخ البداية</span>
+                <input
+                  type="date"
+                  value={createYearForm.start_date}
+                  required
+                  onChange={(event) => {
+                    setCreateYearError(null);
+                    setCreateYearForm((form) => ({ ...form, start_date: event.target.value }));
+                  }}
+                />
+              </label>
+              <label className="field">
+                <span>تاريخ النهاية</span>
+                <input
+                  type="date"
+                  value={createYearForm.end_date}
+                  required
+                  onChange={(event) => {
+                    setCreateYearError(null);
+                    setCreateYearForm((form) => ({ ...form, end_date: event.target.value }));
+                  }}
+                />
+              </label>
+            </div>
+            <p className="muted">لا يمكن أن تتداخل السنة مع سنة أخرى. الفترات الشهرية تُنشأ تلقائيًا عند الحفظ.</p>
+            <ErrorBox message={createYearError} />
+            <div className="form-actions">
+              <Button variant="primary" type="submit" disabled={creatingYear || busy}>
+                {creatingYear ? "جارٍ إنشاء السنة…" : "إنشاء السنة المالية"}
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
       <Card>
         {years.loading ? (
           <Loading />

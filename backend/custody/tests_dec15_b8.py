@@ -8,7 +8,7 @@ import datetime
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.services import get_account
 from hr.models import Employee
@@ -19,6 +19,7 @@ from treasury.services import post_treasury_transaction
 from custody.services import issue_custody, settle_custody
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 1))
 class CustodySettlementDateTests(TestCase):
     def setUp(self):
         self.company, self.admin = make_company()

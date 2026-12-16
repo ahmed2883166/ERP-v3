@@ -5,7 +5,7 @@ import datetime
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from custody.models import Custody, CustodySettlement
 from hr.models import Employee
@@ -51,6 +51,7 @@ class ReceiptRefUniquenessTests(CustodyTestBase):
         self.assertEqual(CustodySettlement.objects.filter(custody_id=custody["id"]).count(), 0)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 1))
 class CustodyCompanyMatchingTests(TestCase):
     def test_employee_from_another_company_refused_on_save(self):
         company_a, _branch_a, _user_a, _ = make_company("admin_a")

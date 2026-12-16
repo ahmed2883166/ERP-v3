@@ -25,6 +25,7 @@ from django.utils import timezone
 
 from accounting.models import JournalEntry
 from accounting.services import get_or_create_account, post_journal, reverse_journal
+from core.clock import today as clock_today
 from audit.services import log_action
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -268,7 +269,11 @@ def create_fund(
         raise ValidationError("حساب التمويل تابع لفرع آخر غير فرع أمين الصندوق.")
     if PettyCashFund.objects.filter(company=company, code=str(code).strip()).exists():
         raise ValidationError(f"يوجد صندوق بالكود {code} بالفعل في هذه الشركة.")
-    funding_date = funding_date or timezone.localdate()
+    funding_date = _parse_date(funding_date) or timezone.localdate()
+    # التمويل الأولي يخرج من الخزينة فورًا: تاريخ مستقبلي كان يُنقص
+    # الصندوق الآن قبل موعده، وباقي مسارات النثريات ترفض المستقبل.
+    if funding_date > clock_today():
+        raise ValidationError("تاريخ التمويل الأولي لا يكون في المستقبل — سجّله بتاريخ التمويل الفعلي.")
 
     txn = post_treasury_transaction(
         company=company,

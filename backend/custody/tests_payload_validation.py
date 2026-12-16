@@ -7,7 +7,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart
@@ -21,6 +21,7 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 1))
 class CustodyPayloadTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة عهد")

@@ -7,7 +7,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import (
@@ -59,6 +59,7 @@ def gl_balance(company, code):
     return debit - credit
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 1))
 class CustodyTestBase(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()

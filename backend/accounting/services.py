@@ -98,9 +98,12 @@ def journal_screen_reversal_allowed(entry) -> bool:
         # أو تمويل صندوق نثريات، مستند عملة أجنبية): عكس قيدها من اليومية
         # يردّ النقد ويعكس القيد ويترك المستند قائمًا، فيُعكس المستند
         # بعدها فيردّ المبلغ مرة ثانية. تُعكس من شاشة المستند وحدها.
-        from treasury.services import treasury_transaction_document_screen
+        # الحارس الأوسع (كل مستند يملك الحركة: مطعم، مقاولات، مرتبات…)
+        # لبوابة شاشة اليومية وحدها؛ reverse_journal الداخلي يبقى على
+        # القائمة الضيقة لأن المستندات تستدعيه لعكس حركاتها.
+        from treasury.services import treasury_transaction_owner_screen
 
-        if treasury_transaction_document_screen(doc_txn) is not None:
+        if treasury_transaction_owner_screen(doc_txn) is not None:
             return False
     return bool(
         getattr(root, "treasury_transaction", None) is not None

@@ -4,10 +4,13 @@ from decimal import Decimal, InvalidOperation
 import datetime
 
 from django.db import transaction
+from django.db.models import Q
 
 from accounting.models import JournalEntry
 from accounting.services import (
     NegativeTreasuryConfirmationRequired,
+    entry_active_as_of,
+    journal_reversal_flips,
     get_account,
     get_or_create_account,
     post_journal,
@@ -40,13 +43,37 @@ def available_balance_as_of(account, day=None):
     # الرصيد من الصف الحالي لا من الكائن الممرَّر: قد يكون محمَّلًا قبل
     # آخر ترحيل (شاشة تُعيد الحساب بعد حركة على الكائن نفسه).
     balance = Decimal(TreasuryAccount.objects.values_list("current_balance", flat=True).get(pk=account.pk))
-    future_txns = TreasuryTransaction.objects.filter(treasury_account=account, transaction_date__gt=day).select_related(
-        "journal_entry"
+    # فرق كل حركة بين أثرها في الرصيد الحالي وأثرها في ذلك اليوم:
+    # - مؤرخة بعد اليوم: لا أثر لها في اليوم؛
+    # - قيدها عُكس بعد اليوم (أو أُعيد): كانت فعّالة في اليوم، فيُعاد
+    #   أثرها — العكس اللاحق ليس حركة مستقبلية بل تصحيح بعد التاريخ
+    #   (كشف يناير بعد عكس قبض في مارس يظل يُظهر القبض).
+    candidates = (
+        TreasuryTransaction.objects.filter(treasury_account=account)
+        .filter(
+            Q(transaction_date__gt=day)
+            | Q(journal_entry__status=JournalEntry.Status.REVERSED)
+            | Q(journal_entry__reversals__isnull=False)
+        )
+        .select_related("journal_entry")
+        .distinct()
     )
-    for txn in future_txns:
-        if not treasury_journal_is_effective(txn):
-            continue
-        balance -= txn.amount if txn.kind == TreasuryTransaction.Kind.RECEIPT else -txn.amount
+    candidates = list(candidates)
+    flips = journal_reversal_flips([t.journal_entry_id for t in candidates if t.journal_entry_id])
+    for txn in candidates:
+        effect = txn.amount if txn.kind == TreasuryTransaction.Kind.RECEIPT else -txn.amount
+        now_part = effect if treasury_journal_is_effective(txn) else Decimal("0")
+        if txn.transaction_date > day:
+            then_part = Decimal("0")
+        else:
+            active = entry_active_as_of(
+                txn.journal_entry_id,
+                flips,
+                day,
+                txn.journal_entry.status if txn.journal_entry_id else None,
+            )
+            then_part = effect if active else Decimal("0")
+        balance -= now_part - then_part
     future_in = TreasuryTransfer.objects.filter(
         to_account=account,
         transfer_date__gt=day,
@@ -299,6 +326,22 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
     if not has_movements:
         locked.current_balance = opening
         locked.save(update_fields=["current_balance"])
+    else:
+        # ترحيل افتتاحي بعد بدء الحركات: القيد يرفع الدليل بمبلغ الافتتاح،
+        # فيجب أن يرتفع الرصيد التشغيلي به أيضًا وإلا انفصلا (دليل 6000
+        # وتشغيلي 1000). لا يُصفَّر الرصيد ولا يُضاعف: إن كان الرصيد
+        # الحالي يحتوي الافتتاح أصلًا (الرصيد − صافي الحركات = الافتتاح)
+        # لم يُضَف ثانية.
+        net = Decimal("0")
+        for txn in locked.transactions.select_related("journal_entry"):
+            if treasury_journal_is_effective(txn):
+                net += txn.amount if txn.kind == TreasuryTransaction.Kind.RECEIPT else -txn.amount
+        posted = TreasuryTransfer.objects.filter(status=TreasuryTransfer.Status.POSTED, reversal_entry__isnull=True)
+        net += sum((t.amount for t in posted.filter(to_account=locked)), Decimal("0"))
+        net -= sum((t.amount for t in posted.filter(from_account=locked)), Decimal("0"))
+        if Decimal(locked.current_balance) - net != opening:
+            locked.current_balance = Decimal(locked.current_balance) + opening
+            locked.save(update_fields=["current_balance"])
     log_action(
         user=user,
         company=locked.company,
@@ -884,8 +927,79 @@ def treasury_transaction_document_screen(txn):
     return None
 
 
-def _assert_document_owned_transaction_reversed_from_document(txn):
+# شاشة المستند لكل تطبيق يربط مستنداته بحركة خزينة (علاقة عكسية على
+# TreasuryTransaction). الحارس العام يكتشف العلاقات من نموذج البيانات
+# نفسه فلا يفوته مستند يُضاف لاحقًا؛ هذا الجدول للرسالة فقط.
+_DOCUMENT_APP_SCREENS = {
+    "hr": "شاشات الموارد البشرية (الرواتب والسلف والمكافآت والرحلات)",
+    "assets": "شاشة الأصول الثابتة",
+    "accruals": "شاشة المستحقات والمدفوعات مقدمًا",
+    "cash_commitments": "شاشة الالتزامات النقدية",
+    "procurement": "شاشة المرتجعات النقدية في المشتريات والمبيعات",
+    "retail": "شاشة المبيعات (إيصالات العملاء والدفعات المقدمة)",
+    "purchasing": "شاشة المشتريات (دفعات الموردين والدفعات المقدمة)",
+    "logistics": "شاشات اللوجستيات",
+    "medical": "شاشة الزيارات الطبية",
+    "contracting": "شاشات المقاولات",
+    "restaurant": "شاشة طلبات المطعم",
+    "treasury": "شاشة مستندات العملة",
+    "custody": "شاشة العهد",
+    "petty_cash": "شاشة النثريات",
+}
+
+_document_relations_cache = None
+
+# مستند بلا حقل عكس لكنه لا يُعاد بعد عكس حركته (لا مسار بديل لإلغاء
+# الدفع): طلب المطعم المدفوع يبقى PAID مربوطًا بحركة معكوسة.
+_DOCUMENTS_BLOCKED_WITHOUT_REVERSAL_PATH = frozenset({"restaurant.restaurantorder"})
+
+
+def _document_has_own_reversal_path(model):
+    """هل للمستند مسار عكس خاص به؟ (حقل reversal* في نموذجه).
+
+    المنع من شاشة الخزينة لا معنى له إلا حين يوجد مسار بديل يُوجَّه إليه
+    المستخدم؛ مستند بلا مسار عكس تُترك حركته تُعكس من الخزينة كما كانت.
+    """
+    if model._meta.label_lower in _DOCUMENTS_BLOCKED_WITHOUT_REVERSAL_PATH:
+        return True
+    return any("reversal" in f.name for f in model._meta.get_fields())
+
+
+def _document_relations():
+    """علاقات المستندات بحركة الخزينة: كل علاقة عكسية من تطبيق آخر."""
+    global _document_relations_cache
+    if _document_relations_cache is None:
+        _document_relations_cache = [
+            rel
+            for rel in TreasuryTransaction._meta.related_objects
+            if _document_has_own_reversal_path(rel.related_model)
+        ]
+    return _document_relations_cache
+
+
+def treasury_transaction_owner_screen(txn):
+    """شاشة أي مستند تشغيلي يملك حركة الخزينة هذه، أو None لحركة يدوية.
+
+    أوسع من treasury_transaction_document_screen (عهدة/نثريات/عملة): يشمل
+    كل مستند يحمل مفتاحًا إلى الحركة (طلب مطعم، تحصيل مقاولات، دفعة
+    مقاول باطن، مرتبات، سلف، دفعات طبية، مرتجعات نقدية، لوجستيات…).
+    عكس الحركة من شاشة الخزينة أو اليومية كان يرد النقد ويترك المستند
+    مدفوعًا ومربوطًا بحركة معكوسة. يُستخدم في بوابتي الخزينة واليومية
+    فقط؛ المستندات نفسها تعكس حركتها داخليًا.
+    """
+    if txn is None:
+        return None
     screen = treasury_transaction_document_screen(txn)
+    if screen is not None:
+        return screen
+    for rel in _document_relations():
+        if rel.related_model._default_manager.filter(**{rel.field.name: txn.pk}).exists():
+            return _DOCUMENT_APP_SCREENS.get(rel.related_model._meta.app_label, "شاشة المستند")
+    return None
+
+
+def _assert_document_owned_transaction_reversed_from_document(txn):
+    screen = treasury_transaction_owner_screen(txn)
     if screen is not None:
         raise ValueError(
             f"هذه حركة ناتجة عن مستند — اعكس المستند من {screen} ليُعكس المستند وحركته وقيده معًا، لا من حركة الخزينة."

@@ -582,6 +582,31 @@ def _early_close_blocker(fiscal_year, today=None):
     }
 
 
+def _prior_open_year_blocker(company, fiscal_year):
+    """مانع «سنة أقدم ما زالت مفتوحة» — أو None.
+
+    الإقفال بالترتيب: قيد إقفال 2025 يحوّل صافيها إلى الأرباح المرحلة
+    3200 ويصفّر حساباتها، فإن بقيت 2024 مفتوحة بقي صافيها في حسابات
+    الإيراد والمصروف وظهر في ميزانية 2025 المقفلة كصافي دخل، ثم يُقفل
+    2024 لاحقًا فيتكرر أثره. تُقفل الأقدم أولًا.
+    """
+    prior = list(
+        type(fiscal_year)
+        .objects.filter(company=company, is_closed=False, end_date__lt=fiscal_year.start_date)
+        .order_by("start_date")
+    )
+    if not prior:
+        return None
+    return {
+        "kind": "prior_year_open",
+        "title": "توجد سنة مالية أقدم لم تُقفل بعد",
+        "path": "/accounting/fiscal-years",
+        "count": len(prior),
+        "items": [f"{y.name}: {y.start_date} → {y.end_date}" for y in prior],
+        "hint": "أقفل السنوات المالية بالترتيب من الأقدم: قيد إقفال السنة الأحدث لا يشمل صافي سنة أقدم مفتوحة.",
+    }
+
+
 def preview_close(company, fiscal_year):
     """معاينة قيد الإقفال قبل تنفيذه: صفوف الإقفال وصافي الربح/الخسارة
     + قائمة موانع الإقفال (إن وُجدت) — بلا ترحيل.
@@ -595,6 +620,9 @@ def preview_close(company, fiscal_year):
     if fiscal_year.is_closed:
         raise ValueError("السنة المالية مقفلة بالفعل.")
     blockers = pre_close_check(company, fiscal_year)
+    prior_open = _prior_open_year_blocker(company, fiscal_year)
+    if prior_open is not None:
+        blockers = [prior_open, *blockers]
     early = _early_close_blocker(fiscal_year)
     if early is not None:
         blockers = [early, *blockers]
@@ -679,6 +707,13 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
                 f"الإقفال المبكر للسنة {fiscal_year.name} قبل نهايتها ({fiscal_year.end_date}) "
                 "متاح للمشرف العام فقط — راجع مدير النظام."
             )
+    prior_open = _prior_open_year_blocker(company, fiscal_year)
+    if prior_open is not None:
+        raise ValueError(
+            f"لا يمكن إقفال {fiscal_year.name} قبل إقفال السنة الأقدم: "
+            + "، ".join(prior_open["items"])
+            + " — أقفلها أولًا."
+        )
     blockers = pre_close_check(company, fiscal_year)
     if blockers:
         summary = "؛ ".join(f"{b['title']}: {b['count']}" for b in blockers)

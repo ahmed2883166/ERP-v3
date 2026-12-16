@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 
 from accounting.services import get_account, post_journal
 from core.services import create_fiscal_year
@@ -21,6 +21,7 @@ from hr.models import Employee
 from treasury.models import TreasuryAccount, TreasuryTransaction
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 1))
 class CustodyIssueConcurrencyTests(TransactionTestCase):
     serialized_rollback = True
 

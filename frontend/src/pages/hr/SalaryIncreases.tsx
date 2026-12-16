@@ -132,7 +132,18 @@ export default function SalaryIncreasesPage() {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      await apiPost("/hr/salary-increase-decisions/", { title, ...formBody() });
+      await apiPost("/hr/salary-increase-decisions/", {
+        title,
+        increase_type: increaseType,
+        value: Number(value),
+        scope,
+        contract_type: contractType,
+        department: scope === "department" ? Number(department) : null,
+        employees: scope === "list" ? selected : [],
+        excluded_employees: excluded,
+        effective_year: Number(year),
+        effective_month: Number(month),
+      });
       setTitle(""); setValue(""); setSelected([]); setExcluded([]); setPreview(null);
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/salary-increases");

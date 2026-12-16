@@ -27,11 +27,12 @@ class EgyptZakatGateTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
-    def test_list_is_rejected(self):
+    def test_list_is_empty_not_an_error(self):
+        # القوائم لا تفشل بسبب بلد الشركة: 200 بقائمة فاضية.
         resp = self.client.get(ZAKAT_URL)
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("الزكاة", str(resp.data["detail"]))
-        self.assertIn("مصر", str(resp.data["detail"]))
+        self.assertEqual(resp.status_code, 200, resp.content)
+        rows = resp.data["results"] if isinstance(resp.data, dict) else resp.data
+        self.assertEqual(list(rows), [])
 
     def test_create_is_rejected(self):
         resp = self.client.post(
@@ -46,9 +47,10 @@ class EgyptZakatGateTests(TestCase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertFalse(ZakatReturn.objects.filter(company=self.company).exists())
 
-    def test_from_books_is_rejected(self):
+    def test_from_books_is_forbidden(self):
         resp = self.client.get(f"{ZAKAT_URL}from-books/", {"as_of": "2026-12-31"})
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("الزكاة", str(resp.data["detail"]))
 
     def test_approving_a_legacy_return_is_rejected_by_the_service(self):
         # إقرار قديم أُنشئ قبل الحارس (أو من مسار داخلي): الاعتماد نفسه مرفوض.
@@ -62,6 +64,9 @@ class EgyptZakatGateTests(TestCase):
         with self.assertRaises(ValueError) as ctx:
             approve_zakat(legacy, user=self.approver)
         self.assertIn("الزكاة", str(ctx.exception))
+        # وقراءته من الواجهة ممنوعة 403 (الكائن موجود لكنه ليس من بند بلدها).
+        resp = self.client.get(f"{ZAKAT_URL}{legacy.pk}/")
+        self.assertEqual(resp.status_code, 403, resp.content)
 
     def test_egypt_cannot_choose_zatca_authority(self):
         resp = self.client.patch(SETTINGS_URL, {"authority": "zatca"}, format="json")

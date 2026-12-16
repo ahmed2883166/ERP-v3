@@ -125,13 +125,18 @@ def is_feature_available(country, code):
     return (country or "").strip().upper() in countries
 
 
+def country_feature_reason(country, code):
+    """الرسالة العربية الموحدة لرفض بند ليس من بنود بلد الشركة."""
+    meta = feature(code)
+    allowed = "، ".join(country_name(c) for c in meta["countries"])
+    return f"«{meta['name_ar']}» يخص {allowed} فقط — شركة {country_name(country)} لا تستخدمه."
+
+
 def assert_feature_available(country, code):
     """يرفع CountryFeatureError برسالة عربية واضحة إن لم يكن البند من بنود البلد."""
     if is_feature_available(country, code):
         return
-    meta = feature(code)
-    allowed = "، ".join(country_name(c) for c in meta["countries"])
-    raise CountryFeatureError(f"«{meta['name_ar']}» يخص {allowed} فقط — شركة {country_name(country)} لا تستخدمه.")
+    raise CountryFeatureError(country_feature_reason(country, code))
 
 
 def assert_item_country(company_country, item_country, label_ar="هذا البند"):

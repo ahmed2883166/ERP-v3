@@ -20,6 +20,7 @@ from rest_framework.views import APIView
 
 from audit.history import DocumentHistoryMixin
 from audit.services import audit_values, log_model_change
+from core.country_features import CountryFeatureError, assert_item_country
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -1025,24 +1026,42 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
         )
 
 
+def _company_country_or_none(request):
+    company = company_from_request(request)
+    return company.country if company is not None else None
+
+
 class TaxTableViewSet(viewsets.ReadOnlyModelViewSet):
     """جداول الضرائب — كل شركة ترى جداول بلدها وحده.
 
     جدول ضريبة الدخل المصري بند مصري، وجدول GOSI سعودي: القاعدة في
-    core/country_features (assert_item_country)، والتصفية هنا على الخادم،
-    فطلب جدول بلد آخر بالمعرّف لا يجده (404) لا يقرأه.
+    core/country_features (assert_item_country). القائمة تُفلتر (200 بلا
+    خطأ)، وجلب جدول بلد آخر بالمعرّف مرفوض 403 برسالة عربية.
     """
 
-    # المصفوفة الأساسية للراوتر (basename)؛ التصفية في get_queryset.
     queryset = TaxTable.objects.all()
     serializer_class = TaxTableSerializer
     permission_map = {"list": HR_READ, "retrieve": HR_READ}
 
-    def get_queryset(self):
-        company = company_from_request(self.request)
-        if company is None:
-            return TaxTable.objects.none()
-        return TaxTable.objects.filter(country=company.country)
+    def list(self, request, *args, **kwargs):
+        queryset = self.get_queryset()
+        country = _company_country_or_none(request)
+        if country is not None:
+            queryset = queryset.filter(country=country)
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data)
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        country = _company_country_or_none(request)
+        if country is not None:
+            try:
+                assert_item_country(country, instance.country, "هذا الجدول الضريبي")
+            except CountryFeatureError as exc:
+                from rest_framework.exceptions import PermissionDenied
+
+                raise PermissionDenied(str(exc)) from None
+        return super().retrieve(request, *args, **kwargs)
 
 
 class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -1053,7 +1072,8 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
 
     queryset = TaxTableVersion.objects.select_related("tax_table").all()
     serializer_class = TaxTableVersionSerializer
-    # التصفية ببلد الشركة عبر بلد الجدول: الشركة ترى إصدارات جداول بلدها فقط.
+    # لا تصفية بلد في الـqueryset: الكائن يُقرأ ثم يُفحص بلده (403 لا 404)،
+    # والقائمة وحدها تُفلتر ببلد الشركة.
     company_field = "tax_table__country"
     permission_map = {
         "list": HR_READ,
@@ -1065,8 +1085,43 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
     }
 
     def get_company(self):
-        # شركة الطلب — لتصفية الإصدارات ببلد الشركة (CompanyScopedMixin).
+        # شركة الطلب — لتدقيق التغييرات وفحص البلد (لا لتصفية الـqueryset).
         return company_from_request(self.request)
+
+    def get_queryset(self):
+        # كل الإصدارات: الفحص بالبلد يقع على الكائن نفسه (403 لا 404).
+        return TaxTableVersion.objects.select_related("tax_table").all()
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.get_queryset()
+        country = _company_country_or_none(request)
+        if country is not None:
+            queryset = queryset.filter(tax_table__country=country)
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data)
+
+    def _assert_version_country(self, instance):
+        country = _company_country_or_none(self.request)
+        if country is None:
+            return
+        try:
+            assert_item_country(country, instance.tax_table.country, "هذا الجدول الضريبي")
+        except CountryFeatureError as exc:
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied(str(exc)) from None
+
+    def retrieve(self, request, *args, **kwargs):
+        self._assert_version_country(self.get_object())
+        return super().retrieve(request, *args, **kwargs)
+
+    def perform_update(self, serializer):
+        self._assert_version_country(serializer.instance)
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        self._assert_version_country(instance)
+        super().perform_destroy(instance)
 
     def _assert_system_table_admin(self, verb):
         """جداول الضرائب عامة على كل الشركات (بلا شركة) — إدارتها للمشرف العام."""

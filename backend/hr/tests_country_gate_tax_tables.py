@@ -57,7 +57,8 @@ class EgyptTaxTableScopeTests(TestCase):
 
     def test_retrieving_a_saudi_table_by_id_is_not_found(self):
         resp = self.client.get(f"{TABLES_URL}{self.sa_table.pk}/")
-        self.assertIn(resp.status_code, (400, 404), resp.content)
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("السعودية", str(resp.data["detail"]))
 
     def test_versions_list_excludes_saudi_versions(self):
         resp = self.client.get(VERSIONS_URL)
@@ -105,7 +106,8 @@ class SaudiTaxTableScopeTests(TestCase):
 
     def test_retrieving_the_egyptian_table_by_id_is_not_found(self):
         resp = self.client.get(f"{TABLES_URL}{self.eg_table.pk}/")
-        self.assertIn(resp.status_code, (400, 404), resp.content)
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("مصر", str(resp.data["detail"]))
 
     def test_versions_list_excludes_egyptian_versions(self):
         resp = self.client.get(VERSIONS_URL)

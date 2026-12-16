@@ -84,10 +84,12 @@ class SaudiTaxScreensTests(TestCase):
         self.client.force_authenticate(user=self.user)
         self.month_start, self.month_end = last_full_month()
 
-    def test_vat_return_list_is_rejected(self):
+    def test_vat_return_list_is_empty_not_an_error(self):
+        # القوائم لا تفشل بسبب بلد الشركة: 200 بقائمة فاضية.
         resp = self.client.get(VAT_URL)
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("القيمة المضافة", str(resp.data["detail"]))
+        self.assertEqual(resp.status_code, 200, resp.content)
+        rows = resp.data["results"] if isinstance(resp.data, dict) else resp.data
+        self.assertEqual(list(rows), [])
 
     def test_vat_return_create_is_rejected(self):
         resp = self.client.post(
@@ -97,20 +99,26 @@ class SaudiTaxScreensTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
 
-    def test_vat_preview_is_rejected(self):
+    def test_vat_preview_is_forbidden(self):
         resp = self.client.get(
             f"{VAT_URL}preview/", {"period_start": str(self.month_start), "period_end": str(self.month_end)}
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("القيمة المضافة", str(resp.data["detail"]))
 
-    def test_wht_rates_are_rejected(self):
+    def test_wht_rates_list_is_empty_not_an_error(self):
         resp = self.client.get(WHT_RATES_URL)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(list(resp.data), [])
+
+    def test_creating_a_wht_rate_is_rejected(self):
+        resp = self.client.post(WHT_RATES_URL, {"name": "توريدات", "rate": "1"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("خصم المنبع", str(resp.data["detail"]))
 
-    def test_wht_report_is_rejected(self):
+    def test_wht_report_is_forbidden(self):
         resp = self.client.get(WHT_REPORT_URL, {"date_from": str(self.month_start), "date_to": str(self.month_end)})
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 403, resp.content)
 
     def test_tax_codes_screen_stays_open_for_every_country(self):
         # شاشة عامة: البلد غير المصري يُدخل أكواده الضريبية بنفسه.

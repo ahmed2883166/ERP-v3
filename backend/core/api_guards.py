@@ -1,8 +1,15 @@
 """حراس واجهات API للبنود المرتبطة بالبلد.
 
-إخفاء بند من القائمة ليس حماية: من يعرف المسار يصل إليه. هذا الملف يرفض
-الطلب كله على السيرفر برسالة عربية واضحة (400) حين لا يكون البند من بنود
-بلد الشركة، ويقرأ البند من ``core/country_features`` وحده.
+إخفاء بند من القائمة ليس حماية: من يعرف المسار يصل إليه. هذا الملف يقرر
+ردّ السيرفر، ويقرأ البند من ``core/country_features`` وحده.
+
+السلوك المتفق عليه (قرار صاحب النظام):
+
+  * ``list``: **لا خطأ أبدًا بسبب بلد الشركة** — القائمة تُفلتر فترجع
+    فارغة (200). شاشة بتُفتح بلا بيانات أهون من شاشة بتفشل.
+  * ``create``: 400 بالرسالة العربية (كتابة بند ليس من بنود بلد الشركة).
+  * أي إجراء على كائن أو إجراء آخر (retrieve/update/destroy/أفعال مخصصة):
+    403 بالرسالة العربية — الكائن موجود لكنه ليس من بلد الشركة.
 
 الاستخدام في ViewSet:
 
@@ -18,19 +25,28 @@
 from rest_framework.exceptions import APIException
 
 from .activity_scope import ActivityScopeError, assert_activity_active
-from .country_features import CountryFeatureError, assert_feature_available
+from .country_features import (
+    CountryFeatureError,
+    assert_feature_available,
+    country_feature_reason,
+    is_feature_available,
+)
 
 
 class CountryFeatureBlocked(APIException):
-    """طلب على بند لا يخص بلد الشركة — 400 برسالة عربية.
-
-    APIException لا ValidationError: الأولى تُصدر ``{"detail": "..."}``
-    (نفس شكل بقية رسائل الواجهة)، والثانية تُصدر قائمة.
-    """
+    """كتابة على بند ليس من بنود بلد الشركة — 400 برسالة عربية."""
 
     status_code = 400
     default_detail = "هذا البند غير متاح لبلد الشركة."
     default_code = "country_feature_blocked"
+
+
+class CountryFeatureForbidden(APIException):
+    """كائن/إجراء على بند ليس من بنود بلد الشركة — 403 برسالة عربية."""
+
+    status_code = 403
+    default_detail = "هذا الكائن يخص بندًا ليس من بنود بلد الشركة."
+    default_code = "country_feature_forbidden"
 
 
 class ActivityBlocked(APIException):
@@ -39,6 +55,14 @@ class ActivityBlocked(APIException):
     status_code = 400
     default_detail = "هذه الشاشة تخص نشاطًا غير مفعّل للشركة."
     default_code = "activity_blocked"
+
+
+def assert_country_feature(company, feature_code):
+    """يرفع CountryFeatureForbidden إن كان البند ليس من بنود بلد الشركة."""
+    if company is None or not feature_code:
+        return
+    if not is_feature_available(company.country, feature_code):
+        raise CountryFeatureForbidden(country_feature_reason(company.country, feature_code))
 
 
 def assert_company_activity(company, activity):
@@ -51,67 +75,54 @@ def assert_company_activity(company, activity):
         raise ActivityBlocked(str(exc)) from None
 
 
-def activity_block(company, activity):
-    """رد 400 جاهز أو None — للـAPIView التي لا تستخدم المزيج."""
-    from rest_framework import status
-    from rest_framework.response import Response
-
-    if company is None or not activity:
-        return None
-    try:
-        assert_activity_active(company, activity)
-    except ActivityScopeError as exc:
-        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-    return None
-
-
-def assert_country_feature(company, feature_code):
-    """يرفع CountryFeatureBlocked إن كان البند ليس من بنود بلد الشركة."""
-    if company is None or not feature_code:
-        return
-    try:
-        assert_feature_available(company.country, feature_code)
-    except CountryFeatureError as exc:
-        raise CountryFeatureBlocked(str(exc)) from None
-
-
 def country_feature_block(company, feature_code):
-    """رد 400 جاهز أو None — للـAPIView التي لا تستخدم المزيج."""
+    """رد 403 جاهز أو None — للـAPIView التي لا تستخدم المزيج."""
     from rest_framework import status
     from rest_framework.response import Response
 
     if company is None or not feature_code:
         return None
-    try:
-        assert_feature_available(company.country, feature_code)
-    except CountryFeatureError as exc:
-        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-    return None
-
-
-class ActivityGateViewMixin:
-    """يحمي ViewSet بشاشة نشاط: الوصول مرفوض إن لم يكن النشاط مفعّلًا."""
-
-    required_activity = None
-
-    def initial(self, request, *args, **kwargs):
-        super().initial(request, *args, **kwargs)
-        get_company = getattr(self, "get_company", None)
-        company = get_company() if callable(get_company) else None
-        assert_company_activity(company, getattr(self, "required_activity", None))
+    if is_feature_available(company.country, feature_code):
+        return None
+    return Response(
+        {"detail": country_feature_reason(company.country, feature_code)},
+        status=status.HTTP_403_FORBIDDEN,
+    )
 
 
 class CountryFeatureViewMixin:
-    """يحمي كل أعمال ViewSet ببند واحد من جدول بنود البلد.
+    """يحمي أعمال ViewSet ببند واحد من جدول بنود البلد.
 
-    الفحص بعد ``super().initial()`` أي بعد المصادقة والصلاحيات: الطلب
-    غير المسجّل يبقى 401/403 كما هو، والمسجّل على بند ليس من بلده 400.
+    الفحص بعد ``super().initial()`` أي بعد المصادقة والصلاحيات: الطلب غير
+    المسجّل يبقى 401/403 كما هو، ثم يُقرر رد البند بحسب الإجراء.
     """
 
     country_feature = None
+    # تُضبط في initial: False = البند ليس من بنود بلد الشركة.
+    _country_feature_allowed = True
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
+        feature_code = getattr(self, "country_feature", None)
         get_company = getattr(self, "get_company", None)
         company = get_company() if callable(get_company) else None
-        assert_country_feature(company, getattr(self, "country_feature", None))
+        self._country_feature_allowed = True
+        if not feature_code or company is None:
+            return
+        if is_feature_available(company.country, feature_code):
+            return
+        self._country_feature_allowed = False
+        action = getattr(self, "action", None)
+        # القائمة لا تفشل أبدًا بسبب البلد: تُفلتر في get_queryset فترجع فارغة.
+        if action == "list":
+            return
+        reason = country_feature_reason(company.country, feature_code)
+        if action == "create":
+            raise CountryFeatureBlocked(reason)
+        raise CountryFeatureForbidden(reason)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if getattr(self, "_country_feature_allowed", True):
+            return queryset
+        return queryset.none()

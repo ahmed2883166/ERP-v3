@@ -218,7 +218,7 @@ export function clearApiCache(prefix?: string): void {
 export function peekApiCache<T>(path: string): T | undefined {
   const hit = getCache.get(getCacheKey(path, true));
   if (!hit) return undefined;
-  if (Date.now() - hit.at > getCacheTtlMs) return undefined;
+  if (Date.now() - hit.at >= getCacheTtlMs) return undefined;
   return hit.data as T;
 }
 
@@ -229,7 +229,8 @@ export async function apiGet<T>(
   const withToken = opts?.auth !== false;
   const key = getCacheKey(path, withToken);
   const cached = getCache.get(key);
-  if (cached && Date.now() - cached.at <= getCacheTtlMs) return cached.data as T;
+  // مدّة 0 تعني «بلا كاش» (تستخدمها الاختبارات).
+  if (cached && Date.now() - cached.at < getCacheTtlMs) return cached.data as T;
   // طلب جارٍ لنفس المسار: يُعاد وعده بدل إرسال طلب ثانٍ.
   const inflight = getInflight.get(key);
   if (inflight) return inflight as Promise<T>;

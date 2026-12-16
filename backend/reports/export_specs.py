@@ -465,6 +465,16 @@ _RATIO_COMPONENT_LABELS = (
 )
 
 
+# البنود التي تُحسب نسبها على متوسط أول وآخر الفترة (بنفس مفاتيح الخدمة).
+_RATIO_AVERAGED_LABELS = (
+    ("inventory", "المخزون"),
+    ("receivables", "العملاء"),
+    ("payables", "الموردون"),
+    ("total_assets", "إجمالي الأصول"),
+    ("total_equity", "إجمالي حقوق الملكية"),
+)
+
+
 def _ratios(payload):
     table = Section(
         title="النسب المالية",
@@ -472,6 +482,7 @@ def _ratios(payload):
             _text("label_ar", "النسبة"),
             _text("category_ar", "التصنيف"),
             _text("formula_ar", "المعادلة"),
+            _text("basis_ar", "الأساس"),
             _number("value", "القيمة الحالية"),
             _number("prior_value", "قيمة سنة المقارنة"),
             _number("change", "التغير"),
@@ -494,7 +505,30 @@ def _ratios(payload):
             for key, label in _RATIO_COMPONENT_LABELS
         ],
     )
-    return Document(title="النسب المالية", sections=[table, components])
+    averaging = payload.get("averaging") or {}
+    averaged = Section(
+        title="أرصدة أول وآخر الفترة والمتوسط",
+        columns=[
+            _text("label", "البند"),
+            _money("opening", "أول الفترة"),
+            _money("closing", "آخر الفترة"),
+            _money("average", "المتوسط"),
+        ],
+        rows=[
+            {
+                "label": label,
+                **(averaging.get("components") or {}).get(key, {}),
+            }
+            for key, label in _RATIO_AVERAGED_LABELS
+        ],
+        note=averaging.get("note_ar") or "",
+    )
+    document = Document(title="النسب المالية", sections=[table, components, averaged])
+    if averaging.get("note_ar"):
+        document.notes.append(averaging["note_ar"])
+    if averaging.get("prior_note_ar"):
+        document.notes.append(f"سنة المقارنة: {averaging['prior_note_ar']}")
+    return document
 
 
 # ---------------------------------------------------------------------------

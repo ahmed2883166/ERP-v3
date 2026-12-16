@@ -5,7 +5,7 @@
 """
 
 import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.test import TestCase
 from rest_framework.test import APIClient
@@ -40,13 +40,14 @@ class ComparisonTests(TestCase):
         self.prior_from = datetime.date(self.prior_year, 1, 1)
         self.prior_to = datetime.date(self.prior_year, 1, 31)
 
-    def _post(self, entry_date, lines):
+    def _post(self, entry_date, lines, source_type=""):
         return post_journal(
             company=self.company,
             entry_date=entry_date,
             description="قيد اختبار",
             lines=[{"account": code, "debit": d, "credit": c} for code, d, c in lines],
             created_by=self.user,
+            source_type=source_type,
         )
 
     def _sale(self, year, revenue, cogs):
@@ -205,32 +206,103 @@ class ComparisonTests(TestCase):
         self.assertEqual(comp["net_cash_flow"]["variance"], "-600.00")
 
     def test_ratios_worked_example(self):
-        # رأس مال 10000 نقدًا، شراء مخزون آجل 4000، بيع آجل 6000 بتكلفة 4000.
-        self._post(datetime.date(self.year, 1, 2), [("1000", "10000", 0), ("3000", 0, "10000")])
-        self._post(datetime.date(self.year, 1, 3), [("1200", "4000", 0), ("2000", 0, "4000")])
-        self._post(datetime.date(self.year, 1, 4), [("1100", "6000", 0), ("4000", 0, "6000")])
-        self._post(datetime.date(self.year, 1, 4), [("5000", "4000", 0), ("1200", 0, "4000")])
+        """مثال محسوب باليد على متوسط أول وآخر الفترة.
+
+        أرصدة أول الفترة (1 يناير): مخزون 1000 (قيد افتتاحي عام)، نقدية
+        4000 (افتتاحي خزينة) — حقوق ملكية 5000. نشاط يناير: شراء مخزون
+        آجل 9000، بيع آجل 12000 بتكلفة بضاعة 1000.
+        آخر الفترة: مخزون 9000، عملاء 12000، موردون 9000، نقدية 4000،
+        أصول 25000، حقوق ملكية 16000 (5000 + ربح 11000).
+        المتوسطات: مخزون 5000، عملاء 6000، موردون 4500، أصول 15000،
+        حقوق ملكية 10500.
+        """
+        self._post(self.jan_from, [("1200", "1000", 0), ("3100", 0, "1000")], source_type="opening_entry")
+        self._post(self.jan_from, [("1000", "4000", 0), ("3100", 0, "4000")], source_type="treasury_opening")
+        self._post(datetime.date(self.year, 1, 3), [("1200", "9000", 0), ("2000", 0, "9000")])
+        self._post(datetime.date(self.year, 1, 10), [("1100", "12000", 0), ("4000", 0, "12000")])
+        self._post(datetime.date(self.year, 1, 10), [("5000", "1000", 0), ("1200", 0, "1000")])
         result = financial_ratios(self.company, self.jan_from, self.jan_to, self.prior_year)
         ratios = {r["key"]: r for r in result["ratios"]}
+        averaging = result["averaging"]
         self.assertEqual(len(result["ratios"]), 11)
-        # أصول متداولة 16000 (نقدية 10000 + عملاء 6000)، خصوم متداولة 4000.
-        self.assertEqual(ratios["current_ratio"]["value"], "4.0000")
-        self.assertEqual(ratios["quick_ratio"]["value"], "4.0000")
-        self.assertEqual(ratios["gross_margin"]["value"], "0.3333")
-        self.assertEqual(ratios["net_margin"]["value"], "0.3333")
-        self.assertEqual(ratios["roa"]["value"], "0.1250")
-        self.assertEqual(ratios["roe"]["value"], "0.1667")
-        self.assertEqual(ratios["debt_to_equity"]["value"], "0.3333")
-        self.assertEqual(ratios["debt_to_assets"]["value"], "0.2500")
-        self.assertEqual(ratios["receivables_days"]["value"], "31.0000")
-        self.assertEqual(ratios["inventory_days"]["value"], "0.0000")
-        self.assertEqual(ratios["payables_days"]["value"], "31.0000")
-        # لا نشاط في السنة السابقة: كل قيم المقارنة None.
+        # آخر الفترة كما كانت: أصول متداولة 25000، حقوق ملكية 16000.
+        self.assertEqual(result["components"]["current_assets"], "25000.00")
+        self.assertEqual(result["components"]["total_equity"], "16000.00")
+        # رصيد أول الفترة موجود (قيود 1 يناير الافتتاحية) ← المتوسط مستخدم.
+        self.assertTrue(averaging["used"])
+        self.assertIsNone(averaging["note_ar"])
+        self.assertEqual(
+            averaging["components"]["inventory"],
+            {"opening": "1000.00", "closing": "9000.00", "average": "5000.00"},
+        )
+        self.assertEqual(
+            averaging["components"]["payables"],
+            {"opening": "0.00", "closing": "9000.00", "average": "4500.00"},
+        )
+        # السيولة والمديونية على رصيد آخر الفترة.
+        self.assertEqual(ratios["current_ratio"]["value"], "2.7778")
+        self.assertEqual(ratios["quick_ratio"]["value"], "1.7778")
+        self.assertEqual(ratios["debt_to_equity"]["value"], "0.5625")
+        self.assertEqual(ratios["debt_to_assets"]["value"], "0.3600")
+        self.assertEqual(ratios["current_ratio"]["basis_ar"], "رصيد آخر الفترة")
+        # الربحية من قائمة الدخل.
+        self.assertEqual(ratios["gross_margin"]["value"], "0.9167")
+        self.assertEqual(ratios["net_margin"]["value"], "0.9167")
+        # العائد على متوسط الأصول (11000 ÷ 15000) ومتوسط حقوق الملكية (÷ 10500).
+        self.assertEqual(ratios["roa"]["value"], "0.7333")
+        self.assertEqual(ratios["roe"]["value"], "1.0476")
+        self.assertEqual(ratios["roa"]["basis_ar"], "متوسط أول وآخر الفترة")
+        self.assertEqual(ratios["roe"]["basis_ar"], "متوسط أول وآخر الفترة")
+        # 31 يومًا: تحصيل 6000/12000، مخزون 5000/1000، سداد 4500/1000.
+        self.assertEqual(ratios["receivables_days"]["value"], "15.5000")
+        self.assertEqual(ratios["inventory_days"]["value"], "155.0000")
+        self.assertEqual(ratios["payables_days"]["value"], "139.5000")
+        self.assertEqual(ratios["inventory_days"]["basis_ar"], "متوسط أول وآخر الفترة")
+        # لا نشاط في السنة السابقة: كل قيم المقارنة None، وأساسها إعلان
+        # غياب الرصيد الافتتاحي لا رقم مضلل.
         self.assertIsNone(ratios["current_ratio"]["prior_value"])
         self.assertIsNone(ratios["gross_margin"]["prior_value"])
         self.assertIsNone(ratios["current_ratio"]["change"])
-        self.assertEqual(result["components"]["current_assets"], "16000.00")
-        self.assertEqual(result["components"]["total_equity"], "12000.00")
+        self.assertFalse(averaging["prior_used"])
+        self.assertEqual(ratios["inventory_days"]["prior_basis_ar"], "رصيد آخر الفترة (لا رصيد افتتاحي)")
+
+    def test_ratios_average_balances_swing_matters(self):
+        """تقلب الرصيد داخل الفترة: مخزون 1000 في أول السنة و9000 في
+        آخرها. المتوسط 5000 فلا تتضخم أيام المخزون، وهو الفرق الذي كان
+        يضيع حين كان الأساس رصيد آخر الفترة وحده (9000)."""
+        year_from = datetime.date(self.year, 1, 1)
+        year_to = datetime.date(self.year, 12, 31)
+        days = (year_to - year_from).days + 1
+        self._post(year_from, [("1200", "1000", 0), ("3100", 0, "1000")], source_type="opening_entry")
+        # مشتريات آجلة 9000 ثم تكلفة بضاعة 1000 ← مخزون آخر السنة 9000.
+        self._post(datetime.date(self.year, 6, 15), [("1200", "9000", 0), ("2000", 0, "9000")])
+        self._post(datetime.date(self.year, 11, 20), [("5000", "1000", 0), ("1200", 0, "1000")])
+        result = financial_ratios(self.company, year_from, year_to, self.prior_year)
+        ratios = {r["key"]: r for r in result["ratios"]}
+        self.assertEqual(result["days"], days)
+        # الطريقة القديمة: رصيد آخر الفترة وحده.
+        closing_based = (
+            Decimal(result["components"]["inventory"]) / Decimal(result["components"]["cogs"]) * days
+        ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        self.assertEqual(closing_based, Decimal("3285.0000"))
+        # الطريقة الصحيحة: متوسط (1000 + 9000) ÷ 2 = 5000.
+        self.assertEqual(ratios["inventory_days"]["value"], "1825.0000")
+        self.assertEqual(result["averaging"]["components"]["inventory"]["average"], "5000.00")
+
+    def test_ratios_without_opening_balance_use_closing_and_say_so(self):
+        """بلا رصيد افتتاحي (أول فترة للشركة) لا متوسط: نصف الفترة صفر
+        فالمتوسط يخفض النسبة للنصف. الأساس هنا رصيد آخر الفترة وحده،
+        والتقرير يعلن ذلك صراحة."""
+        self._sale(self.year, "1000", "400")
+        result = financial_ratios(self.company, self.jan_from, self.jan_to, self.prior_year)
+        ratios = {r["key"]: r for r in result["ratios"]}
+        self.assertFalse(result["averaging"]["used"])
+        self.assertIn("استُخدم رصيد آخر الفترة", result["averaging"]["note_ar"])
+        self.assertEqual(ratios["inventory_days"]["basis_ar"], "رصيد آخر الفترة (لا رصيد افتتاحي)")
+        self.assertEqual(ratios["roa"]["basis_ar"], "رصيد آخر الفترة (لا رصيد افتتاحي)")
+        # الأساس رصيد آخر الفترة: عملاء 1000 ÷ إيراد 1000 × 31.
+        self.assertEqual(ratios["receivables_days"]["value"], "31.0000")
+        self.assertEqual(result["averaging"]["components"]["receivables"]["average"], "1000.00")
 
     def test_ratios_zero_denominator(self):
         # شركة بلا أي قيود: كل النسب None — لا قسمة على صفر ولا خطأ.

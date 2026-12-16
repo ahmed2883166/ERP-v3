@@ -2983,15 +2983,62 @@ def _ratio_str(value):
     return None if value is None else str(value.quantize(FOUR_PLACES, rounding=ROUND_HALF_UP))
 
 
+# أنواع القيود التي تمثل أرصدة بداية لا نشاطًا داخل الفترة: القيد
+# الافتتاحي العام، وافتتاحي الخزينة، وافتتاحي العميل/المورّد.
+OPENING_SOURCE_TYPES = (
+    "opening_entry",
+    "treasury_opening",
+    "customer_opening",
+    "supplier_opening",
+)
+
+# بنود الميزانية التي تُحسب نسبها على متوسط أول وآخر الفترة.
+AVERAGED_COMPONENT_KEYS = ("receivables", "inventory", "payables", "total_assets", "total_equity")
+
+NO_OPENING_NOTE_AR = "لا رصيد افتتاحي قبل بداية الفترة — استُخدم رصيد آخر الفترة في نسب الدوران والعائد."
+
+
+def _opening_balance_map(company, date_from, branch=None):
+    """أرصدة بداية الفترة الموقّعة لكل حساب (بنفس إشارة _balance_map).
+
+    الأساس رصيد كل الحسابات قبل أول يوم من الفترة، ويُضاف إليه أثر
+    القيود الافتتاحية المرحّلة في أول يوم من الفترة نفسها: القيد
+    الافتتاحي العام وافتتاحي الخزينة وافتتاحي العميل/المورّد أرصدة
+    بداية لا نشاطًا داخليًا، فلو أُسقطت لصارت شركة تُدخل افتتاحياتها
+    في ١ يناير بلا رصيد افتتاحي أصلًا، ولضاعف المتوسطُ النسبة.
+    """
+    opening_day = date_from - datetime.timedelta(days=1)
+    balances = dict(_balance_map(company, date_to=opening_day, branch=branch))
+    lines = effective_journal_lines(company).filter(
+        entry__entry_date=date_from,
+        entry__source_type__in=OPENING_SOURCE_TYPES,
+    )
+    if branch is not None:
+        lines = lines.filter(branch_line_q(branch))
+    rows = lines.values("account__code", "account__kind").annotate(debit=Sum("debit"), credit=Sum("credit"))
+    for row in rows:
+        code = row["account__code"]
+        net = (row["debit"] or ZERO) - (row["credit"] or ZERO)
+        if row["account__kind"] in ("liability", "equity", "revenue"):
+            net = -net
+        balances[code] = (balances.get(code, ZERO) + net).quantize(CENT, rounding=ROUND_HALF_UP)
+    return balances
+
+
 def _ratio_components(company, date_from, date_to, branch=None):
-    """مكوّنات النسب لفترة وتاريخ: قائمة دخل الفترة + ميزانية آخر الفترة.
+    """مكوّنات النسب لفترة: قائمة دخل الفترة + أرصدة بدايتها ونهايتها ومتوسطها.
 
     branch: النسب كلها على نطاق الفرع نفسه (دخل + ميزانية + أرصدة)،
     فلا تختلط أصول فرع بإيراد فرع آخر.
+
+    أرصدة الميزانية تُعاد ثلاث مرات: closing (آخر الفترة)، opening
+    (بدايتها)، average (متوسطهما) — نسب الدوران والعائد تُحسب على
+    المتوسط لأن بسطها رصيد متغير داخل الفترة، ورصيد آخرها وحده يجعل
+    النسبة تتضخم أو تنكمش بمجرد أن الرصيد تحرك في نهاية الفترة.
     """
     isd = income_statement(company, date_from, date_to, branch=branch)
-    bsd = balance_sheet(company, date_to, branch=branch)
-    bal = _balance_map(company, date_to=date_to, branch=branch)
+    closing_bal = _balance_map(company, date_to=date_to, branch=branch)
+    opening_bal = _opening_balance_map(company, date_from, branch=branch)
     # الأصول المتداولة: كل حساب أصل (kind) ليس تحت 1400/1410 — أي
     # حساب مخصص تحت 1100 (مثل 1101) يدخل، وحساب مخصص تحت 1400
     # (مثل 1401) يبقى ثابتًا. CURRENT_ASSET_CODES ثابتٌ مقصودًا
@@ -3014,12 +3061,12 @@ def _ratio_components(company, date_from, date_to, branch=None):
             node = _parents.get(node)
         return True
 
-    def _root_and_descendants(roots):
+    def _root_and_descendants(roots, balances):
         """مجموع أرصدة جذور وحساباتها التابعة في أي عمق (مثل 1101 تحت
         1100 و2002 تحت 2001 تحت 2000) — الحساب المخصص لا يسقط من
         مكوّن النسبة لمجرد أن كوده ليس كود الجذر نفسه."""
         total = ZERO
-        for code, balance in bal.items():
+        for code, balance in balances.items():
             node, seen = code, set()
             while node and node not in seen:
                 if node in roots:
@@ -3029,37 +3076,75 @@ def _ratio_components(company, date_from, date_to, branch=None):
                 node = _parents.get(node)
         return total
 
-    current_assets = sum((bal.get(code, ZERO) for code in bal if _is_current_asset(code)), ZERO)
-    inventory = _root_and_descendants({"1200"})
-    # الخصوم المتداولة بحسب النوع لا بقائمة أكواد ثابتة: أي حساب خصوم
-    # مخصص (فرعي مثل 2001 أو جذر جديد مثل 2400) يدخل، فيتفق المكوّن
-    # مع خصوم الميزانية المحسوبة بالنوع نفسه.
-    current_liabilities = sum((bal.get(code, ZERO) for code in bal if _kinds.get(code) == "liability"), ZERO)
-    # صافي الأصول الثابتة: 1400/1410 + أي حساب مخصص تابع لهما، حتى لا
-    # يسقط حساب ثابت مخصص من إجمالي الأصول في النسب المالية.
     fixed_codes = {code for code, section in _account_section_map(company).items() if section == "investing"}
-    fixed_net = sum((bal.get(code, ZERO) for code in fixed_codes), ZERO)
-    total_assets = (current_assets + fixed_net).quantize(CENT, rounding=ROUND_HALF_UP)
-    total_liabilities = current_liabilities
-    total_equity = Decimal(bsd["total_equity"])
+
+    def _balance_totals(balances):
+        """مجاميع الميزانية من خريطة أرصدة: نوع الحساب يحكم التصنيف،
+        فلا يسقط حساب مخصص من مكوّن لمجرد أن كوده غير مدرج في قائمة."""
+        current_assets = sum((balances.get(code, ZERO) for code in balances if _is_current_asset(code)), ZERO)
+        inventory = _root_and_descendants({"1200"}, balances)
+        # الخصوم المتداولة بحسب النوع لا بقائمة أكواد ثابتة: أي حساب خصوم
+        # مخصص (فرعي مثل 2001 أو جذر جديد مثل 2400) يدخل، فيتفق المكوّن
+        # مع خصوم الميزانية المحسوبة بالنوع نفسه.
+        current_liabilities = sum(
+            (balances.get(code, ZERO) for code in balances if _kinds.get(code) == "liability"), ZERO
+        )
+        # صافي الأصول الثابتة: 1400/1410 + أي حساب مخصص تابع لهما، حتى لا
+        # يسقط حساب ثابت مخصص من إجمالي الأصول في النسب المالية.
+        fixed_net = sum((balances.get(code, ZERO) for code in fixed_codes), ZERO)
+        total_assets = (current_assets + fixed_net).quantize(CENT, rounding=ROUND_HALF_UP)
+        # حقوق الملكية كما في الميزانية: حقوق الملكية + صافي ربح كل
+        # الفترات (إيرادات − مصروفات) حتى تاريخ الرصيد.
+        equity_kind = sum((balances.get(code, ZERO) for code in balances if _kinds.get(code) == "equity"), ZERO)
+        revenue_kind = sum((balances.get(code, ZERO) for code in balances if _kinds.get(code) == "revenue"), ZERO)
+        expense_kind = sum((balances.get(code, ZERO) for code in balances if _kinds.get(code) == "expense"), ZERO)
+        return {
+            "current_assets": current_assets,
+            "inventory": inventory,
+            "current_liabilities": current_liabilities,
+            "total_assets": total_assets,
+            "total_liabilities": current_liabilities,
+            "total_equity": (equity_kind + revenue_kind - expense_kind).quantize(CENT, rounding=ROUND_HALF_UP),
+            "receivables": _root_and_descendants({"1100", "1120"}, balances),
+            "payables": _root_and_descendants({"2000"}, balances),
+        }
+
+    closing = _balance_totals(closing_bal)
+    opening = _balance_totals(opening_bal)
+    # لا رصيد افتتاحي: الشركة بدأت نشاطها داخل الفترة نفسها، فنصف
+    # الفترة كان صفرًا والمتوسط يضلل النسبة (يخفضها للنصف). هنا وحده
+    # يُستخدم رصيد آخر الفترة، ويُعلن ذلك في التقرير.
+    averaging_used = opening["total_assets"] != ZERO
+
+    def _average(key):
+        if not averaging_used:
+            return closing[key]
+        return ((opening[key] + closing[key]) / 2).quantize(CENT, rounding=ROUND_HALF_UP)
+
     return {
-        "current_assets": current_assets,
-        "inventory": inventory,
-        "current_liabilities": current_liabilities,
-        "total_assets": total_assets,
-        "total_liabilities": total_liabilities,
-        "total_equity": total_equity,
+        "closing": closing,
+        "opening": opening,
+        "average": {key: _average(key) for key in AVERAGED_COMPONENT_KEYS},
+        "averaging_used": averaging_used,
         "revenue": Decimal(isd["revenue"]),
         "gross_profit": Decimal(isd["gross_profit"]),
         "net_income": Decimal(isd["net_income"]),
         "cogs": Decimal(isd["cogs"]),
-        "receivables": _root_and_descendants({"1100", "1120"}),
-        "payables": _root_and_descendants({"2000"}),
     }
+
+
+# مكوّنات قائمة الدخل التي تُعرض كما هي (تدفقات الفترة لا أرصدة).
+_RATIO_FLOW_KEYS = ("revenue", "gross_profit", "net_income", "cogs")
 
 
 def financial_ratios(company, date_from, date_to, compare_year, branch=None):
     """النسب المالية — الحالية + سنة المقارنة، كلها من القيود المرحّلة.
+
+    أيام التحصيل والمخزون والسداد والعائد على الأصول وحقوق الملكية تُحسب
+    على متوسط أول وآخر الفترة؛ ورصيد آخر الفترة هو الأساس الوحيد لما لا
+    يوجد رصيد افتتاحي (أول فترة للشركة) ويُعلن ذلك في التقرير.
+    نسب السيولة والمديونية تبقى على رصيد آخر الفترة لأنها تصف وضعًا في
+    تاريخ محدد لا حركة خلال فترة.
     أيام التحصيل/المخزون/السداد تُحسب على أيام الفترة المطلوبة نفسها.
 
     branch: نطاق الفرع (يُمرَّر للمكوّنات كلها)؛ بلا فرع = كل الفروع
@@ -3075,20 +3160,25 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
         value = _div(balance, base)
         return None if value is None else value * days
 
+    # العنصر السادس: هل النسبة تُحسب على متوسط أول وآخر الفترة.
     specs = [
         (
             "current_ratio",
             "النسبة الجارية",
             "سيولة",
-            "الأصول المتداولة ÷ الخصوم المتداولة",
-            lambda c: _div(c["current_assets"], c["current_liabilities"]),
+            "الأصول المتداولة ÷ الخصوم المتداولة (آخر الفترة)",
+            lambda c: _div(c["closing"]["current_assets"], c["closing"]["current_liabilities"]),
+            False,
         ),
         (
             "quick_ratio",
             "النسبة السريعة",
             "سيولة",
-            "(الأصول المتداولة − المخزون) ÷ الخصوم المتداولة",
-            lambda c: _div(c["current_assets"] - c["inventory"], c["current_liabilities"]),
+            "(الأصول المتداولة − المخزون) ÷ الخصوم المتداولة (آخر الفترة)",
+            lambda c: _div(
+                c["closing"]["current_assets"] - c["closing"]["inventory"], c["closing"]["current_liabilities"]
+            ),
+            False,
         ),
         (
             "gross_margin",
@@ -3096,6 +3186,7 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "ربحية",
             "مجمل الربح ÷ الإيرادات",
             lambda c: _div(c["gross_profit"], c["revenue"]),
+            False,
         ),
         (
             "net_margin",
@@ -3103,59 +3194,75 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
             "ربحية",
             "صافي الربح ÷ الإيرادات",
             lambda c: _div(c["net_income"], c["revenue"]),
+            False,
         ),
         (
             "roa",
             "العائد على الأصول",
             "ربحية",
-            "صافي الربح ÷ إجمالي الأصول (آخر الفترة)",
-            lambda c: _div(c["net_income"], c["total_assets"]),
+            "صافي الربح ÷ متوسط إجمالي الأصول (أول الفترة + آخرها) ÷ 2",
+            lambda c: _div(c["net_income"], c["average"]["total_assets"]),
+            True,
         ),
         (
             "roe",
             "العائد على حقوق الملكية",
             "ربحية",
-            "صافي الربح ÷ إجمالي حقوق الملكية (آخر الفترة)",
-            lambda c: _div(c["net_income"], c["total_equity"]),
+            "صافي الربح ÷ متوسط إجمالي حقوق الملكية (أول الفترة + آخرها) ÷ 2",
+            lambda c: _div(c["net_income"], c["average"]["total_equity"]),
+            True,
         ),
         (
             "debt_to_equity",
             "المديونية إلى حقوق الملكية",
             "مديونية",
-            "إجمالي الخصوم ÷ إجمالي حقوق الملكية",
-            lambda c: _div(c["total_liabilities"], c["total_equity"]),
+            "إجمالي الخصوم ÷ إجمالي حقوق الملكية (آخر الفترة)",
+            lambda c: _div(c["closing"]["total_liabilities"], c["closing"]["total_equity"]),
+            False,
         ),
         (
             "debt_to_assets",
             "المديونية إلى الأصول",
             "مديونية",
-            "إجمالي الخصوم ÷ إجمالي الأصول",
-            lambda c: _div(c["total_liabilities"], c["total_assets"]),
+            "إجمالي الخصوم ÷ إجمالي الأصول (آخر الفترة)",
+            lambda c: _div(c["closing"]["total_liabilities"], c["closing"]["total_assets"]),
+            False,
         ),
         (
             "receivables_days",
             "أيام التحصيل",
             "كفاءة",
-            "(العملاء ÷ الإيرادات) × أيام الفترة",
-            lambda c: _days_ratio(c["receivables"], c["revenue"]),
+            "(متوسط العملاء ÷ الإيرادات) × أيام الفترة — المتوسط = (أول الفترة + آخر الفترة) ÷ 2",
+            lambda c: _days_ratio(c["average"]["receivables"], c["revenue"]),
+            True,
         ),
         (
             "inventory_days",
             "أيام المخزون",
             "كفاءة",
-            "(المخزون ÷ تكلفة البضاعة) × أيام الفترة",
-            lambda c: _days_ratio(c["inventory"], c["cogs"]),
+            "(متوسط المخزون ÷ تكلفة البضاعة المباعة) × أيام الفترة — المتوسط = (أول الفترة + آخر الفترة) ÷ 2",
+            lambda c: _days_ratio(c["average"]["inventory"], c["cogs"]),
+            True,
         ),
         (
             "payables_days",
             "أيام السداد للموردين",
             "كفاءة",
-            "(الموردون ÷ تكلفة البضاعة) × أيام الفترة",
-            lambda c: _days_ratio(c["payables"], c["cogs"]),
+            "(متوسط الموردين ÷ تكلفة البضاعة المباعة) × أيام الفترة — المقام تكلفة البضاعة المباعة لا المشتريات الآجلة",
+            lambda c: _days_ratio(c["average"]["payables"], c["cogs"]),
+            True,
         ),
     ]
+
+    def _basis_ar(components, uses_average):
+        if not uses_average:
+            return "رصيد آخر الفترة"
+        if components["averaging_used"]:
+            return "متوسط أول وآخر الفترة"
+        return "رصيد آخر الفترة (لا رصيد افتتاحي)"
+
     ratios = []
-    for key, label, category, formula, fn in specs:
+    for key, label, category, formula, fn, uses_average in specs:
         value = fn(cur)
         prior_value = fn(pri)
         change = None
@@ -3170,10 +3277,26 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
                 "value": _ratio_str(value),
                 "prior_value": _ratio_str(prior_value),
                 "change": change,
+                "basis_ar": _basis_ar(cur, uses_average),
+                "prior_basis_ar": _basis_ar(pri, uses_average),
             }
         )
-    money = {k: _money(v) for k, v in cur.items()}
-    prior_money = {k: _money(v) for k, v in pri.items()}
+
+    def _money_components(components):
+        money = {k: _money(v) for k, v in components["closing"].items()}
+        money.update({k: _money(components[k]) for k in _RATIO_FLOW_KEYS})
+        return money
+
+    def _averaging_components(components):
+        return {
+            key: {
+                "opening": _money(components["opening"][key]),
+                "closing": _money(components["closing"][key]),
+                "average": _money(components["average"][key]),
+            }
+            for key in AVERAGED_COMPONENT_KEYS
+        }
+
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -3182,8 +3305,17 @@ def financial_ratios(company, date_from, date_to, compare_year, branch=None):
         "prior_date_from": str(prior_from),
         "prior_date_to": str(prior_to),
         "days": int(days),
-        "components": money,
-        "prior_components": prior_money,
+        "components": _money_components(cur),
+        "prior_components": _money_components(pri),
+        "averaging": {
+            "used": cur["averaging_used"],
+            "opening_as_of": str(date_from - datetime.timedelta(days=1)),
+            "note_ar": None if cur["averaging_used"] else NO_OPENING_NOTE_AR,
+            "components": _averaging_components(cur),
+            "prior_used": pri["averaging_used"],
+            "prior_note_ar": None if pri["averaging_used"] else NO_OPENING_NOTE_AR,
+            "prior_components": _averaging_components(pri),
+        },
         "ratios": ratios,
     }
 

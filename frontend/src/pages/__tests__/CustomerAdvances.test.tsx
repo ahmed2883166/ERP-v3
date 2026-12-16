@@ -23,12 +23,13 @@ vi.mock("../../auth", () => ({
     refreshMe: vi.fn(),
   }),
 }));
+const perms = { audit: true };
 vi.mock("../../permissions", () => ({
   usePermissions: () => ({
     roles: [],
     permissions: [],
     loading: false,
-    hasPerm: () => true,
+    hasPerm: (perm: string) => (perm === "audit:view" ? perms.audit : true),
   }),
 }));
 
@@ -114,13 +115,31 @@ const openInvoices = [
   },
 ];
 
+/** سجل تدقيق الدفعة — التخصيص اليدوي حدث يستحق أن يُقرأ باسم صاحبه. */
+const auditEntries = [
+  {
+    id: 501,
+    user: 1,
+    user_name: "مدير النظام",
+    action: "allocate",
+    action_label: "تخصيص على فاتورة",
+    resource_type: "customer_advance",
+    object_id: 8,
+    label: "ADV-0008",
+    details: {},
+    created_at: "2026-12-15T10:30:00+02:00",
+  },
+];
+
 describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60000 }, () => {
   let list: unknown[] = [advance];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    perms.audit = true;
     list = [advance];
     vi.mocked(apiGet).mockImplementation((path: string) => {
+      if (path.includes("/audit/logs/")) return Promise.resolve(auditEntries);
       if (path.includes("/retail/invoices/")) return Promise.resolve(openInvoices);
       if (path.includes("/retail/customer-advances/")) return Promise.resolve(list);
       if (path.includes("/retail/products/")) return Promise.resolve([]);
@@ -281,5 +300,28 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith("/retail/customer-advances/8/refunds/31/reverse/"),
     );
+  });
+
+  it("سجل التدقيق يظهر في التفاصيل بحدث الدفعة نفسه", async () => {
+    list = [advanceWithLinks];
+    await renderPage("/retail/customer-advances", "ADV-0008");
+    openRowAction("التخصيصات والردود");
+    expect(await screen.findByText("سجل التدقيق")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(apiGet).toHaveBeenCalledWith("/audit/logs/?resource_type=customer_advance&object_id=8"),
+    );
+    // الحدث يظهر بعنوانه واسم صاحبه لا بمعرّف خام.
+    expect(await screen.findByText(/تخصيص على فاتورة/)).toBeInTheDocument();
+    expect(screen.getByText(/مدير النظام/)).toBeInTheDocument();
+  });
+
+  it("بلا صلاحية audit:view لا يُطلب السجل ولا يُعرض", async () => {
+    perms.audit = false;
+    list = [advanceWithLinks];
+    await renderPage("/retail/customer-advances", "ADV-0008");
+    openRowAction("التخصيصات والردود");
+    expect(screen.getByText("التخصيصات على الفواتير")).toBeInTheDocument();
+    expect(screen.queryByText("سجل التدقيق")).toBeNull();
+    expect(apiGet).not.toHaveBeenCalledWith(expect.stringContaining("/audit/logs/"));
   });
 });

@@ -15,6 +15,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { FloatingMenu } from "../components/FloatingMenu";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
@@ -45,6 +46,8 @@ export default function CustomerAdvancesPage() {
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
+  // سجل التدقيق يحتاج صلاحية audit:view — بلا الصلاحية لا يُطلب ولا يُعرض.
+  const canViewAudit = hasPerm("audit:view");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/customer-advances/new"));
@@ -799,6 +802,12 @@ export default function CustomerAdvancesPage() {
                                   </tbody>
                                 </table>
                               </div>
+                            )}
+                            {canViewAudit && (
+                              <DocumentHistoryPanel
+                                endpoint={`/audit/logs/?resource_type=customer_advance&object_id=${adv.id}`}
+                                title="سجل التدقيق"
+                              />
                             )}
                           </td>
                         </tr>

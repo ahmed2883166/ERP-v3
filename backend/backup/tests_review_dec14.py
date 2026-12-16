@@ -17,7 +17,8 @@ from backup.services import AUTO_BACKUP_PREFIX, list_auto_backups
 class AutoBackupDownloadUrlTests(TestCase):
     def test_download_url_is_relative_to_api_root(self):
         with tempfile.TemporaryDirectory() as tmp:
-            name = f"{AUTO_BACKUP_PREFIX}20261214_120000_000000-abcdef01.dump"
+            # اسم موسوم بشركة: الملفات غير الموسومة لمدير النظام وحده (بند 4/8).
+            name = f"{AUTO_BACKUP_PREFIX}c1-20261214_120000_000000-abcdef01.dump"
             Path(tmp, name).write_bytes(b"PGDMP-fake")
             with override_settings(BACKUP_DIR=tmp):
                 rows = list_auto_backups()

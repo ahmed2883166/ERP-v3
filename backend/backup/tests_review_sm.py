@@ -389,13 +389,21 @@ class CompanyScopedBackupFilesTests(TestCase):
     def test_auto_backup_list_hides_other_companies(self):
         mine = self._name(self.company.pk, kind="auto")
         theirs = self._name(self.other.pk, kind="auto")
-        legacy = self._name(None, kind="auto")
-        for name in (mine, theirs, legacy):
+        for name in (mine, theirs):
             self._file(name)
         names = [row["filename"] for row in list_auto_backups(company=self.company)]
         self.assertIn(mine, names)
-        self.assertIn(legacy, names)
         self.assertNotIn(theirs, names)
+
+    def test_untagged_backup_hidden_from_company_and_shown_to_system_admin(self):
+        """التوافق: ملف قديم بلا وسم شركة نسخة كاملة من قاعدة كل الشركات —
+        لا يُعرض لأي شركة، ويعرضه مدير النظام وحده (بند 4/8)."""
+        legacy = self._name(None, kind="auto")
+        self._file(legacy)
+        names = [row["filename"] for row in list_auto_backups(company=self.company)]
+        self.assertNotIn(legacy, names)
+        admin_names = [row["filename"] for row in list_auto_backups(company=self.company, include_untagged=True)]
+        self.assertIn(legacy, admin_names)
 
     def test_status_endpoint_lists_only_own_company_backups(self):
         mine = self._name(self.company.pk, kind="auto")

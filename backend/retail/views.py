@@ -459,6 +459,9 @@ def _invoice_diff(old, new):
             changes.append(
                 {
                     "field": label,
+                    # مفتاح الحقل في الموديل: يترجمه سجل المستند إلى اسم
+                    # العميل/حساب الخزينة بدل معرّفه الرقمي.
+                    "key": field,
                     "old": "" if old.get(field) is None else str(old.get(field)),
                     "new": "" if new.get(field) is None else str(new.get(field)),
                 }

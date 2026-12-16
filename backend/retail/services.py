@@ -1521,6 +1521,7 @@ def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         raise ValueError("لا يمكن إرسال فاتورة ليست مسودة أو مرفوضة للاعتماد.")
     if not invoice.lines.exists():
         raise ValueError("الفاتورة بلا بنود.")
+    previous_status = invoice.status
     invoice.status = SalesInvoice.Status.PENDING_APPROVAL
     invoice.rejection_reason = ""
     invoice.save(update_fields=["status", "rejection_reason"])
@@ -1532,7 +1533,7 @@ def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"total": str(invoice.total)},
+        details={"from_status": previous_status, "to_status": invoice.status, "total": str(invoice.total)},
     )
     return invoice
 
@@ -1544,6 +1545,7 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         raise ValueError("لا يمكن اعتماد فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)
     assert_not_self_approval(invoice.company_id, invoice.created_by_id, user, "لا يجوز أن يعتمد منشئ الفاتورة فاتورته.")
+    previous_status = invoice.status
     invoice.status = SalesInvoice.Status.APPROVED
     invoice.approved_by = user
     invoice.approved_at = timezone.now()
@@ -1556,7 +1558,7 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"total": str(invoice.total)},
+        details={"from_status": previous_status, "to_status": invoice.status, "total": str(invoice.total)},
     )
     # إشعار بريد لمنشئ الفاتورة — بعد تثبيت المعاملة فقط (on_commit)،
     # وبلا بريد أصلًا إن لم يكن لمنشئها بريد مسجّل. فشل البريد لا
@@ -1576,6 +1578,7 @@ def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> Sale
     reason = str(reason or "").strip()
     if not reason:
         raise ValueError("سبب الرفض مطلوب.")
+    previous_status = invoice.status
     invoice.status = SalesInvoice.Status.REJECTED
     invoice.rejection_reason = reason[:500]
     invoice.save(update_fields=["status", "rejection_reason"])
@@ -1587,7 +1590,7 @@ def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> Sale
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"reason": invoice.rejection_reason},
+        details={"from_status": previous_status, "to_status": invoice.status, "reason": invoice.rejection_reason},
     )
     _notify_invoice_creator(invoice, approved=False, reason=invoice.rejection_reason)
     return invoice
@@ -1616,6 +1619,7 @@ def cancel_approved_sales_invoice(invoice: SalesInvoice, *, user=None, reason=""
     delivered = sum((line.delivered_quantity or Decimal("0")) for line in invoice.lines.all())
     if delivered > 0:
         raise ValueError("سُجِّل تسليم على الفاتورة — لا يمكن إلغاؤها؛ اعكس الفاتورة بدل ذلك.")
+    previous_status = invoice.status
     invoice.status = SalesInvoice.Status.CANCELLED
     invoice.rejection_reason = reason[:500]
     invoice.approved_by = None
@@ -1629,7 +1633,7 @@ def cancel_approved_sales_invoice(invoice: SalesInvoice, *, user=None, reason=""
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"reason": reason[:500]},
+        details={"from_status": previous_status, "to_status": invoice.status, "reason": reason[:500]},
     )
     return invoice
 
@@ -1660,6 +1664,7 @@ def return_sales_invoice_to_draft(invoice: SalesInvoice, *, user=None, reason=""
     delivered = sum((line.delivered_quantity or Decimal("0")) for line in invoice.lines.all())
     if delivered > 0:
         raise ValueError("سُجِّل تسليم على الفاتورة — لا يمكن إرجاعها لمسودة؛ اعكس الفاتورة بدل ذلك.")
+    previous_status = invoice.status
     invoice.status = SalesInvoice.Status.DRAFT
     invoice.approved_by = None
     invoice.approved_at = None
@@ -1672,7 +1677,7 @@ def return_sales_invoice_to_draft(invoice: SalesInvoice, *, user=None, reason=""
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"reason": reason[:500]},
+        details={"from_status": previous_status, "to_status": invoice.status, "reason": reason[:500]},
     )
     return invoice
 
@@ -2050,6 +2055,7 @@ def post_sales_invoice(
             locked.current_balance += payment.amount
             locked.save(update_fields=["current_balance"])
     invoice.journal_entry = entry
+    previous_status = invoice.status
     invoice.status = SalesInvoice.Status.POSTED
     invoice.save(
         update_fields=[
@@ -2076,7 +2082,7 @@ def post_sales_invoice(
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"total": str(invoice.total)},
+        details={"from_status": previous_status, "to_status": invoice.status, "total": str(invoice.total)},
     )
     # الدفعات المقدمة: الجزء المغطى بها يُسوّى مع 2140 (مدين 2140 /
     # دائن 1100) فلا تبقى ذمة على العميل سدّدها مقدمًا، ولا إيراد
@@ -2383,6 +2389,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
             _assert_treasury_for_document(locked, invoice.branch, label="الفاتورة")
             locked.current_balance -= payment.amount
             locked.save(update_fields=["current_balance"])
+    previous_status = invoice.status
     invoice.status = SalesInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
     # فاتورة خدمات (دورة اشتراك أو أوامر شغل): تُحرَّر أوامرها ودورتها
@@ -2400,7 +2407,12 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"total": str(invoice.total), "reason": (reason or "")[:500]},
+        details={
+            "from_status": previous_status,
+            "to_status": invoice.status,
+            "total": str(invoice.total),
+            "reason": (reason or "")[:500],
+        },
     )
     return invoice
 

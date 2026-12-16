@@ -68,7 +68,7 @@ class HrAuditFieldTests(SimpleTestCase):
 
 
 class DocumentHistoryQuerysetTests(TestCase):
-    """الاستعلام المشترك: مستند واحد فقط، وبالترتيب الزمني."""
+    """الاستعلام المشترك: مستند واحد فقط، والأحدث أولًا (ترتيب chatter)."""
 
     def test_filters_by_type_and_document_and_orders(self):
         AuditLog.objects.create(resource_type="purchase_order", object_id=1, action="create")
@@ -78,4 +78,4 @@ class DocumentHistoryQuerysetTests(TestCase):
 
         rows = document_history_queryset(company=None, resource_type="purchase_order", object_id=1)
 
-        self.assertEqual([row.action for row in rows], ["create", "update"])
+        self.assertEqual([row.action for row in rows], ["update", "create"])

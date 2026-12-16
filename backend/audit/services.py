@@ -224,7 +224,10 @@ def audit_snapshot(instance, fields):
 def audit_changes(old, new):
     """قائمة قديم ← جديد للحقول التي تغيرت فعلًا بين لقطتين."""
     return [
-        {"field": field, "old": old.get(field), "new": new.get(field)}
+        # `key` هو مفتاح الحقل في الموديل — يُستخدم لحلّ الاسم العربي
+        # والقيمة المفهومة في سجل المستند (audit/chatter.py)، بينما يبقى
+        # `field` كما هو لعرض سجل التدقيق العام.
+        {"field": field, "key": field, "old": old.get(field), "new": new.get(field)}
         for field in new
         if old.get(field) != new.get(field)
     ]

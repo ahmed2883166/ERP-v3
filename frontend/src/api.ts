@@ -1050,6 +1050,37 @@ export interface AuditLogEntry {
   created_at: string;
 }
 
+/** حدث في سجل المستند (chatter): كل ما يعرضه السطر يصل جاهزًا من الـAPI. */
+export interface DocumentChatterChange {
+  field: string;
+  label: string;
+  old: string;
+  new: string;
+}
+
+export interface DocumentChatterEntry {
+  id: number;
+  action: string;
+  action_label?: string;
+  verb_label?: string;
+  user_name: string;
+  user_initial: string;
+  created_at: string;
+  label?: string;
+  status?: { from: string; to: string } | null;
+  changes: DocumentChatterChange[];
+}
+
+/** ملاحظة داخلية على مستند — ليست حدث تدقيق. */
+export interface DocumentNoteEntry {
+  id: number;
+  body: string;
+  user?: number | null;
+  user_name: string;
+  user_initial: string;
+  created_at: string;
+}
+
 // ---------- Backup & Reset ----------
 
 export interface AutoBackupInfo {

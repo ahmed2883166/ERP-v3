@@ -147,3 +147,50 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"{self.created_at:%Y-%m-%d %H:%M} — {self.get_action_display()} {self.label}"
+
+
+class DocumentNote(models.Model):
+    """ملاحظة داخلية على مستند — «تاب ملاحظة» في سجل المستند.
+
+    ليست حدث تدقيق: التدقيق سجل لا يُمحى لمن فعل ماذا، أما الملاحظة
+    فرأي إنساني يُكتب ويُقرأ على المستند نفسه (نفس «Log a note» في
+    أودو). لذلك لها كاتب ووقت، ولا تُخلط بأحداث التدقيق في الجدول.
+
+    الشركة والمستند بنفس نمط AuditLog: النوع `resource_type` والمعرّف
+    `object_id`، فيصلح لأي مستند في البرنامج بلا عمود لكل نوع.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="الشركة",
+        related_name="document_notes",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="كاتب الملاحظة",
+        related_name="document_notes",
+    )
+    resource_type = models.CharField("نوع المستند", max_length=40, db_index=True)
+    object_id = models.PositiveIntegerField("معرّف المستند", db_index=True)
+    body = models.TextField("الملاحظة")
+    created_at = models.DateTimeField("وقت الملاحظة", auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = "ملاحظة على مستند"
+        verbose_name_plural = "ملاحظات المستندات"
+        ordering = ("-created_at", "-pk")
+        indexes = [
+            models.Index(
+                fields=("company", "resource_type", "object_id", "created_at"),
+                name="note_document_created_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} — {self.body[:40]}"

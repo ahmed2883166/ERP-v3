@@ -1,29 +1,36 @@
-"""سجل حياة المستند: أحداث التدقيق الخاصة بمستند واحد بالترتيب الزمني.
+"""سجل حياة المستند: أحداث التدقيق الخاصة بمستند واحد، الأحدث أولًا.
 
 كل مستند يعلن نوعه في `AuditLog.resource_type` (sales_invoice،
 purchase_order، journal_entry ...). المزيج `DocumentHistoryMixin` يضيف
-إجراء `history` إلى واجهة المستند فيردّ أحداثه وحده — لا أحداث غيره من
-المستندات، ولا أحداث شركة أخرى، ولا أحداث مستند آخر له المعرّف نفسه في
-شركة ثانية.
+إلى واجهة المستند:
+
+- `GET .../history/` — أحداثه وحده، الأحدث أولًا (ترتيب chatter أودو:
+  آخر ما جرى على المستند في الأعلى)، كل حدث بخط مقروء: من فعله، ومتى،
+  واسم الحقل بالعربي، وقيمته القديمة والجديدة بأسماء لا معرّفات
+  (`audit/chatter.py`)، وانتقال الحالة إن وُجد.
+- `GET/POST .../notes/` — الملاحظات الداخلية على المستند: قراءة للجميع
+  من يرى المستند، وكتابة لمن يملك تعديله.
 
 الحماية بصلاحية قراءة المستند نفسه (`permission_map["history"]` في
 الواجهة) لا بصلاحية التدقيق العام: من يملك رؤية المستند يرى سجله، ومن لا
 يملكها لا يصل إليه. والقراءة تمر بـ get_object، فيسري عليها نطاق الشركة
 والفرع كبقية عمليات المستند.
-
-الترتيب الزمني تصاعدي (الأقدم أولًا) كما في «سجل الفاتورة» في شاشة فواتير
-البيع: خط زمني يُقرأ من الإنشاء حتى آخر حركة.
 """
 
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
+from rest_framework import status
 
-from .models import AuditLog
-from .serializers import AuditLogSerializer
+from permissions.services import user_has_permission_in_request
+
+from .chatter import action_verb, build_changes, status_labels, user_initial
+from .models import AuditLog, DocumentNote
+from .serializers import DocumentNoteSerializer
 
 
 def document_history_queryset(*, company, resource_type, object_id):
-    """أحداث مستند واحد بشركته، بالترتيب الزمني."""
+    """أحداث مستند واحد بشركته، الأحدث أولًا (ترتيب سجل المستند)."""
     return (
         AuditLog.objects.filter(
             company=company,
@@ -31,18 +38,60 @@ def document_history_queryset(*, company, resource_type, object_id):
             object_id=object_id,
         )
         .select_related("user", "branch")
-        .order_by("created_at", "pk")
+        .order_by("-created_at", "-pk")
     )
 
 
+def document_notes_queryset(*, company, resource_type, object_id):
+    """ملاحظات مستند واحد، الأحدث أولًا."""
+    return (
+        DocumentNote.objects.filter(
+            company=company,
+            resource_type=resource_type,
+            object_id=object_id,
+        )
+        .select_related("user")
+        .order_by("-created_at", "-pk")
+    )
+
+
+def history_payload(resource_type, entries):
+    """أحداث المستند بصيغة العرض: اسم الحقل عربي، والقيم أسماء لا أرقام.
+
+    حلّ الأسماء يتم دفعة واحدة لكل الحقول في `build_changes`، فالمستند
+    بمئة حدث لا يكلّف إلا استعلامات بعدد حقول العلاقة لا بعدد الأحداث.
+    """
+    changes_by_entry = build_changes(resource_type, entries)
+    payload = []
+    for entry, changes in zip(entries, changes_by_entry):
+        user_name = "—"
+        if entry.user is not None:
+            user_name = (entry.user.get_full_name() or "").strip() or entry.user.username
+        payload.append(
+            {
+                "id": entry.pk,
+                "action": entry.action,
+                "action_label": entry.get_action_display(),
+                "verb_label": action_verb(entry.action),
+                "user_name": user_name,
+                "user_initial": user_initial(user_name),
+                "created_at": entry.created_at,
+                "label": entry.label,
+                "status": status_labels(resource_type, entry),
+                "changes": changes,
+            }
+        )
+    return payload
+
+
 class DocumentHistoryMixin:
-    """إجراء `history` موحّد لكل مستند له سجل تدقيق.
+    """إجراءا `history` و`notes` موحّدان لكل مستند له سجل تدقيق.
 
     الاستخدام في الـViewSet:
 
         class XViewSet(DocumentHistoryMixin, ...):
             history_resource_type = "x"
-            permission_map = {..., "history": ("module", "view")}
+            permission_map = {..., "history": ("module", "view"), "notes": ("module", "view")}
 
     نوع التدقيق يُقرأ من `history_resource_type`، وإلا من نوع تدقيق
     المستند المُعلن في الواجهة (`audit_resource_type` في مزيج التدقيق،
@@ -50,6 +99,17 @@ class DocumentHistoryMixin:
     """
 
     history_resource_type = None
+
+    def __init_subclass__(cls, **kwargs):
+        """إضافة صلاحية `notes` تلقائيًا لكل مستند له سجل.
+
+        الملاحظة تُقرأ بصلاحية قراءة المستند نفسها، فلا يُنسى ربطها في
+        واجهة جديدة (ونسيانها يعني 403 صامتًا على تاب الملاحظة).
+        """
+        super().__init_subclass__(**kwargs)
+        perm_map = getattr(cls, "permission_map", None)
+        if isinstance(perm_map, dict) and "history" in perm_map and "notes" not in perm_map:
+            cls.permission_map = {**perm_map, "notes": perm_map["history"]}
 
     def get_history_resource_type(self):
         """نوع التدقيق: المعلن صراحةً، وإلا نوع تدقيق المستند نفسه."""
@@ -60,13 +120,68 @@ class DocumentHistoryMixin:
             raise ValueError("history_resource_type مطلوب لإجراء سجل المستند.")
         return resource_type
 
+    def history_document_company(self, document):
+        """شركة المستند — نطاق السجل والملاحظات."""
+        return getattr(document, "company", None)
+
     @action(detail=True, methods=["get"])
     def history(self, request, pk=None):
-        """سجل حياة المستند: أحداث التدقيق الخاصة به بالترتيب الزمني."""
+        """سجل حياة المستند: أحداثه وحده، الأحدث أولًا، بأسماء لا أرقام."""
         document = self.get_object()
-        entries = document_history_queryset(
-            company=getattr(document, "company", None),
-            resource_type=self.get_history_resource_type(),
+        resource_type = self.get_history_resource_type()
+        entries = list(
+            document_history_queryset(
+                company=self.history_document_company(document),
+                resource_type=resource_type,
+                object_id=document.pk,
+            )
+        )
+        return Response(history_payload(resource_type, entries))
+
+    def note_permission(self):
+        """صلاحية كتابة الملاحظة: تعديل المستند، وإلا قراءته.
+
+        الملاحظة رأي على المستند لا تغيير فيه، لكن كتابتها لمن لا يملك
+        تعديله تفتح بابًا لم يُقصد (تعليق على مستند لا يعمل عليه).
+        """
+        perm_map = getattr(self, "permission_map", None) or {}
+        return perm_map.get("update") or perm_map.get("history")
+
+    def can_write_note(self, request, document):
+        permission = self.note_permission()
+        if permission is None:
+            return False
+        module_code, action_name = permission
+        return user_has_permission_in_request(
+            request,
+            self.history_document_company(document),
+            module_code,
+            action_name,
+        )
+
+    @action(detail=True, methods=["get", "post"])
+    def notes(self, request, pk=None):
+        """ملاحظات المستند: قراءة لمن يراه، وكتابة لمن يملك تعديله."""
+        document = self.get_object()
+        resource_type = self.get_history_resource_type()
+        company = self.history_document_company(document)
+        if request.method == "POST":
+            if not self.can_write_note(request, document):
+                raise PermissionDenied("ليس لديك صلاحية إضافة ملاحظة على هذا المستند.")
+            body = str(request.data.get("body") or "").strip()
+            if not body:
+                raise ValidationError({"body": "اكتب نص الملاحظة أولًا."})
+            note = DocumentNote.objects.create(
+                company=company,
+                user=request.user if request.user.is_authenticated else None,
+                resource_type=resource_type,
+                object_id=document.pk,
+                body=body[:4000],
+            )
+            return Response(DocumentNoteSerializer(note).data, status=status.HTTP_201_CREATED)
+        notes = document_notes_queryset(
+            company=company,
+            resource_type=resource_type,
             object_id=document.pk,
         )
-        return Response(AuditLogSerializer(entries, many=True).data)
+        return Response(DocumentNoteSerializer(notes, many=True).data)

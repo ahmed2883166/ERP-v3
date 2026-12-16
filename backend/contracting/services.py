@@ -1699,6 +1699,22 @@ def _assert_returnable(issue, quantity, warehouse):
         raise ValueError("المخزن المستلم من فرع آخر.")
 
 
+def _assert_return_date(issue, return_date):
+    """تاريخ المرتجع لا يسبق تاريخ الصرفية — إرجاع قبل الصرف لا وجود له.
+
+    المرتجع يعكس تكلفة مصروفة فعلًا في تاريخ الصرف؛ تاريخ سابق عليها
+    يُخرج مخزونًا وقيدًا في فترة قبل الحدث اللي أنشأه، فيتغيّر رقم
+    فترة مقفلة أو إقرار مقدَّم بأثر رجعي.
+    """
+    if return_date is None:
+        raise ValueError("تاريخ المرتجع إلزامي.")
+    if return_date < issue.issue_date:
+        raise ValueError(
+            f"تاريخ المرتجع {return_date} قبل تاريخ الصرفية {issue.issue_date} — "
+            "لا يمكن إرجاع مواد قبل صرفها."
+        )
+
+
 @audited(
     action="create",
     resource_type="material_issue_return",
@@ -1723,6 +1739,7 @@ def create_material_issue_return(
     quantity = Decimal(quantity)
     _require_branch_scope(material_issue.branch, branch_scope, "مرتجع صرفية المواد")
     _assert_returnable(material_issue, quantity, warehouse)
+    _assert_return_date(material_issue, return_date)
     return MaterialIssueReturn.objects.create(
         company=company,
         branch=material_issue.branch,
@@ -1761,6 +1778,7 @@ def post_material_issue_return(return_id, *, company, actor=None, branch_scope=N
     )
     _require_branch_scope(issue.branch, branch_scope, "مرتجع صرفية المواد")
     _assert_returnable(issue, document.quantity, document.warehouse)
+    _assert_return_date(issue, document.return_date)
     # الفترة الضريبية للصرفية: قيد عكسي بتاريخ داخلها يغيّر أرقام إقرار مقدَّم.
     assert_period_not_filed(company, issue.issue_date)
     _check_period_open(company, issue.issue_date)

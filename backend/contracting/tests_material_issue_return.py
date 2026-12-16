@@ -1,8 +1,8 @@
 """بند ١٠ — مرتجع جزئي من صرفية مواد: توزيع الطبقات، الترحيل، والحراس."""
 
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-
 from django.test import TestCase
 from rest_framework.test import APIClient
 from django.utils import timezone
@@ -221,6 +221,21 @@ class MaterialIssueReturnTests(TestCase):
         with self.assertRaises(ValueError) as ctx:
             self._return(issue, "1")
         self.assertIn("معكوسة", str(ctx.exception))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
+    def test_return_date_before_issue_date_is_rejected(self):
+        """مرتجع بتاريخ قبل الصرفية مرفوض — مفيش إرجاع قبل الصرف."""
+        issue = self._posted_issue()
+        with self.assertRaises(ValueError) as ctx:
+            create_material_issue_return(
+                company=self.company,
+                material_issue=issue,
+                quantity=Decimal("1"),
+                warehouse=self.warehouse,
+                return_date=issue.issue_date - timedelta(days=1),
+                user=self.user,
+            )
+        self.assertIn("قبل تاريخ الصرفية", str(ctx.exception))
         self.assertFalse(MaterialIssueReturn.objects.exists())
 
     def test_warehouse_from_another_branch_is_rejected(self):
@@ -552,6 +567,31 @@ class MaterialIssueReturnApiTests(TestCase):
         self.assertFalse(MaterialIssueReturn.objects.exists())
         self.issue.refresh_from_db()
         self.assertEqual(self.issue.returned_quantity, Decimal("0"))
+
+    def test_return_date_before_issue_date_is_400(self):
+        """الـAPI يرفض 400 بتاريخ قبل الصرفية برسالة عربية واضحة."""
+        yesterday = self.issue.issue_date - timedelta(days=1)
+        response = self.client.post(
+            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
+            {"quantity": "1.000", "warehouse": self.warehouse.pk, "return_date": str(yesterday)},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, getattr(response, "data", None))
+        self.assertIn("قبل تاريخ الصرفية", str(response.data))
+        self.assertFalse(MaterialIssueReturn.objects.exists())
+
+    def test_return_on_the_issue_date_is_allowed(self):
+        """حد اليوم نفسه مسموح: المرتجع بنفس تاريخ الصرفية يمر."""
+        response = self.client.post(
+            f"/api/contracting/material-issues/{self.issue.pk}/partial-return/",
+            {
+                "quantity": "1.000",
+                "warehouse": self.warehouse.pk,
+                "return_date": str(self.issue.issue_date),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, getattr(response, "data", None))
 
     def test_returns_list_filters_by_issue(self):
         self.client.post(

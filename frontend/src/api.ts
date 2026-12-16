@@ -671,6 +671,9 @@ export interface TreasuryAccount {
   is_active?: boolean;
   /** حساب الدليل المرتبط (لتصفية الحسابات المتاحة عند الإنشاء). */
   account?: number;
+  /** كود واسم حساب الدليل — البنك وحسابه شيء واحد، فيظهران معًا. */
+  account_code?: string;
+  account_name?: string;
   /** فرع الخزينة (فارغ = خزينة عامة للشركة) — لتصفية قوائم التحصيل. */
   branch?: number | null;
   branch_name?: string | null;

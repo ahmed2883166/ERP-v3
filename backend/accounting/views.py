@@ -61,10 +61,33 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # كانت تعرض كل حسابات الأصول (عملاء، تأمينات، سلف، عهد سائقين)
         # فيختار المحاسب حسابًا لا يصح ربطه بخزينة.
         if self.request.query_params.get("treasury") in ("1", "true"):
-            from .services import TREASURY_ACCOUNT_CODES
+            from .services import cash_bank_account_ids
 
-            qs = qs.filter(code__in=TREASURY_ACCOUNT_CODES)
+            # الشجرة لا الكود الحرفي: حساب فرعي تحت «البنك» بنكٌ أيضًا،
+            # وكانت القائمة تعرض 1000 و1010 فقط فيضيع البنك الجديد.
+            qs = qs.filter(pk__in=cash_bank_account_ids(company_from_request(self.request)))
         return qs
+
+    def perform_create(self, serializer):
+        """إنشاء حساب فرعي تحت النقدية/البنك ينشئ سجل خزينته معه.
+
+        البنك والخزينة حقيقة واحدة: حساب في الدليل له وجه تشغيلي في
+        الخزينة. بلا هذا الربط يُنشئ المستخدم البنك في دليل الحسابات
+        فلا يجده في «الخزينة والبنوك» ولا في مطابقة البنك ولا في
+        الشيكات، ويُضطر لإدخاله مرتين.
+        """
+        account = (
+            serializer.save(company=self.get_company())
+            if self.get_company() is not None and "company" in serializer.fields
+            else serializer.save()
+        )
+        from treasury.services import ensure_ledger_treasury_account
+
+        ensure_ledger_treasury_account(
+            account,
+            branch=branch_from_request(self.request),
+            user=getattr(self.request, "user", None),
+        )
 
     def perform_destroy(self, instance):
         from django.db.models import ProtectedError

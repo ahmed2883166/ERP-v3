@@ -271,6 +271,11 @@ npm install
 npm run dev                          # http://localhost:5173 (الـ /api تُحوَّل للخلفية)
 ```
 
+**الدخول على HTTP محليًا:** مع CORS صريح تصبح كوكيز الجلسة/CSRF
+`SameSite=None`، وهي تحتاج HTTPS — فيرفض Chrome الكوكي ويفشل الدخول برسالة
+«شهادة الحماية (CSRF) مفقودة». اضبط `SESSION_COOKIE_SAMESITE=Lax` في `.env`
+(أو شغّل الواجهة من نفس أصل Django بـ`FRONTEND_DIST`).
+
 ### مفتاح تشفير النسخ الاحتياطية — `BACKUP_ENCRYPTION_KEY`
 
 النسخ الاحتياطية تُشفَّر دائمًا قبل أن تُكتب على أي وجهة (الأساسية أو الثانية أو

@@ -167,6 +167,79 @@ def validate_treasury_account_relink(*, instance, account):
         )
 
 
+def ensure_ledger_treasury_account(account, *, branch=None, user=None):
+    """وجه تشغيلي لحساب دليل نقدي/بنكي — علاقة واحد لواحد.
+
+    البنك في البرنامج حقيقة واحدة: حساب في دليل الحسابات، وسجل خزينة
+    هو وجهه التشغيلي (رصيد، حركات، شيكات، مطابقة بنك). إنشاء حساب
+    فرعي تحت «البنك» أو «النقدية بالصندوق» ينشئ سجله تلقائيًا، فلا
+    يُدخل البنك مرتين ولا يضيع بين الشاشتين.
+
+    يعيد سجل الخزينة (قائمًا أو مُنشأً)، أو None لحساب خارج الشجرتين.
+    """
+    from accounting.services import ledger_treasury_root
+
+    from .models import TreasuryAccount
+
+    if account is None or account.kind != "asset" or not account.is_active:
+        return None
+    root = ledger_treasury_root(account)
+    if not root:
+        return None
+    existing = TreasuryAccount.objects.filter(company_id=account.company_id, account=account).first()
+    if existing is not None:
+        return existing
+    kind = TreasuryAccount.Kind.BANK if root == "1010" else TreasuryAccount.Kind.CASH
+    if branch is None:
+        branch = account.company.branches.filter(is_main=True).first()
+    treasury = TreasuryAccount.objects.create(
+        company_id=account.company_id,
+        name=account.name_ar,
+        kind=kind,
+        account=account,
+        branch=branch,
+    )
+    from audit.services import log_action
+
+    log_action(
+        user=user,
+        company=account.company,
+        action="create",
+        resource_type="treasury_account",
+        object_id=treasury.pk,
+        label=str(treasury),
+        branch=branch,
+        details={
+            "event": "treasury_account_linked_to_ledger",
+            "account": account.code,
+            "account_name": account.name_ar,
+            "kind": kind,
+        },
+    )
+    return treasury
+
+
+def unlinked_ledger_accounts(company):
+    """حسابات النقدية/البنك في الدليل بلا سجل خزينة — تربطها الشاشة بزر."""
+    from accounting.models import ChartOfAccount
+    from accounting.services import cash_bank_account_ids
+
+    from .models import TreasuryAccount
+
+    if company is None:
+        return ChartOfAccount.objects.none()
+    ids = cash_bank_account_ids(company)
+    if not ids:
+        return ChartOfAccount.objects.none()
+    linked = TreasuryAccount.objects.filter(company=company).values_list("account_id", flat=True)
+    return (
+        ChartOfAccount.objects.filter(company=company, pk__in=ids, is_active=True)
+        .exclude(pk__in=linked)
+        .select_related("parent")
+        .order_by("code")
+    )
+
+
 @transaction.atomic
 def post_treasury_opening(account, *, user=None, entry_date=None):
     """قيد افتتاحي فعلي لحساب خزينة: مدين حسابه / دائن 3100.

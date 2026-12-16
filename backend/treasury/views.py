@@ -116,7 +116,70 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         "partial_update": ("treasury", "edit"),
         "destroy": ("treasury", "delete"),
         "reconciliation": ("treasury", "view"),
+        "unlinked": ("treasury", "view"),
+        "adopt": ("treasury", "create"),
     }
+
+    @action(detail=False, methods=["get"])
+    def unlinked(self, request):
+        """حسابات النقدية/البنك في الدليل بلا سجل خزينة — تُربط بزر.
+
+        الحساب القديم الذي أُنشئ في دليل الحسابات قبل هذا الربط يبقى
+        بلا بنك؛ الشاشة تعرضه هنا فلا يحتاج المستخدم لإعادة إدخاله.
+        """
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        from accounting.services import ledger_treasury_root
+
+        from .services import unlinked_ledger_accounts
+
+        rows = []
+        for account in unlinked_ledger_accounts(company):
+            rows.append(
+                {
+                    "id": account.pk,
+                    "code": account.code,
+                    "name_ar": account.name_ar,
+                    "kind": "BANK" if ledger_treasury_root(account) == "1010" else "CASH",
+                }
+            )
+        return Response(rows)
+
+    @action(detail=False, methods=["post"])
+    def adopt(self, request):
+        """إنشاء سجل بنك/خزينة من حساب دليل قائم — ربط واحد لواحد.
+
+        payload: {"account": id} لحساب واحد، أو {"all": true} لكل
+        الحسابات غير المربوطة. النوع والفرع يُشتقان من الحساب والشجرة.
+        """
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        from .services import ensure_ledger_treasury_account, unlinked_ledger_accounts
+
+        branch = self.get_active_branch() or getattr(request.user, "branch", None)
+        branch = branch or company.branches.filter(is_main=True).first()
+        if request.data.get("all"):
+            accounts = list(unlinked_ledger_accounts(company))
+        else:
+            account_id = request.data.get("account")
+            account = ChartOfAccount.objects.filter(pk=account_id, company=company).first() if account_id else None
+            if account is None:
+                return Response({"detail": "حساب الدليل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+            accounts = [account]
+        created = []
+        for account in accounts:
+            treasury = ensure_ledger_treasury_account(account, branch=branch, user=request.user)
+            if treasury is None:
+                return Response(
+                    {"detail": f"الحساب {account.code} ليس ضمن شجرة النقدية أو البنك."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            created.append(TreasuryAccountSerializer(treasury).data)
+        if not created:
+            return Response({"detail": "لا توجد حسابات نقدية أو بنكية غير مربوطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(created, status=status.HTTP_201_CREATED)
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())

@@ -97,7 +97,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400, "Request body could not be read")
             return
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
-        headers["Host"] = f"{self.server.backend_host}:{self.server.backend_port}"
+        # لا نستبدل Host بعنوان الخلفية: Django يقارن Origin بالـHost، ولو كتبنا
+        # 127.0.0.1:8000 هنا رفض فحص CSRF أي طلب جاي من الواجهة (Origin مختلف)
+        # فبقيت شاشة الدخول ترد «شهادة الحماية (CSRF) مفقودة أو منتهية».
+        client_host = self.headers.get("Host", "")
+        if client_host:
+            headers["Host"] = client_host
+        headers["X-Forwarded-Host"] = client_host
         headers["X-Forwarded-For"] = self.client_address[0]
         headers["X-Forwarded-Proto"] = "http"
         connection = http.client.HTTPConnection(self.server.backend_host, self.server.backend_port, timeout=120)

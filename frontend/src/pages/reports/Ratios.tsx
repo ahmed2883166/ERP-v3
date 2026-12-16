@@ -22,6 +22,24 @@ interface RatioItem {
   value: string | null;
   prior_value: string | null;
   change: string | null;
+  basis_ar?: string;
+  prior_basis_ar?: string;
+}
+
+interface AveragingItem {
+  opening: string;
+  closing: string;
+  average: string;
+}
+
+interface AveragingData {
+  used: boolean;
+  opening_as_of: string;
+  note_ar: string | null;
+  components: Record<string, AveragingItem>;
+  prior_used: boolean;
+  prior_note_ar: string | null;
+  prior_components: Record<string, AveragingItem>;
 }
 
 interface RatiosData {
@@ -33,6 +51,7 @@ interface RatiosData {
   days: number;
   components: Record<string, string>;
   prior_components: Record<string, string>;
+  averaging?: AveragingData;
   ratios: RatioItem[];
 }
 
@@ -49,6 +68,15 @@ const COMPONENT_LABELS: Record<string, string> = {
   cogs: "تكلفة البضاعة المباعة",
   receivables: "العملاء",
   payables: "الموردون",
+};
+
+// البنود التي تُحسب نسبها على متوسط أول وآخر الفترة.
+const AVERAGED_LABELS: Record<string, string> = {
+  inventory: "المخزون",
+  receivables: "العملاء",
+  payables: "الموردون",
+  total_assets: "إجمالي الأصول",
+  total_equity: "إجمالي حقوق الملكية",
 };
 
 function fmtRatio(v: string | null): string {
@@ -151,6 +179,7 @@ export default function RatiosPage() {
                         <tr>
                           <th>النسبة</th>
                           <th>الصيغة</th>
+                          <th>الأساس</th>
                           <th>الحالية</th>
                           <th>السابقة</th>
                           <th>التغير</th>
@@ -163,6 +192,7 @@ export default function RatiosPage() {
                               <strong>{r.label_ar}</strong>
                             </td>
                             <td className="muted">{r.formula_ar}</td>
+                            <td className="muted">{r.basis_ar ?? "—"}</td>
                             <td>{fmtRatio(r.value)}</td>
                             <td>{fmtRatio(r.prior_value)}</td>
                             <td>{fmtChange(r.change)}</td>
@@ -198,6 +228,44 @@ export default function RatiosPage() {
             <p className="muted">
               «—» تعني أن النسبة غير محسوبة (المقام صفر — مثلًا لا خصوم متداولة أو لا إيرادات في الفترة).
             </p>
+            {rep.data.averaging && (
+              <>
+                <h3>أرصدة أول وآخر الفترة والمتوسط</h3>
+                <p className="muted">
+                  نسب الدوران والعائد تُحسب على متوسط أول وآخر الفترة — الرصيد الافتتاحي كما في{" "}
+                  {fmtDateDMY(rep.data.averaging.opening_as_of)}. نسب السيولة والمديونية على رصيد آخر الفترة.
+                </p>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>البند</th>
+                        <th>أول الفترة</th>
+                        <th>آخر الفترة</th>
+                        <th>المتوسط</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(AVERAGED_LABELS).map(([key, label]) => {
+                        const row = rep.data!.averaging!.components[key];
+                        return (
+                          <tr key={key}>
+                            <td>{label}</td>
+                            <td>{row ? fmtMoney(row.opening) : "—"}</td>
+                            <td>{row ? fmtMoney(row.closing) : "—"}</td>
+                            <td>{row ? fmtMoney(row.average) : "—"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {rep.data.averaging.note_ar && <p className="muted">{rep.data.averaging.note_ar}</p>}
+                {rep.data.averaging.prior_note_ar && (
+                  <p className="muted">سنة المقارنة: {rep.data.averaging.prior_note_ar}</p>
+                )}
+              </>
+            )}
           </>
         )}
       </Card>
@@ -206,14 +274,15 @@ export default function RatiosPage() {
           docType="ratios"
           title="النسب المالية التحليلية"
           period={fmtPeriodArLong(rep.data.date_from, rep.data.date_to)}
-          note={`المقارنة مع سنة ${rep.data.compare_year}`}
+          note={[`المقارنة مع سنة ${rep.data.compare_year}`, rep.data.averaging?.note_ar].filter(Boolean).join(" — ")}
           paper="a4-landscape"
           sections={[
             {
-              columns: ["النسبة", "الصيغة", "القيمة الحالية", "القيمة السابقة", "التغير"],
+              columns: ["النسبة", "الصيغة", "الأساس", "القيمة الحالية", "القيمة السابقة", "التغير"],
               rows: rep.data.ratios.map((r) => [
                 r.label_ar,
                 r.formula_ar,
+                r.basis_ar ?? "—",
                 r.value == null ? "—" : r.value,
                 r.prior_value == null ? "—" : r.prior_value,
                 r.change == null ? "—" : r.change,

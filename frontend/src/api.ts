@@ -96,6 +96,23 @@ function base(): string {
   return BASE.replace(/\/$/, "");
 }
 
+/**
+ * خطأ 409 بكود منظم لا يعالجه الغلاف العام (تأكيد يخص شاشة بعينها،
+ * مثل تحصيل شيك وارد قبل استحقاقه). رسالته نص الخادم كما كانت، فلا
+ * يتغير سلوك أي شاشة لا تقرأ `code`.
+ */
+export class ApiConfirmationError extends Error {
+  code: string;
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = "ApiConfirmationError";
+    this.code = code;
+  }
+}
+
+export const EARLY_CHEQUE_COLLECTION_CODE =
+  "early_cheque_collection_confirmation_required";
+
 async function handle<T>(res: Response): Promise<T> {
   if (res.status === 204) return undefined as T;
   let data: unknown = null;
@@ -105,9 +122,12 @@ async function handle<T>(res: Response): Promise<T> {
     data = null;
   }
   if (!res.ok) {
-    const d = data as { detail?: string } | null;
+    const d = data as { detail?: string; code?: string } | null;
     let msg = `خطأ ${res.status}`;
     if (d && typeof d.detail === "string") msg = d.detail;
+    if (res.status === 409 && d && typeof d.code === "string") {
+      throw new ApiConfirmationError(msg, d.code);
+    }
     else if (d && typeof d === "object") {
       const parts: string[] = [];
       for (const [k, v] of Object.entries(d)) {
@@ -4107,4 +4127,34 @@ export interface PurchaseAnalytics {
   on_time_count?: number;
   late_count?: number;
   avg_days_to_receive?: string | null;
+}
+
+/**
+ * تحصيل/صرف شيك مع تأكيد التحصيل المبكر: الخادم يرد 409 بكود
+ * early_cheque_collection_confirmation_required لشيك وارد قبل استحقاقه؛
+ * نسأل المستخدم (وسبب اختياري) ونعيد الطلب بعلم التأكيد. إن رفض لا يتغير
+ * شيء ولا تظهر رسالة خطأ ونرجع null.
+ */
+export async function clearChequeWithEarlyConfirm<T>(
+  chequeId: number,
+  body: Record<string, unknown>,
+): Promise<T | null> {
+  const path = `/cheques/cheques/${chequeId}/clear/`;
+  try {
+    return await apiPost<T>(path, body);
+  } catch (e) {
+    if (
+      !(e instanceof ApiConfirmationError) ||
+      e.code !== EARLY_CHEQUE_COLLECTION_CODE
+    ) {
+      throw e;
+    }
+    if (!window.confirm(e.message)) return null;
+    const reason = (window.prompt("سبب التحصيل المبكر (اختياري):", "") ?? "").trim();
+    return apiPost<T>(path, {
+      ...body,
+      confirm_early_collection: true,
+      early_collection_reason: reason,
+    });
+  }
 }

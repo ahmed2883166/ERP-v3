@@ -3,6 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
+  clearChequeWithEarlyConfirm,
   companyIdOf,
   fmtMoney,
   type Cheque,
@@ -121,9 +122,11 @@ export default function ChequesPage() {
     setBusy(true);
     setError(null);
     try {
-      const updated = await apiPost<Cheque>(`/cheques/cheques/${clearing.id}/clear/`, {
+      const updated = await clearChequeWithEarlyConfirm<Cheque>(clearing.id, {
         allocations,
       });
+      // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
+      if (updated === null) return;
       setMsg(`تم تحصيل/صرف الشيك ${clearing.cheque_number} (قيد ${updated.journal_entry_number ?? ""}).`);
       setClearing(null);
       reload();
@@ -219,10 +222,12 @@ export default function ChequesPage() {
     setBusy(true);
     setError(null);
     try {
-      const updated = await apiPost<Cheque>(
-        `/cheques/cheques/${cheque.id}/${actionName}/`,
-        {},
-      );
+      const updated =
+        actionName === "clear"
+          ? await clearChequeWithEarlyConfirm<Cheque>(cheque.id, {})
+          : await apiPost<Cheque>(`/cheques/cheques/${cheque.id}/${actionName}/`, {});
+      // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
+      if (updated === null) return;
       setMsg(
         actionName === "deposit"
           ? `أُودع الشيك ${cheque.cheque_number} للتحصيل (بلا قيد محاسبي).`

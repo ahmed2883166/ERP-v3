@@ -154,7 +154,7 @@ class ChequeBranchIsolationTests(TestCase):
 
     def test_clear_own_branch_stored_account_succeeds(self):
         cheque = self._cheque(self.branch1, "B1-10", treasury_account=self.bank1)
-        resp = self.client.post(f"{BASE}{cheque.pk}/clear/", {}, format="json")
+        resp = self.client.post(f"{BASE}{cheque.pk}/clear/", {"confirm_early_collection": True}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)

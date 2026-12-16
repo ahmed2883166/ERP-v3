@@ -27,6 +27,7 @@ from django.utils import timezone
 
 from accounting.services import reverse_journal
 from audit.services import log_action
+from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch
 from treasury.models import TreasuryAccount
 
@@ -359,6 +360,27 @@ def refresh_due_cheques(company):
     ).update(status=Cheque.Status.DUE)
 
 
+class EarlyChequeCollectionConfirmationRequired(Exception):
+    """تحذير: تحصيل شيك وارد قبل تاريخ استحقاقه — يحتاج تأكيدًا صريحًا.
+
+    الشيك ورقة دفع تحت الطلب فتحصيله المبكر جائز، لكنه يُدخل البنك
+    ويصفّر ذمة العميل قبل تاريخ الشيك، فلا يمر بصمت. ليس ValueError
+    عمدًا (يصل إلى معالج الاستثناءات الموحد فيُرجع 409 بكود منظم).
+    """
+
+    code = "early_cheque_collection_confirmation_required"
+
+    def __init__(self, warnings):
+        self.warnings = warnings
+        w = warnings[0]
+        super().__init__(
+            f"الشيك مستحق في {w['due_date_ar']} — تحصيله قبل ميعاده (تاريخ التحصيل {w['clear_date_ar']}). تأكيد؟"
+        )
+
+    def __reduce__(self):
+        return (self.__class__, (self.warnings,))
+
+
 @transaction.atomic
 def clear_cheque(
     cheque,
@@ -369,6 +391,8 @@ def clear_cheque(
     allocations=None,
     confirm_negative_treasury=None,
     active_branch=None,
+    confirm_early_collection=None,
+    early_collection_reason="",
 ):
     """تحصيل شيك وارد / صرف شيك صادر — الإجراء الوحيد الذي يرحّل قيدًا.
 
@@ -426,6 +450,23 @@ def clear_cheque(
     if cheque.kind == Cheque.Kind.ISSUED and clear_date < cheque.due_date:
         raise ValueError(
             f"لا يمكن صرف شيك صادر قبل تاريخ استحقاقه ({cheque.due_date}) — تاريخ الصرف المطلوب {clear_date}."
+        )
+    # الشيك الوارد المؤجل: التحصيل قبل الاستحقاق جائز (ورقة دفع تحت
+    # الطلب) لكن بتأكيد صريح. confirm_early_collection=False هي «لم
+    # يؤكَّد» (الواجهة تمرّرها دائمًا)؛ None لمستدعٍ برمجي داخلي لا
+    # واجهة له فلا يُسأل. السبب الاختياري يُسجَّل في سجل التدقيق.
+    early_collection = cheque.kind == Cheque.Kind.RECEIVED and clear_date < cheque.due_date
+    if early_collection and confirm_early_collection is False:
+        raise EarlyChequeCollectionConfirmationRequired(
+            [
+                {
+                    "cheque_number": cheque.cheque_number,
+                    "due_date": cheque.due_date,
+                    "due_date_ar": fmt_date_ar(cheque.due_date),
+                    "clear_date": clear_date,
+                    "clear_date_ar": fmt_date_ar(clear_date),
+                }
+            ]
         )
     # تحصيل قبل الإيداع غير ممكن: الشيك لم يكن في البنك بعد.
     if cheque.deposit_date is not None and clear_date < cheque.deposit_date:
@@ -512,6 +553,16 @@ def clear_cheque(
             "kind": cheque.kind,
             "partner": cheque.partner_name,
             "journal_entry": cheque.journal_entry.number if cheque.journal_entry else None,
+            **(
+                {
+                    "early_collection": True,
+                    "due_date": str(cheque.due_date),
+                    "clear_date": str(clear_date),
+                    "reason": str(early_collection_reason or "").strip(),
+                }
+                if early_collection
+                else {}
+            ),
         },
     )
     return cheque

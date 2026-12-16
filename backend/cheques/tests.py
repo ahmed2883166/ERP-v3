@@ -327,7 +327,8 @@ class ChequeTests(TestCase):
         )
         self.assertEqual(res.status_code, 201, res.content)
         cid = res.data["id"]
-        res = self.client.post(f"/api/cheques/cheques/{cid}/clear/", {}, format="json")
+        # استحقاقه بعد 10 أيام: التحصيل المبكر يحتاج تأكيدًا صريحًا.
+        res = self.client.post(f"/api/cheques/cheques/{cid}/clear/", {"confirm_early_collection": True}, format="json")
         self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(res.data["status"], "CLEARED")
         res = self.client.post(f"/api/cheques/cheques/{cid}/bounce/", {}, format="json")

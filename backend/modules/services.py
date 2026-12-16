@@ -3,6 +3,8 @@
 from django.db import transaction
 from django.utils import timezone
 
+from core import entitlements
+
 from .models import ActivityType, CompanyModule, Module
 from .registry import ACTIVITIES, REGISTRY, VALID_ACTIVITIES
 
@@ -67,11 +69,20 @@ def sync_registry(**kwargs):
             )
 
 
+def _activity_label(activity_code: str) -> str:
+    row = ActivityType.objects.filter(code=activity_code).first()
+    return row.name_ar if row is not None else activity_code
+
+
 def _activate_with_deps(company, module, _seen=None):
     """تفعيل موديول مع كل اعتماداته (تكرار آمن)."""
     _seen = _seen or set()
     if module.code in _seen:
         return
+    # موديول نشاط غير مرخّص لا يُفعّل — التفعيل المباشر للموديول طريق
+    # آخر لفتح نشاط خارج الترخيص غير مسار «تفعيل النشاط».
+    if module.activity_id:
+        entitlements.assert_activity_allowed(module.activity.code, label=module.activity.name_ar)
     _seen.add(module.code)
     for dep_code in module.dependencies:
         dep = Module.objects.filter(code=dep_code).first()
@@ -134,6 +145,7 @@ def activate_activity(company, activity_code: str):
     """تفعيل كل موديولات نشاط معيّن (مثلاً retail → retail)."""
     if activity_code not in VALID_ACTIVITIES:
         raise ValueError(f"نشاط غير معروف: {activity_code}")
+    entitlements.assert_activity_allowed(activity_code, label=_activity_label(activity_code))
     _ensure_registry()
     modules = Module.objects.filter(activity__code=activity_code, is_available=True)
     for module in modules:

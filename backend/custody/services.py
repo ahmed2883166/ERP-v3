@@ -32,6 +32,7 @@ from treasury.services import post_treasury_transaction
 
 from .models import Custody, CustodySettlement, CustodySettlementLine
 from core.dates_ar import fmt_date_ar
+from core.clock import today as clock_today
 
 ZERO = Decimal("0")
 
@@ -136,6 +137,13 @@ def issue_custody(
         raise ValidationError("الموظف تابع لفرع آخر خارج نطاقك.")
     _validate_treasury_account(company, treasury_account)
     _assert_treasury_matches_employee_branch(employee, treasury_account)
+    # الصرف يُخرج النقد من الخزينة فورًا: تاريخ مستقبلي كان يُنفَّذ الآن
+    # وينقص الصندوق قبل موعده (والتسوية ترفض المستقبل بالفعل). يُسجَّل
+    # بتاريخ الصرف الفعلي.
+    if isinstance(issue_date, str):
+        issue_date = datetime.date.fromisoformat(issue_date)
+    if issue_date is not None and issue_date > clock_today():
+        raise ValidationError("تاريخ صرف العهدة لا يكون في المستقبل — سجّله بتاريخ الصرف الفعلي.")
     # قفل صف الموظف: صرفان متزامنان لنفس الموظف يتسلسلان هنا، فيرى
     # الثاني عهدة الأول المفتوحة ويرفضها الفحص التالي. والقيد الفريد
     # المشروط في قاعدة البيانات خط دفاع أخير لو تجاوز مسارٌ القفل.

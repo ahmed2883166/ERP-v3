@@ -11,7 +11,7 @@ import datetime
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account
@@ -31,6 +31,7 @@ def rows(resp):
     return resp.data["results"] if isinstance(resp.data, dict) and "results" in resp.data else resp.data
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 1))
 class CustodyBranchScopeTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.admin, self.roles = make_company()

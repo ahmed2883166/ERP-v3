@@ -145,8 +145,12 @@ def adjust_batch_unit_cost(*, company, branch, product, batch_number, unit_delta
     return True
 
 
-def validate_batch_for_sale(batch, *, product, branch, quantity):
-    """تحقق من تشغيلة قبل بيع/تسليم كمية منها — يرفع ValueError عند الرفض."""
+def validate_batch_for_sale(batch, *, product, branch, quantity, on_date=None):
+    """تحقق من تشغيلة قبل بيع/تسليم كمية منها — يرفع ValueError عند الرفض.
+
+    ``on_date`` تاريخ المستند: الصلاحية تُحاكم به لا بتاريخ اليوم، فمستند
+    بأثر رجعي قبل الانتهاء يُقبل ومستند مستقبلي بعد الانتهاء يُرفض.
+    """
     if batch is None:
         raise ValueError(f"المنتج {product.name} متتبع بالتشغيلة — حدّد التشغيلة.")
     if (
@@ -156,8 +160,11 @@ def validate_batch_for_sale(batch, *, product, branch, quantity):
         or batch.company_id != branch.company_id
     ):
         raise ValueError(f"التشغيلة {batch.batch_number} لا تخص {product.name} في هذا الفرع.")
-    if batch.is_expired:
-        raise ValueError(f"التشغيلة {batch.batch_number} منتهية الصلاحية ({batch.expiry_date}) — لا يمكن البيع منها.")
+    if batch.is_expired_on(on_date):
+        raise ValueError(
+            f"التشغيلة {batch.batch_number} منتهية الصلاحية ({batch.expiry_date}) بتاريخ المستند "
+            f"({on_date or timezone.localdate()}) — لا يمكن البيع منها."
+        )
     if batch.quantity < Decimal(str(quantity)):
         raise ValueError(f"كمية التشغيلة {batch.batch_number} غير كافية (المتاح {batch.quantity}، المطلوب {quantity}).")
 
@@ -191,7 +198,13 @@ def consume_batch(batch, quantity, *, product=None, branch=None, company=None):
 
 def consume_batch_fifo(*, company, branch, product, quantity):
     """خصم كمية من تشغيلات المنتج بأقدم صلاحية أولًا (لمرتجع شراء/
-    تحويل بلا تشغيلة محددة) — يعيد [(batch, qty)] المستهلكة."""
+    تحويل بلا تشغيلة محددة) — يعيد [(batch, qty)] المستهلكة.
+
+    الصلاحية لا تُستبعد هنا: مرتجع المورد والتحويل الداخلي ليسا بيعًا،
+    ولازم يقدروا يخرجوا بضاعة منتهية من المخزن (رد للمورد أو نقل بين
+    مخزنين). منع البيع من المنتهي مكانه مسار البيع/التسليم
+    (validate_batch_for_sale)، لا مسار الإخراج.
+    """
     quantity = Decimal(str(quantity))
     remaining = quantity
     consumed = []
@@ -207,14 +220,12 @@ def consume_batch_fifo(*, company, branch, product, quantity):
     )
     # فحص الكفاية قبل أي خصم: الرفض لا يغيّر رصيد أي تشغيلة
     # حتى لو استُدعي خارج معاملة ذرية.
-    available = sum((b.quantity for b in batches if not b.is_expired), Decimal("0"))
+    available = sum((b.quantity for b in batches), Decimal("0"))
     if available < quantity:
         raise ValueError(f"رصيد تشغيلات {product.name} غير كافٍ (المطلوب {quantity}، المتاح {available}).")
     for batch in batches:
         if remaining <= 0:
             break
-        if batch.is_expired:
-            continue
         take = min(batch.quantity, remaining)
         batch.quantity -= take
         batch.save(update_fields=["quantity"])

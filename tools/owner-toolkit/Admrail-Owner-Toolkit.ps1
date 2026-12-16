@@ -49,6 +49,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-LicenseMode.ps1")
 
 # تنظيف السجلات القديمة من أي سر مكتوب (مرة عند التشغيل).
 try { Remove-SecretsFromLogs -Directory (Split-Path -Parent $script:ToolkitLogPath) } catch { }
@@ -744,6 +745,12 @@ function Update-UiStatus {
         elseif ($status.EnvFile) { $parts += "قاعدة البيانات غير متصلة" }
         else { $parts += "لم يُنفّذ الإعداد الأول" }
         if (-not $status.FrontendBuilt) { $parts += "الواجهة غير مبنية" }
+        try {
+            $licenseState = Get-LicenseMode
+            if ($licenseState.EnvExists) {
+                if ($licenseState.Mode -eq "none") { $parts += "الترخيص: بدون" } else { $parts += "الترخيص: مفتاح" }
+            }
+        } catch { }
         if ($script:StatusText) { $script:StatusText.Text = "الحالة: " + ($parts -join " — ") }
         if ($script:UrlText) {
             if ($status.FrontendRunning) { $script:UrlText.Text = "الرابط: " + $status.Url }
@@ -990,11 +997,58 @@ function Update-LicenseStatusText {
     if (-not $script:LicenseStatusText) { return }
     $status = Get-LicenseStatusSummary
     $lines = @()
+    # الوضع المختار أولًا: هو أول ما يهم المالك — البرنامج يفتح بترخيص ولا بدونه.
+    $lines += (Get-LicenseModeSummary)
+    $lines += ""
     if ($status.PrivateKey) { $lines += "مفتاح المرخّص: موجود على هذا الجهاز" } else { $lines += "مفتاح المرخّص: غير موجود (اصنعه مرة واحدة بالزر الأول)" }
     if ($status.License) { $lines += ("ترخيص البرنامج: " + $status.License) } else { $lines += "ترخيص البرنامج: غير مسطّب على هذا الجهاز" }
     $lines += ""
     $lines += "المفتاح الخاص ميتطبعش ولا يتشارك. خليه على جهازك بس."
     if ($script:LicenseStatusText) { $script:LicenseStatusText.Text = ($lines -join [Environment]::NewLine) }
+}
+
+function Invoke-LicenseModeUi {
+    <# اختيار المالك: «ترخيص» أو «بدون» — يُكتب في .env ويُقرأ عند التشغيل #>
+    param([Parameter(Mandatory = $true)][ValidateSet("license", "none")][string]$Mode)
+    Invoke-Ui {
+        $state = Get-LicenseMode
+        if (-not $state.EnvExists) { throw "ملف الإعداد .env غير موجود — نفّذ «الإعداد الأول» أولًا." }
+        if ($Mode -eq $state.Mode -and $state.Configured) {
+            Write-Ui ("وضع الترخيص كما هو: " + (Get-LicenseModeLabel $state))
+            Update-LicenseStatusText
+            return
+        }
+        if ($Mode -eq "license" -and -not $state.LicenseFile) {
+            $question = "مفيش ملف ترخيص على هذا الجهاز." + [Environment]::NewLine + [Environment]::NewLine + "لو فعّلت «ترخيص» البرنامج هيرفض يفتح لحد ما تحط مفتاحًا سليمًا في مجلد license. تكمل؟"
+            if (-not (Confirm-Ui $question "تأكيد وضع الترخيص")) { Write-Ui "أُلغي — الوضع كما هو."; return }
+            $state = Set-LicenseMode -Mode $Mode -AllowMissingLicense
+        } else {
+            $state = Set-LicenseMode -Mode $Mode
+        }
+        Update-LicenseStatusText
+        Write-Ui ("وضع الترخيص الآن: " + (Get-LicenseModeLabel $state))
+        $text = "اتغيّر وضع الترخيص إلى «" + (Get-LicenseModeLabel $state) + "»." + [Environment]::NewLine + [Environment]::NewLine + (Get-LicenseModeSummary $state) + [Environment]::NewLine + [Environment]::NewLine + "أعد تشغيل البرنامج ليأخذ الوضع الجديد."
+        Show-UiInfo $text "وضع الترخيص"
+    }
+}
+
+function Request-LicenseModeIfUnset {
+    <#
+      سؤال المالك مرة واحدة: ترخيص ولا بدون؟ يُسأل فقط بعد وجود .env وقبل أول
+      اختيار؛ بعدها الاختيار محفوظ ولا يُسأل تاني (يتغيّر من تبويب الترخيص).
+    #>
+    $state = Get-LicenseMode
+    if (-not $state.EnvExists -or $state.Configured) { return }
+    $message = "تحب البرنامج يشتغل على الجهاز ده إزاي؟" + [Environment]::NewLine + [Environment]::NewLine +
+        "نعم = ترخيص: مفتاح موقّع مطلوب، وحدود الأنشطة والفروع والمستخدمين حسب المفتاح (زي نسخ العملاء)." + [Environment]::NewLine +
+        "لا = بدون ترخيص: كل الأنشطة، والفروع والمستخدمون بلا حد، بلا مفتاح ولا مدة — على الجهاز ده بس." + [Environment]::NewLine + [Environment]::NewLine +
+        "إلغاء = أسيبها لحد ما تقرر (الافتراضي ترخيص)."
+    $answer = [System.Windows.Forms.MessageBox]::Show($message, "وضع الترخيص", [System.Windows.Forms.MessageBoxButtons]::YesNoCancel, [System.Windows.Forms.MessageBoxIcon]::Question, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::RtlReading)
+    $mode = ""
+    if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) { $mode = "license" }
+    if ($answer -eq [System.Windows.Forms.DialogResult]::No) { $mode = "none" }
+    if (-not $mode) { Write-Ui "وضع الترخيص لم يُحدَّد بعد — اختره من تبويب «الترخيص»."; return }
+    Invoke-LicenseModeUi -Mode $mode
 }
 
 function Save-BackupDirFromUi {
@@ -1685,6 +1739,10 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "أصدر ترخيص لعميل" -X 860 -Y 216 -W 220 -H 44 -OnClick { Invoke-LicenseActionUi -Action Issue -Title "إصدار ترخيص" }))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "اقرا بصمة هذا الجهاز" -X 860 -Y 272 -W 220 -H 44 -OnClick { Invoke-LicenseActionUi -Action Fingerprint -Title "بصمة الجهاز" }))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "تحديث الحالة" -X 860 -Y 328 -W 220 -H 34 -OnClick { Invoke-Ui { Update-LicenseStatusText; Write-Ui "حُدّثت حالة الترخيص." } }))
+    Add-StackItem -Key 'license' -StackHost $stackLicense -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "وضع التشغيل على هذا الجهاز: ترخيص أو بدون"))
+    Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiLabel -Text "«بدون ترخيص» يفتح البرنامج على هذا الجهاز بلا مفتاح ولا مدة، وكل الأنشطة، والفروع والمستخدمون بلا حد. «ترخيص» = نفس مسار العميل بالحرف." -X 20 -Y 150 -W 900 -H 44 -Size (Get-UiScale "FontSize")))
+    Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "بدون ترخيص (لهذا الجهاز)" -X 620 -Y 190 -W 250 -H 44 -BackColor "#d8f0d8" -OnClick { Invoke-LicenseModeUi -Mode none }))
+    Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiButton -Text "ترخيص" -X 620 -Y 246 -W 250 -H 44 -OnClick { Invoke-LicenseModeUi -Mode license }))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تنبيه"))
     Add-StackItem -Key 'license' -StackHost $stackLicense -Control ((New-UiLabel -Text "المفتاح الخاص ميتطبعش ولا يتشارك. لو ضاع، مفيش ترخيص جديد يتعمل منه." -X 20 -Y 160 -W 800 -H 50 -Size (Get-UiScale "FontSize") -Bold -Color "#a33"))
 
@@ -1811,7 +1869,8 @@ function Build-ToolkitWindowCore {
             @{ Name = "المتطلبات"; Action = { Update-PrereqText } },
             @{ Name = "تبويب التثبيت"; Action = { Update-InstallTabText } },
             @{ Name = "جدول النسخ"; Action = { Update-BackupGrid } },
-            @{ Name = "حالة الترخيص"; Action = { Update-LicenseStatusText } }
+            @{ Name = "حالة الترخيص"; Action = { Update-LicenseStatusText } },
+            @{ Name = "سؤال وضع الترخيص"; Action = { Request-LicenseModeIfUnset } }
         )
         try { Write-Ui "أداة المالك جاهزة." } catch { }
         foreach ($step in $steps) {

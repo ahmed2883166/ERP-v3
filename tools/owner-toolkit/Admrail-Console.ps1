@@ -17,6 +17,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-LicenseMode.ps1")
 
 $script:PgAdminPassword = $null
 $script:PgAppRole = ""
@@ -77,6 +78,7 @@ function Show-Status {
     Write-Line ("قاعدة البيانات: " + $(if ($status.DatabaseOk) { $status.DatabaseName + " (PostgreSQL " + $status.ServerVersion + ")" } else { "غير متصلة — " + $status.DatabaseError }))
     Write-Line ("الخلفية: " + $(if ($status.BackendRunning) { "تعمل" } else { "متوقفة" }))
     Write-Line ("الواجهة: " + $(if ($status.FrontendRunning) { "تعمل" } else { "متوقفة" }))
+    Write-Line (Get-LicenseModeSummary)
     Write-Line ("الرابط: " + $status.Url)
 }
 
@@ -395,9 +397,36 @@ function New-DemoDataMenu {
     Write-Line ("الدخول: owner أو sales — كلمة السر: " + $password) "Yellow"
 }
 
+function Set-LicenseModeMenu {
+    Write-Line ""
+    Write-Line "=== وضع الترخيص على هذا الجهاز ===" "Cyan"
+    Write-Line (Get-LicenseModeSummary)
+    Write-Line ""
+    Write-Line "1) ترخيص — مفتاح موقّع، وحدود الأنشطة والفروع والمستخدمين حسب المفتاح (زي نسخ العملاء)"
+    Write-Line "2) بدون ترخيص — كل الأنشطة والفروع والمستخدمين بلا حد، بلا مفتاح ولا مدة، على الجهاز ده بس"
+    Write-Line "0) رجوع"
+    $pick = Read-Host "اختر رقمًا"
+    $target = ""
+    if ($pick -eq "1") { $target = "license" }
+    if ($pick -eq "2") { $target = "none" }
+    if (-not $target) { return }
+    try {
+        $state = Set-LicenseMode -Mode $target
+    } catch {
+        Write-Line $_.Exception.Message "Yellow"
+        if ($target -ne "license") { throw }
+        $answer = Read-Host "أكمل بوضع «ترخيص» رغم إن مفيش ملف ترخيص؟ (ن/ي) [ن]"
+        if ($answer -ne "ي" -and $answer -ne "y" -and $answer -ne "yes") { Write-Line "لم يتغيّر شيء." "Yellow"; return }
+        $state = Set-LicenseMode -Mode $target -AllowMissingLicense
+    }
+    Write-Line ("اتغيّر الوضع إلى: " + (Get-LicenseModeLabel $state)) "Green"
+    Write-Line "أعد تشغيل البرنامج ليأخذ الوضع الجديد." "Yellow"
+}
+
 function New-LicenseMenu {
     Write-Line ""
     Write-Line "الترخيص" "White"
+    Write-Line (Get-LicenseModeSummary)
     $status = Get-LicenseStatusSummary
     if ($status.PrivateKey) { Write-Line "مفتاح المرخّص: موجود على هذا الجهاز" "Green" }
     else { Write-Line "مفتاح المرخّص: غير موجود (اصنعه مرة واحدة بالخيار 20)" "Yellow" }
@@ -407,12 +436,14 @@ function New-LicenseMenu {
     Write-Line "20) اصنع مفتاح المرخّص (مرة واحدة)"
     Write-Line "21) أصدر ترخيصًا لعميل"
     Write-Line "22) اقرأ بصمة هذا الجهاز"
+    Write-Line "23) وضع الترخيص: ترخيص أو بدون" "White"
     Write-Line "0) رجوع" "White"
     $choice = Read-Host "اختر رقمًا"
     switch ($choice) {
         "20" { $null = Invoke-LicenseTool -Action Keygen }
         "21" { $null = Invoke-LicenseTool -Action Issue }
         "22" { $null = Invoke-LicenseTool -Action Fingerprint }
+        "23" { Set-LicenseModeMenu }
         "0" { return }
         default { Write-Line "اختيار غير معروف." "Yellow"; return }
     }
@@ -440,7 +471,7 @@ while ($running) {
     Write-Line "17) استخدام PostgreSQL المحلي"
     Write-Line "18) بناء حزمة عميل (بدون سورس)" "White"
     Write-Line "19) املا البرنامج ببيانات تجريبية (للعرض)"
-    Write-Line "20) الترخيص (مفتاح المرخّص / إصدار ترخيص / بصمة الجهاز)" "White"
+    Write-Line "20) الترخيص ووضعه (ترخيص / بدون ترخيص / مفتاح المرخّص / إصدار ترخيص)" "White"
     Write-Line "0) خروج" "White"
     $choice = Read-Host "اختر رقمًا"
     try {

@@ -177,3 +177,31 @@ class LicenseEntitlementTests(TestCase):
     def test_enforcement_off_allows_setup_without_key(self):
         resp = APIClient().post("/api/setup/", self._setup_payload(activities=["retail", "restaurant"]), format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
+
+    # 9) وضع المالك «بدون ترخيص»: كل الأنشطة مقبولة، والفروع والمستخدمون بلا حد
+    @override_settings(LICENSE_ENFORCEMENT=False)
+    def test_owner_mode_accepts_every_activity(self):
+        from modules.services import VALID_ACTIVITIES
+
+        every = sorted(VALID_ACTIVITIES)
+        self.assertGreater(len(every), 1)
+        resp = APIClient().post("/api/setup/", self._setup_payload(activities=every), format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    @override_settings(LICENSE_ENFORCEMENT=False)
+    def test_owner_mode_has_no_branch_or_user_limits(self):
+        setup = APIClient().post("/api/setup/", self._setup_payload(), format="json")
+        self.assertEqual(setup.status_code, 201, setup.content)
+        company = Company.objects.get(name="شركة الترخيص")
+        self.assertFalse(entitlements.enforcement_on())
+        # الفحصان المباشران لا يرفعان أبدًا في وضع المالك
+        for _ in range(6):
+            entitlements.assert_can_add_branch(company)
+            entitlements.assert_can_add_user(company)
+        # ونفس النتيجة من المسار الحقيقي: إنشاء فروع فوق أي حد معتاد
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION="Token " + setup.data["token"])
+        for index in range(1, 5):
+            ok = client.post("/api/core/branches/", {"name": "فرع " + str(index)}, format="json")
+            self.assertEqual(ok.status_code, 201, ok.content)
+        self.assertGreaterEqual(Branch.objects.filter(company=company).count(), 5)

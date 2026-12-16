@@ -32,6 +32,8 @@ export default function WarehouseTransfersPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("warehouses:create");
   const canEdit = hasPerm("warehouses:edit");
+  // العكس ينشئ تحويلًا مرحّلًا — نفس صلاحية الترحيل لا التعديل.
+  const canPost = hasPerm("warehouses:post");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/warehouses/transfers/new"));
@@ -41,6 +43,9 @@ export default function WarehouseTransfersPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [formError, setFormError] = useState<string | null>(null);
+  // التحويل المطلوب عكسه — نافذة تأكيد داخلية بدل window.confirm: أزرارها
+  // عربية وبنفس ثيم الشاشة (الوضع الليلي)، ورسالتها متعددة السطور.
+  const [reverseTarget, setReverseTarget] = useState<WarehouseTransfer | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useState("");
@@ -172,6 +177,25 @@ export default function WarehouseTransfersPage() {
 
   const setLine = (idx: number, patch: Partial<QtyLineDraft>) => {
     setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
+  };
+
+  // عكس تحويل مرحّل: تأكيد صريح يشرح الأثر، ثم تمرير رسالة رفض الخادم كما هي
+  // (مثل «طبقات التحويل الأصلي … غير كافية للعكس» عند صرف جزء من الكمية).
+  const doReverse = async (t: WarehouseTransfer) => {
+    setFormError(null);
+    setNotice(null);
+    setReverseTarget(null);
+    try {
+      const reversal = await warehousesApi.reverseTransfer(t.id, "عكس تحويل مخازن من الشاشة");
+      setNotice(`أُنشئ التحويل العكسي ${reversal.number ?? reversal.id} للتحويل ${t.number}.`);
+    } catch (err) {
+      setFormError(
+        `تعذّر عكس التحويل ${t.number}: ` +
+          `${err instanceof Error ? err.message : "خطأ غير متوقع"}`,
+      );
+    } finally {
+      await reload();
+    }
   };
 
   return (
@@ -315,6 +339,10 @@ export default function WarehouseTransfersPage() {
       {!isNew && (
         <>
       <Card title="التحويلات">
+        {/* نتيجة الترحيل/العكس تظهر في القائمة أيضًا — الرسائل داخل بطاقة
+            الإنشاء وحدها كانت تُفقد عند العمل من القائمة. */}
+        {notice && <div className="success-box">{notice}</div>}
+        {formError && <ErrorBox message={formError} />}
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/warehouses/transfers/new">+ جديد</CreateLink>
         </div>
@@ -363,7 +391,17 @@ export default function WarehouseTransfersPage() {
                           .map((l) => `${l.product_name ?? l.product} × ${l.quantity}`)
                           .join("، ")}
                       </td>
-                      <td>{statusAr(t.status)}</td>
+                      <td>
+                        {statusAr(t.status)}
+                        {t.reverses ? (
+                          <div className="muted">عكس للتحويل {t.reverses}</div>
+                        ) : null}
+                        {t.is_reversed ? (
+                          <div className="muted">
+                            معكوس بالمستند {t.reversal_number ?? ""}
+                          </div>
+                        ) : null}
+                      </td>
                       <td>
                         {canEdit && t.status === "DRAFT" && (
                           <>
@@ -394,6 +432,16 @@ export default function WarehouseTransfersPage() {
                             </Button>
                           </>
                         )}
+                        {canPost && t.status === "POSTED" && !t.is_reversed && (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            type="button"
+                            onClick={() => setReverseTarget(t)}
+                          >
+                            عكس التحويل
+                          </Button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -403,6 +451,51 @@ export default function WarehouseTransfersPage() {
         )}
       </Card>
         </>
+      )}
+      {reverseTarget && (
+        <div
+          className="erp-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تأكيد عكس التحويل"
+          // تمركز رأسي لهذه النافذة وحدها: الـbackdrop المشترك أعلى الشاشة
+          // (مناسب لمعاينة الطباعة الطويلة)، ونافذة قرار قصيرة في النص أهدى.
+          style={{ alignItems: "center" }}
+          onClick={() => setReverseTarget(null)}
+        >
+          <div
+            className="erp-modal"
+            style={{ maxWidth: "34rem" }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="erp-modal-head">
+              <div>
+                <h2>عكس التحويل {reverseTarget.number}؟</h2>
+                <p className="muted" style={{ margin: 0 }}>
+                  يُنشأ تحويل عكسي مرحّل من{" "}
+                  {reverseTarget.to_warehouse_name ?? reverseTarget.to_warehouse} إلى{" "}
+                  {reverseTarget.from_warehouse_name ?? reverseTarget.from_warehouse}.
+                </p>
+              </div>
+            </div>
+            <ul className="muted" style={{ paddingInlineStart: "1.1rem", margin: 0 }}>
+              <li>
+                الكمية ترجع لمخزن المصدر بتكلفتها الأصلية — تُخصم طبقات التحويل نفسها،
+                لا أقدم طبقة في مخزن الوجهة.
+              </li>
+              <li>قيد فرق التكلفة على 5100 بيتعكس مع القيد الأصلي.</li>
+              <li>التحويل الأصلي يفضل في السجل موسومًا «معكوس بالمستند».</li>
+            </ul>
+            <div className="erp-modal-actions">
+              <Button variant="danger" type="button" onClick={() => void doReverse(reverseTarget)}>
+                تأكيد العكس
+              </Button>
+              <Button variant="outline-secondary" type="button" onClick={() => setReverseTarget(null)}>
+                رجوع
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

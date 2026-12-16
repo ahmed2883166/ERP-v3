@@ -9,6 +9,12 @@ import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import {
+  LedgerAccountCell,
+  LedgerAccountField,
+  UnusedSubAccountsNotice,
+  useLedgerTree,
+} from "../components/LedgerTreeAccount";
 
 const STATUS_BADGE: Record<SupplierAdvance["status"], { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
@@ -37,6 +43,9 @@ export default function SupplierAdvancesPage() {
   const [advanceDate, setAdvanceDate] = useState(today());
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
+  // حساب الدليل (الدفعة المقدمة) — فارغ = الجذر 1190.
+  const [ledgerAccount, setLedgerAccount] = useState("");
+  const ledgerTree = useLedgerTree(companyId, "1190");
 
   const advances = useLoad<SupplierAdvance[]>(
     () => apiGet<SupplierAdvance[]>(`/purchasing/supplier-advances/?company=${companyId ?? ""}`),
@@ -64,6 +73,7 @@ export default function SupplierAdvancesPage() {
         advance_date: advanceDate,
         amount: Number(amount),
         notes: notes || undefined,
+        ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
       });
       setAmount("");
       setNotes("");
@@ -141,6 +151,13 @@ export default function SupplierAdvancesPage() {
                 <span>المبلغ *</span>
                 <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
               </label>
+              <LedgerAccountField
+                label="حساب الدليل (الدفعة المقدمة)"
+                value={ledgerAccount}
+                onChange={setLedgerAccount}
+                accounts={ledgerTree.data ?? []}
+                hint="فارغ = الجذر 1190."
+              />
               <label className="field">
                 <span>ملاحظات</span>
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -164,6 +181,10 @@ export default function SupplierAdvancesPage() {
           <CreateLink className="btn btn-primary" to="/purchasing/supplier-advances/new">+ دفعة مقدمة جديدة</CreateLink>
         </div>
         <ErrorBox message={actionError} />
+        <UnusedSubAccountsNotice
+          accounts={ledgerTree.data ?? []}
+          usedIds={(advances.data ?? []).map((a) => a.ledger_account)}
+        />
         {advances.loading ? (
           <Loading />
         ) : advances.error ? (
@@ -175,7 +196,7 @@ export default function SupplierAdvancesPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورّد</th><th>حساب الخزينة</th>
+                  <th>الرقم</th><th>التاريخ</th><th>المورّد</th><th>حساب الخزينة</th><th>حساب الدليل</th>
                   <th>المبلغ</th><th>المستهلك</th><th>المتبقي</th><th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
@@ -188,6 +209,7 @@ export default function SupplierAdvancesPage() {
                       <td className="nowrap">{fmtDateDMY(adv.advance_date)}</td>
                       <td>{adv.supplier_name ?? "—"}</td>
                       <td>{adv.treasury_account_name ?? "—"}</td>
+                      <LedgerAccountCell code={adv.ledger_account_code} name={adv.ledger_account_name} />
                       <td>{fmtMoney(adv.amount)}</td>
                       <td>{fmtMoney(adv.consumed_amount)}</td>
                       <td>{fmtMoney(adv.remaining_amount)}</td>

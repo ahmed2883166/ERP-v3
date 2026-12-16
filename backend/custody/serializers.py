@@ -10,6 +10,7 @@ from hr.models import Employee
 from treasury.models import TreasuryAccount
 
 from .models import Custody, CustodySettlement, CustodySettlementLine
+from .services import CUSTODY_ROOT
 
 
 class CustodySettlementLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -63,6 +64,8 @@ class CustodySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
     covered_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     payable_to_employee = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     settlements = CustodySettlementSerializer(many=True, read_only=True)
+    ledger_account_code = serializers.SerializerMethodField()
+    ledger_account_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Custody
@@ -76,6 +79,9 @@ class CustodySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "issue_date",
             "treasury_account",
             "treasury_account_name",
+            "ledger_account",
+            "ledger_account_code",
+            "ledger_account_name",
             "status",
             "issue_transaction",
             "issue_journal",
@@ -97,6 +103,12 @@ class CustodySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "created_at",
         ]
 
+    def get_ledger_account_code(self, obj):
+        return obj.ledger_account.code if obj.ledger_account_id else CUSTODY_ROOT
+
+    def get_ledger_account_name(self, obj):
+        return obj.ledger_account.name_ar if obj.ledger_account_id else "عهد الموظفين"
+
 
 class CustodyCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """صرف عهدة: الحمولة تُفحص كمسلسل قبل الخدمة (مبلغ موجب، موظف وخزينة من شركة الطلب)."""
@@ -107,6 +119,9 @@ class CustodyCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     purpose = serializers.CharField(max_length=500)
     issue_date = serializers.DateField()
+    ledger_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
 
 
 class CustodySettlementLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

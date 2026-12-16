@@ -23,6 +23,12 @@ import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import {
+  LedgerAccountCell,
+  LedgerAccountField,
+  UnusedSubAccountsNotice,
+  useLedgerTree,
+} from "../components/LedgerTreeAccount";
 
 type AdvanceStatus = CustomerAdvance["status"];
 
@@ -53,6 +59,7 @@ export default function CustomerAdvancesPage() {
   const isNew = Boolean(useMatch("/retail/customer-advances/new"));
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
+  const ledgerTree = useLedgerTree(companyId, "2140");
 
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -61,6 +68,8 @@ export default function CustomerAdvancesPage() {
   const [customer, setCustomer] = useState("");
   const [branch, setBranch] = useState("");
   const [treasuryAccount, setTreasuryAccount] = useState("");
+  // حساب الدليل (الالتزام) — فارغ = الجذر 2140.
+  const [ledgerAccount, setLedgerAccount] = useState("");
   const [advanceDate, setAdvanceDate] = useState(today());
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
@@ -130,6 +139,7 @@ export default function CustomerAdvancesPage() {
         branch: branch ? Number(branch) : null,
         customer: customer ? Number(customer) : null,
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
+        ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
         advance_date: advanceDate,
         amount: Number(amount),
         notes: notes || undefined,
@@ -416,6 +426,13 @@ export default function CustomerAdvancesPage() {
                 <span>المبلغ *</span>
                 <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
               </label>
+              <LedgerAccountField
+                label="حساب الدليل (الالتزام)"
+                value={ledgerAccount}
+                onChange={setLedgerAccount}
+                accounts={ledgerTree.data ?? []}
+                hint="فارغ = الجذر 2140."
+              />
               <label className="field">
                 <span>ملاحظات</span>
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -441,6 +458,10 @@ export default function CustomerAdvancesPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/retail/customer-advances/new">+ دفعة مقدمة جديدة</CreateLink>
         </div>
+        <UnusedSubAccountsNotice
+          accounts={ledgerTree.data ?? []}
+          usedIds={(advances.data ?? []).map((a) => a.ledger_account)}
+        />
         <ListFilters
           search={search}
           onSearchChange={setSearch}
@@ -469,7 +490,7 @@ export default function CustomerAdvancesPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الدفعة</th><th>العميل</th><th>المبلغ</th><th>المعترف به</th>
+                  <th>الدفعة</th><th>العميل</th><th>حساب الدليل</th><th>المبلغ</th><th>المعترف به</th>
                   <th>المخصص</th><th>المردود</th><th>المتبقي</th><th>الحالة</th><th>إجراءات</th>
                 </tr>
               </thead>
@@ -493,6 +514,7 @@ export default function CustomerAdvancesPage() {
                           <div className="muted small">{fmtDateDMY(adv.advance_date)}</div>
                         </td>
                         <td>{adv.customer_name ?? "—"}</td>
+                        <LedgerAccountCell code={adv.ledger_account_code} name={adv.ledger_account_name} />
                         <td>{fmtMoney(adv.amount)}</td>
                         <td>{fmtMoney(adv.recognized_amount)}</td>
                         <td>{fmtMoney(adv.allocated_amount ?? 0)}</td>

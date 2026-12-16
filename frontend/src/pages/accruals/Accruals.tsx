@@ -13,6 +13,12 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import {
+  LedgerAccountCell,
+  LedgerAccountField,
+  UnusedSubAccountsNotice,
+  useLedgerTree,
+} from "../../components/LedgerTreeAccount";
 import { AccrualInstallmentsPanel } from "./AccrualInstallmentsPanel";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -62,6 +68,9 @@ export default function AccrualsPage() {
   const [payDate, setPayDate] = useState(today());
   const [paying, setPaying] = useState(false);
   const [scheduleId, setScheduleId] = useState<number | null>(null);
+  // حساب الدليل (الالتزام) — فارغ = الجذر 2120 أو الحساب المربوط في الإعدادات.
+  const [ledgerAccount, setLedgerAccount] = useState("");
+  const [filterAccount, setFilterAccount] = useState("");
 
   const treasuryAccounts = useLoad<TreasuryAccount[]>(
     () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
@@ -71,6 +80,7 @@ export default function AccrualsPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const ledgerTree = useLedgerTree(companyId, "2120");
   const accrualsQuery = () => {
     const q = new URLSearchParams();
     q.set("company", String(companyId ?? 0));
@@ -78,11 +88,12 @@ export default function AccrualsPage() {
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
+    if (filterAccount) q.set("ledger_account", filterAccount);
     return `/accruals/accruals/?${q.toString()}`;
   };
   const accruals = useLoad<Accrual[]>(
     () => apiGet<Accrual[]>(accrualsQuery()),
-    [companyId, filterStatus, debouncedSearch, dateFrom, dateTo],
+    [companyId, filterStatus, debouncedSearch, dateFrom, dateTo, filterAccount],
   );
 
   const expenseAccounts = (glAccounts.data ?? []).filter(
@@ -105,8 +116,9 @@ export default function AccrualsPage() {
         description,
         due_date: dueDate,
         record_date: recordDate,
+        ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
       });
-      setSuccess("تم تسجيل الاستحقاق (مدين المصروف / دائن 2120).");
+      setSuccess("تم تسجيل الاستحقاق (مدين المصروف / دائن حساب الالتزام).");
       setDescription("");
       setAmount("");
       setDueDate("");
@@ -219,6 +231,13 @@ export default function AccrualsPage() {
               تاريخ الاستحقاق
               <DateInput value={dueDate} onChange={setDueDate} required />
             </label>
+            <LedgerAccountField
+              label="حساب الدليل (الالتزام)"
+              value={ledgerAccount}
+              onChange={setLedgerAccount}
+              accounts={ledgerTree.data ?? []}
+              hint="الحساب اللي الاستحقاق هيتقيّد عليه — فارغ = 2120 أو الحساب المربوط في إعدادات المحاسبة."
+            />
             <label>
               تاريخ التسجيل
               <DateInput value={recordDate} onChange={setRecordDate} required />
@@ -257,18 +276,31 @@ export default function AccrualsPage() {
             setFilterStatus("");
             setDateFrom("");
             setDateTo("");
+            setFilterAccount("");
           }}
+        />
+        <div className="form-grid" style={{ marginBottom: "0.75rem" }}>
+          <LedgerAccountField
+            label="فلتر حساب الدليل"
+            value={filterAccount}
+            onChange={setFilterAccount}
+            accounts={ledgerTree.data ?? []}
+          />
+        </div>
+        <UnusedSubAccountsNotice
+          accounts={ledgerTree.data ?? []}
+          usedIds={(accruals.data ?? []).map((a) => a.ledger_account)}
         />
         <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
               <th>البيان</th>
-              <th>حساب المصروف</th>
+              <th>المصروف</th>
+              <th>الدليل</th>
               <th>المبلغ</th>
               <th>المدفوع</th>
               <th>المتبقي</th>
-              <th>تاريخ الاستحقاق</th>
               <th>الحالة</th>
               <th></th>
             </tr>
@@ -276,25 +308,48 @@ export default function AccrualsPage() {
           <tbody>
             {(accruals.data ?? []).map((a) => (
               <tr key={a.id}>
-                <td>{a.description}</td>
-                <td>{a.expense_account_code} — {a.expense_account_name}</td>
-                <td>{fmtMoney(a.amount)}</td>
-                <td>{fmtMoney(a.paid_amount)}</td>
-                <td>{fmtMoney(a.remaining_balance)}</td>
-                <td className="nowrap">{fmtDateDMY(a.due_date)}</td>
+                <td className="cell-clip" title={a.description}>
+                  {a.description}
+                  <div className="muted small">استحقاق {fmtDateDMY(a.due_date)}</div>
+                </td>
+                <td className="cell-clip" title={`${a.expense_account_code} — ${a.expense_account_name}`}>
+                  {a.expense_account_code}
+                </td>
+                <LedgerAccountCell code={a.ledger_account_code} name={a.ledger_account_name} />
+                <td className="num">{fmtMoney(a.amount)}</td>
+                <td className="num">{fmtMoney(a.paid_amount)}</td>
+                <td className="num">{fmtMoney(a.remaining_balance)}</td>
                 <td>{STATUS_LABELS[a.status] ?? a.status}</td>
-                <td>
+                <td className="row-actions nowrap">
                   {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
-                    <button type="button" className="btn-small" onClick={() => setPayId(a.id)}>
+                    <button
+                      type="button"
+                      className="btn-small"
+                      title="دفع"
+                      aria-label="دفع"
+                      onClick={() => setPayId(a.id)}
+                    >
                       دفع
                     </button>
                   )}{" "}
-                  <button type="button" className="btn-small" onClick={() => setScheduleId(a.id)}>
-                    الأقساط
+                  <button
+                    type="button"
+                    className="btn-small"
+                    title="الأقساط"
+                    aria-label="الأقساط"
+                    onClick={() => setScheduleId(a.id)}
+                  >
+                    ☰
                   </button>{" "}
                   {canReverse && a.status === "OPEN" && (
-                    <button type="button" className="btn-small btn-danger" onClick={() => reverseAccrual(a.id)}>
-                      عكس
+                    <button
+                      type="button"
+                      className="btn-small btn-danger"
+                      title="عكس الاستحقاق"
+                      aria-label="عكس الاستحقاق"
+                      onClick={() => reverseAccrual(a.id)}
+                    >
+                      ↺
                     </button>
                   )}
                 </td>

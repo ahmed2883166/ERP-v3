@@ -52,6 +52,16 @@ class Accrual(models.Model):
         verbose_name="حساب المصروف",
         related_name="accruals",
     )
+    # حساب الدليل الذي يُرحَّل عليه هذا الطرف (الأصل/الخصم). فارغ =
+    # جذر الشجرة (2120) كما كان قبل وجود الحقل، فلا يتغير أي سجل قديم.
+    ledger_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الدليل",
+        related_name="accrual_ledger_accounts",
+    )
     amount = models.DecimalField("مبلغ الاستحقاق", **MONEY)
     due_date = models.DateField("تاريخ الاستحقاق")
     record_date = models.DateField("تاريخ التسجيل")
@@ -188,6 +198,16 @@ class Prepayment(models.Model):
         on_delete=models.PROTECT,
         verbose_name="حساب المصروف",
         related_name="prepayments",
+    )
+    # حساب الدليل الذي يُرحَّل عليه هذا الطرف (الأصل/الخصم). فارغ =
+    # جذر الشجرة (1300) كما كان قبل وجود الحقل، فلا يتغير أي سجل قديم.
+    ledger_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الدليل",
+        related_name="prepayment_ledger_accounts",
     )
     total_amount = models.DecimalField("إجمالي المبلغ المقدم", **MONEY)
     months = models.PositiveIntegerField("عدد الشهور")

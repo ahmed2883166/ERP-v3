@@ -2275,6 +2275,16 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         verbose_name="حساب الخزينة/البنك",
         related_name="customer_advances",
     )
+    # حساب الدليل الذي يُرحَّل عليه هذا الطرف (الأصل/الخصم). فارغ =
+    # جذر الشجرة (2140) كما كان قبل وجود الحقل، فلا يتغير أي سجل قديم.
+    ledger_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الدليل",
+        related_name="customer_advance_ledger_accounts",
+    )
     treasury_transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",
         on_delete=models.PROTECT,

@@ -67,6 +67,13 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             # الشجرة لا الكود الحرفي: حساب فرعي تحت «البنك» بنكٌ أيضًا،
             # وكانت القائمة تعرض 1000 و1010 فقط فيضيع البنك الجديد.
             qs = qs.filter(pk__in=cash_bank_account_ids(company_from_request(self.request)))
+        # ?tree=1300: حسابات شجرة واحدة (الجذر وكل فروعه) — قوائم
+        # المقدمات والمستحقات والعهد والدفعات المقدمة تختار منها فقط.
+        tree_root = (self.request.query_params.get("tree") or "").strip()
+        if tree_root:
+            from .services import tree_account_ids
+
+            qs = qs.filter(pk__in=tree_account_ids(company_from_request(self.request), tree_root))
         return qs
 
     def perform_create(self, serializer):

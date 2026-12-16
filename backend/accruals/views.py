@@ -110,6 +110,10 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "record_date")
+        # ?ledger_account=: فلتر حساب الدليل من الشاشة (فارغ = كل الحسابات).
+        account = self.request.query_params.get("ledger_account")
+        if account:
+            qs = qs.filter(ledger_account_id=account)
         return qs
 
     @_service_error
@@ -130,6 +134,7 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
             record_date=data.get("record_date"),
             created_by=request.user,
             branch=_require_branch(request),
+            ledger_account=data.get("ledger_account"),
         )
         return Response(self.get_serializer(accrual).data, status=status.HTTP_201_CREATED)
 
@@ -240,6 +245,10 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "record_date")
+        # ?ledger_account=: فلتر حساب الدليل من الشاشة (فارغ = كل الحسابات).
+        account = self.request.query_params.get("ledger_account")
+        if account:
+            qs = qs.filter(ledger_account_id=account)
         return qs
 
     @_service_error
@@ -265,6 +274,7 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             record_date=data.get("record_date"),
             created_by=request.user,
             branch=branch,
+            ledger_account=data.get("ledger_account"),
         )
         return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
 

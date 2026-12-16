@@ -963,6 +963,16 @@ class SupplierAdvance(NumberedDocumentMixin, models.Model):
         verbose_name="حساب الخزينة/البنك",
         related_name="supplier_advances",
     )
+    # حساب الدليل الذي يُرحَّل عليه هذا الطرف (الأصل/الخصم). فارغ =
+    # جذر الشجرة (1190) كما كان قبل وجود الحقل، فلا يتغير أي سجل قديم.
+    ledger_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الدليل",
+        related_name="supplier_advance_ledger_accounts",
+    )
     treasury_transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",
         on_delete=models.PROTECT,

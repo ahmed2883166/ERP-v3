@@ -102,6 +102,7 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
             amount=data["amount"],
             purpose=data["purpose"],
             treasury_account=treasury_account,
+            ledger_account=data.get("ledger_account"),
             issue_date=data["issue_date"],
             created_by=request.user,
             branch=branch,

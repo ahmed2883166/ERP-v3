@@ -20,6 +20,7 @@ from accounting.services import (
     get_or_create_account,
     journal_reversal_flips,
     post_journal,
+    resolve_tree_account,
     reverse_journal,
     treasury_journal_is_effective,
 )
@@ -6665,6 +6666,7 @@ def create_customer_advance(
     notes="",
     created_by=None,
     confirm_negative_treasury=None,
+    ledger_account=None,
 ) -> CustomerAdvance:
     """دفعة مقدمة قبل الفاتورة: قبض خزينة مقابل التزام إيراد مقدم 2140.
 
@@ -6689,6 +6691,8 @@ def create_customer_advance(
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
     advance_date = advance_date or timezone.localdate()
     number = next_number(company, "customer_advance_counter", "ADV")
+    # حساب الالتزام داخل شجرة 2140 (المختار، وإلا الجذر).
+    advance_account = resolve_tree_account(company, DEFERRED_REVENUE_CODE, ledger_account, label="الدفعة المقدمة: ")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -6696,7 +6700,7 @@ def create_customer_advance(
         amount=amount,
         transaction_date=advance_date,
         description=f"دفعة مقدمة من العميل {customer.name} — {number}",
-        counterpart_account=get_or_create_account(company, DEFERRED_REVENUE_CODE),
+        counterpart_account=advance_account,
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         # قيد القبض لفرع الدفعة لا فرع الخزينة: خزينة عامة بلا فرع
@@ -6710,6 +6714,7 @@ def create_customer_advance(
         customer=customer,
         treasury_account=treasury_account,
         treasury_transaction=txn,
+        ledger_account=advance_account,
         number=number,
         advance_date=advance_date,
         amount=amount,
@@ -6782,7 +6787,7 @@ def recognize_customer_advance(
         description=f"اعتراف بإيراد دفعة مقدمة {advance.number} — {advance.customer.name}",
         lines=[
             {
-                "account": get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
+                "account": resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
                 "debit": amount,
                 "credit": Decimal("0"),
             },
@@ -6955,7 +6960,7 @@ def _post_customer_advance_allocation(
         rate = fx["rate"]
         lines = [
             {
-                "account": get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
+                "account": resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
                 "debit": amount,
                 "credit": Decimal("0"),
                 "debit_fc": fx["fc_settled"],
@@ -6974,7 +6979,7 @@ def _post_customer_advance_allocation(
         rate = None
         lines = [
             {
-                "account": get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
+                "account": resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
                 "debit": amount,
                 "credit": Decimal("0"),
             },
@@ -7401,7 +7406,7 @@ def refund_customer_advance(
         amount=amount,
         transaction_date=refund_date,
         description=f"رد من دفعة مقدمة {advance.number} — {advance.customer.name}",
-        counterpart_account=get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
+        counterpart_account=resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=advance.branch,

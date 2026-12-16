@@ -40,7 +40,9 @@ export function DateInput({
   required,
   disabled,
   ariaLabel,
-  placeholder = "dd/mm/yyyy",
+  // النص الإرشادي عربي: «dd/mm/yyyy» الإنجليزي داخل واجهة عربية كان يقرأ
+  // كأنه صيغة أجنبية. الصيغة نفسها لم تتغيّر: يوم/شهر/سنة.
+  placeholder = "يوم/شهر/سنة",
   withPicker = true,
   testId,
 }: DateInputProps) {
@@ -138,6 +140,7 @@ export function DateInput({
         required={required}
         disabled={disabled}
         aria-label={ariaLabel}
+        title="التاريخ بصيغة يوم/شهر/سنة — مثال: 16/12/2026"
         aria-invalid={invalid || undefined}
         data-testid={testId}
       />

@@ -76,7 +76,7 @@ function ErrorsTable({ errors }: { errors: ImportRowError[] }) {
 
 export default function ImportExportPage() {
   const { user } = useAuth();
-  const { hasPerm } = usePermissions();
+  const { hasPerm, loading: permLoading } = usePermissions();
   const canCreate = hasPerm("import_export:create");
   void user;
 
@@ -371,7 +371,8 @@ export default function ImportExportPage() {
         </>
       )}
 
-      {!canCreate && (
+      {permLoading && <Loading label="جارٍ التحقق من الصلاحيات…" />}
+      {!permLoading && !canCreate && (
         <Card title="الاستيراد">
           <p className="muted">
             ليس لديك صلاحية الاستيراد — يمكنك التصدير وتنزيل القوالب فقط.

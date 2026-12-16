@@ -117,9 +117,7 @@ export default function EmailLogPage() {
           </thead>
           <tbody>
               {rows.length === 0 && (
-                <tr>
-                  <TableEmpty colSpan={5} text="لا توجد بيانات بعد." />
-                </tr>
+                <TableEmpty colSpan={5} text="لا توجد بيانات بعد." />
               )}
             {rows.map((r) => (
               <tr key={r.id}>

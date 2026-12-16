@@ -3,6 +3,7 @@ import {
   apiGet,
   apiPost,
   companyIdOf,
+  getActiveBranch,
   fmtMoney,
   type PosSession,
   type Product,
@@ -53,7 +54,7 @@ interface PosPreview {
 
 export default function PosPage() {
   const { user } = useAuth();
-  const { hasPerm } = usePermissions();
+  const { hasPerm, loading: permLoading } = usePermissions();
   const canSell = hasPerm("retail:post");
   const canCreateSession = hasPerm("retail:create");
   const companyId = companyIdOf(user);
@@ -84,8 +85,12 @@ export default function PosPage() {
     initialQuantity: number;
   } | null>(null);
 
-  // Session
-  const [sessBranch, setSessBranch] = useState("");
+  // Session — الفرع يبدأ بالفرع النشط في الترويسة (كان فاضيًا في كل مرة)
+  const [sessBranch, setSessBranch] = useState(() => {
+    const active = getActiveBranch();
+    if (active && active !== "all") return active;
+    return user?.branch ? String(user.branch) : "";
+  });
   const [sessTreasury, setSessTreasury] = useState("");
   const [openingBalance, setOpeningBalance] = useState("0");
   const [sessError, setSessError] = useState<string | null>(null);
@@ -446,6 +451,18 @@ export default function PosPage() {
     focusBarcode();
   };
 
+  // الحساب كان يبدأ فاضيًا أيضًا: نختار صندوق نقدية الفرع المختار تلقائيًا
+  // (ولا نمسّ اختيار المستخدم لو اختار بنفسه).
+  useEffect(() => {
+    if (sessTreasury || !sessBranch) return;
+    const accounts = lookups.treasury.data ?? [];
+    if (accounts.length === 0) return;
+    const inBranch = accounts.filter((a) => String(a.branch ?? "") === sessBranch);
+    const cash = inBranch.find((a) => a.kind === "CASH");
+    const pick = cash ?? inBranch[0];
+    if (pick) setSessTreasury(String(pick.id));
+  }, [sessBranch, sessTreasury, lookups.treasury.data]);
+
   const treasuryOptions = (value: string, onChange: (v: string) => void, placeholder: string) => (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">{placeholder}</option>
@@ -524,6 +541,8 @@ export default function PosPage() {
               <button className="btn btn-primary" type="submit">فتح جلسة</button>
             </div>
           </form>
+        ) : permLoading ? (
+          <Loading label="جارٍ التحقق من الصلاحيات…" />
         ) : (
           <EmptyState title="لا توجد جلسة مفتوحة، وليس لديك صلاحية فتح جلسة." />
         )}

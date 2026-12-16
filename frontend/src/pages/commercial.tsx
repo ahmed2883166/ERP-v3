@@ -12,7 +12,7 @@ import {
   type TreasuryAccount,
 } from "../api";
 import { useLoad } from "../components/ui";
-import { monthStartISO, todayISO } from "../dates";
+import { monthEndISO, monthStartISO, todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 
@@ -22,6 +22,11 @@ export function today(): string {
 
 export function monthStart(): string {
   return monthStartISO();
+}
+
+/** آخر يوم في الشهر الحالي — فترة الإقرار الافتراضية شهر كامل. */
+export function monthEnd(): string {
+  return monthEndISO();
 }
 
 export type LoadResult<T> = ReturnType<typeof useLoad<T>>;

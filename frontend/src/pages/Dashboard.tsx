@@ -3,6 +3,8 @@ import {
   apiGet,
   companyIdOf,
   fmtMoney,
+  getActiveBranch,
+  subscribeActiveBranch,
   type AlertsResponse,
   type ArAging,
   type SalesByProductRow,
@@ -81,7 +83,17 @@ function AlertsCard({ companyId }: { companyId: number }) {
     [companyId],
   );
   if (alerts.loading) return null;
-  if (alerts.error || !alerts.data) return null;
+  // فشل التحميل كان صامتًا (403 لغير المصرّح) فتبدو اللوحة ناقصة بلا سبب.
+  if (alerts.error) {
+    return (
+      <Card title="التنبيهات">
+        <p className="muted">
+          تعذّر تحميل التنبيهات لحسابك — قد لا تملك صلاحية عرضها.
+        </p>
+      </Card>
+    );
+  }
+  if (!alerts.data) return null;
   const top = alerts.data.alerts.slice(0, 3);
   // صفر تنبيهات = مفيش بطاقة أصلًا؛ ممنوع مستطيل أبيض فاضي
   if (alerts.data.total === 0) return null;
@@ -375,6 +387,11 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<DashData | null>(null);
+  // الفرع النشط جزء من الطلب صراحةً (لا ترويسة فقط): كل مؤشرات اللوحة —
+  // ومنها رصيد النقدية — تتبع الفرع المعروض في الترويسة. وكانت النقدية
+  // تُقرأ بنطاق آخر فتظهر 255,000 (مجموع الفرعين) مع ترويسة على فرع واحد.
+  const [branch, setBranch] = useState<string | null>(() => getActiveBranch());
+  useEffect(() => subscribeActiveBranch(() => setBranch(getActiveBranch())), []);
 
   useEffect(() => {
     if (!companyId) return;
@@ -384,10 +401,12 @@ export default function DashboardPage() {
       setError(null);
       try {
         // طلب واحد فقط: كل أرقام اللوحة ملخّصة على الخادم (بلا تحميل
-        // قوائم كاملة). الفرع النشط يُرسل كترويسة X-Branch مع الطلب،
-        // فيصفّي الخادم كل المؤشرات على الفرع نفسه.
+        // قوائم كاملة). الفرع النشط يُرسل صراحةً في ?branch= مع ترويسة
+        // X-Branch، فيصفّي الخادم كل المؤشرات على الفرع نفسه.
+        const q = new URLSearchParams({ company: String(companyId) });
+        if (branch) q.set("branch", branch);
         const summary = await apiGet<DashboardSummary>(
-          `/reports/dashboard-summary/?company=${companyId}`,
+          `/reports/dashboard-summary/?${q.toString()}`,
         );
         if (!alive) return;
         setData({
@@ -440,7 +459,7 @@ export default function DashboardPage() {
     return () => {
       alive = false;
     };
-  }, [companyId]);
+  }, [companyId, branch]);
 
   const money = (v: number | null) => (v == null ? "—" : fmtMoney(v));
 

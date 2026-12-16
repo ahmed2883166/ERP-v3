@@ -20,6 +20,7 @@ import {
   PageHeader,
   useLoad,
 } from "../components/ui";
+import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
@@ -240,25 +241,25 @@ export default function FiscalYearsPage() {
               </label>
               <label className="field">
                 <span>تاريخ البداية</span>
-                <input
-                  type="date"
+                {/* DateInput لا <input type="date">: المتصفح يرسم الخانة
+                    الخام بصيغة لغته (mm/dd/yyyy) داخل واجهة عربية. */}
+                <DateInput
                   value={createYearForm.start_date}
                   required
-                  onChange={(event) => {
+                  onChange={(iso) => {
                     setCreateYearError(null);
-                    setCreateYearForm((form) => ({ ...form, start_date: event.target.value }));
+                    setCreateYearForm((form) => ({ ...form, start_date: iso }));
                   }}
                 />
               </label>
               <label className="field">
                 <span>تاريخ النهاية</span>
-                <input
-                  type="date"
+                <DateInput
                   value={createYearForm.end_date}
                   required
-                  onChange={(event) => {
+                  onChange={(iso) => {
                     setCreateYearError(null);
-                    setCreateYearForm((form) => ({ ...form, end_date: event.target.value }));
+                    setCreateYearForm((form) => ({ ...form, end_date: iso }));
                   }}
                 />
               </label>

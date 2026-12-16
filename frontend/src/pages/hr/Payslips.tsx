@@ -42,7 +42,7 @@ function fmtCount(value: number | null | undefined): string {
 
 export default function PayslipsPage() {
   const { user } = useAuth();
-  const { hasPerm } = usePermissions();
+  const { hasPerm, loading: permLoading } = usePermissions();
   const canView = hasPerm("hr:view");
   const companyId = companyIdOf(user);
 
@@ -126,6 +126,8 @@ export default function PayslipsPage() {
     }
   };
 
+  // قبل وصول الصلاحيات: تحميل، لا رفض كاذب.
+  if (permLoading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
   if (!canView) {
     return (
       <>

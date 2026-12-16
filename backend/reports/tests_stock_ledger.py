@@ -222,3 +222,136 @@ class StockLedgerAverageCostTests(TestCase):
         payload = stock_ledger(self.company, date_from=today, date_to=today, product=product)
         self.assertTrue(payload["reconciliation"]["ok"], payload["reconciliation"]["mismatches"])
         self.assertEqual(Decimal(payload["valuation"][0]["cost_value"]), Decimal("28.00"))
+
+
+class StockLedgerHistoricalBalanceTests(TestCase):
+    """التقييم والمطابقة على تاريخ نهاية الفترة لا على الرصيد الحالي.
+
+    مسبار أحمد: 10 وحدات في يناير ثم صرف 4 في فبراير، واستخراج الدفتر
+    والتقييم حتى آخر يناير. الطبقة الآن 6 فقط، وكان التقرير يقرأها
+    فيعرض 6 وقيمة 600 وفرق مطابقة 4 — بدل 10 وقيمة 1000 وبلا فرق.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.product = Product.objects.create(company=self.company, name="أسمنت", sku="CEM-H1")
+        self.jan = datetime.date(2026, 1, 15)
+        self.jan_end = datetime.date(2026, 1, 31)
+        self.feb = datetime.date(2026, 2, 10)
+        # استلام 10 في يناير ثم صرف 4 في فبراير: الطبقة المتبقية الآن 6.
+        StockMovement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            kind=StockMovement.Kind.PURCHASE_RECEIPT,
+            quantity=Decimal("10.000"),
+            unit_cost=Decimal("100.0000"),
+            movement_date=self.jan,
+            source_type="goods_receipt",
+            source_id="GRN-H1",
+        )
+        StockMovement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            kind=StockMovement.Kind.SALE,
+            quantity=Decimal("-4.000"),
+            unit_cost=Decimal("100.0000"),
+            movement_date=self.feb,
+            source_type="sales_invoice",
+            source_id="INV-H1",
+        )
+        StockCostLayer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("6.000"),
+            unit_cost=Decimal("100.0000"),
+            received_date=self.jan,
+        )
+
+    def test_valuation_of_earlier_date_ignores_later_issue(self):
+        payload = stock_ledger(self.company, product=self.product, date_from=self.jan, date_to=self.jan_end)
+
+        row = payload["valuation"][0]
+        self.assertEqual(row["quantity"], "10.000")
+        self.assertEqual(row["cost_value"], "1000.00")
+
+    def test_reconciliation_of_earlier_period_after_later_issue(self):
+        payload = stock_ledger(self.company, product=self.product, date_from=self.jan, date_to=self.jan_end)
+
+        self.assertEqual(payload["totals"]["closing_quantity"], "10.000")
+        self.assertTrue(payload["reconciliation"]["ok"], payload["reconciliation"]["mismatches"])
+        # والتقرير حتى اليوم يظل على الرصيد الحالي 6 بلا فرق — لم يتغير سلوكه.
+        current = stock_ledger(self.company, product=self.product)
+        self.assertEqual(current["valuation"][0]["quantity"], "6.000")
+        self.assertTrue(current["reconciliation"]["ok"], current["reconciliation"]["mismatches"])
+
+    def test_later_receipt_is_not_in_earlier_valuation(self):
+        product = Product.objects.create(company=self.company, name="حديد", sku="IRN-H1")
+        StockMovement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            kind=StockMovement.Kind.PURCHASE_RECEIPT,
+            quantity=Decimal("10.000"),
+            unit_cost=Decimal("100.0000"),
+            movement_date=self.jan,
+            source_type="goods_receipt",
+            source_id="GRN-H2",
+        )
+        StockMovement.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            kind=StockMovement.Kind.PURCHASE_RECEIPT,
+            quantity=Decimal("5.000"),
+            unit_cost=Decimal("120.0000"),
+            movement_date=self.feb,
+            source_type="goods_receipt",
+            source_id="GRN-H3",
+        )
+        StockCostLayer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10.000"),
+            unit_cost=Decimal("100.0000"),
+            received_date=self.jan,
+        )
+        StockCostLayer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("5.000"),
+            unit_cost=Decimal("120.0000"),
+            received_date=self.feb,
+        )
+
+        earlier = stock_ledger(self.company, product=product, date_from=self.jan, date_to=self.jan_end)
+        self.assertEqual(earlier["valuation"][0]["quantity"], "10.000")
+        self.assertEqual(earlier["valuation"][0]["cost_value"], "1000.00")
+        self.assertTrue(earlier["reconciliation"]["ok"], earlier["reconciliation"]["mismatches"])
+
+        later = stock_ledger(self.company, product=product, date_from=self.jan, date_to=self.feb)
+        self.assertEqual(later["valuation"][0]["quantity"], "15.000")
+        self.assertEqual(later["valuation"][0]["cost_value"], "1600.00")
+
+    def test_nrv_assessment_after_period_end_is_not_used(self):
+        InventoryValuationAssessment.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            assessment_date=self.feb,
+            nrv_per_unit=Decimal("80.0000"),
+            quantity=Decimal("6.000"),
+            adjustment_amount=Decimal("120.00"),
+            status=InventoryValuationAssessment.Status.POSTED,
+        )
+
+        earlier = stock_ledger(self.company, product=self.product, date_from=self.jan, date_to=self.jan_end)
+        self.assertIsNone(earlier["valuation"][0]["nrv_per_unit"])
+        self.assertFalse(earlier["valuation"][0]["at_risk"])
+
+        later = stock_ledger(self.company, product=self.product, date_from=self.jan, date_to=self.feb)
+        self.assertEqual(later["valuation"][0]["nrv_per_unit"], "80.0000")

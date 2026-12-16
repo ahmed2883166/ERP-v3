@@ -1883,9 +1883,14 @@ def stock_ledger(
     واحد) مقابل مجموع كميات الطبقات لنفس المفتاح (استعلام تجميع واحد).
     الفرق يُعاد في mismatches ولا يُخفى ولا يُقرَّب إلى صفر.
 
+    التقييم والمطابقة على تاريخ نهاية الفترة لا على الرصيد الحالي: طبقات
+    التكلفة وصفوف المخزون تحمل رصيد اليوم، فتُعكس عنها حركات ما بعد date_to
+    (كمية وقيمة الحركة كما سُجّلت) وتُضاف تخفيضات NRV المؤرخة بعده، فيظهر
+    رصيد الفترة السابقة وقيمته كما كانا حينها. بلا date_to لا شيء يُعكس.
+
     التقييم: تكلفة الرصيد من الطبقات مقابل NRV من آخر تقييم مرحّل لكل صنف —
     تُجلب كل التقييمات في استعلام واحد ثم يُختار الأحدث لكل صنف في الذاكرة،
-    فلا استعلام لكل حساب.
+    فلا استعلام لكل حساب. تقييم مؤرخ بعد date_to لا يُقرأ.
     """
     from django.db.models import F, Q, Sum
     from django.db.models.functions import Coalesce
@@ -1925,6 +1930,37 @@ def stock_ledger(
         (row["branch_id"], row["warehouse_id"], row["product_id"]): row["total"] or Decimal("0")
         for row in upto.values(*key_fields).annotate(total=Sum("quantity"))
     }
+
+    # التقييم والمطابقة على تاريخ نهاية الفترة لا على الرصيد الحالي:
+    # طبقات التكلفة وصفوف المخزون تحمل الرصيد الآن، فتُعكس عنها حركات
+    # ما بعد date_to (كمية وقيمة كما سُجّلت في الحركة) لنعود إلى رصيد
+    # تاريخ التقرير. بلا date_to (التقرير حتى اليوم) لا شيء يُعكس.
+    movement_value_expr = F("quantity") * F("unit_cost")
+    after_totals = {}
+    nrv_after_by_product = {}
+    if date_to is not None:
+        after = movements.filter(ledger_date__gt=date_to)
+        for row in after.values("product_id", "warehouse_id").annotate(
+            net_quantity=Coalesce(Sum("quantity"), Decimal("0")),
+            net_value=Coalesce(Sum(movement_value_expr), Decimal("0")),
+        ):
+            after_totals[(row["product_id"], row["warehouse_id"])] = (
+                row["net_quantity"] or Decimal("0"),
+                row["net_value"] or Decimal("0"),
+            )
+        # تخفيضات NRV بعد تاريخ التقرير خُفّضت بها طبقات/متوسطات الآن:
+        # تُضاف قيمتها مرة أخرى ليظهر تقييم تاريخ التقرير كما كان.
+        nrv_after_scope = InventoryValuationAssessment.objects.filter(
+            company=company,
+            status=InventoryValuationAssessment.Status.POSTED,
+            assessment_date__gt=date_to,
+        )
+        if warehouse is not None:
+            nrv_after_scope = nrv_after_scope.filter(warehouse=warehouse)
+        for row in nrv_after_scope.values("product_id").annotate(
+            total=Coalesce(Sum("adjustment_amount"), Decimal("0"))
+        ):
+            nrv_after_by_product[row["product_id"]] = row["total"] or Decimal("0")
 
     totals = period.aggregate(
         count=Coalesce(Sum("quantity", filter=Q(quantity__gte=0)), Decimal("0")),
@@ -2051,26 +2087,34 @@ def stock_ledger(
         return (product_meta.get(product_id) or {}).get("cost_method") or default_method
 
     balance_totals = {}
-    for key in set(layer_totals) | set(stock_rows):
+    for key in set(layer_totals) | set(stock_rows) | set(after_totals):
         product_id, warehouse_id = key
         method = _cost_method(product_id)
+        # عكس حركات ما بعد تاريخ التقرير: الرصيد الآن ناقص صافي حركة ما بعده.
+        net_quantity, net_value = after_totals.get(key, (Decimal("0"), Decimal("0")))
+        nrv_restore = nrv_after_by_product.get(product_id, Decimal("0"))
         if method == "FIFO":
-            balance_totals[key] = layer_totals.get(key, (Decimal("0"), Decimal("0")))
+            quantity, value = layer_totals.get(key, (Decimal("0"), Decimal("0")))
+            balance_totals[key] = (quantity - net_quantity, value - net_value + nrv_restore)
             continue
         row = stock_rows.get(key)
         if row is None:
             balance_totals[key] = (Decimal("0"), Decimal("0"))
             continue
         meta = product_meta.get(product_id) or {}
-        quantity = row["quantity"] or Decimal("0")
+        current_quantity = row["quantity"] or Decimal("0")
+        quantity = current_quantity - net_quantity
         if method == "STD":
             unit_cost = meta.get("standard_cost") or meta.get("purchase_price") or Decimal("0")
-        else:
-            unit_cost = row["average_cost"] or Decimal("0")
-            if not row["average_cost_initialized"]:
-                # رصيد قديم بلا متوسط مهيأ: يُقيَّم بسعر الشراء كما يفعل محرك التكلفة.
-                unit_cost = meta.get("purchase_price") or Decimal("0")
-        balance_totals[key] = (quantity, quantity * unit_cost)
+            balance_totals[key] = (quantity, quantity * unit_cost)
+            continue
+        unit_cost = row["average_cost"] or Decimal("0")
+        if not row["average_cost_initialized"]:
+            # رصيد قديم بلا متوسط مهيأ: يُقيَّم بسعر الشراء كما يفعل محرك التكلفة.
+            unit_cost = meta.get("purchase_price") or Decimal("0")
+        # قيمة المتوسط الآن (الرصيد الحالي × المتوسط) ناقص قيمة حركة ما بعده:
+        # الصرف لا يغيّر المتوسط، فالفرق يعيد قيمة تاريخ التقرير بالضبط.
+        balance_totals[key] = (quantity, current_quantity * unit_cost - net_value + nrv_restore)
 
     # المطابقة: مجموع الحركات لكل (صنف، مخزن) من الخريطة المجمَّعة نفسها.
     ledger_by_product_warehouse = {}
@@ -2112,6 +2156,9 @@ def stock_ledger(
     )
     if warehouse is not None:
         assessment_scope = assessment_scope.filter(warehouse=warehouse)
+    if date_to is not None:
+        # تقييم بعد تاريخ التقرير لا يُقرأ: التقييم التاريخي يرى ما كان مرحّلًا حينها فقط.
+        assessment_scope = assessment_scope.filter(assessment_date__lte=date_to)
     latest_assessments = {}
     for row in assessment_scope.order_by("product_id", "-assessment_date", "-pk").values(
         "product_id", "nrv_per_unit", "assessment_date"

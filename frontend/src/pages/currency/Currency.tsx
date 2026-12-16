@@ -62,7 +62,7 @@ interface RevalPreview {
 export function CurrencyPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canManage = hasPerm("currency:manage");
+  const canManage = hasPerm("currency:manage") && hasPerm("core:branch_all");
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/currency/new"));
   const navigate = useNavigate();

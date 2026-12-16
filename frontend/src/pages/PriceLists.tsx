@@ -24,9 +24,10 @@ import { EmptyState } from "../components/EmptyState";
 export default function PriceListsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canCreate = hasPerm("price_lists:create");
-  const canEdit = hasPerm("price_lists:edit");
-  const canDelete = hasPerm("price_lists:delete");
+  const companyWide = hasPerm("core:branch_all");
+  const canCreate = hasPerm("price_lists:create") && companyWide;
+  const canEdit = hasPerm("price_lists:edit") && companyWide;
+  const canDelete = hasPerm("price_lists:delete") && companyWide;
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/price-lists/new"));
@@ -334,7 +335,7 @@ export default function PriceListsPage() {
                                     <td>{ln.valid_from ?? "—"}</td>
                                     <td>{ln.valid_to ?? "—"}</td>
                                     <td>
-                                      {canEdit && (
+                                      {canDelete && (
                                         <Button variant="danger" size="sm" type="button" onClick={() => deleteLine(l.id, ln.id!)}
                                         >
                                           حذف

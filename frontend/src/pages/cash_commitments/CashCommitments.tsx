@@ -46,7 +46,7 @@ function today(): string {
 export default function CashCommitmentsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canCreate = hasPerm("cash_commitments:create");
+  const canCreate = hasPerm("cash_commitments:create") && hasPerm("core:branch_all");
   const canPost = hasPerm("cash_commitments:post");
   const canReverse = hasPerm("cash_commitments:reverse");
   const companyId = companyIdOf(user);

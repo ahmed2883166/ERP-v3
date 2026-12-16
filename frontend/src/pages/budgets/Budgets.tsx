@@ -109,7 +109,7 @@ function fyRangeLabel(fy: FiscalYear): string {
 export function BudgetsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canManage = hasPerm("budgets:manage");
+  const canManage = hasPerm("budgets:manage") && hasPerm("core:branch_all");
   const companyId = companyIdOf(user);
 
   // الشاشتان منفصلتان: القائمة/التقرير وشبكة الإدخال.

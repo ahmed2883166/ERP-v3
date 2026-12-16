@@ -35,7 +35,9 @@ import { EmptyState } from "../components/EmptyState";
 export default function FiscalYearsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canClose = hasPerm("accounting:post");
+  const companyWide = hasPerm("core:branch_all");
+  const canPreviewClose = hasPerm("accounting:view") && companyWide;
+  const canClose = hasPerm("accounting:post") && companyWide;
   const companyId = companyIdOf(user);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [preview, setPreview] = useState<ClosingPreview | null>(null);
@@ -62,6 +64,7 @@ export default function FiscalYearsPage() {
   );
 
   const togglePeriod = async (period: AccountingPeriod, action: "close" | "reopen") => {
+    if (!canClose) return;
     if (action === "close") {
       const ok = window.confirm(
         `قفل الفترة «${period.name}»؟ بعد القفل يُرفض أي ترحيل أو عكس بتاريخ داخلها حتى تُفتح من جديد.`,
@@ -90,6 +93,7 @@ export default function FiscalYearsPage() {
   const selected = (years.data ?? []).find((y) => y.id === selectedId) ?? null;
 
   const loadPreview = async (id: number) => {
+    if (!canPreviewClose) return;
     setSelectedId(id);
     setPreview(null);
     setPreviewError(null);
@@ -109,7 +113,7 @@ export default function FiscalYearsPage() {
   };
 
   const doClose = async () => {
-    if (!selected || !preview?.can_close) return;
+    if (!canClose || !selected || !preview?.can_close) return;
     setBusy(true);
     setActionError(null);
     setActionMsg(null);
@@ -132,6 +136,7 @@ export default function FiscalYearsPage() {
   };
 
   const doReopen = async (year: FiscalYear) => {
+    if (!canClose) return;
     if (!window.confirm(`إعادة فتح السنة ${year.name}؟ سيُعكس قيد الإقفال وتعود السنة مفتوحة للتعديل.`)) return;
     setBusy(true);
     setActionError(null);
@@ -196,10 +201,12 @@ export default function FiscalYearsPage() {
                     </td>
                     <td>{y.closing_entry_number ?? "—"}</td>
                     <td className="row-actions">
-                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => void loadPreview(y.id)}
-                      >
-                        معاينة الإقفال
-                      </Button>
+                      {canPreviewClose && (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => void loadPreview(y.id)}
+                        >
+                          معاينة الإقفال
+                        </Button>
+                      )}
                       {y.is_closed && canClose && (
                         <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => void doReopen(y)}
                         >

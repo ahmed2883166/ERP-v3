@@ -43,3 +43,28 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
                     unknown.append(f"{relative}: {route} has no create permission policy")
 
         self.assertEqual(sorted(unknown), [], "Frontend permissions must match the backend registry")
+
+    def test_special_create_links_match_the_endpoint_permission(self):
+        from django.urls import resolve
+
+        # The frontend policies declare server-required scope separately from the DRF action.
+        policies = {
+            "currency/new": ("/api/currency/rates/", True),
+            "tax/tax-codes/new": ("/api/tax/tax-codes/", True),
+            "tax/vat-return/new": ("/api/tax/vat-returns/", True),
+            "integrations/zakat/new": ("/api/integrations/zakat-returns/", False),
+            "price-lists/new": ("/api/price_lists/price-lists/", True),
+            "cost-centers/new": ("/api/cost_centers/cost-centers/", True),
+            "cash_commitments/new": ("/api/cash_commitments/commitments/", True),
+        }
+        source = (FRONTEND / "createPerm.ts").read_text(encoding="utf-8")
+        frontend = dict(re.findall(r'^\s*"([\w/-]+)": \[([^\]]+)\],', source, re.MULTILINE))
+        self.assertEqual(set(frontend), set(policies))
+        for route, (endpoint, all_branches) in policies.items():
+            with self.subTest(route=route, endpoint=endpoint):
+                callback = resolve(endpoint).func
+                action = callback.actions["post"]
+                server = [":".join(callback.cls.permission_map[action])]
+                if all_branches:
+                    server.append("core:branch_all")
+                self.assertEqual(re.findall(r'"([^"]+)"', frontend[route]), server)

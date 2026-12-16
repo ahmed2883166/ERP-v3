@@ -8,7 +8,7 @@ export default function ModulesPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const { hasPerm } = usePermissions();
-  const canManage = hasPerm("core:manage") || hasPerm("modules:manage");
+  const canManage = hasPerm("core:manage") && hasPerm("core:branch_all");
   const [busyCode, setBusyCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -71,7 +71,7 @@ export default function ModulesPage() {
               </div>
               <button type="button"
                 className={`btn ${m.is_active ? "btn-outline-danger" : "btn-primary"}`}
-                disabled={m.is_core || busyCode === m.code}
+                disabled={!canManage || m.is_core || busyCode === m.code}
                 onClick={() => void toggle(m)}
               >
                 {m.is_core

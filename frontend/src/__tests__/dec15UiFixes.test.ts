@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPermsFor, isCreatePath, CREATE_MODULE_BY_SEGMENT } from "../createPerm";
+import { createPermsFor, isCreatePath } from "../createPerm";
 import { humanizeError } from "../errors";
 import { normalizeQuantity } from "../pages/posCart";
 
@@ -44,8 +44,8 @@ describe("بوابة «+ جديد» (بند 52)", () => {
   });
 
   it("الصلاحية مبنية على موديول الخادم لا على اسم المجلد", () => {
-    expect(createPermsFor("/price-lists/new")).toEqual(["price_lists:create"]);
-    expect(createPermsFor("/cost-centers/new")).toEqual(["cost_centers:create"]);
+    expect(createPermsFor("/price-lists/new")).toEqual(["price_lists:create", "core:branch_all"]);
+    expect(createPermsFor("/cost-centers/new")).toEqual(["cost_centers:create", "core:branch_all"]);
     expect(createPermsFor("/prepaid/new")).toEqual(["accruals:create"]);
     expect(createPermsFor("/petty_cash/new")).toEqual(["petty_cash:create"]);
     expect(createPermsFor("/import-export")).toEqual(["import_export:create"]);
@@ -60,7 +60,6 @@ describe("بوابة «+ جديد» (بند 52)", () => {
   it("لا صلاحية لمسار خارج الجدول (بدل تخمين موديول)", () => {
     expect(createPermsFor("/nowhere/new")).toBeNull();
     expect(createPermsFor("")).toBeNull();
-    expect(Object.keys(CREATE_MODULE_BY_SEGMENT).length).toBeGreaterThan(25);
   });
 
   it("isCreatePath تتعرف على مسارات الإنشاء وحدها", () => {

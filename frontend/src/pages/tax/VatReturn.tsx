@@ -70,7 +70,7 @@ export function VatReturnPage() {
   const { user } = useAuth();
   const [showPrint, setShowPrint] = useState(false);
   const { hasPerm } = usePermissions();
-  const canManage = hasPerm("tax:manage");
+  const canManage = hasPerm("tax:manage") && hasPerm("core:branch_all");
   const companyId = companyIdOf(user);
   // شاشتان: قائمة الإقرارات، وإنشاء إقرار (معاينة الفترة) في مسار مستقل.
   const isNew = Boolean(useMatch("/tax/vat-return/new"));

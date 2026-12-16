@@ -4,11 +4,8 @@ export const CREATE_MODULE_BY_SEGMENT: Readonly<Record<string, string>> = {
   retail: "retail",
   purchasing: "purchasing",
   procurement: "procurement",
-  "price-lists": "price_lists",
   accounting: "accounting",
-  "cost-centers": "cost_centers",
   "petty_cash": "petty_cash",
-  "cash_commitments": "cash_commitments",
   warehouses: "warehouses",
   approvals: "approvals",
   assets: "assets",
@@ -32,6 +29,9 @@ export const CREATE_MODULE_BY_SEGMENT: Readonly<Record<string, string>> = {
 };
 
 const CREATE_PERMISSIONS_BY_PATH: Readonly<Record<string, readonly string[]>> = {
+  "price-lists/new": ["price_lists:create", "core:branch_all"],
+  "cost-centers/new": ["cost_centers:create", "core:branch_all"],
+  "cash_commitments/new": ["cash_commitments:create", "core:branch_all"],
   "currency/new": ["currency:manage", "core:branch_all"],
   "tax/tax-codes/new": ["tax:manage", "core:branch_all"],
   "tax/vat-return/new": ["tax:manage", "core:branch_all"],

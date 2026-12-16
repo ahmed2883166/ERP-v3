@@ -41,6 +41,9 @@ describe("CreateLink — بوابة زر «+ جديد» (بند 52)", () => {
   it.each([
     ["/tax/vat-return/new", "tax:manage"],
     ["/currency/new", "currency:manage"],
+    ["/price-lists/new", "price_lists:create"],
+    ["/cost-centers/new", "cost_centers:create"],
+    ["/cash_commitments/new", "cash_commitments:create"],
   ])("requires %s's management permission and company-wide scope", (to, manage) => {
     const { unmount } = renderLink([manage], to);
     expect(screen.queryByRole("link", { name: "+ جديد" })).toBeNull();

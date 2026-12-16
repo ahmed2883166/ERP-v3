@@ -770,8 +770,9 @@ export default function RegisterPage() {
             </div>
           ) : null}
 
-          {canPost && selected.is_acquired && selected.status === "ACTIVE" && (
+          {(canPost || canCreate || canReverse || (impairmentReversals.data ?? []).length > 0) && selected.is_acquired && selected.status === "ACTIVE" && (
             <div className="form-grid">
+              {canPost && <>
               <h3>تغيير تقدير الإهلاك</h3>
               <p className="muted">
                 التخريدية والعمر المتبقي والمعدل لا تُعدَّل مباشرة بعد
@@ -900,7 +901,9 @@ export default function RegisterPage() {
                 تسجيل الانخفاض
               </Button>
 
-              <h3>عكس الاضمحلال</h3>
+              </>}
+              {(canCreate || (impairmentReversals.data ?? []).length > 0) && <h3>عكس الاضمحلال</h3>}
+              {canCreate && <>
               <p className="muted">
                 أنشئ مسودة بالقيمة القابلة للاسترداد، فيحسب النظام القيمة
                 الدفترية الافتراضية لو لم يحدث الاضمحلال أصلًا ويقصّ العكس
@@ -944,6 +947,7 @@ export default function RegisterPage() {
               >
                 إنشاء مسودة عكس
               </Button>
+              </>}
               {(impairmentReversals.data ?? []).length > 0 && (
                 <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
                   <table className="table">
@@ -1023,6 +1027,7 @@ export default function RegisterPage() {
                 </div>
               )}
 
+              {canPost && <>
               <h3>إعادة تقييم</h3>
               <p className="muted">
                 الزيادة: مدين الأصل / دائن احتياطي إعادة التقييم (3210).
@@ -1099,6 +1104,7 @@ export default function RegisterPage() {
                   </Button>
                 </>
               )}
+              </>}
             </div>
           )}
         </Card>
@@ -1110,7 +1116,7 @@ export default function RegisterPage() {
   );
 }
 
-export function AssetCountCard({ companyId, canPost }: { companyId: number; canPost: boolean }) {
+export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: number; canCreate: boolean; canPost: boolean }) {
   const [reloadKey, setReloadKey] = useState(0);
   const counts = useLoad(
     () => assetsApi.counts.list(companyId),
@@ -1122,6 +1128,7 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
   const [openId, setOpenId] = useState<number | null>(null);
 
   const createCount = async () => {
+    if (!canCreate) return;
     setError(null);
     setBusy(true);
     try {
@@ -1136,6 +1143,7 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
   };
 
   const mark = async (countId: number, lineId: number, found: boolean) => {
+    if (!canPost) return;
     setError(null);
     try {
       await assetsApi.counts.markLine(countId, lineId, { found });
@@ -1171,7 +1179,7 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
         يغيّر السجل ولا يرحّل قيودًا. الأصل المفقود يُستبعد يدويًا من بطاقته.
       </p>
       <ErrorBox message={error} />
-      {canPost && (
+      {canCreate && (
         <div className="form-grid">
           <label>
             تاريخ الجرد
@@ -1231,7 +1239,7 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
                   <th>الكود</th>
                   <th>الأصل</th>
                   <th>موجود؟</th>
-                  {open.status === "DRAFT" && <th></th>}
+                  {open.status === "DRAFT" && canPost && <th></th>}
                 </tr>
               </thead>
               <tbody>
@@ -1240,7 +1248,7 @@ export function AssetCountCard({ companyId, canPost }: { companyId: number; canP
                     <td>{line.asset_code}</td>
                     <td>{line.asset_name}</td>
                     <td>{line.found ? "نعم" : "مفقود"}</td>
-                    {open.status === "DRAFT" && (
+                    {open.status === "DRAFT" && canPost && (
                       <td>
                         <Button variant="outline-secondary" size="sm" type="button" onClick={() => void mark(open.id, line.id, !line.found)}
                         >

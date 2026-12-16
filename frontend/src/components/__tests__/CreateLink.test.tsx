@@ -60,6 +60,21 @@ describe("CreateLink — بوابة زر «+ جديد» (بند 52)", () => {
     expect(screen.getByRole("link", { name: "+ جديد" })).toBeVisible();
   });
 
+  it.each([
+    ["/treasury/movements/new", "treasury"],
+    ["/treasury/transfers/new", "treasury"],
+    ["/treasury/fx/new", "treasury"],
+    ["/purchasing/payments/new", "purchasing"],
+    ["/purchasing/supplier-advances/new", "purchasing"],
+    ["/contracting/retention-releases/new", "contracting"],
+  ])("requires the posting permission for %s", (to, module) => {
+    const { unmount } = renderLink([`${module}:create`], to);
+    expect(screen.queryByRole("link", { name: "+ جديد" })).toBeNull();
+    unmount();
+    renderLink([`${module}:post`], to);
+    expect(screen.getByRole("link", { name: "+ جديد" })).toBeVisible();
+  });
+
   it("يختفي أثناء تحميل الصلاحيات بدل أن يومض ثم يختفي", () => {
     perms.loading = true;
     render(

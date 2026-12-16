@@ -49,6 +49,12 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
 
         # The frontend policies declare server-required scope separately from the DRF action.
         policies = {
+            "purchasing/payments/new": ("/api/purchasing/payments/", False),
+            "purchasing/supplier-advances/new": ("/api/purchasing/supplier-advances/", False),
+            "contracting/retention-releases/new": ("/api/contracting/subcontractor-retention-releases/", False),
+            "treasury/movements/new": ("/api/treasury/transactions/", False),
+            "treasury/transfers/new": ("/api/treasury/transfers/", False),
+            "treasury/fx/new": ("/api/treasury/fx-transactions/", False),
             "currency/new": ("/api/currency/rates/", True),
             "tax/tax-codes/new": ("/api/tax/tax-codes/", True),
             "tax/vat-return/new": ("/api/tax/vat-returns/", True),

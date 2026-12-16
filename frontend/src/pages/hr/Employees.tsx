@@ -1144,7 +1144,7 @@ export default function EmployeesPage() {
               </div>
             </form>
           )}
-          <EmployeeExtras employee={selected} canEdit={canEdit} />
+          <EmployeeExtras employee={selected} canCreate={canCreate} />
           <EmployeeFamilyBenefits employee={selected} canEdit={canEdit} />
           {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
           <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
@@ -1167,10 +1167,10 @@ const LEAVE_KIND_LABELS: Record<string, string> = {
 /** رصيد الإجازات + مكافأة نهاية الخدمة + مكافآت وجزاءات الموظف المختار. */
 export function EmployeeExtras({
   employee,
-  canEdit,
+  canCreate,
 }: {
   employee: Employee;
-  canEdit: boolean;
+  canCreate: boolean;
 }) {
   const [reloadKey, setReloadKey] = useState(0);
   const balance = useLoad<LeaveBalance>(
@@ -1206,6 +1206,7 @@ export function EmployeeExtras({
 
   const submitBonus = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     setError(null);
     setBusy(true);
     try {
@@ -1227,6 +1228,7 @@ export function EmployeeExtras({
 
   const submitDisciplinary = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     const actionLabel =
       {
         warning: "إنذار",
@@ -1357,7 +1359,7 @@ export function EmployeeExtras({
           </tbody>
         </table>
       </div>
-      {canEdit && (
+      {canCreate && (
         <>
           <form className="form-grid" onSubmit={submitBonus}>
             <h3 className="card-subtitle">تسجيل مكافأة</h3>

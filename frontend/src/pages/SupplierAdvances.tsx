@@ -21,6 +21,7 @@ export default function SupplierAdvancesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canPost = hasPerm("purchasing:post");
+  const canReverse = hasPerm("purchasing:reverse");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/purchasing/supplier-advances/new"));
@@ -192,7 +193,7 @@ export default function SupplierAdvancesPage() {
                       <td>{fmtMoney(adv.remaining_amount)}</td>
                       <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
                       <td>
-                        {canPost && adv.status !== "REVERSED" && Number(adv.consumed_amount) === 0 && (
+                        {canReverse && adv.status !== "REVERSED" && Number(adv.consumed_amount) === 0 && (
                           <Button variant="primary" size="sm" type="button" disabled={busyId === adv.id} onClick={() => reverseAdvance(adv)}>
                             عكس الدفعة
                           </Button>

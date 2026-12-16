@@ -140,9 +140,16 @@ describe("EmployeeExtras — تأكيد تسجيل الجزاء", () => {
     vi.spyOn(window, "confirm").mockReset();
   });
 
+  it("does not offer bonus or disciplinary creation without the create grant", async () => {
+    render(<EmployeeExtras employee={employee as never} canCreate={false} />);
+    await waitFor(() => expect(apiGet).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "تسجيل المكافأة" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "تسجيل الجزاء" })).not.toBeInTheDocument();
+  });
+
   it("لا يسجل الجزاء عند إلغاء التأكيد ويسجله بعده", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    render(<EmployeeExtras employee={employee as never} canEdit />);
+    render(<EmployeeExtras employee={employee as never} canCreate />);
     fireEvent.change(await screen.findByLabelText("السبب *"), { target: { value: "تأخير متكرر" } });
     fireEvent.click(screen.getByRole("button", { name: "تسجيل الجزاء" }));
     expect(apiPost).not.toHaveBeenCalled();

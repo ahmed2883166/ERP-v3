@@ -222,6 +222,7 @@ export function WaybillsPage() {
   const common = useCommon();
   const { hasPerm } = usePermissions();
   // شاشتان: /logistics/waybills القائمة، /logistics/waybills/new الفورم.
+  const canPost = hasPerm("logistics:post");
   const isNew = Boolean(useMatch("/logistics/waybills/new"));
   const navigate = useNavigate();
   const [search, setSearch] = useState(""); const debounced = useDebouncedValue(search);
@@ -412,16 +413,16 @@ export function WaybillsPage() {
                   })}
                 </tbody></table></div>
               </>}
-        <button type="button" className="btn btn-primary" disabled={invoiceShipperIds.length > 1 || (allSelectedVisible && (adj.loading || Boolean(adj.error)))} onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>
+        <button type="button" className="btn btn-primary" disabled={!canPost || invoiceShipperIds.length > 1 || (allSelectedVisible && (adj.loading || Boolean(adj.error)))} onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>
       </div>}
-      {list.loading ? <Loading /> : <div className="table-wrap"><table className="table"><thead><tr><th>فوترة</th><th>البوليصة</th><th>الشركة المشحون لها</th><th>الخط</th><th className="num">الإجمالي</th><th>الحالة</th><th></th></tr></thead><tbody>
+      {list.loading ? <Loading /> : <div className="table-wrap"><table className="table"><thead><tr>{canPost && <th>فوترة</th>}<th>البوليصة</th><th>الشركة المشحون لها</th><th>الخط</th><th className="num">الإجمالي</th><th>الحالة</th><th></th></tr></thead><tbody>
               {(list.data ?? []).length === 0 && (
                 <tr>
-                  <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
+                  <TableEmpty colSpan={canPost ? 7 : 6} text="لا توجد بيانات بعد." />
                 </tr>
               )}
         {(list.data ?? []).map((w)=><tr key={w.id}>
-          <td>{!w.sales_invoice && ["DELIVERED","SETTLED"].includes(w.status) && <input type="checkbox" checked={invoiceIds.includes(w.id)} onChange={(e)=>setInvoiceIds(e.target.checked?[...invoiceIds,w.id]:invoiceIds.filter((id)=>id!==w.id))} />}</td>
+          {canPost && <td>{!w.sales_invoice && ["DELIVERED","SETTLED"].includes(w.status) && <input type="checkbox" checked={invoiceIds.includes(w.id)} onChange={(e)=>setInvoiceIds(e.target.checked?[...invoiceIds,w.id]:invoiceIds.filter((id)=>id!==w.id))} />}</td>}
           <td>{docNumber(w)}</td><td>{w.shipper_name}</td><td>{w.origin} ← {w.destination}</td>
           <td className="num"><strong>{money(w.grand_total)}</strong></td>
           <td><StatusBadge tone={tone(w.status)}>{w.status_display}</StatusBadge></td>
@@ -576,7 +577,9 @@ export function OwnerSettlementsPage() {
   const common=useCommon(); const [owner,setOwner]=useState(""); const [treasury,setTreasury]=useState(""); const [branch,setBranch]=useState("");
   const [waybillIds,setWaybillIds]=useState<number[]>([]); const [claimIds,setClaimIds]=useState<number[]>([]); const [custodyIds,setCustodyIds]=useState<number[]>([]); const [advanceIds,setAdvanceIds]=useState<number[]>([]);
   const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null);
-  const { hasPerm } = usePermissions(); const canReverse = hasPerm("logistics:reverse");
+  const { hasPerm } = usePermissions();
+  const canPost = hasPerm("logistics:post");
+  const canReverse = hasPerm("logistics:reverse");
   const [reverseFor, setReverseFor] = useState<{ kind: "custody" | "advance"; row: Row } | null>(null);
   const [reversing, setReversing] = useState(false); const [reverseError, setReverseError] = useState<string | null>(null);
   const waybills=useLoad<Row[]>(()=>owner?apiGet(`/logistics/waybills/?company=${common.companyId ?? 0}&owner=${owner}&unsettled=1`):Promise.resolve([]),[common.companyId,owner]);
@@ -619,19 +622,19 @@ export function OwnerSettlementsPage() {
     <p>مطالبات معتمدة: {(claims.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={claimIds.includes(c.id)} onChange={(e)=>toggle(claimIds,setClaimIds,c.id,e.target.checked)}/> {c.kind_display} {money(c.remaining)} ({c.waybill_number})</label>)}</p>
     <p>عهد سائقين: {(custodies.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={custodyIds.includes(c.id)} onChange={(e)=>toggle(custodyIds,setCustodyIds,c.id,e.target.checked)}/> {c.driver_name} {money(c.remaining)}</label>)}</p>
     <p>دفعات مقدمة: {(advances.data??[]).filter((a)=>Number(a.remaining)>0).map((a)=><label key={a.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={advanceIds.includes(a.id)} onChange={(e)=>toggle(advanceIds,setAdvanceIds,a.id,e.target.checked)}/> {money(a.remaining)} بتاريخ {fmtDateDMY(a.advance_date)}</label>)}</p>
-    <button type="button" className="btn btn-primary" disabled={!owner||waybillIds.length===0} onClick={()=>{if(!window.confirm(`تنفيذ تسوية لصاحب العربية على ${waybillIds.length} بوليصة وصرف الصافي من الخزينة؟`))return;void run(async()=>{const s=await apiPost<Row>("/logistics/owner-settlements/",{branch:branch?Number(branch):null,owner:Number(owner),waybill_ids:waybillIds,settlement_date:today(),treasury_account:treasury?Number(treasury):null,claims:claimIds,custodies:custodyIds,advances:advanceIds});setNotice(`تسوية ${s.number}: صافي الصرف ${money(s.net_paid)}`);setWaybillIds([]);},"تمت التسوية");}}>تنفيذ التسوية والصرف</button></Card>
+    <button type="button" className="btn btn-primary" disabled={!canPost||!owner||waybillIds.length===0} onClick={()=>{if(!window.confirm(`تنفيذ تسوية لصاحب العربية على ${waybillIds.length} بوليصة وصرف الصافي من الخزينة؟`))return;void run(async()=>{const s=await apiPost<Row>("/logistics/owner-settlements/",{branch:branch?Number(branch):null,owner:Number(owner),waybill_ids:waybillIds,settlement_date:today(),treasury_account:treasury?Number(treasury):null,claims:claimIds,custodies:custodyIds,advances:advanceIds});setNotice(`تسوية ${s.number}: صافي الصرف ${money(s.net_paid)}`);setWaybillIds([]);},"تمت التسوية");}}>تنفيذ التسوية والصرف</button></Card>
     <Card title="عهدة سائق / دفعة مقدمة / صرف تأمين"><div className="form-grid">
       <Select label="سائق العهدة" value={custody.driver} onChange={(v)=>setCustody({...custody,driver:v})} options={(common.drivers.data??[]).filter((d)=>!owner||String(d.owner)===owner).map((d)=>({id:d.id,name:d.name}))}/>
       <Field label="رقم بوليصة العهدة (اختياري)" type="number" value={custody.waybill} onChange={(v)=>setCustody({...custody,waybill:v})}/>
       <Field label="مبلغ العهدة" type="number" value={custody.amount} onChange={(v)=>setCustody({...custody,amount:v})}/>
       <Select label="خزينة العهدة" value={custody.treasury_account} onChange={(v)=>setCustody({...custody,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
-      <button type="button" className="btn btn-outline-primary" onClick={()=>{const amount=requirePositive("مبلغ العهدة",custody.amount);if(amount===null)return;if(!window.confirm(`صرف عهدة سائق بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/driver-custodies/",{owner:Number(owner),driver:Number(custody.driver),waybill:custody.waybill?Number(custody.waybill):null,amount:custody.amount,custody_date:custody.custody_date,treasury_account:Number(custody.treasury_account)}),"تم صرف عهدة السائق");}}>صرف عهدة</button>
+      <button type="button" className="btn btn-outline-primary" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ العهدة",custody.amount);if(amount===null)return;if(!window.confirm(`صرف عهدة سائق بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/driver-custodies/",{owner:Number(owner),driver:Number(custody.driver),waybill:custody.waybill?Number(custody.waybill):null,amount:custody.amount,custody_date:custody.custody_date,treasury_account:Number(custody.treasury_account)}),"تم صرف عهدة السائق");}}>صرف عهدة</button>
       <Field label="دفعة مقدمة لصاحب العربية" type="number" value={advance.amount} onChange={(v)=>setAdvance({...advance,amount:v})}/>
       <Select label="خزينة الدفعة" value={advance.treasury_account} onChange={(v)=>setAdvance({...advance,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
-      <button type="button" className="btn btn-outline-primary" onClick={()=>{const amount=requirePositive("مبلغ الدفعة المقدمة",advance.amount);if(amount===null)return;if(!window.confirm(`صرف دفعة مقدمة بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/owner-advances/",{owner:Number(owner),amount:advance.amount,advance_date:advance.advance_date,treasury_account:Number(advance.treasury_account)}),"تم صرف الدفعة المقدمة");}}>صرف دفعة مقدمة</button>
+      <button type="button" className="btn btn-outline-primary" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ الدفعة المقدمة",advance.amount);if(amount===null)return;if(!window.confirm(`صرف دفعة مقدمة بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/owner-advances/",{owner:Number(owner),amount:advance.amount,advance_date:advance.advance_date,treasury_account:Number(advance.treasury_account)}),"تم صرف الدفعة المقدمة");}}>صرف دفعة مقدمة</button>
       <Field label="صرف تأمين/ادخار محتجَز" type="number" value={release.amount} onChange={(v)=>setRelease({...release,amount:v})}/>
       <Select label="خزينة صرف التأمين" value={release.treasury_account} onChange={(v)=>setRelease({...release,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
-      <button type="button" className="btn btn-outline-success" onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`صرف تأمين/ادخار بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار");}}>صرف التأمين</button>
+      <button type="button" className="btn btn-outline-success" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`صرف تأمين/ادخار بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار");}}>صرف التأمين</button>
     </div></Card>
     <Card title="عكس عهدة سائق أو دفعة مقدمة">
       <p className="muted small">العكس يردّ حركة الخزينة وقيدها ويعيد المستند «معكوسًا» فلا يُحسب في التسويات. المستند المخصوم في تسوية لا يُعكس — اعكس التسوية أولًا.</p>

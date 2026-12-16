@@ -52,6 +52,51 @@ function fmtDateTime(value: string): string {
   return fmtDateTimeDMY(value);
 }
 
+// أسماء عربية لمفاتيح تفاصيل السجل — السجل يُقرأ لا يُفكّ.
+const DETAIL_LABELS: Record<string, string> = {
+  total: "الإجمالي",
+  reason: "السبب",
+  description: "البيان",
+  amount: "المبلغ",
+  status: "الحالة",
+  from_status: "من حالة",
+  to_status: "إلى حالة",
+  previous_status: "الحالة السابقة",
+  snapshot: "لقطة المستند",
+  journal_reversal: "قيد العكس",
+  reversed: "تم العكس",
+  credit_limit_override: "تجاوز حد الائتمان",
+  outstanding_before: "المستحق قبل",
+  invoice_total: "إجمالي الفاتورة",
+  credit_limit: "حد الائتمان",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  DRAFT: "مسودة",
+  PENDING_APPROVAL: "بانتظار الاعتماد",
+  APPROVED: "معتمدة",
+  REJECTED: "مرفوضة",
+  POSTED: "مرحّل",
+  REVERSED: "معكوس",
+  CANCELLED: "ملغاة",
+  CONFIRMED: "مؤكدة",
+  IN_TRANSIT: "في الطريق",
+  DELIVERED: "مسلّمة",
+  INVOICED: "مفوترة",
+  SETTLED: "مسوّاة",
+  PARTIAL: "جزئي",
+  RECEIVED: "مستلمة",
+};
+
+function detailLabel(key: string): string {
+  return DETAIL_LABELS[key] ?? key;
+}
+
+function statusLabel(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  return STATUS_LABELS[String(value)] ?? String(value);
+}
+
 function renderDetails(entry: AuditLogEntry) {
   const details = entry.details ?? {};
   const changes = details.changes;
@@ -66,12 +111,31 @@ function renderDetails(entry: AuditLogEntry) {
       </ul>
     );
   }
-  const rest = Object.entries(details).filter(([k]) => k !== "changes");
-  if (rest.length === 0) return "—";
+  const rest = Object.entries(details).filter(
+    ([k]) => k !== "changes" && k !== "snapshot",
+  );
+  // انتقال الحالة يُقرأ سطرًا واحدًا مفهومًا بدل رمزين إنجليزيين.
+  const from = details.from_status ?? details.previous_status;
+  const to = details.to_status;
+  const parts: string[] = [];
+  if (from !== undefined || to !== undefined) {
+    parts.push(
+      `الحالة: ${statusLabel(from)} ← ${statusLabel(to)}`,
+    );
+  }
   // قيمة كائن (تغيير متداخل) كانت تُعرض «[object Object]» — نعرض JSON مقروءًا.
   const show = (v: unknown) =>
     v !== null && typeof v === "object" ? JSON.stringify(v) : String(v);
-  return rest.map(([k, v]) => `${k}: ${show(v)}`).join("، ");
+  for (const [key, value] of rest) {
+    if (key === "from_status" || key === "to_status" || key === "previous_status") continue;
+    parts.push(`${detailLabel(key)}: ${show(value)}`);
+  }
+  if (details.snapshot && typeof details.snapshot === "object") {
+    // اللقطة الخام ليست للقراءة: تُختصر إلى «لقطة الحقول» وعددها.
+    const count = Object.keys(details.snapshot as Record<string, unknown>).length;
+    parts.push(`لقطة المستند (${count} حقلًا)`);
+  }
+  return parts.length ? parts.join("، ") : "—";
 }
 
 export default function AuditLogPage() {

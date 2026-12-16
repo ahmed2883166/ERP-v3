@@ -16,6 +16,7 @@ import {
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { DocumentChatter } from "../../components/DocumentChatter";
 import { EmptyState } from "../../components/EmptyState";
 
 export default function MaterialIssuesPage() {
@@ -33,6 +34,8 @@ export default function MaterialIssuesPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  // المستند المعروض سجله — السجل يُفتح تحت القائمة بنفس نمط شاشة الفواتير.
+  const [historyFor, setHistoryFor] = useState<{ id: number; number?: string | null } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [branch, setBranch] = useState("");
   const [project, setProject] = useState("");
@@ -274,6 +277,14 @@ export default function MaterialIssuesPage() {
                           حذف
                         </Button>
                       )}
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() => setHistoryFor(historyFor?.id === it.id ? null : it)}
+                      >
+                        {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -282,6 +293,13 @@ export default function MaterialIssuesPage() {
           </div>
         )}
       </Card>
+      {historyFor && (
+        <Card title={`سجل صرفية المواد ${historyFor.number ?? historyFor.id}`}>
+          <DocumentChatter
+            endpoint={`/contracting/material-issues/${historyFor.id}/history/`}
+          />
+        </Card>
+      )}
         </>
       )}
     </div>

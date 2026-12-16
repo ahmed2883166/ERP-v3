@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from core.country_features import assert_feature_available, einvoice_authority_for_country
 from core.services import assert_not_self_approval
 
 from . import crypto
@@ -80,14 +81,11 @@ def _invoice_snapshot(invoice):
 def ensure_record(invoice, authority=None) -> EInvoiceRecord:
     """سجل البيانات الرسمية للفاتورة — يُنشأ عند الطلب فقط، لا عند الترحيل."""
     settings_obj = get_settings(invoice.company)
+    # الجهة الافتراضية من جدول بنود البلد الواحد: ZATCA للسعودية، ETA لمصر.
     authority = authority or (
         settings_obj.authority
         if settings_obj.authority != IntegrationSettings.Authority.NONE
-        else (
-            IntegrationSettings.Authority.ZATCA
-            if invoice.company.country == "SA"
-            else IntegrationSettings.Authority.ETA
-        )
+        else IntegrationSettings.Authority(einvoice_authority_for_country(invoice.company.country))
     )
     record, _ = EInvoiceRecord.objects.get_or_create(
         sales_invoice=invoice,
@@ -525,8 +523,9 @@ def approve_zakat(obj: ZakatReturn, user=None):
     # BUG-039: قفل صف الإقرار وإعادة قراءته — اعتمادان متزامنان
     # لا ينشئان قيدي استحقاق.
     obj = ZakatReturn.objects.select_for_update().select_related("company").get(pk=obj.pk)
-    if obj.company.country != "SA":
-        raise ValueError("ضريبة الزكاة للشركات السعودية فقط.")
+    # بند الزكاة من جدول بنود البلد الواحد (core/country_features):
+    # السعودية والخليج فقط. CountryFeatureError وراثة ValueError فيصل 400.
+    assert_feature_available(obj.company.country, "zakat")
     if obj.status != ZakatReturn.Status.DRAFT:
         raise ValueError("الإقرار ليس مسودة.")
     assert_not_self_approval(obj.company_id, obj.created_by_id, user)

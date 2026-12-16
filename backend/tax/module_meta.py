@@ -1,5 +1,10 @@
 # بيان الموديول (MODULE_META) — الضرائب (خصم المنبع وإقرار القيمة
 # المضافة) من النواة.
+#
+# ``feature`` على بند القائمة يحيل إلى جدول بنود البلد الواحد
+# (core/country_features.py): إقرار القيمة المضافة وخصم المنبع بنود
+# مصرية، فلا تظهر لشركة سعودية ولا يقبلها السيرفر لها. الأكواد الضريبية
+# شاشة عامة (كل بلد يُدخل أكواده) فتبقى لكل البلاد.
 MODULE_META = {
     "code": "tax",
     "name_ar": "الضرائب",
@@ -13,8 +18,20 @@ MODULE_META = {
     "dependencies": ["core", "accounting"],
     "description_ar": "خصم المنبع على فواتير الشراء والبيع الآجل، وإقرار القيمة المضافة (ملء تلقائي + تقديم + تسوية).",
     "menus": [
-        {"key": "vat-return", "label_ar": "إقرار القيمة المضافة", "path": "/tax/vat-return", "icon": "tax"},
-        {"key": "withholding", "label_ar": "خصم المنبع", "path": "/tax/withholding", "icon": "tax"},
+        {
+            "key": "vat-return",
+            "label_ar": "إقرار القيمة المضافة",
+            "path": "/tax/vat-return",
+            "icon": "tax",
+            "feature": "vat_return",
+        },
+        {
+            "key": "withholding",
+            "label_ar": "خصم المنبع",
+            "path": "/tax/withholding",
+            "icon": "tax",
+            "feature": "withholding",
+        },
         {"key": "tax-codes", "label_ar": "أكواد ضريبية", "path": "/tax/tax-codes", "icon": "tax"},
     ],
 }

@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.api_guards import CountryFeatureViewMixin
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -196,7 +197,9 @@ class IntegrationSettingsView(APIView):
         company, error = _company_or_400(request)
         if error:
             return error
-        return Response(IntegrationSettingsSerializer(get_settings(company)).data)
+        return Response(
+            IntegrationSettingsSerializer(get_settings(company), context={"company": company, "request": request}).data
+        )
 
     def patch(self, request):
         company, error = _company_or_400(request)
@@ -206,7 +209,9 @@ class IntegrationSettingsView(APIView):
         # تغييرها من فرع واحد يغيّر إرسال فواتير كل الفروع، فلا تكفيها
         # صلاحية tax:manage وحدها — نفس حارس الإعدادات المحاسبية.
         assert_company_wide_admin(request.user, company, action="تعديل إعدادات الربط")
-        serializer = IntegrationSettingsSerializer(get_settings(company), data=request.data, partial=True)
+        serializer = IntegrationSettingsSerializer(
+            get_settings(company), data=request.data, partial=True, context={"company": company, "request": request}
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data)
@@ -359,7 +364,10 @@ class EInvoiceSubmissionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         return Response(EInvoiceSubmissionSerializer(submission).data)
 
 
-class ZakatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """إقرارات الزكاة — بند خليجي: شركة مصر تُرفض على السيرفر (400) لا تُخفى واجهتها فقط."""
+
+    country_feature = "zakat"
     queryset = ZakatReturn.objects.all()
     serializer_class = ZakatReturnSerializer
     permission_map = {

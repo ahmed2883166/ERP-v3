@@ -18,9 +18,9 @@ from django.utils import timezone
 
 from accounting.services import get_account
 from audit.services import log_action
-from core.models import Company
-
+from core.country_features import is_feature_available
 from core.dates_ar import fmt_date_ar
+from core.models import Company
 from .models import (
     DEFAULT_TAX_CODES,
     DEFAULT_WHT_RATES,
@@ -71,7 +71,7 @@ def seed_tax_codes(company: Company):
     صفوف مصرية بُذرت سابقًا لشركة غير مصرية لا تُحذف هنا (قد ترتبط
     بها فواتير) — يُراجَع تنظيفها يدويًا إن لزم.
     """
-    if company.country != Company.Country.EGYPT:
+    if not is_feature_available(company.country, "eg_standard_tax_codes"):
         return TaxCode.objects.filter(company=company, is_active=True)
     existing = set(TaxCode.objects.filter(company=company).values_list("code", flat=True))
     to_create = [
@@ -304,7 +304,7 @@ def seed_wht_rates(company: Company):
     مصر فقط — انظر seed_tax_codes: شركة غير مصرية لا تُبذر لها نسب
     مصرية، وتُرجع الموجود فقط.
     """
-    if company.country != Company.Country.EGYPT:
+    if not is_feature_available(company.country, "withholding"):
         return WithholdingTaxRate.objects.filter(company=company, is_active=True)
     existing = set(WithholdingTaxRate.objects.filter(company=company).values_list("name", flat=True))
     to_create = [

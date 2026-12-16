@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.api_guards import assert_company_activity
 from core.permissions import company_from_request, report_branch_from_request
 
 # ملاحظة: ModulePermission كلاس افتراضي في REST_FRAMEWORK — يكفي تعريف
@@ -52,6 +53,13 @@ def _parse_date(value, default):
 
 class _ReportView(APIView):
     permission_map = {"get": ("reports", "view")}
+    # شاشة تقرير تخص نشاطًا (طبي/مقاولات/تجارة): الوصول مرفوض إن لم يكن
+    # النشاط مفعّلًا للشركة — التصفية في القوائم وحدها ليست حماية.
+    required_activity = None
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        assert_company_activity(company_from_request(request), getattr(self, "required_activity", None))
 
     def _respond(self, request, key, payload):
         """التقرير كما تعرضه الشاشة، أو ملف تصديره إن طُلب ?export=xlsx|csv.
@@ -106,6 +114,8 @@ class _ReportView(APIView):
 class SubcontractorPayablesView(_ReportView):
     """التزامات مقاولي الباطن (2000 + المحجوز 2300) — قراءة فقط."""
 
+    required_activity = "contracting"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -130,6 +140,8 @@ class FxReclassReviewView(_ReportView):
 
 class StockLedgerView(_ReportView):
     """دفتر حركة المخزون: كل حركة برصيدها بعدها، مطابقة الطبقات، وتقييم NRV."""
+
+    required_activity = "retail"
 
     def get(self, request):
         company, err = _get_company(request)
@@ -313,6 +325,8 @@ class ArAgingView(_ReportView):
 class MedicalReceivablesAgingView(_ReportView):
     """أعمار ذمم المرضى وشركات التأمين — مكمّل لأعمار ذمم العملاء."""
 
+    required_activity = "medical"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -339,6 +353,8 @@ class ApAgingView(_ReportView):
 
 
 class SalesByProductView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -351,6 +367,8 @@ class SalesByProductView(_ReportView):
 
 
 class SalesByCustomerView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -363,6 +381,8 @@ class SalesByCustomerView(_ReportView):
 
 
 class SalesByPeriodView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -378,6 +398,8 @@ class SalesByPeriodView(_ReportView):
 
 
 class StockReportView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -573,6 +595,8 @@ class AnalyticalExpensesView(_ReportView):
 
 
 class PurchaseBySupplierView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -585,6 +609,8 @@ class PurchaseBySupplierView(_ReportView):
 
 
 class PurchaseByProductView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -597,6 +623,8 @@ class PurchaseByProductView(_ReportView):
 
 
 class PurchasePriceVarianceView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -609,6 +637,8 @@ class PurchasePriceVarianceView(_ReportView):
 
 
 class PurchaseOnTimeDeliveryView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -621,6 +651,8 @@ class PurchaseOnTimeDeliveryView(_ReportView):
 
 
 class TopSuppliersView(_ReportView):
+    required_activity = "retail"
+
     def get(self, request):
         company, err = _get_company(request)
         if err:

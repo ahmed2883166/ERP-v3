@@ -66,6 +66,22 @@ def _load_meta(app_label: str) -> dict:
     meta = import_module(f"{app_label}.module_meta").MODULE_META
     if meta.get("code", app_label) != app_label:
         raise ValueError(f"MODULE_META.code في {app_label} يجب أن يساوي اسم التطبيق نفسه.")
+    # البنود المرتبطة بالبلد: كل ``feature`` على بند قائمة يجب أن يكون
+    # معروفًا في جدول بنود البلد (core/country_features) — خطأ إملائي هنا
+    # كان سيُخفي البند بصمت بدل أن يرفض عند الإقلاع.
+    from core.country_features import feature, is_known_country
+
+    for menu in meta.get("menus") or []:
+        feature_code = menu.get("feature")
+        if feature_code:
+            feature(feature_code)
+    # ``countries`` على الموديول نفسه: أكواد بلاد معروفة فقط.
+    for country_code in meta.get("countries") or []:
+        if not is_known_country(country_code):
+            raise ValueError(
+                f"MODULE_META.countries في {app_label} يحمل بلدًا غير معروف: {country_code} "
+                "(أضفه إلى COUNTRY_NAMES في core/country_features.py)."
+            )
     return meta
 
 

@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audit_changes, audit_values, log_action
+from core.api_guards import CountryFeatureViewMixin, country_feature_block
 from core.permissions import (
     CompanyScopedMixin,
     can_view_all_branches,
@@ -112,6 +113,8 @@ class _CompanyWideSettingsMixin:
 
 
 class TaxCodeViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    # شاشة عامة: كل بلد يُدخل أكواده الضريبية (أكواد مصر تُبذر لمصر وحدها،
+    # وأكواد أي بلد آخر تُدخل يدويًا) — ليست بندًا مرتبطًا ببلد.
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = TaxCode.objects.all()
     serializer_class = TaxCodeSerializer
@@ -173,7 +176,12 @@ class TaxCodeViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.Mod
         return qs
 
 
-class WithholdingTaxRateViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class WithholdingTaxRateViewSet(
+    CountryFeatureViewMixin, _CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    """نسب خصم المنبع — بند مصري: شركة غير مصرية تُرفض على السيرفر (400)."""
+
+    country_feature = "withholding"
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = WithholdingTaxRate.objects.all()
     serializer_class = WithholdingTaxRateSerializer
@@ -196,9 +204,10 @@ class WithholdingTaxRateViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, v
         return super().list(request, *args, **kwargs)
 
 
-class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
-    """إقرارات القيمة المضافة: قراءة بصلاحية tax:view، وكتابة لصاحب
-    نطاق الشركة كلها.
+class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """إقرارات القيمة المضافة — بند مصري: شركة غير مصرية تُرفض (400).
+
+    قراءة بصلاحية tax:view، وكتابة لصاحب نطاق الشركة كلها.
 
     الإقرار يخص الشركة كلها (مفتاح الفترة واحد لكل الشركة، وأرقامه من
     فواتير كل الفروع، وسجل تقديمه يغلق الفترة على المصلحة للشركة)، فلا
@@ -207,6 +216,7 @@ class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.M
     (assert_company_wide_admin): صلاحية كل الفروع أو مدير الشركة.
     """
 
+    country_feature = "vat_return"
     settings_action = "تعديل إقرار القيمة المضافة"
     # تعديل المسودة وحذفها لهما تدقيقهما هنا (قبل ← بعد في التعديل،
     # ولقطة كاملة في الحذف). الإنشاء والتقديم والتسوية يسجّلها tax.services
@@ -422,6 +432,10 @@ class WithholdingTaxReportView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        # بند مصري: تقرير خصم المنبع لا يُقدَّم لشركة غير مصرية.
+        blocked = country_feature_block(company, "withholding")
+        if blocked is not None:
+            return blocked
         try:
             date_from = datetime.date.fromisoformat(request.query_params.get("date_from", ""))
             date_to = datetime.date.fromisoformat(request.query_params.get("date_to", ""))

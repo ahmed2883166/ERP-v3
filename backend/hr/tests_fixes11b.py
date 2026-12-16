@@ -68,7 +68,8 @@ class LoanInstallmentTests(HrTestBase):
             installment_amount=Decimal("3333.33"),
             outstanding_balance=Decimal("10000"),
         )
-        _txn, created = disburse_loan(loan, self.cash, actor=self.user)
+        # تاريخ الصرف صريح: سلفة مجدولة إصدارها 2027-01-01 لا تُصرف اليوم.
+        _txn, created = disburse_loan(loan, self.cash, actor=self.user, disbursement_date=datetime.date(2027, 1, 1))
         amounts = [row.amount for row in created]
         self.assertEqual(amounts, [Decimal("3333.33"), Decimal("3333.33"), Decimal("3333.34")])
         self.assertEqual(sum(amounts), Decimal("10000.00"))

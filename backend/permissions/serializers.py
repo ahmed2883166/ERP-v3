@@ -11,6 +11,7 @@ from .services import (
     assert_can_assign_role,
     assert_can_update_role_assignment,
     assert_can_write_role_permissions,
+    assert_not_own_assignment,
     role_permission_codes,
 )
 
@@ -210,6 +211,20 @@ class UserRoleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         # ولا إسناد خارج فروع المُسنِد — فرع غيره أو إسناد بلا فرع
         # (= كل الفروع) يمنح صلاحيات في فروع لا يديرها.
         actor = _actor_of(self)
+        # صاحب الإسناد الحالي لا الجديد وحده: تبديل user بـPATCH كان يمرّ من
+        # حارس «لا تعديل ذاتي» لأن الفحص على المستخدم الوارد في الطلب، فيسحب
+        # المستخدم إسناد نفسه (أو إسناد غيره) إلى مستخدم ثالث بلا حرّاس الحذف
+        # (آخر إسناد، حماية المدير، نطاق الفرع). الإسناد لا يُنقل بين المستخدمين:
+        # نقله حذفٌ ضمني ثم إنشاء، فالمسار الصحيح حذف الإسناد وإنشاء آخر.
+        if self.instance is not None:
+            if user is not None and user.pk != self.instance.user_id:
+                raise serializers.ValidationError(
+                    {"user": "لا يمكن نقل إسناد قائم إلى مستخدم آخر — احذف الإسناد وأنشئ إسنادًا جديدًا للمستخدم الجديد."}
+                )
+            try:
+                assert_not_own_assignment(actor, self.instance.user)
+            except PermissionEscalation as exc:
+                raise PermissionDenied(str(exc)) from None
         try:
             assert_can_assign_role(actor, user, role, company)
             assert_can_update_role_assignment(actor, self.instance, role, company)

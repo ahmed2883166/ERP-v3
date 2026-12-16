@@ -4,12 +4,28 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import BackupRun, BackupSchedule
 
+SAFE_RUN_ERROR = "فشل تشغيل النسخة — التفاصيل في سجل التدقيق."
+SAFE_SECONDARY_ERROR = "فشل النسخ إلى الوجهة الثانية — التفاصيل في سجل التدقيق."
+
+
+def _company_wide(serializer):
+    """هل الطالب مدير نسخ على مستوى الشركة؟ (افتراضي: نعم — استدعاء مباشر)."""
+    return bool(serializer.context.get("backup_company_wide", True))
+
 
 class BackupScheduleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     frequency_display = serializers.CharField(source="get_frequency_display", read_only=True)
     weekday_display = serializers.CharField(source="get_weekday_display", read_only=True)
     next_due_at = serializers.SerializerMethodField()
     overdue = serializers.SerializerMethodField()
+    # نص الخطأ الخام يحمل مسارات ملفات الخادم: رسالة عامة لصاحب backup:view
+    # الفرعي، والنص الحقيقي لمدير النسخ على مستوى الشركة (16/12 بند 4/8).
+    last_error = serializers.SerializerMethodField()
+
+    def get_last_error(self, obj):
+        if not obj.last_error:
+            return ""
+        return obj.last_error if _company_wide(self) else SAFE_RUN_ERROR
 
     def get_next_due_at(self, obj):
         due = obj.next_due_at()
@@ -74,6 +90,24 @@ class BackupScheduleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    # اسم الملف ونص الخطأ الخام (بمسارات الوجهة الثانية) بيانات إدارة:
+    # تُعرض لمدير النسخ على مستوى الشركة وحده، لا لأي حامل backup:view.
+    filename = serializers.SerializerMethodField()
+    error = serializers.SerializerMethodField()
+    secondary_error = serializers.SerializerMethodField()
+
+    def get_filename(self, obj):
+        return obj.filename if _company_wide(self) else None
+
+    def get_error(self, obj):
+        if not obj.error:
+            return ""
+        return obj.error if _company_wide(self) else SAFE_RUN_ERROR
+
+    def get_secondary_error(self, obj):
+        if not obj.secondary_error:
+            return ""
+        return obj.secondary_error if _company_wide(self) else SAFE_SECONDARY_ERROR
 
     class Meta:
         model = BackupRun

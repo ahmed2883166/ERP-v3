@@ -7,6 +7,7 @@
 
 import datetime
 from decimal import Decimal
+from unittest import mock
 
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -33,6 +34,24 @@ from assets.models import (
     AssetReplacement,
 )
 from assets.services import seed_asset_categories
+
+
+# «اليوم» في اختبارات الأصول: وقت مجمّد واحد تُشتق منه تواريخ الاقتناء
+# والتمويل والإهلاك بإزاحات نسبية، فيبقى حارس «لا إهلاك لشهر لم يبدأ»
+# (بند 4/4) مختبَرًا وتواريخ الاختبارات متسقة معه.
+FROZEN_NOW = datetime.datetime(2027, 3, 1, 9, 0, tzinfo=datetime.timezone.utc)
+
+
+def _months_before(day, months):
+    """أول يوم من الشهر قبل ``day`` بـ``months`` أشهر — إزاحة نسبية من FROZEN_NOW."""
+    year, month = day.year, day.month - months
+    while month <= 0:
+        month += 12
+        year -= 1
+    return day.replace(year=year, month=month, day=1)
+
+
+ACQUISITION_DATE = _months_before(FROZEN_NOW.date(), 2)
 
 
 def make_company(username="admin"):
@@ -65,8 +84,17 @@ def gl_balance(company, code):
     return debit - credit
 
 
+# ساعة المشروع المثبَّتة: تواريخ الـfixtures (اقتناء 2027-01، إهلاك 2027-01/02)
+# ماضية بالنسبة لها، فيعمل حارس «لا إهلاك لشهر لم يبدأ» (بند 4/4) بلا كسر
+# الاختبارات — نفس أسلوب بقية ملفات الأصول.
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 1))
 class AssetsTestBase(TestCase):
     def setUp(self):
+        # ساعة مجمّدة: كل تواريخ الـfixtures (اقتناء، تمويل، تشغيل إهلاك)
+        # ماضية بالنسبة لها، فيعمل حارس الشهر المستقبلي بلا كسر الاختبارات.
+        clock = mock.patch("django.utils.timezone.now", return_value=FROZEN_NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.company, self.branch, self.user, self.roles = make_company()
         # معتمِد غير المنشئ (فصل الأدوار مفعّل افتراضيًا).
         self.approver = make_user(self.company, self.branch, "approver", "accountant", self.roles)
@@ -95,7 +123,7 @@ class AssetsTestBase(TestCase):
             treasury_account=account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal(amount),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=ACQUISITION_DATE,
             description="تمويل",
             created_by=self.user,
         )
@@ -106,7 +134,13 @@ class AssetsTestBase(TestCase):
         return AssetCategory.objects.get(company=self.company, code=code)
 
     def _create_asset(
-        self, cost="120000", life=12, salvage="0", components=None, acquisition_date="2027-01-01", category="equipment"
+        self,
+        cost="120000",
+        life=12,
+        salvage="0",
+        components=None,
+        acquisition_date=str(ACQUISITION_DATE),
+        category="equipment",
     ):
         payload = {
             "branch": self.branch.id,
@@ -135,7 +169,7 @@ class AssetsTestBase(TestCase):
     def _asset(self, asset_id):
         return Asset.objects.get(pk=asset_id)
 
-    def _run(self, year=2027, month=1):
+    def _run(self, year=ACQUISITION_DATE.year, month=ACQUISITION_DATE.month):
         resp = self.client.post(
             f"/api/assets/depreciation-runs/?company={self.company.id}", {"year": year, "month": month}, format="json"
         )

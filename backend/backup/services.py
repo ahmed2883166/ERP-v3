@@ -290,6 +290,19 @@ def get_backup_settings(company):
     return settings_obj
 
 
+def read_backup_settings(company):
+    """إعدادات النسخة الثانية كما هي — بلا إنشاء.
+
+    GET لا يكتب: ``get_backup_settings`` يعمل get_or_create، فطلب حالة
+    بصلاحية عرض كان ينشئ صف إعدادات لشركة لا إعدادات لها (16/12 بند 4/8).
+    """
+    from .models import BackupSettings
+
+    if company is None:
+        return None
+    return BackupSettings.objects.filter(company=company).first()
+
+
 def _prune_dir(directory, prefix, keep, company=None):
     """حذف النسخ القديمة والاحتفاظ بآخر `keep` نسخة — ولا تقل عن نسخة واحدة.
 
@@ -693,11 +706,12 @@ def prune_auto_backups(keep=AUTO_BACKUP_KEEP, company=None):
     _prune_dir(backup_dir(), AUTO_BACKUP_PREFIX, keep, company=company)
 
 
-def list_auto_backups(company=None):
+def list_auto_backups(company=None, include_untagged=False):
     """قائمة النسخ التلقائية المحفوظة (الأحدث أولًا).
 
-    مع `company` تُعرض ملفات تلك الشركة والملفات القديمة التي لا تحمل
-    معرّف شركة (قبل SM-04) — ولا تُعرض ملفات شركة أخرى.
+    مع `company` تُعرض ملفات تلك الشركة وحدها. الملفات القديمة التي لا
+    تحمل معرّف شركة (قبل SM-04) نسخة كاملة من قاعدة كل الشركات: لا تُعرض
+    لأي شركة، بل لمدير النظام وحده (include_untagged).
     """
     import datetime
 
@@ -709,6 +723,8 @@ def list_auto_backups(company=None):
         reverse=True,
     ):
         owner = backup_file_company_id(path.name)
+        if owner is None and not include_untagged:
+            continue
         if company_id is not None and owner is not None and owner != company_id:
             continue
         out.append(

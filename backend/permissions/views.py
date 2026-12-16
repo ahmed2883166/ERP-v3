@@ -1,5 +1,6 @@
+from django.db import IntegrityError, transaction
 from rest_framework import viewsets
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -176,7 +177,19 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         return self.apply_branch_filter(super().get_queryset())
 
     def perform_create(self, serializer):
-        assignment = serializer.save(company=self.get_company())
+        try:
+            # نقطة حفظ: سباق على القيد الفريد (مستخدم + دور + نطاق) يرفع
+            # IntegrityError داخل معاملة الطلب، فتُترجم 400 صريحة بدل 500
+            # بدل أن يبقى الطلب بمعاملة مكسورة.
+            with transaction.atomic():
+                assignment = serializer.save(company=self.get_company())
+        except IntegrityError:
+            raise DRFValidationError(
+                {
+                    "branch": "هذا الدور مسند بالفعل لهذا المستخدم في النطاق نفسه — "
+                    "عدّل الإسناد القائم بدل إنشاء واحد جديد."
+                }
+            ) from None
         _log_permission_change(
             self.request,
             action="create",

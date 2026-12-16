@@ -31,6 +31,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.clock import today as clock_today
 from core.models import FiscalYear
 from core.services import assert_not_self_approval
 from treasury.models import TreasuryAccount, TreasuryTransaction
@@ -2537,6 +2538,11 @@ def disburse_loan(
     الصرف الفعلي — اليوم افتراضيًا، أو تاريخ يحدده المستخدم صراحةً —
     لا بتاريخ إصدار/طلب السلفة (``issue_date``). ترحيل القيد يتحقق
     من أن فترة تاريخ الصرف مفتوحة، فلا يقع الصرف في فترة مقفلة.
+
+    ولا صرف قبل تاريخ الإصدار (16/12 بند 4/3): سلفة مجدولة بتاريخ إصدار
+    مستقبلي لا تُصرف اليوم بحركة خزينة مؤرخة بتاريخ الإصدار — النقد لم يخرج
+    بعد والقيد المستقبلي مسموح بالتصميم لكنه لا يسبق وجود السلفة. التاريخ
+    الافتراضي هو تاريخ الصرف الفعلي (اليوم).
     """
     # قفل صف السلفة وإعادة القراءة: صرفان متزامنان لا ينشئان حركتين.
     loan = EmployeeLoan.objects.select_for_update().select_related("company", "employee").get(pk=loan.pk)
@@ -2565,9 +2571,15 @@ def disburse_loan(
         or (loan.employee.termination_date and loan.employee.termination_date <= timezone.localdate())
     ):
         raise ValidationError("الموظف منتهي الخدمة؛ لا تُصرف له سلفة. سوِّ مستحقاته في تسوية نهاية الخدمة.")
+    today = clock_today()
     if disbursement_date is None:
-        # سلفة مجدولة بتاريخ إصدار مستقبلي تُصرف في تاريخها لا قبله.
-        disbursement_date = max(timezone.localdate(), loan.issue_date)
+        # الافتراضي تاريخ الصرف الفعلي (اليوم) لا تاريخ الإصدار: سلفة مجدولة
+        # لإصدار مستقبلي لا تُصرف اليوم بحركة مؤرخة بتاريخ الإصدار.
+        disbursement_date = today
+        if disbursement_date < loan.issue_date:
+            raise ValidationError(
+                f"السلفة مجدولة بتاريخ إصدار مستقبلي ({loan.issue_date}) — لا تُصرف قبل تاريخ إصدارها."
+            )
     elif isinstance(disbursement_date, str):
         try:
             disbursement_date = date.fromisoformat(disbursement_date)
@@ -4464,9 +4476,15 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     )
     event.full_clean()
     event.save()
-    has_later_event = employee.insurance_events.filter(event_date__gt=event_date).exists()
-    if has_later_event:
-        # حدث متأخر بتاريخه: يُحفظ في السجل ولا يغيّر الحالة الحالية.
+    # الحالة الحالية تتبع الأحداث التي وقعت فعلًا: حدث بتاريخ مستقبلي
+    # (إيقاف بعد ٦٠ يومًا مثلًا) يُحفظ في السجل ولا يقلب ملف الموظف اليوم،
+    # فلا يُحتسب مرتب الشهر الحالي بلا تأمينات قبل أن يحل التاريخ. وكذلك
+    # الحدث المسجَّل متأخرًا بتاريخ سابق إن وُجد أحدث منه.
+    today = clock_today()
+    # «أحدث منه» يعني أحدث منه ووقع فعلًا: حدث مستقبلي مسجَّل مسبقًا لا يمنع
+    # حدثًا حاليًا من التطبيق اليوم.
+    has_later_event = employee.insurance_events.filter(event_date__gt=event.event_date, event_date__lte=today).exists()
+    if event.event_date > today or has_later_event:
         _log_insurance_event(employee, event, actor, applied=False)
         return event
     if action in (

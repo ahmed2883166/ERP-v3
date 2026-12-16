@@ -27,6 +27,8 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import dateparse, timezone
 
+from core.clock import today as clock_today
+
 from accounting.services import (
     effective_linked_journal_q,
     get_account,
@@ -1258,6 +1260,10 @@ def run_monthly_depreciation(company, year, month, user=None, branch=None):
         raise ValueError(f"السنة يجب أن تكون بين {DEPRECIATION_MIN_YEAR} و {DEPRECIATION_MAX_YEAR}.")
     if not (1 <= month <= 12):
         raise ValueError("الشهر يجب أن يكون بين 1 و 12.")
+    # شهر لم يبدأ بعد ليس مصروفًا وقع: تشغيله اليوم يقيّد مصروفًا ومجمع
+    # إهلاك لشهور لم تقع، فيتأثر إقفال الفترة الحالية وتقاريرها (16/12 بند 4/4).
+    if date(year, month, 1) > clock_today():
+        raise ValueError(f"لا يمكن تشغيل إهلاك {year}-{month:02d} قبل بداية الشهر — الشهر المستقبلي يُشغَّل في وقته.")
     month_end = date(year, month, calendar.monthrange(year, month)[1])
     assets = _assets_with_started_unit(company, month_end, branch=branch)
     posted, skipped, errors = [], [], []

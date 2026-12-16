@@ -159,15 +159,25 @@ class BackupStatusView(_BackupBase):
                 # وتشرح الرفض لدور فرعي قبل أن يجرّبه.
                 "system_admin": can_manage
                 and permission_is_company_wide(request.user, _admin_company(request), "backup", "manage"),
-                "auto_backups": (services.list_auto_backups(company=_admin_company(request)) if can_manage else []),
-                "secondary": _secondary_payload(request) if can_manage else None,
-                "scheduler": services.scheduler_status(_admin_company(request)) if can_manage else None,
+                # جرد النسخ (أسماء ملفات وأحجام وروابط) وإعدادات الوجهة
+                # الثانية وحالة المجدول بيانات إدارة: لمدير النسخ على مستوى
+                # الشركة وحده، لا لدور فرعي حمل backup:manage (16/12 بند 4/8).
+                "auto_backups": (
+                    services.list_auto_backups(
+                        company=_admin_company(request),
+                        include_untagged=bool(getattr(request.user, "is_superuser", False)),
+                    )
+                    if company_wide
+                    else []
+                ),
+                "secondary": _secondary_payload(request) if company_wide else None,
+                "scheduler": services.scheduler_status(_admin_company(request)) if company_wide else None,
             }
         )
 
 
 def _secondary_payload(request):
-    settings_obj = services.get_backup_settings(_admin_company(request))
+    settings_obj = services.read_backup_settings(_admin_company(request))
     if settings_obj is None:
         return None
     return {
@@ -191,9 +201,10 @@ class BackupSettingsView(_BackupBase):
     system_admin_denied_message = services.system_admin_message(services.ACTION_SETTINGS)
 
     def get_permissions(self):
+        # القراءة أيضًا: مسار الوجهة الثانية بيانات بنية إدارية لا يحتاجها
+        # دور فرعي (16/12 بند 4/8).
         perms = super().get_permissions()
-        if self.request.method in ("PUT", "PATCH", "POST"):
-            perms.append(SystemBackupAdmin())
+        perms.append(SystemBackupAdmin())
         return perms
 
     def get(self, request):
@@ -505,6 +516,16 @@ class BackupScheduleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = BackupSchedule.objects.select_related("company").all()
     serializer_class = BackupScheduleSerializer
     permission_classes = [IsAuthenticated, ModulePermission]
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        # القراءة تبقى مفتوحة لصاحب backup:view، لكن نصوص الأخطاء الخام
+        # (وفيها مسارات الملفات) لمدير الشركة وحده.
+        context["backup_company_wide"] = permission_is_company_wide(
+            self.request.user, company_from_request(self.request), "backup", "manage"
+        )
+        return context
+
     system_admin_denied_message = services.system_admin_message(services.ACTION_SCHEDULE)
     permission_map = {
         "list": ("backup", "view"),
@@ -542,6 +563,14 @@ class BackupRunViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = BackupRun.objects.select_related("company", "schedule").all()
     serializer_class = BackupRunSerializer
     permission_classes = [IsAuthenticated, ModulePermission]
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["backup_company_wide"] = permission_is_company_wide(
+            self.request.user, company_from_request(self.request), "backup", "manage"
+        )
+        return context
+
     permission_map = {
         "list": ("backup", "view"),
         "retrieve": ("backup", "view"),

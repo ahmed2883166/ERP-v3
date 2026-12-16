@@ -8,9 +8,11 @@ from hr.models import EmployeeInsuranceEvent
 from hr.services import record_insurance_event
 from hr.tests import HrTestBase
 
-JAN = datetime.date(2027, 1, 1)
-JUN = datetime.date(2027, 6, 1)
-JUL = datetime.date(2027, 7, 1)
+# تواريخ ماضية: الحدث المستقبلي لا يغيّر الحالة اليوم (بند 4/6) — والاختبار
+# هنا عن ترتيب الأحداث وحدها.
+JAN = datetime.date(2025, 1, 1)
+JUN = datetime.date(2025, 6, 1)
+JUL = datetime.date(2025, 7, 1)
 
 
 class BackdatedInsuranceEventTests(HrTestBase):

@@ -1710,8 +1710,7 @@ def _assert_return_date(issue, return_date):
         raise ValueError("تاريخ المرتجع إلزامي.")
     if return_date < issue.issue_date:
         raise ValueError(
-            f"تاريخ المرتجع {return_date} قبل تاريخ الصرفية {issue.issue_date} — "
-            "لا يمكن إرجاع مواد قبل صرفها."
+            f"تاريخ المرتجع {return_date} قبل تاريخ الصرفية {issue.issue_date} — لا يمكن إرجاع مواد قبل صرفها."
         )
 
 

@@ -37,6 +37,7 @@ from retail.costing import (
 from treasury.services import post_treasury_transaction
 
 from .audit_trail import PURCHASE_ORDER_AUDIT_FIELDS, SUPPLIER_QUOTE_AUDIT_FIELDS, quote_label
+from retail.accounts import ProductAccountResolver, distribute_total
 from .models import (
     BranchPurchasePolicy,
     GoodsReceiptLine,
@@ -56,6 +57,30 @@ from .models import (
 )
 
 CENT = Decimal("0.01")
+
+
+def _inventory_entries_lines(company, entries, amount, *, side):
+    """سطور قيد بمبلغ موزّع على بنود المخزون بحساب مخزون كل صنف.
+
+    amount: مبلغ إجمالي (ضريبة غير قابلة للاسترداد تُرسمل مثلًا) يوزّع
+    بنسبة قيمة كل بند، فمجموع السطور = المبلغ بالضبط بلا قرش فرق.
+    """
+    amount = Decimal(amount or "0")
+    if amount == 0:
+        return []
+    if not entries:
+        # بلا بنود مخزون (كل البنود بخدمة أو بتكلفة صفرية): المبلغ على
+        # حساب المخزون الافتراضي كما كان، فلا يختل توازن القيد.
+        return [
+            {
+                "account": get_account(company, "1200"),
+                "debit": amount if side == "debit" else Decimal("0"),
+                "credit": amount if side == "credit" else Decimal("0"),
+            }
+        ]
+    shares = distribute_total([value for _product, value in entries], amount)
+    priced = [(product, share) for (product, _value), share in zip(entries, shares)]
+    return ProductAccountResolver(company).lines(priced, field="inventory_account", side=side)
 
 
 def _lock_goods_receipt(grn_id):
@@ -628,6 +653,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     variance_total = Decimal("0")
     grni_clearing = Decimal("0")
     nonrec_applied_to_stock = Decimal("0")
+    # قيمة المخزون لكل بند: بها يُرحَّل المخزون على حساب صنفه
+    # (منتج > فئة > 1200) بدل كود ثابت للشركة كلها.
+    inventory_entries = []
     service_cost_base = Decimal("0")
     rate = Decimal(str(invoice.exchange_rate or "1"))
     if grn is None:
@@ -736,6 +764,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         )
         inventory_value += result["inventory_value"]
         variance_total += result["variance"]
+        if result["inventory_value"]:
+            inventory_entries.append((line.product, result["inventory_value"]))
         if tracking == "BATCH":
             receive_batch(
                 company=invoice.company,
@@ -778,9 +808,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 {"account": get_account(invoice.company, "5100"), "debit": Decimal("0"), "credit": -price_variance}
             )
     else:
-        entry_lines = [
-            {"account": get_account(invoice.company, "1200"), "debit": inventory_value, "credit": Decimal("0")},
-        ]
+        entry_lines = list(
+            ProductAccountResolver(invoice.company).lines(inventory_entries, field="inventory_account", side="debit")
+        )
     # الضريبة غير القابلة للاسترداد تكلفة لا ضريبة مدخلات: تُرسمل
     # على المخزون (1200)، ولا تدخل 2100 إلا القابلة للاسترداد.
     tax_split_fc = split_tax_totals(lines)
@@ -803,9 +833,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # فرق تكلفة 5100 — لا مخزون وهمي.
         applied = min(nonrec_applied_to_stock, nonrec_base).quantize(CENT, rounding=ROUND_HALF_UP)
         if applied > 0:
-            entry_lines.append(
-                {"account": get_account(invoice.company, "1200"), "debit": applied, "credit": Decimal("0")}
-            )
+            # تُرسمل على حساب مخزون كل بند بنسبة قيمته من إجمالي المخزون.
+            entry_lines.extend(_inventory_entries_lines(invoice.company, inventory_entries, applied, side="debit"))
         unapplied = (nonrec_base - applied).quantize(CENT, rounding=ROUND_HALF_UP)
         if unapplied > 0:
             entry_lines.append(
@@ -1420,6 +1449,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     pr.total = totals["total"]
 
     removed_total = Decimal("0")
+    removed_entries = []
     std_diff = Decimal("0")
     other_diff = Decimal("0")
     variance_diff = Decimal("0")
@@ -1493,6 +1523,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             )
         line.removed_cost = removed
         line.removed_layers = removed_layers
+        if removed:
+            removed_entries.append((line.product, removed))
         line.save(update_fields=["removed_cost", "removed_layers"])
         removed_total += removed
         line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -1600,7 +1632,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 "credit": Decimal("0"),
             }
         )
-    entry_lines.append({"account": get_account(pr.company, "1200"), "debit": Decimal("0"), "credit": removed_total})
+    entry_lines.extend(
+        ProductAccountResolver(pr.company).lines(removed_entries, field="inventory_account", side="credit")
+    )
     # الضريبة المرتجعة تُقسَّم مثل الفاتورة: القابلة للاسترداد تُعكَس
     # من 2100، وغير القابلة للاسترداد (كانت مرسملة على 1200) تُعكَس
     # من 1200 — لا من 2100.
@@ -1618,12 +1652,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # غير القابلة للاسترداد داخل removed_total أصلًا (طبقة شاملة)؛
     # لا يُعكَس من 1200 إلا نقص طبقة قديمة لم تحملها.
     if nonrec_shortfall > 0:
-        entry_lines.append(
-            {
-                "account": get_account(pr.company, "1200"),
-                "debit": Decimal("0"),
-                "credit": nonrec_shortfall.quantize(CENT, rounding=ROUND_HALF_UP),
-            }
+        entry_lines.extend(
+            _inventory_entries_lines(
+                pr.company, removed_entries, nonrec_shortfall.quantize(CENT, rounding=ROUND_HALF_UP), side="credit"
+            )
         )
     if is_fc:
         # فرق العملة المحقق: القيمة الدفترية للذمة مقابل المخزون
@@ -3060,6 +3092,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
 
     inventory_value = Decimal("0")
     variance_total = Decimal("0")
+    inventory_entries = []
     for line in lines:
         if line.product.is_service:
             # إذن الاستلام للبضاعة: خدمة لا تُستلم مخزنيًا ولا تدخل 1200.
@@ -3097,6 +3130,8 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         )
         inventory_value += result["inventory_value"]
         variance_total += result["variance"]
+        if result["inventory_value"]:
+            inventory_entries.append((line.product, result["inventory_value"]))
         if tracking == "BATCH":
             receive_batch(
                 company=grn.company,
@@ -3116,9 +3151,9 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 )
             create_serials(company=grn.company, branch=grn.branch, product=line.product, serial_numbers=serials)
 
-    entry_lines = [
-        {"account": get_account(grn.company, "1200"), "debit": inventory_value, "credit": Decimal("0")},
-    ]
+    entry_lines = list(
+        ProductAccountResolver(grn.company).lines(inventory_entries, field="inventory_account", side="debit")
+    )
     if variance_total > 0:
         entry_lines.append(
             {"account": get_account(grn.company, "5100"), "debit": variance_total, "credit": Decimal("0")}

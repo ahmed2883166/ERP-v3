@@ -151,7 +151,61 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
+        "unlinked": RETAIL_READ,
+        "adopt": ("retail", "create"),
     }
+
+    @action(detail=False, methods=["get"])
+    def unlinked(self, request):
+        """حسابات دليل في شجرة المخزون/التكلفة/الإيراد بلا تصنيف يربطها."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        from .accounts import unlinked_product_accounts
+
+        return Response(unlinked_product_accounts(company))
+
+    @action(detail=False, methods=["post"])
+    def adopt(self, request):
+        """إنشاء تصنيف من حساب دليل غير مربوط (فردي أو «ربط الكل»)."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        from accounting.models import ChartOfAccount
+        from .accounts import PRODUCT_ACCOUNT_FIELDS, unlinked_product_accounts
+
+        if request.data.get("all"):
+            rows = unlinked_product_accounts(company)
+        else:
+            account = (
+                ChartOfAccount.objects.filter(pk=request.data.get("account"), company=company).first()
+                if request.data.get("account")
+                else None
+            )
+            if account is None:
+                return Response({"detail": "حساب الدليل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+            field = request.data.get("field")
+            if field not in PRODUCT_ACCOUNT_FIELDS:
+                return Response({"detail": "حدّد الحقل الذي يُربط به الحساب."}, status=status.HTTP_400_BAD_REQUEST)
+            rows = [{"id": account.pk, "code": account.code, "name_ar": account.name_ar, "field": field}]
+        created = []
+        for row in rows:
+            category, _is_new = Category.objects.get_or_create(
+                company=company, name=row["name_ar"], defaults={row["field"]: ChartOfAccount.objects.get(pk=row["id"])}
+            )
+            if _is_new:
+                log_model_change(
+                    instance=category,
+                    fields=_CATEGORY_AUDIT_FIELDS,
+                    action="create",
+                    resource_type="product_category",
+                    user=request.user,
+                    label=category.name,
+                )
+            created.append(CategorySerializer(category, context=self.get_serializer_context()).data)
+        if not created:
+            return Response({"detail": "لا توجد حسابات غير مربوطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(created, status=status.HTTP_201_CREATED)
 
     def perform_create(self, serializer):
         """إنشاء فئة يُسجَّل بلقطة كاملة وفاعل — كبيانات الصنف نفسها."""

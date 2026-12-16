@@ -30,6 +30,33 @@ class Category(models.Model):
         related_name="children",
     )
     description = models.TextField("الوصف", blank=True)
+    # حسابات الفئة في دليل الحسابات — المنتج يرثها ويستطيع مخالفتها،
+    # ومسارات الترحيل تحل: منتج > فئة > افتراضي الشركة (retail.accounts).
+    # فارغة = الافتراضي بالكود (1200 مخزون / 5000 تكلفة مبيعات / 4000 إيراد).
+    inventory_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المخزون",
+        related_name="retail_categories_inventory",
+    )
+    cogs_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكلفة المبيعات",
+        related_name="retail_categories_cogs",
+    )
+    revenue_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الإيراد",
+        related_name="retail_categories_revenue",
+    )
 
     class Meta:
         verbose_name = "تصنيف"
@@ -39,6 +66,15 @@ class Category(models.Model):
 
     def __str__(self):
         return self.name
+
+    def clean(self):
+        super().clean()
+        if self.parent_id and self.parent.company_id != self.company_id:
+            raise ValidationError({"parent": "التصنيف الأب لا يتبع الشركة."})
+        for field in ("inventory_account", "cogs_account", "revenue_account"):
+            account = getattr(self, field, None)
+            if account and account.company_id != self.company_id:
+                raise ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
 
 
 class Product(models.Model):
@@ -100,6 +136,32 @@ class Product(models.Model):
     # فاتورة المبيعات (الخامات الفعلية تُصرف من أمر الشغل نفسه).
     is_service = models.BooleanField("منتج خدمة (بلا مخزون)", default=False)
     is_active = models.BooleanField("نشط", default=True)
+    # تجاوز حسابات الفئة لهذا الصنف وحده. فارغ = يرث حساب الفئة،
+    # وفارغ في الفئة كذلك = الافتراضي بالكود (1200/5000/4000).
+    inventory_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المخزون (تجاوز الفئة)",
+        related_name="products_inventory",
+    )
+    cogs_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكلفة المبيعات (تجاوز الفئة)",
+        related_name="products_cogs",
+    )
+    revenue_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الإيراد (تجاوز الفئة)",
+        related_name="products_revenue",
+    )
 
     # تتبع المخزون: بلا تتبع / تشغيلة (Batch) / سيريال (Serial).
     # - تشغيلة: كل استلام يُسجَّل برقم تشغيلة + تاريخ صلاحية، والصرف
@@ -149,6 +211,15 @@ class Product(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.sku})"
+
+    def clean(self):
+        super().clean()
+        if self.category_id and self.category.company_id != self.company_id:
+            raise ValidationError({"category": "التصنيف لا يتبع الشركة."})
+        for field in ("inventory_account", "cogs_account", "revenue_account"):
+            account = getattr(self, field, None)
+            if account and account.company_id != self.company_id:
+                raise ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
 
 
 class Stock(models.Model):

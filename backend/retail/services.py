@@ -50,6 +50,7 @@ from .costing import (
     subtract_breakdowns,
     transfer_stock,
 )
+from .accounts import ProductAccountResolver, distribute_total
 from .models import (
     CustomerAdvance,
     CustomerAdvanceAllocation,
@@ -1841,8 +1842,10 @@ def post_sales_invoice(
     )
 
     cogs_total = Decimal("0")
-    consumed_cogs_total = Decimal("0")  # من المخزون (1200)
+    consumed_cogs_total = Decimal("0")  # من المخزون (1200 أو حساب الصنف)
     delivered_cogs_total = Decimal("0")  # من بضاعة مسلَّمة (1210)
+    cogs_entries = []
+    consumed_entries = []
     order_lines_by_product = {}
     if invoice.sales_order_id:
         for ol in invoice.sales_order.lines.select_related("product").all():
@@ -1930,6 +1933,10 @@ def post_sales_invoice(
         cogs_total += line_cogs
         consumed_cogs_total += line_consumed_cogs
         delivered_cogs_total += line_delivered_cogs
+        if line_cogs:
+            cogs_entries.append((line.product, line_cogs))
+        if line_consumed_cogs:
+            consumed_entries.append((line.product, line_consumed_cogs))
 
     # 2) الدفعات.
     _sync_invoice_payments(invoice)
@@ -1972,15 +1979,41 @@ def post_sales_invoice(
     adj_signed = sum((a.signed_amount for a in transport_adjustments), Decimal("0"))
     rate = _invoice_exchange_rate(invoice)
     adj_signed_base = _converted_adjustment_total(transport_adjustments, "signed_amount", rate)
-    journal_lines.append(
-        {
+    # الإيراد: حساب إيراد كل صنف (منتج > فئة > 4000). صافي كل بند يوزّع
+    # بالتناسب على صافي إيراد الفاتورة بالضبط، فمجموع السطور لا يتغيّر.
+    product_lines = list(invoice.lines.select_related("product__category").all())
+    resolver = ProductAccountResolver(company)
+    gross_base = [
+        ((line.line_total or Decimal("0")) * rate).quantize(CENT, rounding=ROUND_HALF_UP) for line in product_lines
+    ]
+    gross_fc = [(line.line_total or Decimal("0")) for line in product_lines]
+    net_base_shares = distribute_total(gross_base, invoice.subtotal - invoice.discount_total - adj_signed_base)
+    net_fc_shares = distribute_total(gross_fc, invoice.subtotal_fc - invoice.discount_total_fc - adj_signed)
+    revenue_groups = {}
+    for line, net_base, net_fc in zip(product_lines, net_base_shares, net_fc_shares):
+        if net_base == 0 and net_fc == 0:
+            continue
+        account = resolver.account(line.product, "revenue_account")
+        group = revenue_groups.setdefault(account.pk, {"account": account, "base": Decimal("0"), "fc": Decimal("0")})
+        group["base"] += net_base
+        group["fc"] += net_fc
+    if not revenue_groups:
+        revenue_groups[get_account(company, "4000").pk] = {
             "account": get_account(company, "4000"),
-            "debit": Decimal("0"),
-            "credit": invoice.subtotal - invoice.discount_total - adj_signed_base,
-            "debit_fc": Decimal("0"),
-            "credit_fc": invoice.subtotal_fc - invoice.discount_total_fc - adj_signed,
+            "base": Decimal("0"),
+            "fc": Decimal("0"),
         }
-    )
+    for group in revenue_groups.values():
+        base, fc = group["base"], group["fc"]
+        journal_lines.append(
+            {
+                "account": group["account"],
+                "debit": -base if base < 0 else Decimal("0"),
+                "credit": base if base > 0 else Decimal("0"),
+                "debit_fc": -fc if fc < 0 else Decimal("0"),
+                "credit_fc": fc if fc > 0 else Decimal("0"),
+            }
+        )
     for adj in transport_adjustments:
         if adj.amount <= 0:
             continue
@@ -2018,11 +2051,11 @@ def post_sales_invoice(
             }
         )
     if cogs_total > 0:
-        journal_lines.append({"account": get_account(company, "5000"), "debit": cogs_total, "credit": Decimal("0")})
-        if consumed_cogs_total > 0:
-            journal_lines.append(
-                {"account": get_account(company, "1200"), "debit": Decimal("0"), "credit": consumed_cogs_total}
-            )
+        # تكلفة المبيعات ومخزون كل صنف بحساباته المحلولة: منتج > فئة >
+        # 5000/1200. الجزء المسلَّم مسبقًا يبقى من 1210 «بضاعة مسلَّمة
+        # لم تُفوتر» لأنها حالة تسليم لا حساب صنف.
+        journal_lines.extend(resolver.lines(cogs_entries, field="cogs_account", side="debit"))
+        journal_lines.extend(resolver.lines(consumed_entries, field="inventory_account", side="credit"))
         if delivered_cogs_total > 0:
             journal_lines.append(
                 {"account": get_account(company, "1210"), "debit": Decimal("0"), "credit": delivered_cogs_total}
@@ -3412,13 +3445,27 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     refund_total = sales_return.total - wht_return
     journal_lines = []
     if product_net != 0:
-        journal_lines.append(
-            {
-                "account": get_account(company, "4000"),
-                "debit": product_net if product_net > 0 else Decimal("0"),
-                "credit": -product_net if product_net < 0 else Decimal("0"),
-            }
-        )
+        # الإيراد المعكوس على حساب إيراد كل صنف (منتج > فئة > 4000)،
+        # وصافي كل بند يوزّع ليجمّع إلى صافي المرتجع بالضبط.
+        resolver = ProductAccountResolver(company)
+        net_shares = distribute_total([(line.line_total or Decimal("0")) for line in lines], product_net)
+        revenue_groups = {}
+        for line, share in zip(lines, net_shares):
+            if share == 0:
+                continue
+            account = resolver.account(line.product, "revenue_account")
+            revenue_groups[account.pk] = revenue_groups.get(account.pk, [account, Decimal("0")])
+            revenue_groups[account.pk][1] += share
+        for account, amount in revenue_groups.values():
+            if amount == 0:
+                continue
+            journal_lines.append(
+                {
+                    "account": account,
+                    "debit": amount if amount > 0 else Decimal("0"),
+                    "credit": -amount if amount < 0 else Decimal("0"),
+                }
+            )
     for account, signed_amount in getattr(sales_return, "_adjustment_account_lines", []):
         if signed_amount == 0:
             continue
@@ -3469,8 +3516,11 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             }
         )
     if cogs_total > 0:
-        journal_lines.append({"account": get_account(company, "1200"), "debit": cogs_total, "credit": Decimal("0")})
-        journal_lines.append({"account": get_account(company, "5000"), "debit": Decimal("0"), "credit": cogs_total})
+        # المخزون العائد على حساب مخزون الصنف، والتكلفة على حساب تكلفته.
+        return_resolver = ProductAccountResolver(company)
+        cogs_entries = [(line.product, line.cogs_amount or Decimal("0")) for line in lines]
+        journal_lines.extend(return_resolver.lines(cogs_entries, field="inventory_account", side="debit"))
+        journal_lines.extend(return_resolver.lines(cogs_entries, field="cogs_account", side="credit"))
 
     entry = post_journal(
         company=company,
@@ -4137,24 +4187,50 @@ def create_customer_receipt(
 # ---------------------------------------------------------------------------
 
 
-def _post_transfer_journal(transfer, total, entry_date, created_by=None, rounding_difference=Decimal("0")):
-    """قيد نقل رصيد 1200 بين الفرعين بقيمة بند التحويل.
+def _post_transfer_journal(
+    transfer, total, entry_date, created_by=None, rounding_difference=Decimal("0"), entries=None
+):
+    """قيد نقل رصيد المخزون بين الفرعين بقيمة بند التحويل.
 
     محرك التكلفة ينقل الكمية والطبقات فعليًا، لكن شراء الفرع
-    المرسل قيّد 1200 على فرعه وبيع المستلم يقيّد تكلفته على
-    فرعه — فبلا هذا القيد يصير رصيد 1200 للفرع المستلم سالبًا
+    المرسل قيّد المخزون على فرعه وبيع المستلم يقيّد تكلفته على
+    فرعه — فبلا هذا القيد يصير رصيد المخزون للفرع المستلم سالبًا
     وميزان كل فرع غير متوازن. داخل الفرع نفسه لا قيد.
     عكس القيد العام ينسخ فرع كل بند فيلغي الأثر بالفرعين.
+
+    entries: [(منتج، قيمة)] — تُجمّع على حساب مخزون كل صنف
+    (منتج > فئة > 1200). غيابها يعني حساب المخزون الافتراضي وحده.
     """
     total = Decimal(total).quantize(CENT, rounding=ROUND_HALF_UP)
     if transfer.from_branch_id == transfer.to_branch_id or total <= 0:
         return None
-    account = get_account(transfer.company, "1200")
-    # حساب جاري بين الفروع: يقفل دورة الفرعين. الفرع المرسل: دائن 1200
+    resolver = ProductAccountResolver(transfer.company)
+    inventory_lines = []
+    rounding_account = None
+    if entries:
+        # مجموع الحصص = total بالضبط؛ أي فرق قرش يُحمَّل على أكبر بند.
+        shares = distribute_total([value for _product, value in entries], total)
+        priced = [(product, share) for (product, _value), share in zip(entries, shares)]
+        inventory_lines.extend(
+            resolver.lines(priced, field="inventory_account", side="debit", branch=transfer.to_branch)
+        )
+        inventory_lines.extend(
+            resolver.lines(priced, field="inventory_account", side="credit", branch=transfer.from_branch)
+        )
+        biggest = max(priced, key=lambda item: item[1])[0] if priced else None
+        if biggest is not None:
+            rounding_account = resolver.account(biggest, "inventory_account")
+    if not inventory_lines:
+        account = get_account(transfer.company, "1200")
+        inventory_lines = [
+            {"account": account, "branch": transfer.to_branch, "debit": total, "credit": Decimal("0")},
+            {"account": account, "branch": transfer.from_branch, "debit": Decimal("0"), "credit": total},
+        ]
+        rounding_account = account
+    # حساب جاري بين الفروع: يقفل دورة الفرعين. الفرع المرسل: دائن مخزون
     # (خرج المخزون) / مدين 1900 (مستحق على الفرع المستلم)؛ والمستلم:
-    # مدين 1200 / دائن 1900. على مستوى الشركة 1900 = صفر، وعلى مستوى
-    # كل فرع ميزانيته متوازنة (بلا هذا الحساب كان الفرع المرسل يفقد
-    # أصلًا بلا مقابل مقابل، فيظهر بميزانية غير متوازنة).
+    # مدين مخزون / دائن 1900. على مستوى الشركة 1900 = صفر، وعلى مستوى
+    # كل فرع ميزانيته متوازنة.
     clearing = get_or_create_account(transfer.company, "1900")
     return post_journal(
         company=transfer.company,
@@ -4163,26 +4239,30 @@ def _post_transfer_journal(transfer, total, entry_date, created_by=None, roundin
         source_type="stock_transfer",
         source_id=transfer.number,
         lines=_transfer_journal_lines(
-            transfer, account, clearing, total, Decimal(str(rounding_difference)).quantize(CENT, rounding=ROUND_HALF_UP)
+            transfer,
+            inventory_lines,
+            clearing,
+            total,
+            Decimal(str(rounding_difference)).quantize(CENT, rounding=ROUND_HALF_UP),
+            rounding_account,
         ),
         created_by=created_by,
     )
 
 
-def _transfer_journal_lines(transfer, account, clearing, total, rounding_difference):
+def _transfer_journal_lines(transfer, inventory_lines, clearing, total, rounding_difference, rounding_account=None):
     """بنود قيد التحويل — مع سطر صريح لفرق تقريب التكلفة إن وُجد.
 
     فرق التقريب (كسر قرش بين قيمة الطبقات المصروفة والقيمة المرحّلة
     بالقرش) يُرحَّل على 5100 فروق تكلفة في فرع المصدر، فيطابق حساب
-    1200 قيمة المخزون الفعلية بدل أن يبقى الفرق معلّقًا بلا حساب.
+    المخزون قيمة المخزون الفعلية بدل أن يبقى الفرق معلّقًا بلا حساب.
     """
-    lines = [
-        {"account": account, "branch": transfer.to_branch, "debit": total, "credit": Decimal("0")},
+    lines = list(inventory_lines) + [
         {"account": clearing, "branch": transfer.to_branch, "debit": Decimal("0"), "credit": total},
         {"account": clearing, "branch": transfer.from_branch, "debit": total, "credit": Decimal("0")},
-        {"account": account, "branch": transfer.from_branch, "debit": Decimal("0"), "credit": total},
     ]
     if rounding_difference != 0:
+        account = rounding_account or get_account(transfer.company, "1200")
         variance = get_or_create_account(transfer.company, "5100")
         if rounding_difference > 0:
             lines.append(
@@ -4266,6 +4346,7 @@ def post_stock_transfer(
     # MultipleObjectsReturned، والعكس لازم يلمّها كلها).
     total_all = Decimal("0")
     rounding_total = Decimal("0")
+    transfer_entries = []
     for line in lines:
         # تشغيلة البند: تُستهلك طبقاتها بتكلفتها وتُوسم طبقات الوجهة بها.
         transfer_batch = None
@@ -4302,6 +4383,7 @@ def post_stock_transfer(
         total = transfer_detail["total"]
         rounding_total += transfer_detail["rounding_difference"]
         total_all += total
+        transfer_entries.append((line.product, total))
         # نقل التشغيلة/السيريال مع الكمية — التشغيلة المحددة أو
         # بأقدم صلاحية أولًا؛ والسيريال إلزامي لمنتج متتبع به.
         from .tracking import consume_batch_fifo, move_serials
@@ -4362,7 +4444,14 @@ def post_stock_transfer(
         line.shipped_quantity = line.quantity
         line.received_quantity = line.quantity
         line.save(update_fields=["unit_cost", "shipped_quantity", "received_quantity"])
-    _post_transfer_journal(transfer, total_all, transfer.transfer_date, created_by, rounding_difference=rounding_total)
+    _post_transfer_journal(
+        transfer,
+        total_all,
+        transfer.transfer_date,
+        created_by,
+        rounding_difference=rounding_total,
+        entries=transfer_entries,
+    )
     transfer.status = StockTransfer.Status.POSTED
     transfer.save(update_fields=["number", "status"])
     # مسار الخطوة الواحدة كان يمرّ بلا أثر (الشحن والاستلام فقط كان
@@ -4640,7 +4729,11 @@ def create_opening_stock(
             entry_date=opening_date,
             description=f"رصيد مخزون افتتاحي {product.name}",
             lines=[
-                {"account": get_account(company, "1200"), "debit": entry.value, "credit": Decimal("0")},
+                {
+                    "account": ProductAccountResolver(company).account(product, "inventory_account"),
+                    "debit": entry.value,
+                    "credit": Decimal("0"),
+                },
                 {"account": get_or_create_account(company, "3100"), "debit": Decimal("0"), "credit": entry.value},
             ],
             source_type="opening_stock",
@@ -4910,6 +5003,8 @@ def post_stock_adjustment(
             )
     gain_value = Decimal("0")
     loss_value = Decimal("0")
+    gain_entries = []
+    loss_entries = []
     journal_lines = []
     for line in lines:
         # الرصيد الدفتري: مخزن محدد صراحةً → رصيده فقط؛ بلا مخزن →
@@ -5007,7 +5102,10 @@ def post_stock_adjustment(
                 batch=locked_batch,
                 movement_date=adjustment.adjustment_date,
             )
-            gain_value += (diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            gain_amount = (diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            gain_value += gain_amount
+            if gain_amount:
+                gain_entries.append((line.product, gain_amount))
         elif explicit_warehouse is None and locked_batch is not None and batch_parts:
             # عجز تشغيلة بلا مخزن محدد: من مخازن التشغيلة نفسها بنسبة
             # كمياتها — لا من المخزن الافتراضي.
@@ -5023,6 +5121,8 @@ def post_stock_adjustment(
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             line.save(update_fields=["unit_cost"])
             loss_value += cogs
+            if cogs:
+                loss_entries.append((line.product, cogs))
         elif explicit_warehouse is None and locked_batch is None:
             # عجز على مستوى الفرع: توزيع على مخازن الفرع لا الافتراضي وحده.
             # بند التشغيلة المحددة لا يدخل هنا: عجزه بتكلفة تشغيلته.
@@ -5030,6 +5130,8 @@ def post_stock_adjustment(
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             line.save(update_fields=["unit_cost"])
             loss_value += cogs
+            if cogs:
+                loss_entries.append((line.product, cogs))
         else:
             # عجز تشغيلة محددة بتكلفة وحدتها هي (لا أقدم طبقة)،
             # مع بقاء الطبقات/المتوسط والأستاذ متسقين؛ تشغيلة قديمة
@@ -5067,6 +5169,8 @@ def post_stock_adjustment(
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             line.save(update_fields=["unit_cost"])
             loss_value += cogs
+            if cogs:
+                loss_entries.append((line.product, cogs))
         # ضبط رصيد التشغيلة بالفرق نفسه (إن حُددت تشغيلة للبند) —
         # باقي التشغيلات لا تُمسّ.
         if locked_batch is not None:
@@ -5078,10 +5182,11 @@ def post_stock_adjustment(
                 )
             locked_batch.quantity = new_qty
             locked_batch.save(update_fields=["quantity"])
+    resolver = ProductAccountResolver(adjustment.company)
     if gain_value > 0:
-        journal_lines.append(
-            {"account": get_account(adjustment.company, "1200"), "debit": gain_value, "credit": Decimal("0")}
-        )
+        # الزيادة تُدخل على حساب مخزون كل صنف (منتج > فئة > 1200)،
+        # ومجموع الحصص = قيمة الزيادة بالضبط.
+        journal_lines.extend(resolver.lines(gain_entries, field="inventory_account", side="debit"))
         journal_lines.append(
             {"account": get_account(adjustment.company, "4200"), "debit": Decimal("0"), "credit": gain_value}
         )
@@ -5089,9 +5194,7 @@ def post_stock_adjustment(
         journal_lines.append(
             {"account": get_or_create_account(adjustment.company, "5200"), "debit": loss_value, "credit": Decimal("0")}
         )
-        journal_lines.append(
-            {"account": get_account(adjustment.company, "1200"), "debit": Decimal("0"), "credit": loss_value}
-        )
+        journal_lines.extend(resolver.lines(loss_entries, field="inventory_account", side="credit"))
     if journal_lines:
         entry = post_journal(
             company=adjustment.company,
@@ -5363,6 +5466,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
     )
 
     delivered_value = Decimal("0")
+    delivered_entries = []
     for line in lines:
         if line.product.is_service:
             raise ValueError(f"المنتج {line.product.name} خدمة بلا مخزون — لا يدخل إذن تسليم.")
@@ -5416,6 +5520,8 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         elif tracking == Product.TrackingMode.SERIAL:
             sell_serials(serial_rows)
         delivered_value += cogs
+        if cogs:
+            delivered_entries.append((line.product, cogs))
         order_line.delivered_quantity += line.quantity
         order_line.delivered_cost += cogs
         order_line.save(update_fields=["delivered_quantity", "delivered_cost"])
@@ -5425,7 +5531,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         description=f"إذن تسليم {note.number} — أمر {note.sales_order.number}",
         lines=[
             {"account": get_account(note.company, "1210"), "debit": delivered_value, "credit": Decimal("0")},
-            {"account": get_account(note.company, "1200"), "debit": Decimal("0"), "credit": delivered_value},
+            *ProductAccountResolver(note.company).lines(delivered_entries, field="inventory_account", side="credit"),
         ],
         source_type="delivery_note",
         source_id=str(note.pk),
@@ -6083,7 +6189,13 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
         )
         # التكلفة انتقلت للمخزن العابر التابع لفرع الوجهة عند
         # الشحن، فالقيد هنا؛ الاستلام داخل فرع الوجهة بلا قيد.
-        _post_transfer_journal(transfer, total, shipped_date or transfer.transfer_date, created_by)
+        _post_transfer_journal(
+            transfer,
+            total,
+            shipped_date or transfer.transfer_date,
+            created_by,
+            entries=[(line.product, total)],
+        )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH:
             from .tracking import consume_batch, consume_batch_fifo
@@ -6421,7 +6533,7 @@ def post_nrv_assessment(
                 "credit": Decimal("0"),
             },
             {
-                "account": get_account(assessment.company, "1200"),
+                "account": ProductAccountResolver(assessment.company).account(assessment.product, "inventory_account"),
                 "debit": Decimal("0"),
                 "credit": result["adjustment_amount"],
             },

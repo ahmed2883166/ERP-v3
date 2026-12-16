@@ -215,6 +215,19 @@ class Asset(models.Model):
         verbose_name="حركة خزينة الاقتناء",
         related_name="asset_acquisitions",
     )
+
+    class AccountsSource(models.TextChoices):
+        CATEGORY = "CATEGORY", "من الفئة"
+        MANUAL = "MANUAL", "محددة يدويًا"
+
+    # مصدر الحسابات الخمسة: من الفئة (تُزامن تلقائيًا عند تغييرها) أو
+    # محددة يدويًا على الأصل (لا تُمسّ بالمزامنة إلا بقرار صريح).
+    accounts_source = models.CharField(
+        "مصدر الحسابات",
+        max_length=12,
+        choices=AccountsSource.choices,
+        default=AccountsSource.CATEGORY,
+    )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
     disposed_at = models.DateField("تاريخ الاستبعاد", null=True, blank=True)
     disposal_proceeds = models.DecimalField("متحصلات الاستبعاد", **MONEY, null=True, blank=True)

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { apiGet, apiPatch, apiPost, companyIdOf, type Account } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
+import { Link } from "react-router-dom";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
 
@@ -345,6 +346,43 @@ export default function ChartOfAccountsPage() {
   const hasLogistics =
     modules.error != null ||
     (modules.data ?? []).some((m) => m.code === "logistics" && m.is_active);
+  // عمود «مربوط بفئة» (قراءة فقط): أي فئة أصول أو تصنيف منتجات يربط
+  // هذا الحساب وبأي دور — العلاقة كانت مخفية في شاشة الفئات وحدها.
+  const categoryLinks = useLoad<Record<number, { label: string; to: string }[]>>(async () => {
+    const [assetCats, productCats] = await Promise.all([
+      apiGet<Record<string, unknown>[]>(`/assets/categories/?company=${companyId}`).catch(() => []),
+      apiGet<Record<string, unknown>[]>(`/retail/categories/?company=${companyId}`).catch(() => []),
+    ]);
+    const map: Record<number, { label: string; to: string }[]> = {};
+    const add = (accountId: unknown, label: string, to: string) => {
+      if (typeof accountId !== "number") return;
+      (map[accountId] ??= []).push({ label, to });
+    };
+    const ASSET_ROLES: [string, string][] = [
+      ["asset_account", "حساب الأصل"],
+      ["accumulated_depreciation_account", "مجمع الإهلاك"],
+      ["depreciation_expense_account", "مصروف الإهلاك"],
+      ["disposal_gain_account", "أرباح الاستبعاد"],
+      ["disposal_loss_account", "خسائر الاستبعاد"],
+    ];
+    const PRODUCT_ROLES: [string, string][] = [
+      ["inventory_account", "حساب المخزون"],
+      ["cogs_account", "تكلفة المبيعات"],
+      ["revenue_account", "حساب الإيراد"],
+    ];
+    for (const cat of assetCats ?? []) {
+      for (const [field, role] of ASSET_ROLES) {
+        add(cat[field], `فئة أصول «${String(cat.name_ar ?? "")}» — ${role}`, "/assets/register");
+      }
+    }
+    for (const cat of productCats ?? []) {
+      for (const [field, role] of PRODUCT_ROLES) {
+        add(cat[field], `تصنيف «${String(cat.name ?? "")}» — ${role}`, "/retail/products");
+      }
+    }
+    return map;
+  }, [companyId]);
+
   const settings = useLoad<AccountSettings>(
     () => apiGet<AccountSettings>(`/accounting/account-settings/?company=${companyId}`),
     [companyId],
@@ -558,6 +596,7 @@ export default function ChartOfAccountsPage() {
                   <th>الكود</th>
                   <th>المسار</th>
                   <th>النوع</th>
+                  <th>مربوط بفئة</th>
                   <th>الحالة</th>
                   <th>إجراءات</th>
                 </tr>
@@ -583,6 +622,17 @@ export default function ChartOfAccountsPage() {
                       <td className="num">{a.code}</td>
                       <td className="tree-path">{pathOf(a, tree.byId)}</td>
                       <td>{KIND_LABELS[a.kind ?? ""] ?? a.kind ?? "—"}</td>
+                      <td className="cell-name">
+                        {(categoryLinks.data?.[a.id] ?? []).length === 0 ? (
+                          <span className="muted">—</span>
+                        ) : (
+                          (categoryLinks.data?.[a.id] ?? []).map((link) => (
+                            <Link key={link.label} to={link.to} className="cell-sub" title={link.label}>
+                              {link.label}
+                            </Link>
+                          ))
+                        )}
+                      </td>
                       <td>
                         <StatusBadge tone={a.is_active === false ? "grey" : "green"}>
                           {a.is_active === false ? "غير نشط" : "نشط"}

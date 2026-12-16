@@ -13,6 +13,7 @@ from partners.models import Customer
 from permissions.services import user_has_permission_in_request
 from treasury.models import TreasuryAccount
 
+from .accounts import PRODUCT_ACCOUNT_FIELDS, PRODUCT_ACCOUNT_KINDS, PRODUCT_ACCOUNT_LABELS
 from .models import (
     Category,
     CustomerAdvance,
@@ -89,11 +90,65 @@ class DocumentNumberMixin:
         return display_number(obj)
 
 
+def validate_product_account_kinds(attrs, instance, company):
+    """يرفض حسابًا من شركة أخرى أو من نوع غير مناسب لحسابات المنتج.
+
+    الشركة: حماية صريحة ثانية بعد تضييق الاستعلام في الميكسن — مسار
+    خدمي أو كائن متداخل قد لا يمر بالتضييق.
+    النوع: حساب مصروف كحساب مخزون يُخرج المخزون من الأصول بصمت.
+    """
+    for field, kind in PRODUCT_ACCOUNT_KINDS.items():
+        if field not in attrs:
+            continue
+        account = attrs.get(field)
+        if account is None:
+            continue
+        if company is not None and account.company_id != company.pk:
+            raise serializers.ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
+        if account.kind != kind:
+            expected = {"asset": "أصل", "expense": "مصروف", "revenue": "إيراد"}[kind]
+            raise serializers.ValidationError(
+                {
+                    field: (
+                        f"{PRODUCT_ACCOUNT_LABELS[field]} يجب أن يكون حساب {expected} — "
+                        f"الحساب «{account.code} {account.name_ar}» من نوع آخر."
+                    )
+                }
+            )
+    return attrs
+
+
 class CategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    missing_accounts = serializers.SerializerMethodField()
+
     class Meta:
         model = Category
-        fields = ["id", "company", "name", "parent", "description"]
+        fields = [
+            "id",
+            "company",
+            "name",
+            "parent",
+            "description",
+            "inventory_account",
+            "cogs_account",
+            "revenue_account",
+            "missing_accounts",
+        ]
         read_only_fields = ["company"]
+
+    def get_missing_accounts(self, obj) -> list[str]:
+        """أسماء الحسابات غير المضبوطة على الفئة (ترجع للافتراضي بالكود)."""
+        return [
+            PRODUCT_ACCOUNT_LABELS[field]
+            for field in PRODUCT_ACCOUNT_FIELDS
+            if getattr(obj, f"{field}_id", None) is None
+        ]
+
+    def validate(self, attrs):
+        company = attrs.get("company") or (self.instance.company if self.instance else None)
+        if company is None:
+            company = self.context.get("company")
+        return validate_product_account_kinds(attrs, self.instance, company)
 
 
 class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -120,6 +175,9 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "is_service",
             "is_active",
             "tracking_mode",
+            "inventory_account",
+            "cogs_account",
+            "revenue_account",
         ]
         read_only_fields = ["company"]
 
@@ -147,6 +205,9 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         company = attrs.get("company") or (self.instance.company if self.instance else None)
         if code is not None and company is not None and code.company_id != company.pk:
             raise serializers.ValidationError({"tax_code": "الكود الضريبي لا يخص هذه الشركة."})
+        if company is None:
+            company = self.context.get("company")
+        validate_product_account_kinds(attrs, self.instance, company)
         barcode = attrs.get("barcode")
         if barcode:
             company = attrs.get("company") or (self.instance.company if self.instance else None)

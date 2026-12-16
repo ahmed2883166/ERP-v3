@@ -30,7 +30,14 @@ from .models import (
     AssetProduction,
     AssetReplacement,
 )
-from .services import monthly_amount, resolve_asset_accounts, seed_asset_categories
+from .services import (
+    ASSET_ACCOUNT_FIELDS,
+    missing_asset_category_accounts,
+    monthly_amount,
+    resolve_asset_accounts,
+    seed_asset_categories,
+    sync_category_accounts_to_assets,
+)
 
 
 # نوع الحساب المطلوب لكل ربط محاسبي في الأصول. بلا هذا الفحص كان
@@ -62,6 +69,12 @@ def validate_asset_account_kinds(attrs, instance, company):
 
 
 class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # الحسابات غير المضبوطة على الفئة: تُعرض في الشاشة كتنبيه صريح،
+    # فلا يبقى الأصل على الحساب الافتراضي بلا أن يعرف أحد.
+    missing_accounts = serializers.SerializerMethodField()
+    # نتيجة مزامنة حسابات الفئة على أصولها بعد التعديل (تُملأ عند التحديث).
+    accounts_sync = serializers.SerializerMethodField()
+
     class Meta:
         model = AssetCategory
         fields = [
@@ -74,15 +87,32 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "depreciation_expense_account",
             "disposal_gain_account",
             "disposal_loss_account",
+            "missing_accounts",
+            "accounts_sync",
             "is_active",
             "created_at",
         ]
         read_only_fields = ["company", "created_at"]
 
+    def get_missing_accounts(self, obj) -> list[str]:
+        return missing_asset_category_accounts(obj)
+
+    def get_accounts_sync(self, obj):
+        return getattr(obj, "_accounts_sync", None)
+
     def validate(self, attrs):
         company = self.context.get("company")
         instance = getattr(self, "instance", None)
         return validate_asset_account_kinds(attrs, instance, company)
+
+    def update(self, instance, validated_data):
+        """تعديل حسابات الفئة يُزامن الأصول التي ورثتها (لا المحددة يدويًا)."""
+        before = {field: getattr(instance, f"{field}_id", None) for field in ASSET_ACCOUNT_FIELDS}
+        category = super().update(instance, validated_data)
+        changed = any(before[field] != getattr(category, f"{field}_id", None) for field in ASSET_ACCOUNT_FIELDS)
+        if changed and category.assets.exists():
+            category._accounts_sync = sync_category_accounts_to_assets(category)
+        return category
 
 
 class AssetComponentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -206,6 +236,7 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             "depreciation_expense_account",
             "disposal_gain_account",
             "disposal_loss_account",
+            "accounts_source",
             "acquisition_source",
             "acquisition_journal",
             "status",
@@ -370,6 +401,9 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         بعد الاقتناء التكلفة مقفولة أصلًا (validate)، فالتوزيع هنا لا يمس
         إلا أصلًا لم يُقتنَ ولم يُهلَك.
         """
+        if any(field in validated_data for field in ASSET_ACCOUNT_FIELDS):
+            # اختيار صريح لحساب على الأصل: لا تُبدّله مزامنة الفئة بعدها.
+            validated_data.setdefault("accounts_source", Asset.AccountsSource.MANUAL)
         new_cost = validated_data.get("original_cost")
         if new_cost is not None and Decimal(str(new_cost)) != instance.original_cost:
             from decimal import Decimal as _Decimal
@@ -388,21 +422,16 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         category = validated_data.get("category")
         if category is not None:
             seed_asset_categories(company)
-        accounts = resolve_asset_accounts(
-            company,
-            category=category,
-            explicit={
-                f: validated_data.get(f)
-                for f in (
-                    "asset_account",
-                    "accumulated_depreciation_account",
-                    "depreciation_expense_account",
-                    "disposal_gain_account",
-                    "disposal_loss_account",
-                )
-                if validated_data.get(f)
-            },
-        )
+        explicit_accounts = {f: validated_data.get(f) for f in ASSET_ACCOUNT_FIELDS if validated_data.get(f)}
+        try:
+            accounts = resolve_asset_accounts(company, category=category, explicit=explicit_accounts)
+        except ValueError as exc:
+            # فئة ناقصة أو حساب افتراضي غائب: 400 برسالة تسمّي الحقل،
+            # لا 500 ولا إنشاء تلقائي للحساب في دليل الشركة.
+            raise serializers.ValidationError(str(exc)) from exc
+        if explicit_accounts:
+            # حسابات اختارها المستخدم بنفسه: تُعلَّم يدوية فلا تمسّها مزامنة الفئة.
+            validated_data.setdefault("accounts_source", Asset.AccountsSource.MANUAL)
         for field, account in accounts.items():
             validated_data.setdefault(field, account)
         validated_data["code"] = next_asset_code(company)

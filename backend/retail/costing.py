@@ -195,14 +195,18 @@ def _post_cost_variance_journal(
     """
     from django.utils import timezone
 
-    from accounting.services import get_account, get_or_create_account, post_journal
+    from accounting.services import get_or_create_account, post_journal
     from audit.models import AuditLog
     from audit.services import log_action
 
     amount = Decimal(str(amount)).quantize(CENT, rounding=ROUND_HALF_UP)
     if amount == 0:
         return None
-    inventory = get_account(company, "1200")
+    from .accounts import ProductAccountResolver
+
+    # حساب مخزون الصنف نفسه (منتج > فئة > 1200) حتى يبقى الدفتر والأستاذ
+    # متسقين ولو خالف الصنفُ الحسابَ الافتراضي.
+    inventory = ProductAccountResolver(company).account(product, "inventory_account")
     variance = get_or_create_account(company, "5100")
     magnitude = abs(amount)
     if amount > 0:

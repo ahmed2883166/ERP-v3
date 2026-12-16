@@ -842,9 +842,7 @@ class PayrollRuleSet(CompanyScopedModel):
             raise ValidationError({"country": "بلد مجموعة القواعد يجب أن يطابق بلد الشركة."})
         configuration = self.configuration if isinstance(self.configuration, dict) else {}
         if configuration.get("insurance_expat") and not is_feature_available(self.country, "saudi_payroll"):
-            raise ValidationError(
-                {"configuration": "تأمينات الوافدين (GOSI) تخص الشركات السعودية فقط."}
-            )
+            raise ValidationError({"configuration": "تأمينات الوافدين (GOSI) تخص الشركات السعودية فقط."})
         if self.country == "SA" and configuration.get("tax"):
             raise ValidationError(
                 {

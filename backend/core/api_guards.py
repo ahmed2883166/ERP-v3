@@ -26,8 +26,6 @@ from rest_framework.exceptions import APIException
 
 from .activity_scope import ActivityScopeError, assert_activity_active
 from .country_features import (
-    CountryFeatureError,
-    assert_feature_available,
     country_feature_reason,
     is_feature_available,
 )

@@ -40,13 +40,17 @@ class EgyptEmployeeCountryFieldsTests(TestCase):
         self.client.force_authenticate(user=self.user)
 
     def test_saudi_nationality_is_rejected(self):
-        resp = self.client.post(EMPLOYEES_URL, employee_body(self.company, self.branch, is_saudi_national=True), format="json")
+        resp = self.client.post(
+            EMPLOYEES_URL, employee_body(self.company, self.branch, is_saudi_national=True), format="json"
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("is_saudi_national", resp.data)
         self.assertFalse(Employee.objects.filter(company=self.company, is_saudi_national=True).exists())
 
     def test_gosi_new_law_is_rejected(self):
-        resp = self.client.post(EMPLOYEES_URL, employee_body(self.company, self.branch, is_gosi_new_law=True), format="json")
+        resp = self.client.post(
+            EMPLOYEES_URL, employee_body(self.company, self.branch, is_gosi_new_law=True), format="json"
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("is_gosi_new_law", resp.data)
 
@@ -58,9 +62,7 @@ class EgyptEmployeeCountryFieldsTests(TestCase):
     def test_patching_saudi_field_on_existing_employee_is_rejected(self):
         resp = self.client.post(EMPLOYEES_URL, employee_body(self.company, self.branch), format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
-        resp = self.client.patch(
-            f"{EMPLOYEES_URL}{resp.data['id']}/", {"is_saudi_national": True}, format="json"
-        )
+        resp = self.client.patch(f"{EMPLOYEES_URL}{resp.data['id']}/", {"is_saudi_national": True}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_expat_insurance_configuration_is_rejected(self):

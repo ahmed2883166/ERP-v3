@@ -10,9 +10,8 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase
-from rest_framework.test import APIClient
 
-from core.models import Company, User
+from core.models import User
 from core.serializers import CompanySerializer
 from core.services import create_company_with_setup
 from core.testing import unique_company_name

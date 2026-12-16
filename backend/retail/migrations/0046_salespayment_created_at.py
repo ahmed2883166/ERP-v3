@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('retail', '0045_stock_movement_nrv_reversal'),
+        ("retail", "0045_stock_movement_nrv_reversal"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='salespayment',
-            name='created_at',
-            field=models.DateTimeField(auto_now_add=True, null=True, verbose_name='وقت القبض'),
+            model_name="salespayment",
+            name="created_at",
+            field=models.DateTimeField(auto_now_add=True, null=True, verbose_name="وقت القبض"),
         ),
     ]

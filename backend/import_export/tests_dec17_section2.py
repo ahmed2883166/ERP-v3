@@ -4,8 +4,6 @@
 فاتورة لاحقة ضريبة سالبة من 2100.
 """
 
-import json
-
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 

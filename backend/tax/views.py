@@ -36,6 +36,7 @@ from .services import (
     seed_tax_codes,
     seed_wht_rates,
     settle_vat_return,
+    settle_vat_return_by_offset,
     submit_vat_return,
     vat_preview,
     withholding_tax_report,
@@ -261,6 +262,7 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         "refresh": MANAGE,
         "submit": MANAGE,
         "settle": MANAGE,
+        "offset": MANAGE,
     }
 
     def create(self, request, *args, **kwargs):
@@ -418,6 +420,22 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
                 # العلم يُرحّل الرصيد افتتاحيًا للشهر التالي ولا يخرج نقدًا.
                 allow_credit_refund=str(request.data.get("allow_credit_refund")).strip().lower() in _TRUE_FLAGS,
             )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["post"])
+    def offset(self, request, pk=None):
+        """إقفال إقرار مقدَّم مقابل رصيد دائن ناتج عن عكس: {reason}.
+
+        إجراء صريح بلا حركة نقدية — يظهر فقط حين لا يغطي 2100 المستحق
+        (رصيد صفر أو دائن بعد عكس مستند سبق إعلانه). القيد لا يُرحَّل
+        لأن الدفتر صافٍ أصلًا؛ الأثر: حالة OFFSET + السبب + التدقيق.
+        """
+        self._assert_company_wide_settings("إقفال إقرار القيمة المضافة مقابل رصيد دائن")
+        instance = self.get_object()
+        try:
+            settle_vat_return_by_offset(instance, reason=request.data.get("reason"), user=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(instance).data)

@@ -216,6 +216,49 @@ def effective_linked_journal_q(journal_path: str):
     )
 
 
+def journal_reversal_flips(entry_ids) -> dict:
+    """قلبات سلسلة العكس لكل قيد: {entry_id: [(تاريخ العكس، الاتجاه)]}.
+
+    العكس الأول اتجاهه −1 (يُلغي أثر القيد من تاريخه)، وعكس العكس +1
+    (يعيده)، وهكذا. القيد الأصلي يبقى في تاريخه: التقارير التاريخية
+    تحتاج أن تعرف متى كان المستند فعّالًا ومتى انقلب، لا أن تحذفه من
+    كل الفترات (كشف فبراير بعد عكس دفعة في مارس يظل يظهر الدفعة).
+    """
+    from accounting.models import JournalEntry
+
+    flips = {jid: [] for jid in entry_ids if jid}
+    root_of = {jid: jid for jid in flips}
+    frontier = list(flips)
+    sign = -1
+    while frontier:
+        children = list(
+            JournalEntry.objects.filter(reversal_of_id__in=frontier).values_list("id", "reversal_of_id", "entry_date")
+        )
+        frontier = []
+        for child_id, parent_id, entry_date in children:
+            root = root_of[parent_id]
+            root_of[child_id] = root
+            flips[root].append((entry_date, sign))
+            frontier.append(child_id)
+        sign = -sign
+    return flips
+
+
+def entry_active_as_of(entry_id, flips, as_of_date) -> bool:
+    """هل القيد فعّال في تاريخ معيّن؟ (القلبات المؤرخة حتى التاريخ فقط).
+
+    قيد بلا رابط فعّال دائمًا، وقيد عُكس لاحقًا كان فعّالًا قبل تاريخ
+    العكس، وقيد عُكس ثم أُعيد (عكس العكس) عاد فعّالًا من تاريخ الإعادة.
+    """
+    if entry_id is None:
+        return True
+    net = 1
+    for flip_date, sign in flips.get(entry_id, []):
+        if flip_date <= as_of_date:
+            net += sign
+    return net > 0
+
+
 # دليل الحسابات الافتراضي لكل شركة جديدة: (الكود، الاسم، النوع)
 DEFAULT_CHART = [
     ("1000", "النقدية بالصندوق", ChartOfAccount.Kind.ASSET),

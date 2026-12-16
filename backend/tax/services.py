@@ -136,35 +136,44 @@ def _code_breakdown(
     إجمالي الإقرار تمامًا. سطور بلا كود في صف «بدون كود ضريبي»."""
     from django.db.models import Sum as _Sum
 
-    invoices = list(
-        invoice_model.objects.filter(
-            company=company,
-            status="POSTED",
-            **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
-        )
-        .prefetch_related(f"{line_relation}__tax_code")
-        .order_by("pk")
-    )
-    # إجماليات مخزنة (بالعملة الأساسية) — مرجع المطابقة.
-    stored = invoice_model.objects.filter(
+    from reports.services import _reversed_within_period
+
+    # المستند المعكوس يبقى في فترته — ضريبته أُعلنت حينها — وقيد العكس
+    # يُخصم من إقرار شهر العكس (انظر reports.services._reversed_within_period).
+    # بلا ذلك كانت التفصيلة حسب الكود تُسقط ضريبة العكس من كل الشهور،
+    # فيختلف مجموعها عن صافي vat_preview.
+    base_qs = invoice_model.objects.filter(
         company=company,
-        status="POSTED",
+        status__in=("POSTED", "REVERSED"),
         **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
-    ).aggregate(base=_Sum("subtotal"), tax=_Sum("tax_total"))
+    )
+    invoices = list(base_qs.prefetch_related(f"{line_relation}__tax_code").order_by("pk"))
+    reversed_docs = list(_reversed_within_period(invoice_model, company, period_start, period_end))
+    reversed_ids = [doc.pk for doc in reversed_docs]
+    # إجماليات مخزنة (بالعملة الأساسية) — مرجع المطابقة.
+    stored = base_qs.aggregate(base=_Sum("subtotal"), tax=_Sum("tax_total"))
     stored_base = stored["base"] or Decimal("0")
     stored_tax = stored["tax"] or Decimal("0")
+    # خصم المستندات التي عُكس قيدها داخل الفترة (مبالغ سالبة).
+    if reversed_ids:
+        reversed_totals = invoice_model.objects.filter(pk__in=reversed_ids).aggregate(
+            base=_Sum("subtotal"), tax=_Sum("tax_total")
+        )
+        stored_base -= reversed_totals["base"] or Decimal("0")
+        stored_tax -= reversed_totals["tax"] or Decimal("0")
     # خصم المستند الكلي (فاتورة البيع فقط) — الأساس الخاضع =
     # الصافي قبل الضريبة بعد خصم المستند.
     header_discount = Decimal("0")
     if header_discount_attr:
-        header_discount = invoice_model.objects.filter(
-            company=company,
-            status="POSTED",
-            **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
-        ).aggregate(d=_Sum(header_discount_attr))["d"] or Decimal("0")
+        header_discount = base_qs.aggregate(d=_Sum(header_discount_attr))["d"] or Decimal("0")
+        if reversed_ids:
+            header_discount -= invoice_model.objects.filter(pk__in=reversed_ids).aggregate(
+                d=_Sum(header_discount_attr)
+            )["d"] or Decimal("0")
     taxable_base = stored_base - header_discount
     merged = {}
-    for inv in invoices:
+    signed_docs = [(doc, 1) for doc in invoices] + [(doc, -1) for doc in reversed_docs]
+    for inv, sign in signed_docs:
         lines = list(getattr(inv, line_relation).all())
         if not lines:
             continue
@@ -177,15 +186,25 @@ def _code_breakdown(
             rate = Decimal("1")
         for key, b in _invoice_code_buckets(inv, lines, disc or Decimal("0")).items():
             m = merged.setdefault(key, {"base": Decimal("0"), "tax": Decimal("0"), "invoices": set()})
-            m["base"] += b["base_fc"] * rate
-            m["tax"] += b["tax_fc"] * rate
-            m["invoices"] |= b["invoices"]
+            m["base"] += sign * b["base_fc"] * rate
+            m["tax"] += sign * b["tax_fc"] * rate
+            if sign > 0:
+                m["invoices"] |= b["invoices"]
+            else:
+                m["invoices"] -= b["invoices"]
     codes = {c.pk: c for c in TaxCode.objects.filter(company=company, pk__in=[k for k in merged if k is not None])}
     keys = sorted(
         merged, key=lambda k: (codes[k].rate if k in codes else Decimal("0"), codes[k].code if k in codes else "")
     )
     base_weights = [merged[k]["base"] for k in keys]
     tax_weights = [merged[k]["tax"] for k in keys]
+    # التوزيع بأوزان موجبة دائمًا: الفترة قد تكون صافية عكسًا (مستند
+    # عُكس ولم يُستبدل) فتكون الأوزان والمجموع سالبين، والتوزيع بنسب
+    # الأوزان نفسها يبقى صحيحًا بقيمته المطلقة.
+    if sum(base_weights) < 0:
+        base_weights = [abs(w) for w in base_weights]
+    if sum(tax_weights) < 0:
+        tax_weights = [abs(w) for w in tax_weights]
     base_alloc = _allocate(taxable_base, base_weights)
     tax_alloc = _allocate(stored_tax, tax_weights)
     rows = []
@@ -527,7 +546,9 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
 
     يُقرأ من الدفتر (لا من إقرار سابق) فلا يغيب عن الإقرار رصيد افتتاحي من
     قيود يدوية أو تسويات أو أرصدة ترحيل قديمة: أي شيء يقف في 2100 قبل
-    الفترة هو بالضرورة رصيد افتتاحي لها.
+    الفترة هو بالضرورة رصيد افتتاحي لها — إلا ما أُعلن فعلًا في إقرار
+    سابق مقدَّم ولم يُسوَّ بعد، فهو مستحق قائم لا يُعاد إعلانه (انظر
+    الفقرة أدناه)، ولا ما سُوّي قبل الفترة فقد خرج من 2100.
     """
     from django.db.models import Sum
 
@@ -554,6 +575,21 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
         ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
         credit += inside["credit"] or Decimal("0")
         debit += inside["debit"] or Decimal("0")
+        # استبعاد ما أُعلن في إقرارات سابقة ولم يُسوَّ حتى نهاية الفترة:
+        # مستحق إقرار مقدَّم غير مسدد يقف في ٢١٠٠، وإدخاله افتتاحيًا يجعل
+        # إقرار الشهر التالي تراكميًا فيُعلن المبلغ مرتين (١٤٠ + ١٤٠ = ٢٨٠
+        # مقابل ٢٨٠ في ٢١٠٠ لإقرارين ٤٢٠)، فتُرفض تسوية أحدهما بحارس
+        # الرصيد. الرصيد الدائن (لنا) لا يُستبعد: هو وحده الذي يُرحّل
+        # إلى الشهر التالي ويُستهلك في مخرجاته.
+        declared_unpaid = VatReturn.objects.filter(
+            company=company,
+            status=VatReturn.Status.SUBMITTED,
+            period_end__lt=period_start,
+            net_payable__gt=0,
+        ).filter(
+            dj_models.Q(settlement_entry__isnull=True) | dj_models.Q(settlement_entry__entry_date__gt=period_end)
+        ).aggregate(total=Sum("net_payable"))["total"] or Decimal("0")
+        credit -= declared_unpaid
     return _to_cents(credit - debit)
 
 

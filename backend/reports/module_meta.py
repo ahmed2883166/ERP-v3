@@ -106,6 +106,12 @@ MODULE_META = {
             "path": "/reports/subcontractor-payables",
             "icon": "layers",
         },
+        {
+            "key": "purchase-price-variance",
+            "label_ar": "انحراف أسعار الشراء",
+            "path": "/reports/purchase-price-variance",
+            "icon": "percent",
+        },
         # الحزمة (ب): تحليلات المشتريات.
         {
             "key": "purchase-analytics",

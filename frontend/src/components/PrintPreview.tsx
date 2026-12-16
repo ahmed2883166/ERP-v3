@@ -49,6 +49,7 @@ export type PrintDocType =
   | "analytical_expenses"
   | "purchase_analytics"
   | "fx_reclass_review"
+  | "purchase_price_variance"
   | "subcontractor_payables"
   | "stock_ledger";
 
@@ -78,6 +79,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   analytical_expenses: "تحليل المصروفات",
   purchase_analytics: "تحليلات المشتريات",
   fx_reclass_review: "مراجعة إعادة تصنيف فروق العملة",
+  purchase_price_variance: "انحراف أسعار الشراء",
   subcontractor_payables: "التزامات مقاولي الباطن",
   stock_ledger: "دفتر حركة المخزون",
   income_statement: "قائمة الدخل",

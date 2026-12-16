@@ -338,8 +338,9 @@ export default function EmployeesPage() {
         currency: Number(form.currency),
         is_insured: form.is_insured,
         insurance_wage: Number(form.insurance_wage || 0),
-        is_saudi_national: form.is_saudi_national,
-        is_gosi_new_law: form.is_gosi_new_law,
+        // بنود سعودية: لا تُرسل لشركة غير سعودية (والسيرفر يرفضها أيضًا).
+        is_saudi_national: companyCountry === "SA" ? form.is_saudi_national : false,
+        is_gosi_new_law: companyCountry === "SA" ? form.is_gosi_new_law : false,
         status: form.status,
         contract_type: form.contract_type,
         email: form.email || "",
@@ -679,15 +680,19 @@ export default function EmployeesPage() {
                 onChange={(e) => setF("is_insured", e.target.checked)}
               />
             </label>
-            <label className="field checkbox-field">
-              <span>سعودي الجنسية</span>
-              <input
-                type="checkbox"
-                checked={form.is_saudi_national}
-                onChange={(e) => setF("is_saudi_national", e.target.checked)}
-              />
-            </label>
-            {form.is_saudi_national && (
+            {/* الجنسية ونظام GOSI الجديد بندان سعوديان — لا يظهران لشركة مصر
+                (وفي مصر: «خاضع للتأمينات» و«الأجر التأميني» أعلاه). */}
+            {companyCountry === "SA" && (
+              <label className="field checkbox-field">
+                <span>سعودي الجنسية</span>
+                <input
+                  type="checkbox"
+                  checked={form.is_saudi_national}
+                  onChange={(e) => setF("is_saudi_national", e.target.checked)}
+                />
+              </label>
+            )}
+            {companyCountry === "SA" && form.is_saudi_national && (
               <label className="field checkbox-field">
                 <span>
                   نظام GOSI الجديد (تسجيل 3 يوليو 2024 أو بعده — شريحة معاش

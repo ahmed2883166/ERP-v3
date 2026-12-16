@@ -58,7 +58,6 @@ export default function RulesPage() {
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<PayrollRuleSet | null>(null);
 
-  const [country, setCountry] = useState("EG");
   const [name, setName] = useState("");
   const [effectiveFrom, setEffectiveFrom] = useState(today());
   const [effectiveTo, setEffectiveTo] = useState("");
@@ -110,14 +109,14 @@ export default function RulesPage() {
     if (insuranceExpat.maxBase !== "") ex.max_base = Number(insuranceExpat.maxBase);
     if (insuranceExpat.employeeRate !== "") ex.employee_rate = Number(insuranceExpat.employeeRate);
     if (insuranceExpat.employerRate !== "") ex.employer_rate = Number(insuranceExpat.employerRate);
-    if (Object.keys(ex).length) cfg.insurance_expat = ex;
+    // تأمينات الوافدين (GOSI) بند سعودي: لا يُرسل لشركة غير سعودية.
+    if (companyCountry === "SA" && Object.keys(ex).length) cfg.insurance_expat = ex;
     return cfg;
   };
 
   const startEdit = (rs: PayrollRuleSet) => {
     setEditing(rs);
     const cfg = rs.configuration ?? {};
-    setCountry(rs.country);
     setName(rs.name);
     setEffectiveFrom(rs.effective_from);
     setEffectiveTo(rs.effective_to ?? "");
@@ -142,7 +141,6 @@ export default function RulesPage() {
 
   const startCreate = () => {
     setEditing(null);
-    setCountry(companyCountry);
     setName("");
     setEffectiveFrom(today());
     setEffectiveTo("");
@@ -159,7 +157,8 @@ export default function RulesPage() {
     setSaving(true);
     try {
       const body = {
-        country,
+        // البلد يتبع الشركة دائمًا (السيرفر يرفض مجموعة قواعد ببلد آخر).
+        country: companyCountry,
         name,
         effective_from: effectiveFrom,
         effective_to: effectiveTo || null,
@@ -238,7 +237,8 @@ export default function RulesPage() {
           <form className="form-grid" onSubmit={submitRuleSet}>
             <label className="field">
               <span>البلد *</span>
-              <select value={country} onChange={(e) => setCountry(e.target.value)}>
+              {/* بلد المجموعة يتبع بلد الشركة — لا خيار لبلد آخر (السيرفر يرفضه). */}
+              <select value={companyCountry} onChange={() => undefined} disabled>
                 <option value="EG">مصر</option>
                 <option value="SA">السعودية</option>
               </select>
@@ -283,23 +283,29 @@ export default function RulesPage() {
               <span>نسبة صاحب العمل %</span>
               <input type="number" step="0.01" min="0" max="100" value={insurance.employerRate} onChange={(e) => setIns("employerRate", e.target.value)} />
             </label>
-            <h3 className="card-subtitle">تأمينات الوافدين — insurance_expat (السعودية — GOSI)</h3>
-            <label className="field">
-              <span>الحد الأدنى لأجر التأمين</span>
-              <input type="number" step="0.01" min="0" value={insuranceExpat.minBase} onChange={(e) => setInsEx("minBase", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>الحد الأقصى لأجر التأمين</span>
-              <input type="number" step="0.01" min="0" value={insuranceExpat.maxBase} onChange={(e) => setInsEx("maxBase", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>نسبة الموظف %</span>
-              <input type="number" step="0.01" min="0" max="100" value={insuranceExpat.employeeRate} onChange={(e) => setInsEx("employeeRate", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>نسبة صاحب العمل %</span>
-              <input type="number" step="0.01" min="0" max="100" value={insuranceExpat.employerRate} onChange={(e) => setInsEx("employerRate", e.target.value)} />
-            </label>
+            {companyCountry === "SA" && (
+              <h3 className="card-subtitle">تأمينات الوافدين — insurance_expat (السعودية — GOSI)</h3>
+            )}
+            {companyCountry === "SA" && (
+              <>
+                <label className="field">
+                  <span>الحد الأدنى لأجر التأمين</span>
+                  <input type="number" step="0.01" min="0" value={insuranceExpat.minBase} onChange={(e) => setInsEx("minBase", e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>الحد الأقصى لأجر التأمين</span>
+                  <input type="number" step="0.01" min="0" value={insuranceExpat.maxBase} onChange={(e) => setInsEx("maxBase", e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>نسبة الموظف %</span>
+                  <input type="number" step="0.01" min="0" max="100" value={insuranceExpat.employeeRate} onChange={(e) => setInsEx("employeeRate", e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>نسبة صاحب العمل %</span>
+                  <input type="number" step="0.01" min="0" max="100" value={insuranceExpat.employerRate} onChange={(e) => setInsEx("employerRate", e.target.value)} />
+                </label>
+              </>
+            )}
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء مجموعة القواعد"}

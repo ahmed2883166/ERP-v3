@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db.models import Q
 from core.clock import today as clock_today
+from core.country_features import is_feature_available
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -211,9 +212,30 @@ class EmployeeSerializer(ValidatedModelSerializer):
         read_only_fields = ["company", "created_at", "updated_at"]
 
     def validate(self, attrs):
-        """أجر تأمين أقل من الأساسي لا يُحفظ بلا تأكيد صريح من المستخدم."""
+        """أجر تأمين أقل من الأساسي لا يُحفظ بلا تأكيد صريح من المستخدم.
+
+        وبنود الأجور السعودية (الجنسية ونظام GOSI الجديد) لا تُقبل لشركة
+        غير سعودية — من جدول بنود البلد الواحد (core/country_features).
+        """
         attrs = super().validate(attrs)
         instance = self.instance
+        company = attrs.get("company") or getattr(instance, "company", None)
+        if company is None:
+            request = self.context.get("request")
+            company = getattr(getattr(request, "user", None), "company", None)
+        saudi_only = {
+            "is_saudi_national": attrs.get("is_saudi_national", getattr(instance, "is_saudi_national", False)),
+            "is_gosi_new_law": attrs.get("is_gosi_new_law", getattr(instance, "is_gosi_new_law", False)),
+        }
+        if company is not None and not is_feature_available(company.country, "saudi_payroll"):
+            for field, value in saudi_only.items():
+                if value:
+                    raise serializers.ValidationError(
+                        {
+                            field: "«سعودي الجنسية» ونظام GOSI الجديد يخصان الشركات السعودية فقط — "
+                            "لمصر استخدم «خاضع للتأمينات» و«الأجر التأميني».",
+                        }
+                    )
         insured = attrs.get("is_insured", getattr(instance, "is_insured", False))
         wage = attrs.get("insurance_wage", getattr(instance, "insurance_wage", None))
         basic = attrs.get("basic_salary", getattr(instance, "basic_salary", None))
@@ -803,6 +825,10 @@ class PayrollRuleSetSerializer(ValidatedModelSerializer):
                     "configuration": "الضريبة تُدار من جداول ضريبية مؤرخة الإصدار "
                     "(TaxTableVersion) وليس من مجموعة القواعد.",
                 }
+            )
+        if configuration.get("insurance_expat") and not is_feature_available(country, "saudi_payroll"):
+            raise serializers.ValidationError(
+                {"configuration": "تأمينات الوافدين (GOSI) تخص الشركات السعودية فقط."}
             )
         if country == "SA" and configuration.get("tax"):
             raise serializers.ValidationError(

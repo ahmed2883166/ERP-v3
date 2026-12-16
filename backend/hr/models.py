@@ -13,6 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 
+from core.country_features import is_feature_available
 from core.fields import EncryptedCharField
 
 
@@ -297,6 +298,16 @@ class Employee(CompanyScopedModel):
             raise ValidationError({"pension_date": "أدخل تاريخ الإحالة للمعاش عند اختيار موقف معاش."})
         if self.termination_date and self.termination_date < self.hire_date:
             raise ValidationError({"termination_date": "تاريخ انتهاء الخدمة يسبق تاريخ التعيين."})
+        # بنود سعودية (الجنسية ونظام GOSI الجديد) لا تُحفظ لشركة غير سعودية —
+        # من جدول بنود البلد الواحد (core/country_features)، لا شرط محلي.
+        if (
+            self.company_id
+            and (self.is_saudi_national or self.is_gosi_new_law)
+            and not is_feature_available(self.company.country, "saudi_payroll")
+        ):
+            raise ValidationError(
+                {"is_saudi_national": "«سعودي الجنسية» ونظام GOSI الجديد يخصان الشركات السعودية فقط."}
+            )
 
     def __str__(self):
         return f"{self.code} — {self.full_name_ar}"
@@ -830,6 +841,10 @@ class PayrollRuleSet(CompanyScopedModel):
         if self.country != self.company.country:
             raise ValidationError({"country": "بلد مجموعة القواعد يجب أن يطابق بلد الشركة."})
         configuration = self.configuration if isinstance(self.configuration, dict) else {}
+        if configuration.get("insurance_expat") and not is_feature_available(self.country, "saudi_payroll"):
+            raise ValidationError(
+                {"configuration": "تأمينات الوافدين (GOSI) تخص الشركات السعودية فقط."}
+            )
         if self.country == "SA" and configuration.get("tax"):
             raise ValidationError(
                 {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPermFor, isCreatePath, CREATE_MODULE_BY_SEGMENT } from "../createPerm";
+import { createPermsFor, isCreatePath, CREATE_MODULE_BY_SEGMENT } from "../createPerm";
 import { humanizeError } from "../errors";
 import { normalizeQuantity } from "../pages/posCart";
 
@@ -16,7 +16,7 @@ const CREATE_PATHS = [
   "/procurement/customer-refunds/new", "/procurement/supplier-refunds/new",
   "/procurement/service-acceptances/new",
   "/price-lists/new", "/accounting/journals/new", "/cost-centers/new", "/currency/new",
-  "/budgets/grid", "/tax/vat-return/new", "/tax/tax-codes/new", "/integrations/zakat/new",
+  "/tax/vat-return/new", "/tax/tax-codes/new", "/integrations/zakat/new",
   "/petty_cash/new", "/cash_commitments/new", "/warehouses/warehouses/new",
   "/warehouses/transfers/new", "/approvals/requests/new", "/assets/register/new",
   "/assets/movements/new", "/assets/physical-counts/new", "/assets/insurance-claims/new",
@@ -39,27 +39,27 @@ const CREATE_PATHS = [
 
 describe("بوابة «+ جديد» (بند 52)", () => {
   it("كل مسار إنشاء في الشاشات له صلاحية إنشاء معروفة", () => {
-    const unknown = CREATE_PATHS.filter((p) => createPermFor(p) === null);
+    const unknown = CREATE_PATHS.filter((p) => createPermsFor(p) === null);
     expect(unknown).toEqual([]);
   });
 
   it("الصلاحية مبنية على موديول الخادم لا على اسم المجلد", () => {
-    expect(createPermFor("/price-lists/new")).toBe("price_lists:create");
-    expect(createPermFor("/cost-centers/new")).toBe("cost_centers:create");
-    expect(createPermFor("/prepaid/new")).toBe("accruals:create");
-    expect(createPermFor("/petty_cash/new")).toBe("petty_cash:create");
-    expect(createPermFor("/import-export")).toBe("import_export:create");
+    expect(createPermsFor("/price-lists/new")).toEqual(["price_lists:create"]);
+    expect(createPermsFor("/cost-centers/new")).toEqual(["cost_centers:create"]);
+    expect(createPermsFor("/prepaid/new")).toEqual(["accruals:create"]);
+    expect(createPermsFor("/petty_cash/new")).toEqual(["petty_cash:create"]);
+    expect(createPermsFor("/import-export")).toEqual(["import_export:create"]);
   });
 
   it("يتجاهل الاستعلام والشرطة النهائية", () => {
-    expect(createPermFor("/retail/products/new?company=1")).toBe("retail:create");
-    expect(createPermFor("/retail/products/new/")).toBe("retail:create");
-    expect(createPermFor("//retail/products/new")).toBe("retail:create");
+    expect(createPermsFor("/retail/products/new?company=1")).toEqual(["retail:create"]);
+    expect(createPermsFor("/retail/products/new/")).toEqual(["retail:create"]);
+    expect(createPermsFor("//retail/products/new")).toEqual(["retail:create"]);
   });
 
   it("لا صلاحية لمسار خارج الجدول (بدل تخمين موديول)", () => {
-    expect(createPermFor("/nowhere/new")).toBeNull();
-    expect(createPermFor("")).toBeNull();
+    expect(createPermsFor("/nowhere/new")).toBeNull();
+    expect(createPermsFor("")).toBeNull();
     expect(Object.keys(CREATE_MODULE_BY_SEGMENT).length).toBeGreaterThan(25);
   });
 

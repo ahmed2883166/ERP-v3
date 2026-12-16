@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { Link, type LinkProps } from "react-router-dom";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../api";
 import { humanizeError } from "../errors";
-import { createPermFor } from "../createPerm";
+import { canCreateAt } from "../createPerm";
 import { usePermissions } from "../permissions";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 
@@ -57,9 +57,8 @@ export function ErrorBox({ message }: { message: string | null }) {
  */
 export function CreateLink({ to, ...rest }: LinkProps) {
   const { hasPerm, loading } = usePermissions();
-  const perm = createPermFor(String(to));
-  if (loading) return null;
-  if (perm && !hasPerm(perm)) return null;
+  const path = typeof to === "string" ? to : to.pathname ?? "";
+  if (loading || !canCreateAt(path, hasPerm)) return null;
   return <Link to={to} {...rest} />;
 }
 

@@ -38,6 +38,25 @@ describe("CreateLink — بوابة زر «+ جديد» (بند 52)", () => {
     expect(screen.queryByText("+ جديد")).toBeNull();
   });
 
+  it.each([
+    ["/tax/vat-return/new", "tax:manage"],
+    ["/currency/new", "currency:manage"],
+  ])("requires %s's management permission and company-wide scope", (to, manage) => {
+    const { unmount } = renderLink([manage], to);
+    expect(screen.queryByRole("link", { name: "+ جديد" })).toBeNull();
+    unmount();
+    renderLink([manage, "core:branch_all"], to);
+    expect(screen.getByRole("link", { name: "+ جديد" })).toBeVisible();
+  });
+
+  it("uses the Zakat API's tax permission, not an integrations permission", () => {
+    const { unmount } = renderLink(["integrations:manage", "core:branch_all"], "/integrations/zakat/new");
+    expect(screen.queryByRole("link", { name: "+ جديد" })).toBeNull();
+    unmount();
+    renderLink(["tax:manage"], "/integrations/zakat/new");
+    expect(screen.getByRole("link", { name: "+ جديد" })).toBeVisible();
+  });
+
   it("يختفي أثناء تحميل الصلاحيات بدل أن يومض ثم يختفي", () => {
     perms.loading = true;
     render(

@@ -210,7 +210,12 @@ def _adopt_legacy_stock(company, branch, warehouse):
                 (target.quantity * target.average_cost + legacy.quantity * legacy.average_cost) / total_qty
             ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         target.quantity = total_qty
-        target.save(update_fields=["quantity", "average_cost"])
+        # علامة «المتوسط مهيأ» تنتقل مع الدمج: صفر مهيأ (مخزون خُفّض إلى
+        # الصفر) ليس «غير مهيأ» — بلا نقلها يعود _avg_unit_cost() لسعر
+        # الشراء بدل الصفر فتُقرأ تكلفة مخزون غير صحيحة. نفس أسلوب مسار
+        # الدمج في هجرة 0028: any(row.average_cost_initialized ...).
+        target.average_cost_initialized = target.average_cost_initialized or legacy.average_cost_initialized
+        target.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
         _log_legacy_adoption(
             company=company,
             branch=branch,

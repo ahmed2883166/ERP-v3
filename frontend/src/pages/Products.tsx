@@ -31,6 +31,9 @@ export default function ProductsPage() {
   const [isService, setIsService] = useState(false);
   const [barcode, setBarcode] = useState("");
   const [category, setCategory] = useState("");
+  // فئة صنف جديدة من نفس الشاشة: POST /retail/categories/ كان بلا مدخل.
+  const [newCategory, setNewCategory] = useState("");
+  const [savingCategory, setSavingCategory] = useState(false);
   const [salePrice, setSalePrice] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
   const [taxRate, setTaxRate] = useState("0");
@@ -116,6 +119,24 @@ export default function ProductsPage() {
       setFormError(err instanceof Error ? err.message : "تعذّر حذف المنتج");
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  // إضافة فئة صنف من نفس الشاشة (كان الـ API بلا مدخل في الواجهة).
+  const addCategory = async () => {
+    const name = newCategory.trim();
+    if (!name) return;
+    setFormError(null);
+    setSavingCategory(true);
+    try {
+      const created = await apiPost<Category>("/retail/categories/", { name });
+      categories.setData([...(categories.data ?? []), created]);
+      setCategory(String(created.id));
+      setNewCategory("");
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إضافة الفئة");
+    } finally {
+      setSavingCategory(false);
     }
   };
 
@@ -220,6 +241,28 @@ export default function ProductsPage() {
               ))}
             </select>
           </label>
+          {canCreate && (
+            <div className="field">
+              <span>فئة جديدة</span>
+              <div style={{ display: "flex", gap: "0.5rem" }}>
+                <input
+                  style={{ flex: "1 1 auto", minWidth: 0 }}
+                  value={newCategory}
+                  onChange={(e) => setNewCategory(e.target.value)}
+                  placeholder="اسم الفئة"
+                />
+                <Button
+                  variant="outline-secondary"
+                  type="button"
+                  style={{ whiteSpace: "nowrap" }}
+                  disabled={savingCategory || !newCategory.trim()}
+                  onClick={() => void addCategory()}
+                >
+                  {savingCategory ? "جارٍ…" : "+ إضافة فئة"}
+                </Button>
+              </div>
+            </div>
+          )}
           <label className="field">
             <span>سعر البيع *</span>
             <input type="number" step="0.01" min="0" value={salePrice} onChange={(e) => setSalePrice(e.target.value)} required />

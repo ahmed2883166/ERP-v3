@@ -415,9 +415,26 @@ def transition_waybill(
                     created_by=actor,
                     branch=waybill.branch,
                 )
+    previous_status = waybill.status
     waybill.status = target
     waybill.save()
-    _log(actor, waybill.company, "update", "waybill", waybill, display_number(waybill), {"status": target})
+    # حدث انتقال حالة مستقل بالحالة القديمة والجديدة: «مسودة ← مؤكدة»
+    # تُقرأ في سجل المستند بدل حدث «تعديل» بلا اسم حالة عربي.
+    action = {
+        Waybill.Status.CONFIRMED: "confirm",
+        Waybill.Status.IN_TRANSIT: "start",
+        Waybill.Status.DELIVERED: "deliver",
+        Waybill.Status.CANCELLED: "cancel",
+    }.get(target, "update")
+    _log(
+        actor,
+        waybill.company,
+        action,
+        "waybill",
+        waybill,
+        display_number(waybill),
+        {"from_status": previous_status, "to_status": target},
+    )
     return waybill
 
 

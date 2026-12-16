@@ -20,7 +20,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
-import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
@@ -478,7 +478,7 @@ export default function JournalsPage() {
       )}
       {historyDoc && (
         <Card title={`سجل القيد رقم ${historyDoc.number ?? historyDoc.id}`}>
-          <DocumentHistoryPanel endpoint={`/accounting/journals/${historyDoc.id}/history/`} />
+          <DocumentChatter endpoint={`/accounting/journals/${historyDoc.id}/history/`} title="" />
           <div className="form-actions">
             <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق

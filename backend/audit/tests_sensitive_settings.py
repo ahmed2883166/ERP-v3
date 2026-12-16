@@ -115,7 +115,7 @@ class SensitiveSettingsAuditTests(TestCase):
         )
         self.assertEqual(resp.status_code, 200, resp.data)
         entry = self._last("fiscal_year", "update")
-        self.assertEqual(entry.details["changes"], [{"field": "name", "old": "2027", "new": "2027م"}])
+        self.assertEqual(entry.details["changes"], [{"field": "name", "key": "name", "old": "2027", "new": "2027م"}])
 
         resp = self.client.delete(f"/api/core/fiscal-years/{fiscal_year_id}/")
         self.assertEqual(resp.status_code, 204, resp.content)

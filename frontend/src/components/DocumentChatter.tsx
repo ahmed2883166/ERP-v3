@@ -19,7 +19,7 @@ import { Button } from "./Button";
  */
 export function DocumentChatter({
   endpoint,
-  title = "سجل المستند",
+  title,
   defaultTab = "history",
 }: {
   endpoint: string;
@@ -94,9 +94,9 @@ export function DocumentChatter({
   };
 
   return (
-    <section className="chatter" aria-label={title}>
+    <section className="chatter" aria-label={title || "سجل المستند"}>
       <header className="chatter__head">
-        <h4 className="sub-title">{title}</h4>
+        {title ? <h4 className="sub-title">{title}</h4> : <span />}
         <div className="chatter__tabs" role="tablist">
           <button
             type="button"

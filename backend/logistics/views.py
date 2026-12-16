@@ -15,6 +15,8 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.history import DocumentHistoryMixin
+from audit.mixins import AuditLogMixin
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import (
     BranchScopedMixin,
@@ -231,7 +233,25 @@ class RoutePriceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         serializer.save(company=self.get_company())
 
 
-class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "waybill"
+    history_resource_type = "waybill"
+    audit_label_field = "number"
+    audit_fields = (
+        "number",
+        "pickup_date",
+        "delivery_date",
+        "shipper",
+        "owner",
+        "vehicle",
+        "driver",
+        "origin",
+        "destination",
+        "cargo_description",
+        "client_price",
+        "owner_price",
+        "notes",
+    )
     queryset = (
         Waybill.objects.select_related(
             "branch", "shipper", "delegate", "owner", "vehicle", "driver", "sales_invoice", "settlement"
@@ -258,6 +278,7 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         "cancel": EDIT,
         "create_invoice": POST,
         "release_invoice": POST,
+        "history": READ,
     }
 
     def get_queryset(self):
@@ -285,6 +306,7 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     def perform_create(self, serializer):
         fill_branch(serializer, self)
         serializer.save(company=self.get_company(), created_by=self.request.user)
+        self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
         if instance.status != Waybill.Status.DRAFT:

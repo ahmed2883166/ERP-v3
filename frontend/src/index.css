@@ -889,8 +889,12 @@ textarea:focus {
 /* ---------- سجل المستند (chatter) ---------- */
 .chatter {
   margin-top: 1rem;
+  margin-bottom: 1.25rem;
   border-top: 1px solid var(--border);
   padding-top: 0.75rem;
+  /* صف التفاصيل في جدول القائمة خلاياه موسّطة — السجل يُقرأ من بداية
+     السطر لا من وسطه. */
+  text-align: start;
 }
 .chatter__head {
   display: flex;
@@ -974,27 +978,30 @@ textarea:focus {
   white-space: nowrap;
 }
 .chatter__text {
-  margin: 0.15rem 0 0;
+  margin: 0.1rem 0 0;
   font-size: 0.875rem;
+  line-height: 1.5;
 }
 .chatter__note {
   white-space: pre-wrap;
 }
 .chatter__change {
-  display: grid;
-  grid-template-columns: minmax(6rem, auto) 1fr;
-  gap: 0.5rem;
-  margin-top: 0.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  margin-top: 0.25rem;
   font-size: 0.85rem;
   border-top: 1px dashed var(--border);
-  padding-top: 0.3rem;
+  padding-top: 0.25rem;
 }
 .chatter__field {
   color: var(--muted);
+  font-size: 0.78rem;
 }
 .chatter__values {
   min-width: 0;
   overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 .chatter__change del {
   color: var(--danger);

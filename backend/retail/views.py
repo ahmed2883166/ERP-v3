@@ -1061,8 +1061,11 @@ class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScop
         return Response(SalesOrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
 
-class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class SalesOrderViewSet(
+    DocumentHistoryMixin, AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
     audit_resource = "sales_order"
+    history_resource_type = "sales_order"
     audit_fields = (
         "customer",
         "branch",
@@ -1092,6 +1095,7 @@ class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMi
         "confirm": ("retail", "edit"),
         "cancel": ("retail", "edit"),
         "convert_to_invoice": ("retail", "create"),
+        "history": RETAIL_READ,
     }
 
     def get_queryset(self):

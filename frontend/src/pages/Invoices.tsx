@@ -999,7 +999,7 @@ export default function InvoicesPage() {
             ) : (invoices.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد فواتير مطابقة." />
             ) : (
-              <div className="table-wrap">
+              <div className={expandedId ? "table-wrap table-wrap--expanded" : "table-wrap"}>
                 {/* تثبيت عمود الإجراءات وعمود الحالة معًا (sticky-actions). */}
                 <table className={`table${showActions ? " sticky-actions table-dense" : ""}`}>
                   <thead>

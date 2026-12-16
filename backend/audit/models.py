@@ -38,6 +38,9 @@ class AuditLog(models.Model):
         SEND = "send", "إرسال للعميل"
         ACCEPT = "accept", "قبول"
         CONFIRM = "confirm", "تأكيد"
+        # تسليم البوليصة حدث مستقل عن «تأكيد»: السجل يميّز وصول الشحنة
+        # عن اعتماد أمرها.
+        DELIVER = "deliver", "تسليم"
         CONVERT = "convert", "تحويل لمستند آخر"
         CLOSE = "close", "إقفال سنة مالية"
         REOPEN = "reopen", "إعادة فتح سنة مالية"

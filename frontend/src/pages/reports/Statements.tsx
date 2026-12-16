@@ -15,7 +15,7 @@ import { fmtDateDMY } from "../../dates";
 import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
-interface ComparisonLine {
+export interface ComparisonLine {
   current: string;
   prior: string;
   variance: string;
@@ -33,7 +33,7 @@ interface IncomeStatementData {
   net_income: string;
 }
 
-interface IncomeStatementComparison {
+export interface IncomeStatementComparison {
   date_from: string;
   date_to: string;
   compare_year: number;
@@ -54,7 +54,7 @@ interface BalanceSheetData {
   difference: string;
 }
 
-interface BalanceSheetComparison {
+export interface BalanceSheetComparison {
   as_of: string;
   compare_year: number;
   prior_as_of: string;
@@ -70,17 +70,20 @@ function fmtPct(v: string | null): string {
   return `${n > 0 ? "+" : ""}${n.toFixed(2)}%`;
 }
 
-function ComparisonTable({
+export function ComparisonTable({
   rows,
+  showPriorColumns = false,
 }: {
   rows: { label: string; line: ComparisonLine; bold?: boolean }[];
+  /** المستخدم طلب سنة مقارنة: تظهر الأعمدة حتى لو كانت فارغة. */
+  showPriorColumns?: boolean;
 }) {
   // عمود كل خلاياه «—» لا يحمل معلومة: بلا سنة مقارنة تصبح أعمدة
   // السابق/الفرق/التغير كلها شرطات فتبدو الشاشة معطلة. نخفيها فقط
   // حين تفرغ بالكامل، وتظهر فورًا حين تصل بيانات سنة المقارنة.
   // الـAPI يرسل «0.00» لا null حين لا توجد سنة مقارنة، فالصفر يعني فراغًا
   // هنا: عمود كله أصفار ياخد نص عرض الجدول بلا معلومة.
-  const priorEmpty = rows.every((r) => !Number(r.line.prior ?? 0));
+  const priorEmpty = !showPriorColumns && rows.every((r) => !Number(r.line.prior ?? 0));
   const varianceEmpty = priorEmpty || rows.every((r) => !Number(r.line.variance ?? 0));
   const changeEmpty = priorEmpty || rows.every((r) => r.line.change_pct == null);
   return (

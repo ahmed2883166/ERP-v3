@@ -229,15 +229,18 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       m.module === "accounting" ||
       m.module === "currency" ||
       m.module === "budgets" ||
-      m.module === "tax" ||
       m.module === "approvals",
   },
   {
-    key: "sales",
-    label: "المبيعات والمشتريات",
+    key: "taxes",
+    label: "الضرائب",
     test: (m) =>
-      m.module === "purchasing" ||
-      m.module === "procurement" ||
+      m.module === "tax" || ["/reports/payroll-tax", "/reports/sales-tax"].includes(m.path),
+  },
+  {
+    key: "sales",
+    label: "المبيعات",
+    test: (m) =>
       (m.module === "retail" &&
         [
           "/retail/products",
@@ -249,7 +252,24 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
           "/retail/customer-advances",
           "/retail/pos",
         ].includes(m.path)) ||
+      // تقارير المبيعات تبقى تحت قسم المبيعات، لا في قسم التقارير.
+      ["/reports/sales-by-product", "/reports/sales-by-customer", "/reports/sales-by-period"].includes(
+        m.path,
+      ) ||
       m.module === "price_lists",
+  },
+  {
+    key: "purchasing",
+    label: "المشتريات",
+    test: (m) =>
+      m.module === "purchasing" ||
+      m.module === "procurement" ||
+      // تقارير المشتريات تحت قسم المشتريات.
+      [
+        "/reports/purchase-analytics",
+        "/reports/purchase-price-variance",
+        "/reports/top-suppliers",
+      ].includes(m.path),
   },
   {
     key: "inventory",
@@ -267,12 +287,14 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         "/retail/cost-layers",
         "/retail/batches",
         "/retail/nrv-assessments",
+        "/reports/stock",
+        "/reports/stock-ledger",
       ].includes(m.path),
   },
   {
     key: "hr",
     label: "الموارد البشرية",
-    test: (m) => m.module === "hr",
+    test: (m) => m.module === "hr" || m.path === "/reports/social-insurance",
     children: [
       {
         key: "hr-people",

@@ -2361,6 +2361,19 @@ def _trial_balance_result(totals_by_account):
     }
 
 
+def _month_has_activity(company, year, month):
+    """هل للشهر أي سطر قيد فعّال؟ شهر بلا صفوف مخزّنة وبلا حركة يُتخطى
+    بأمان (لا يغيّر افتتاح الشهر المخزّن التالي)، وشهر نشط بلا صفوف
+    مخزّنة يعني أن الأرصدة المخزّنة ناقصة فيُرجَع للحساب الحي."""
+    import datetime
+
+    start = datetime.date(year, month, 1)
+    next_month = datetime.date(year + (month == 12), month % 12 + 1, 1)
+    return (
+        effective_journal_lines(company).filter(entry__entry_date__gte=start, entry__entry_date__lt=next_month).exists()
+    )
+
+
 def _stored_totals(company, date_from, date_to):
     """ميزان المراجعة من الأرصدة الشهرية المخزّنة — أو None إن كان
     النطاق ليس شهورًا كاملة أو كان أي شهر فيه نشاط بلا صفوف مخزّنة
@@ -2378,9 +2391,12 @@ def _stored_totals(company, date_from, date_to):
             AccountPeriodBalance.objects.filter(company=company, year=year, month=month).select_related("account")
         )
         if not stored:
-            # شهر بلا صفوف مخزّنة: يُتخطى، وافتتاح الحساب يأتي من أول شهر
-            # مخزّن له (الشهور السابقة بلا حركة لا تُغيّر الافتتاح). لو
-            # النطاق كله بلا صفوف نرجع None في نهاية الحلقة → حساب حي.
+            # شهر بلا صفوف مخزّنة: شهر ساكن يُتخطى، وافتتاح الحساب يأتي من
+            # أول شهر مخزّن له. أما شهر فيه حركة فغياب صفوفه يعني أرصدة
+            # ناقصة: حركته غائبة من مجاميع النطاق وافتتاحه غائب من أول
+            # شهر مخزّن، فيُرجَع None ليُحسب النطاق حيًا من السطور.
+            if _month_has_activity(company, year, month):
+                return None
             continue
         for row in stored:
             agg = totals.setdefault(

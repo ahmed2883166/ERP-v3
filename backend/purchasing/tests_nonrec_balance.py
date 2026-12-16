@@ -46,9 +46,7 @@ class NonRecoverableTaxWithoutStockLinesTests(TestCase):
         )
 
     def _entry(self, invoice):
-        return JournalEntry.objects.get(
-            company=self.company, source_type="purchase_invoice", source_id=str(invoice.pk)
-        )
+        return JournalEntry.objects.get(company=self.company, source_type="purchase_invoice", source_id=str(invoice.pk))
 
     def test_entry_balances_when_invoice_has_no_inventory_value(self):
         order = PurchaseOrder.objects.create(
@@ -104,9 +102,7 @@ class NonRecoverableTaxWithoutStockLinesTests(TestCase):
         credit = sum((line.credit for line in entry.lines.all()), Decimal("0"))
         self.assertEqual(debit, credit, "القيد غير متوازن — سطر ضريبة غير قابلة للاسترداد سقط")
         # الضريبة غير القابلة للاسترداد (100) تُرسمل على حساب المخزون.
-        inventory_debit = sum(
-            (line.debit for line in entry.lines.all() if line.account.code == "1200"), Decimal("0")
-        )
+        inventory_debit = sum((line.debit for line in entry.lines.all() if line.account.code == "1200"), Decimal("0"))
         self.assertEqual(inventory_debit, Decimal("100.00"))
 
     def test_helper_keeps_amount_when_there_are_no_stock_entries(self):

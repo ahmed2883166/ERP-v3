@@ -6,12 +6,9 @@
 الناقصة والافتراضي الغائب يرفعان رسالة واضحة.
 """
 
-from decimal import Decimal
-
 from assets.models import Asset, AssetCategory
 from accounting.models import ChartOfAccount
 from accounting.services import get_account
-from core.testing import unique_company_name
 
 from .tests import AssetsTestBase
 

@@ -33,9 +33,7 @@ def _account(company, code, name, kind):
 class ProductAccountResolutionTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.medical_inventory = _account(
-            self.company, "1250", "مخزون المواد الطبية", ChartOfAccount.Kind.ASSET
-        )
+        self.medical_inventory = _account(self.company, "1250", "مخزون المواد الطبية", ChartOfAccount.Kind.ASSET)
         self.medical_cogs = _account(self.company, "5010", "تكلفة المواد الطبية", ChartOfAccount.Kind.EXPENSE)
         self.medical_revenue = _account(self.company, "4020", "إيراد المواد الطبية", ChartOfAccount.Kind.REVENUE)
         self.category = Category.objects.create(
@@ -45,9 +43,7 @@ class ProductAccountResolutionTests(TestCase):
             cogs_account=self.medical_cogs,
             revenue_account=self.medical_revenue,
         )
-        self.product = Product.objects.create(
-            company=self.company, name="شاش طبي", sku="MED-1", category=self.category
-        )
+        self.product = Product.objects.create(company=self.company, name="شاش طبي", sku="MED-1", category=self.category)
 
     def test_product_inherits_category_accounts(self):
         accounts = resolve_product_accounts(self.company, product=self.product)
@@ -171,19 +167,15 @@ class ProductPostingAccountsTests(TestCase):
         return invoice
 
     def _entry_totals(self, invoice):
-        entry = JournalEntry.objects.get(
-            company=self.company, source_type="sales_invoice", source_id=str(invoice.pk)
-        )
-        return entry, {
-            (line.account.code, "debit"): line.debit for line in entry.lines.select_related("account")
-        } | {(line.account.code, "credit"): line.credit for line in entry.lines.select_related("account")}
+        entry = JournalEntry.objects.get(company=self.company, source_type="sales_invoice", source_id=str(invoice.pk))
+        return entry, {(line.account.code, "debit"): line.debit for line in entry.lines.select_related("account")} | {
+            (line.account.code, "credit"): line.credit for line in entry.lines.select_related("account")
+        }
 
     def test_sales_invoice_splits_revenue_cogs_inventory_by_category(self):
         invoice = self._invoice([(self.special, 4), (self.normal, 6)])
         post_sales_invoice(invoice, created_by=self.user)
-        entry = JournalEntry.objects.get(
-            company=self.company, source_type="sales_invoice", source_id=str(invoice.pk)
-        )
+        entry = JournalEntry.objects.get(company=self.company, source_type="sales_invoice", source_id=str(invoice.pk))
         lines = {(line.account.code, "debit" if line.debit else "credit"): line for line in entry.lines.all()}
 
         # الإيراد: 4×100 على حساب الفئة و6×100 على 4000.

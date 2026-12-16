@@ -2045,6 +2045,44 @@ def _returns_net_of_wht(returns_qs):
     return totals, wht
 
 
+def purchase_invoices_effective_as_of(company, as_of_date=None, branch=None, supplier=None):
+    """فواتير الشراء الفعّالة كما في تاريخ — مرآة sales_invoices_effective_as_of.
+
+    الفاتورة المعكوسة كانت فعّالة من تاريخها حتى تاريخ عكسها، فأعمار
+    «كما في» تاريخ سابق للعكس تعرضها برصيدها (مطابقة لرصيد 2000 في
+    الأستاذ لذلك التاريخ) وتستبعدها من تاريخ العكس فصاعدًا. بلا تاريخ:
+    المرحّلة فقط.
+    """
+    qs = PurchaseInvoice.objects.filter(company=company)
+    if supplier is not None:
+        qs = qs.filter(supplier=supplier)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if as_of_date is None:
+        return list(qs.filter(status=PurchaseInvoice.Status.POSTED).order_by("invoice_date", "id"))
+    candidates = list(
+        qs.filter(
+            invoice_date__lte=as_of_date,
+            status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
+        )
+        .select_related("journal_entry", "supplier")
+        .order_by("invoice_date", "id")
+    )
+    reversed_rows = [inv for inv in candidates if inv.status == PurchaseInvoice.Status.REVERSED]
+    flips = journal_reversal_flips([inv.journal_entry_id for inv in reversed_rows])
+    return [
+        inv
+        for inv in candidates
+        if inv.status == PurchaseInvoice.Status.POSTED
+        or entry_active_as_of(
+            inv.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=inv.journal_entry.status if inv.journal_entry_id else None,
+        )
+    ]
+
+
 def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
@@ -2058,16 +2096,8 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
 
-    posted = list(
-        PurchaseInvoice.objects.filter(
-            company=company,
-            supplier=supplier,
-            status=PurchaseInvoice.Status.POSTED,
-            **({"branch": branch} if branch is not None else {}),
-        ).order_by("invoice_date", "id")
-    )
-    if as_of_date is not None:
-        posted = [inv for inv in posted if inv.invoice_date <= as_of_date]
+    # فواتير فعّالة كما في التاريخ: المعكوسة داخلة حتى تاريخ عكسها.
+    posted = purchase_invoices_effective_as_of(company, as_of_date=as_of_date, branch=branch, supplier=supplier)
     returns_qs = PurchaseReturn.objects.filter(
         company=company,
         supplier=supplier,

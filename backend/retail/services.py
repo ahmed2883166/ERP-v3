@@ -424,6 +424,48 @@ def _net_allocations_by_refunds(rows, refunds, customer_id):
     return stored, leftover
 
 
+def sales_invoices_effective_as_of(company, as_of_date=None, branch=None, customer=None, payment_method=None):
+    """فواتير البيع الفعّالة كما في تاريخ — مصدر واحد للأعمار ومساعد القيمة الدفترية.
+
+    الفاتورة المعكوسة لا تُحذف من التاريخ: كانت فعّالة من تاريخها حتى
+    تاريخ العكس، فتقرير «كما في» تاريخ سابق للعكس يجب أن يعرضها
+    برصيدها (وإلا خالف رصيد 1100 في الأستاذ لنفس التاريخ)، ومن تاريخ
+    العكس فصاعدًا تُستبعد. سلسلة العكس (عكس العكس) تُقرأ من
+    journal_reversal_flips فتعود الفاتورة فعّالة إن أُعيد عكسها.
+    بلا as_of_date السلوك كما كان: المرحّلة فقط.
+    """
+    qs = SalesInvoice.objects.filter(company=company)
+    if customer is not None:
+        qs = qs.filter(customer=customer)
+    if payment_method is not None:
+        qs = qs.filter(payment_method=payment_method)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if as_of_date is None:
+        return list(qs.filter(status=SalesInvoice.Status.POSTED).order_by("invoice_date", "id"))
+    candidates = list(
+        qs.filter(
+            invoice_date__lte=as_of_date,
+            status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
+        )
+        .select_related("journal_entry", "customer")
+        .order_by("invoice_date", "id")
+    )
+    reversed_rows = [inv for inv in candidates if inv.status == SalesInvoice.Status.REVERSED]
+    flips = journal_reversal_flips([inv.journal_entry_id for inv in reversed_rows])
+    return [
+        inv
+        for inv in candidates
+        if inv.status == SalesInvoice.Status.POSTED
+        or entry_active_as_of(
+            inv.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=inv.journal_entry.status if inv.journal_entry_id else None,
+        )
+    ]
+
+
 def _customer_invoice_carrying_remaining(
     company, customer, as_of_date=None, branch=None, opening_balance=None, prefetched=None
 ):
@@ -465,17 +507,14 @@ def _customer_invoice_carrying_remaining(
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
 
-    posted_qs = SalesInvoice.objects.filter(
-        company=company,
+    # فواتير فعّالة كما في التاريخ: المعكوسة داخلة حتى تاريخ عكسها.
+    posted = sales_invoices_effective_as_of(
+        company,
+        as_of_date=as_of_date,
+        branch=branch,
         customer=customer,
         payment_method=SalesInvoice.PaymentMethod.CREDIT,
-        status=SalesInvoice.Status.POSTED,
-    ).order_by("invoice_date", "id")
-    if as_of_date is not None:
-        posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
-    if branch is not None:
-        posted_qs = posted_qs.filter(branch=branch)
-    posted = list(posted_qs)
+    )
     returns_qs = SalesReturn.objects.filter(
         company=company,
         customer=customer,
@@ -650,16 +689,12 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     from accounting.models import JournalEntry
 
     posted = defaultdict(list)
-    posted_qs = SalesInvoice.objects.filter(
-        company=company,
+    for invoice in sales_invoices_effective_as_of(
+        company,
+        as_of_date=as_of_date,
+        branch=branch,
         payment_method=SalesInvoice.PaymentMethod.CREDIT,
-        status=SalesInvoice.Status.POSTED,
-    ).order_by("invoice_date", "id")
-    if as_of_date is not None:
-        posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
-    if branch is not None:
-        posted_qs = posted_qs.filter(branch=branch)
-    for invoice in posted_qs:
+    ):
         posted[invoice.customer_id].append(invoice)
 
     returns = defaultdict(dict)

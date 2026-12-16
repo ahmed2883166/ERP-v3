@@ -777,15 +777,13 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     بفرعها؛ الرصيد الافتتاحي على مستوى الشركة بلا فرع فيُستبعد من
     أعمار فرع واحد ويظهر في «كل الفروع» فقط.
     """
-    invoices = list(
-        SalesInvoice.objects.filter(
-            company=company,
-            status=SalesInvoice.Status.POSTED,
-            invoice_date__lte=as_of_date,
-            **({"branch": branch} if branch is not None else {}),
-        )
-        .select_related("customer")
-        .order_by("invoice_date", "id")
+    # فواتير فعّالة كما في التاريخ: الفاتورة المعكوسة كانت دينًا حتى
+    # تاريخ عكسها، فتظهر في أعمار تاريخ سابق له برصيدها (مطابقة لرصيد
+    # 1100 في ذلك التاريخ) وتُستبعد من تاريخ العكس فصاعدًا.
+    from retail.services import sales_invoices_effective_as_of
+
+    invoices = sales_invoices_effective_as_of(
+        company, as_of_date=as_of_date, branch=branch, payment_method=SalesInvoice.PaymentMethod.CREDIT
     )
     # الأرصدة بالقيمة الدفترية (لا بالنقد): مساعد القيمة الدفترية
     # يطابق 1100 — فاتورة أجنبية أُعيد تقييمها ثم حُصّل جزء منها
@@ -1245,16 +1243,10 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     الرصيد الافتتاحي أولًا (أقدم دين)؛ والرصيد الافتتاحي المتبقي يُدرج
     في شريحة 90+ يومًا. المتأخر = أرصدة فواتير تجاوزت تاريخ استحقاقها.
     """
-    invoices = list(
-        PurchaseInvoice.objects.filter(
-            company=company,
-            status=PurchaseInvoice.Status.POSTED,
-            invoice_date__lte=as_of_date,
-            **({"branch": branch} if branch is not None else {}),
-        )
-        .select_related("supplier")
-        .order_by("invoice_date", "id")
-    )
+    # مرآة ar_aging: الفاتورة المعكوسة دين قائم حتى تاريخ عكسها.
+    from purchasing.services import purchase_invoices_effective_as_of
+
+    invoices = purchase_invoices_effective_as_of(company, as_of_date=as_of_date, branch=branch)
     # الأرصدة بالقيمة الدفترية (لا بالنقد) — مرآة ar_aging: مساعد
     # القيمة الدفترية يطابق 2000.
     from purchasing.services import _invoice_carrying_remaining

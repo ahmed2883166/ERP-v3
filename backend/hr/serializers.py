@@ -48,6 +48,7 @@ from .models import (
     TaxTable,
     TaxTableVersion,
 )
+from .services import contract_type_matches, resolve_contract_type_filter
 
 # حساب مستحقات المرتبات — بند استقطاع مربوط به لا يُخصم من الموظف.
 PAYROLL_PAYABLE_CODE = "2200"
@@ -1327,6 +1328,7 @@ class SalaryIncreaseLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "employee",
             "employee_name",
             "employee_code",
+            "contract_type",
             "previous_salary",
             "new_salary",
             "history",
@@ -1347,6 +1349,7 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "increase_type",
             "value",
             "scope",
+            "contract_type",
             "department",
             "employees",
             "excluded_employees",
@@ -1382,7 +1385,45 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
                         raise serializers.ValidationError({field: "كل الموظفين يجب أن يتبعوا نفس الشركة."})
         if self.instance and self.instance.status != "draft":
             raise serializers.ValidationError("قرار الزيادة لا يُعدَّل بعد اعتماده.")
+        if company:
+            self._validate_contract_type(attrs, company)
         return attrs
+
+    def _validate_contract_type(self, attrs, company):
+        """نوع العقد يخص بلد الشركة، و«أخرى» اختيار يدوي لا فلتر تلقائي."""
+        contract_type = attrs.get("contract_type")
+        if contract_type is None:
+            contract_type = getattr(self.instance, "contract_type", "")
+        scope = attrs.get("scope") or getattr(self.instance, "scope", SalaryIncreaseDecision.Scope.ALL)
+        code, manual = resolve_contract_type_filter(company, contract_type)
+        if not code:
+            return
+        if manual and scope != SalaryIncreaseDecision.Scope.LIST:
+            raise serializers.ValidationError(
+                {"contract_type": "نوع العقد «أخرى» اختيار يدوي للموظفين؛ اختر النطاق «قائمة موظفين»."}
+            )
+        if scope != SalaryIncreaseDecision.Scope.LIST:
+            return
+        listed = attrs.get("employees")
+        if listed is None:
+            listed = list(self.instance.employees.all()) if self.instance else []
+        outside = [employee for employee in listed if not contract_type_matches(company, employee, code, manual)]
+        if outside:
+            names = "، ".join(f"{employee.code} {employee.full_name_ar}" for employee in outside[:5])
+            more = " وآخرون" if len(outside) > 5 else ""
+            raise serializers.ValidationError(
+                {"employees": f"موظفون خارج نوع العقد المختار: {names}{more}؛ راجع القائمة أو غيّر نوع العقد."}
+            )
+
+
+class SalaryIncreasePreviewSerializer(SalaryIncreaseDecisionSerializer):
+    """معاينة أثر قرار الزيادة: نفس حقول القرار بلا عنوان — لا مستند يُحفظ.
+
+    الحقول المحسوبة وحالة المستند لا معنى لها في معاينة، وغياب العنوان هنا
+    مقصود: المستخدم يعاين قبل أن يسمّي القرار.
+    """
+
+    title = serializers.CharField(required=False, allow_blank=True)
 
 
 class EndOfServiceSettlementSerializer(ValidatedModelSerializer):

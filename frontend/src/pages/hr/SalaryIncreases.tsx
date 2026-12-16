@@ -8,20 +8,37 @@ import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
 
-// قرارات زيادة الراتب الجماعية (فجوة HR 6).
+// قرارات زيادة الراتب الجماعية (فجوة HR 6) — النطاق مربوط بنوع العقد.
 
 interface IncreaseLine {
-  id: number; employee_name: string; previous_salary: string; new_salary: string;
+  id: number; employee_name: string; contract_type?: string; previous_salary: string; new_salary: string;
 }
 interface Decision {
   id: number; title: string; increase_type: string; value: string; scope: string;
+  contract_type?: string;
   effective_year: number; effective_month: number; status: string; lines: IncreaseLine[];
+}
+/** نوع عقد معرّف لبلد الشركة — «أخرى» اختيار يدوي للموظفين لا فلتر تلقائي. */
+interface ContractType { code: string; name_ar: string; manual?: boolean }
+interface PreviewRow {
+  employee: number; code: string; name: string; contract_type: string;
+  previous_salary: string; increase: string; new_salary: string;
+}
+interface PreviewBlocker { employee: number; code: string; name: string; message: string }
+interface Preview {
+  contract_type: string; effective_date: string; count: number;
+  rows: PreviewRow[];
+  totals: { previous: string; increase: string; new: string };
+  blockers: PreviewBlocker[];
 }
 
 const STATUS: Record<string, string> = {
   draft: "مسودة", approved: "معتمد", applied: "مُطبَّق", cancelled: "ملغي",
 };
 const SCOPE: Record<string, string> = { all: "الكل", department: "إدارة", list: "قائمة" };
+const CONTRACT_LABELS: Record<string, string> = {
+  permanent: "دائم", fixed: "محدد المدة", temporary: "مؤقت", part_time: "دوام جزئي",
+};
 
 export default function SalaryIncreasesPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
@@ -41,17 +58,37 @@ export default function SalaryIncreasesPage() {
   const decisions = useLoad<Decision[]>(() => apiGet(`/hr/salary-increase-decisions/?company=${companyId}`), [companyId, reloadKey]);
   const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId}`), [companyId]);
   const departments = useLoad<Department[]>(() => apiGet(`/hr/departments/?company=${companyId}`), [companyId]);
+  // أنواع العقود تأتي من الخادم حسب بلد الشركة: بلد بلا تعريف لا فلتر له.
+  const contractTypes = useLoad<{ country: string; contract_types: ContractType[] }>(
+    () => apiGet("/hr/salary-increase-decisions/contract-types/"), [],
+  );
 
   const now = new Date();
   const [title, setTitle] = useState("");
   const [increaseType, setIncreaseType] = useState("percent");
   const [value, setValue] = useState("");
   const [scope, setScope] = useState("all");
+  const [contractType, setContractType] = useState("");
   const [department, setDepartment] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   const [excluded, setExcluded] = useState<number[]>([]);
   const [year, setYear] = useState(String(now.getFullYear()));
   const [month, setMonth] = useState(String(now.getMonth() + 1));
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+
+  const typeOptions = contractTypes.data?.contract_types ?? [];
+  const namedTypeCodes = typeOptions.filter((t) => !t.manual).map((t) => t.code);
+  const manualType = typeOptions.some((t) => t.code === contractType && t.manual);
+  const contractTypeLabel = (code?: string) =>
+    (code ? CONTRACT_LABELS[code] ?? typeOptions.find((t) => t.code === code)?.name_ar ?? code : "كل الأنواع");
+
+  /** هل الموظف داخل نوع العقد المختار؟ «أخرى» = من نوعه خارج الأنواع المسماة. */
+  const inContractType = (employee: Employee) => {
+    if (!contractType) return true;
+    if (manualType) return !namedTypeCodes.includes(employee.contract_type ?? "");
+    return employee.contract_type === contractType;
+  };
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null); setBusy(true);
@@ -63,41 +100,92 @@ export default function SalaryIncreasesPage() {
   const toggle = (list: number[], setList: (v: number[]) => void, id: number) =>
     setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
+  const pickContractType = (code: string) => {
+    setContractType(code);
+    setPreview(null);
+    const manual = typeOptions.some((t) => t.code === code && t.manual);
+    // «أخرى» اختيار يدوي: النطاق قائمة موظفين، والاختيار محدود بموظفيها.
+    if (manual) setScope("list");
+    const keep = (id: number) => {
+      const emp = (employees.data ?? []).find((e) => e.id === id);
+      if (!emp) return false;
+      if (!code) return true;
+      if (manual) return !namedTypeCodes.includes(emp.contract_type ?? "");
+      return emp.contract_type === code;
+    };
+    setSelected((list) => list.filter(keep));
+    setExcluded((list) => list.filter(keep));
+  };
+
+  const formBody = () => ({
+    increase_type: increaseType,
+    value: Number(value),
+    scope,
+    contract_type: contractType,
+    department: scope === "department" ? Number(department) : null,
+    employees: scope === "list" ? selected : [],
+    excluded_employees: excluded,
+    effective_year: Number(year),
+    effective_month: Number(month),
+  });
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
       await apiPost("/hr/salary-increase-decisions/", {
-        title, increase_type: increaseType, value: Number(value), scope,
+        title,
+        increase_type: increaseType,
+        value: Number(value),
+        scope,
+        contract_type: contractType,
         department: scope === "department" ? Number(department) : null,
         employees: scope === "list" ? selected : [],
         excluded_employees: excluded,
-        effective_year: Number(year), effective_month: Number(month),
+        effective_year: Number(year),
+        effective_month: Number(month),
       });
-      setTitle(""); setValue(""); setSelected([]); setExcluded([]);
+      setTitle(""); setValue(""); setSelected([]); setExcluded([]); setPreview(null);
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/salary-increases");
     });
   };
 
-  const employeePicker = (label: string, list: number[], setList: (v: number[]) => void) => (
-    <div className="field" style={{ gridColumn: "1 / -1" }}>
-      <span>{label}</span>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(15rem, 1fr))", gap: "0.35rem 1rem" }}>
-        {(employees.data ?? []).filter((emp) => emp.status === "active").map((emp) => (
-          <label key={emp.id} style={{ display: "flex", alignItems: "center", gap: "0.4rem", whiteSpace: "nowrap" }}>
-            <input type="checkbox" checked={list.includes(emp.id)} onChange={() => toggle(list, setList, emp.id)} />
-            <span>{emp.full_name_ar} ({emp.code})</span>
-          </label>
-        ))}
+  const runPreview = () => {
+    setError(null); setPreviewBusy(true);
+    apiPost<Preview>("/hr/salary-increase-decisions/preview/", formBody())
+      .then(setPreview)
+      .catch((err) => { setPreview(null); setError(err instanceof Error ? err.message : "تعذّرت المعاينة"); })
+      .finally(() => setPreviewBusy(false));
+  };
+
+  const employeePicker = (label: string, list: number[], setList: (v: number[]) => void) => {
+    const options = (employees.data ?? []).filter((emp) => emp.status === "active" && inContractType(emp));
+    return (
+      <div className="field" style={{ gridColumn: "1 / -1" }}>
+        <span>{label}</span>
+        {options.length === 0 ? (
+          <span className="small muted">لا موظفين نشطين في نوع العقد المختار.</span>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(15rem, 1fr))", gap: "0.35rem 1rem" }}>
+            {options.map((emp) => (
+              <label key={emp.id} style={{ display: "flex", alignItems: "center", gap: "0.4rem", whiteSpace: "nowrap" }}>
+                <input type="checkbox" checked={list.includes(emp.id)} onChange={() => toggle(list, setList, emp.id)} />
+                <span>{emp.full_name_ar} ({emp.code}) — {contractTypeLabel(emp.contract_type)}</span>
+              </label>
+            ))}
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div>
       <PageHeader
         title={isNew ? "قرار زيادة جديد" : "قرارات زيادة الراتب الجماعية"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "نسبة أو مبلغ ثابت بنطاق ومستبعدين وشهر سريان — تُطبَّق مرة واحدة وتسري من شهرها فقط"}
+        subtitle={isNew
+          ? "نوع العقد يحدد من يدخل القرار، والحساب يجري على الراتب الأساسي لموظفي هذا النوع — ترجع للقائمة بعد الحفظ"
+          : "نسبة أو مبلغ ثابت بنطاق ونوع عقد ومستبعدين وشهر سريان — تُطبَّق مرة واحدة وتسري من شهرها فقط"}
       />
       <ErrorBox message={error} />
       {isNew && canCreate && (
@@ -105,30 +193,82 @@ export default function SalaryIncreasesPage() {
           <form className="form-grid" onSubmit={submit}>
             <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
             <label className="field"><span>النوع</span>
-              <select value={increaseType} onChange={(e) => setIncreaseType(e.target.value)}>
+              <select value={increaseType} onChange={(e) => { setIncreaseType(e.target.value); setPreview(null); }}>
                 <option value="percent">نسبة مئوية من الأساسي</option>
                 <option value="fixed">مبلغ ثابت</option>
               </select></label>
-            <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
+            <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => { setValue(e.target.value); setPreview(null); }} required /></label>
+            {typeOptions.length > 0 && (
+              <label className="field"><span>نوع العقد *</span>
+                <select value={contractType} onChange={(e) => pickContractType(e.target.value)} required>
+                  <option value="">— اختر نوع العقد —</option>
+                  {typeOptions.map((t) => <option key={t.code} value={t.code}>{t.name_ar}</option>)}
+                </select></label>
+            )}
             <label className="field"><span>النطاق</span>
-              <select value={scope} onChange={(e) => setScope(e.target.value)}>
-                <option value="all">كل الموظفين</option>
+              <select value={scope} onChange={(e) => { setScope(e.target.value); setPreview(null); }} disabled={manualType}>
+                <option value="all">كل موظفي هذا النوع</option>
                 <option value="department">إدارة محددة</option>
                 <option value="list">قائمة موظفين</option>
               </select></label>
+            {manualType && (
+              <div className="field" style={{ gridColumn: "1 / -1" }}>
+                <span className="small muted">نوع العقد «أخرى» لا يُفلتر تلقائيًا: علّم الموظفين بنفسك من القائمة بالأسفل.</span>
+              </div>
+            )}
             {scope === "department" && (
               <label className="field"><span>الإدارة *</span>
-                <select value={department} onChange={(e) => setDepartment(e.target.value)} required>
+                <select value={department} onChange={(e) => { setDepartment(e.target.value); setPreview(null); }} required>
                   <option value="">— اختر الإدارة —</option>
                   {(departments.data ?? []).map((d) => <option key={d.id} value={String(d.id)}>{d.name_ar}</option>)}
                 </select></label>
             )}
-            <label className="field"><span>شهر السريان *</span><input type="number" min="1" max="12" value={month} onChange={(e) => setMonth(e.target.value)} required /></label>
-            <label className="field"><span>سنة السريان *</span><input type="number" value={year} onChange={(e) => setYear(e.target.value)} required /></label>
-            {scope === "list" && employeePicker("الموظفون المشمولون", selected, setSelected)}
+            <label className="field"><span>شهر السريان *</span><input type="number" min="1" max="12" value={month} onChange={(e) => { setMonth(e.target.value); setPreview(null); }} required /></label>
+            <label className="field"><span>سنة السريان *</span><input type="number" value={year} onChange={(e) => { setYear(e.target.value); setPreview(null); }} required /></label>
+            {(scope === "list" || manualType) && employeePicker("الموظفون المشمولون", selected, setSelected)}
             {employeePicker("المستبعدون", excluded, setExcluded)}
-            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button><Link className="btn btn-outline-secondary" to="/hr/salary-increases">رجوع للقائمة</Link></div>
+            <div className="form-actions">
+              <Button variant="outline-secondary" type="button" disabled={previewBusy || !contractType || !value} onClick={runPreview}>
+                {previewBusy ? "جارٍ الحساب…" : "معاينة الأثر"}
+              </Button>
+              <button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button>
+              <Link className="btn btn-outline-secondary" to="/hr/salary-increases">رجوع للقائمة</Link>
+            </div>
           </form>
+        </Card>
+      )}
+      {isNew && preview && (
+        <Card title={`معاينة الأثر — ${contractTypeLabel(preview.contract_type)} (${preview.count} موظف)`}>
+          {preview.blockers.length > 0 && (
+            <div className="small" style={{ color: "var(--bs-danger)", marginBottom: "0.5rem" }}>
+              {preview.blockers.map((b) => `${b.code} ${b.name}: ${b.message}`).join(" | ")}
+            </div>
+          )}
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>الكود</th><th>الموظف</th><th>نوع العقد</th><th>الأساسي قبل</th><th>الزيادة</th><th>الأساسي بعد</th></tr></thead>
+            <tbody>
+              {preview.rows.length === 0 && <TableEmpty colSpan={6} text="لا موظفين في نطاق هذا القرار." />}
+              {preview.rows.map((row) => (
+                <tr key={row.employee}>
+                  <td>{row.code}</td>
+                  <td>{row.name}</td>
+                  <td>{contractTypeLabel(row.contract_type)}</td>
+                  <td className="num">{fmtMoney(row.previous_salary)}</td>
+                  <td className="num">{fmtMoney(row.increase)}</td>
+                  <td className="num">{fmtMoney(row.new_salary)}</td>
+                </tr>
+              ))}
+              {preview.rows.length > 0 && (
+                <tr>
+                  <th colSpan={3}>الإجمالي</th>
+                  <th className="num">{fmtMoney(preview.totals.previous)}</th>
+                  <th className="num">{fmtMoney(preview.totals.increase)}</th>
+                  <th className="num">{fmtMoney(preview.totals.new)}</th>
+                </tr>
+              )}
+            </tbody>
+          </table></div>
+          <div className="small muted">معاينة فقط — لم يُحفظ شيء. الأساسي هو الراتب الساري قبل شهر السريان بيوم.</div>
         </Card>
       )}
       {!isNew && (
@@ -139,15 +279,16 @@ export default function SalaryIncreasesPage() {
         </div>
         {decisions.loading ? <Loading /> : decisions.error ? <ErrorBox message={decisions.error} /> : (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>العنوان</th><th>الزيادة</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th><th>سجل</th></tr></thead>
+            <thead><tr><th>العنوان</th><th>الزيادة</th><th>نوع العقد</th><th>النطاق</th><th>السريان</th><th>الحالة</th><th>إجراءات</th><th>سجل</th></tr></thead>
             <tbody>
               {(decisions.data ?? []).length === 0 && (
-                <TableEmpty colSpan={7} text="لا توجد بيانات بعد." />
+                <TableEmpty colSpan={8} text="لا توجد بيانات بعد." />
               )}
               {(decisions.data ?? []).map((d) => (
                 <tr key={d.id}>
                   <td>{d.title}</td>
                   <td className="num">{d.increase_type === "percent" ? `${d.value}%` : fmtMoney(d.value)}</td>
+                  <td>{contractTypeLabel(d.contract_type)}</td>
                   <td>{SCOPE[d.scope] ?? d.scope}</td>
                   <td>{d.effective_month}/{d.effective_year}</td>
                   <td>{STATUS[d.status] ?? d.status}</td>

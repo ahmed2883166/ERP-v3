@@ -121,9 +121,7 @@ def assert_feature_available(country, code):
         return
     meta = feature(code)
     allowed = "، ".join(country_name(c) for c in meta["countries"])
-    raise CountryFeatureError(
-        f"«{meta['name_ar']}» يخص {allowed} فقط — شركة {country_name(country)} لا تستخدمه."
-    )
+    raise CountryFeatureError(f"«{meta['name_ar']}» يخص {allowed} فقط — شركة {country_name(country)} لا تستخدمه.")
 
 
 def menu_visible(country, menu):

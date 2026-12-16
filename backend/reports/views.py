@@ -113,8 +113,8 @@ class _ReportView(APIView):
 
 class SubcontractorPayablesView(_ReportView):
     """التزامات مقاولي الباطن (2000 + المحجوز 2300) — قراءة فقط."""
-    required_activity = "contracting"
 
+    required_activity = "contracting"
 
     def get(self, request):
         company, err = _get_company(request)
@@ -140,8 +140,8 @@ class FxReclassReviewView(_ReportView):
 
 class StockLedgerView(_ReportView):
     """دفتر حركة المخزون: كل حركة برصيدها بعدها، مطابقة الطبقات، وتقييم NRV."""
-    required_activity = "retail"
 
+    required_activity = "retail"
 
     def get(self, request):
         company, err = _get_company(request)
@@ -324,8 +324,8 @@ class ArAgingView(_ReportView):
 
 class MedicalReceivablesAgingView(_ReportView):
     """أعمار ذمم المرضى وشركات التأمين — مكمّل لأعمار ذمم العملاء."""
-    required_activity = "medical"
 
+    required_activity = "medical"
 
     def get(self, request):
         company, err = _get_company(request)

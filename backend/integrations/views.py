@@ -198,9 +198,7 @@ class IntegrationSettingsView(APIView):
         if error:
             return error
         return Response(
-            IntegrationSettingsSerializer(
-                get_settings(company), context={"company": company, "request": request}
-            ).data
+            IntegrationSettingsSerializer(get_settings(company), context={"company": company, "request": request}).data
         )
 
     def patch(self, request):

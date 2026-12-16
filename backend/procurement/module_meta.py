@@ -20,17 +20,25 @@ MODULE_META = {
             "path": "/procurement/requisitions",
             "icon": "order",
         },
-        {"key": "landed-costs", "label_ar": "التكاليف الإضافية", "path": "/procurement/landed-costs", "activity": "retail", "icon": "cost"},
+        {
+            "key": "landed-costs",
+            "label_ar": "التكاليف الإضافية",
+            "path": "/procurement/landed-costs",
+            "activity": "retail",
+            "icon": "cost",
+        },
         {
             "key": "customer-refunds",
             "label_ar": "استرداد نقدي للعملاء",
-            "path": "/procurement/customer-refunds", "activity": "retail",
+            "path": "/procurement/customer-refunds",
+            "activity": "retail",
             "icon": "refund",
         },
         {
             "key": "supplier-refunds",
             "label_ar": "استرداد نقدي من الموردين",
-            "path": "/procurement/supplier-refunds", "activity": "retail",
+            "path": "/procurement/supplier-refunds",
+            "activity": "retail",
             "icon": "refund",
         },
         {

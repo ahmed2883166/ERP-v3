@@ -71,9 +71,7 @@ class EgyptTaxScreensTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_wht_report_is_available(self):
-        resp = self.client.get(
-            WHT_REPORT_URL, {"date_from": str(self.month_start), "date_to": str(self.month_end)}
-        )
+        resp = self.client.get(WHT_REPORT_URL, {"date_from": str(self.month_start), "date_to": str(self.month_end)})
         self.assertEqual(resp.status_code, 200, resp.content)
 
 
@@ -111,9 +109,7 @@ class SaudiTaxScreensTests(TestCase):
         self.assertIn("خصم المنبع", str(resp.data["detail"]))
 
     def test_wht_report_is_rejected(self):
-        resp = self.client.get(
-            WHT_REPORT_URL, {"date_from": str(self.month_start), "date_to": str(self.month_end)}
-        )
+        resp = self.client.get(WHT_REPORT_URL, {"date_from": str(self.month_start), "date_to": str(self.month_end)})
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_tax_codes_screen_stays_open_for_every_country(self):

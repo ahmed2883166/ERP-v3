@@ -204,9 +204,7 @@ class WithholdingTaxRateViewSet(
         return super().list(request, *args, **kwargs)
 
 
-class VatReturnViewSet(
-    CountryFeatureViewMixin, _CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet
-):
+class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """إقرارات القيمة المضافة — بند مصري: شركة غير مصرية تُرفض (400).
 
     قراءة بصلاحية tax:view، وكتابة لصاحب نطاق الشركة كلها.

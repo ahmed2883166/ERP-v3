@@ -59,9 +59,7 @@ def assert_activity_active(company, activity):
     from modules.registry import ACTIVITIES
 
     name = next((a.get("name_ar") for a in ACTIVITIES if a["code"] == activity), activity)
-    raise ActivityScopeError(
-        f"هذه الشاشة تخص نشاط «{name}» — فعّل النشاط للشركة أولًا."
-    )
+    raise ActivityScopeError(f"هذه الشاشة تخص نشاط «{name}» — فعّل النشاط للشركة أولًا.")
 
 
 def menu_visible_for_company(company, menu):

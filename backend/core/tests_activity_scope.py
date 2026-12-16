@@ -89,9 +89,7 @@ class ActivityMenuScopeTests(TestCase):
             {"key": "sales", "activity": "retail"},
             {"key": "core"},
         ]
-        self.assertEqual(
-            [m["key"] for m in visible_menus_for_company(self.retail_company, menus)], ["sales", "core"]
-        )
+        self.assertEqual([m["key"] for m in visible_menus_for_company(self.retail_company, menus)], ["sales", "core"])
 
     def test_activity_rule(self):
         self.assertTrue(company_has_activity(self.retail_company, "retail"))

@@ -223,6 +223,10 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             # False نصًا كانت تعني تأكيدًا سابقًا؛ الآن Boolean صريح.
             confirm_negative_treasury=True if data.get("confirm_negative_treasury") else None,
             active_branch=active_branch,
+            # الواجهة تمرّر دائمًا Boolean صريحًا: تحصيل وارد قبل الاستحقاق
+            # بلا confirm_early_collection=true يرجع 409 بتحذير.
+            confirm_early_collection=bool(data.get("confirm_early_collection")),
+            early_collection_reason=data.get("early_collection_reason") or "",
         )
         return Response(ChequeSerializer(cheque).data)
 

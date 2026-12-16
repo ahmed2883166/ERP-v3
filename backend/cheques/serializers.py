@@ -186,6 +186,9 @@ class ChequeClearSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seriali
     clear_date = serializers.DateField(required=False, allow_null=True)
     allocations = ChequeAllocationSerializer(many=True, required=False, allow_null=True, default=list)
     confirm_negative_treasury = serializers.BooleanField(required=False, allow_null=True, default=None)
+    # تحصيل شيك وارد قبل استحقاقه: تأكيد صريح وسبب اختياري يُسجَّل.
+    confirm_early_collection = serializers.BooleanField(required=False, default=False)
+    early_collection_reason = serializers.CharField(required=False, allow_blank=True, max_length=300, default="")
 
     def validate_treasury_account(self, value):
         if value is not None and value.kind != TreasuryAccount.Kind.BANK:

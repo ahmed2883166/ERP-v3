@@ -242,6 +242,8 @@ class BackupDownloadView(_SystemBackupBase):
     """
 
     permission_classes = [IsAuthenticated, ModulePermission, SystemBackupAdmin, SystemSuperuserOnly]
+    # صلاحية منفصلة عن عرض الشاشة: التحميل وحده والاستعادة وحدها (قرار 16/12).
+    required_permission = ("backup", "download")
     system_admin_denied_message = services.system_admin_message(services.ACTION_DOWNLOAD)
 
     def get(self, request):
@@ -301,6 +303,8 @@ class AutoBackupDownloadView(_SystemBackupBase):
     """
 
     permission_classes = [IsAuthenticated, ModulePermission, SystemBackupAdmin, SystemSuperuserOnly]
+    # صلاحية منفصلة عن عرض الشاشة: التحميل وحده والاستعادة وحدها (قرار 16/12).
+    required_permission = ("backup", "download")
     system_admin_denied_message = services.system_admin_message(services.ACTION_DOWNLOAD)
 
     def get(self, request, filename):
@@ -342,6 +346,8 @@ class BackupRestoreView(_SystemBackupBase):
     /restore/confirm/ وحده، بكلمة سر مشرف عام + اسم قاعدة البيانات مكتوبًا.
     """
 
+    # صلاحية منفصلة عن عرض الشاشة: التحميل وحده والاستعادة وحدها (قرار 16/12).
+    required_permission = ("backup", "restore")
     system_admin_denied_message = services.system_admin_message(services.ACTION_RESTORE)
 
     def post(self, request):
@@ -386,6 +392,8 @@ class BackupRestoreConfirmView(_SystemBackupBase):
     المحجوز. سجل التدقيق يُكتب قبل التبديل وبعده.
     """
 
+    # صلاحية منفصلة عن عرض الشاشة: التحميل وحده والاستعادة وحدها (قرار 16/12).
+    required_permission = ("backup", "restore")
     system_admin_denied_message = services.system_admin_message(services.ACTION_RESTORE)
 
     def post(self, request):

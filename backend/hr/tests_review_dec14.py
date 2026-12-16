@@ -23,6 +23,9 @@ from permissions.services import assign_role
 
 HR_BRANCH_PERMISSIONS = [
     ("hr", "view"),
+    # شاشة المرتبات صلاحية مستقلة (قرار 16/12): مستخدم موارد بشرية في فرع
+    # يرى دورات شركته يحتاجها صراحةً.
+    ("hr", "view_payroll"),
     ("hr", "create"),
     ("hr", "edit"),
     ("hr", "post"),

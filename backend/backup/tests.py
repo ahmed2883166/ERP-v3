@@ -166,11 +166,11 @@ class BackupTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["database"], db_settings()["NAME"])
         self.assertTrue(resp.data["pg_tools"]["pg_dump"])
-        # المشاهد يرى الحالة دون قائمة النسخ التلقائية (ملفات كاملة).
+        # «مشاهدة فقط» لا يرى شاشة النسخ أصلًا (قرار 16/12): backup:view
+        # صلاحية صريحة لا تأتي مع صلاحيات العرض العامة.
         self.client.force_authenticate(user=self.viewer)
         resp = self.client.get("/api/backup/status/")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.data["auto_backups"], [])
+        self.assertEqual(resp.status_code, 403, resp.content)
 
     def test_download_is_real_pg_dump(self):
         # نسخة القاعدة كاملة (كل الشركات): المشرف العام وحده — تغيير مقصود

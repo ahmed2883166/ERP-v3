@@ -56,7 +56,16 @@ class BackupSystemAdminTests(TestCase):
 
         # دور فرعي: backup:manage مسندة لفرع واحد فقط — نفس ثغرة التقرير.
         self.branch_role = Role.objects.create(company=self.company, code="branch_backup", name_ar="مسؤول نسخ فرعي")
-        _grant(self.branch_role, [("core", "view"), ("backup", "view"), ("backup", "manage")])
+        _grant(
+            self.branch_role,
+            [
+                ("core", "view"),
+                ("backup", "view"),
+                ("backup", "manage"),
+                ("backup", "download"),
+                ("backup", "restore"),
+            ],
+        )
         self.branch_user = User.objects.create_user(
             username="branch-backup",
             password="pass12345",
@@ -67,7 +76,16 @@ class BackupSystemAdminTests(TestCase):
 
         # دور عام بلا فرع: إداري على مستوى الشركة (بلا core:branch_all).
         self.general_role = Role.objects.create(company=self.company, code="general_backup", name_ar="مسؤول نسخ عام")
-        _grant(self.general_role, [("core", "view"), ("backup", "view"), ("backup", "manage")])
+        _grant(
+            self.general_role,
+            [
+                ("core", "view"),
+                ("backup", "view"),
+                ("backup", "manage"),
+                ("backup", "download"),
+                ("backup", "restore"),
+            ],
+        )
         self.general_user = User.objects.create_user(
             username="general-backup",
             password="pass12345",

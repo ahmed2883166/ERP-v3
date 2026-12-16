@@ -19,7 +19,8 @@ PER_MODULE_ACTIONS = {
     "modules": ["view", "manage"],
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
-    "hr": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    # view_payroll: شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12).
+    "hr": ["view", "view_payroll", "create", "edit", "delete", "post", "reverse", "approve"],
     "partners": ["view", "create", "edit", "delete"],
     "retail": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "purchasing": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
@@ -33,7 +34,8 @@ PER_MODULE_ACTIONS = {
     "accruals": ["view", "create", "edit", "delete", "post", "reverse"],
     "cost_centers": ["view", "create", "edit", "delete"],
     "audit": ["view"],
-    "backup": ["view", "manage"],
+    # ثلاث صلاحيات منفصلة (قرار 16/12): رؤية الشاشة/القائمة، التحميل، الاستعادة.
+    "backup": ["view", "manage", "download", "restore"],
     "printing": ["view", "manage"],
     "alerts": ["view", "manage"],
     "notifications": ["view", "manage"],
@@ -311,7 +313,9 @@ def seed_default_roles(company):
         roles[code] = role
 
     all_permissions = list(Permission.objects.all())
-    view_permissions = [p for p in all_permissions if p.action == "view"]
+    # «مشاهدة فقط» لا ترى المرتبات ولا النسخ الاحتياطي افتراضيًا (قرار 16/12):
+    # كلتاهما صلاحية صريحة تُمنح على حدة، لا تأتي مع بقية صلاحيات العرض.
+    view_permissions = [p for p in all_permissions if p.action == "view" and p.module.code not in ("backup",)]
 
     def _grant(role, permissions):
         for perm in permissions:
@@ -325,7 +329,36 @@ def seed_default_roles(company):
     }
     for code, permissions in wanted.items():
         _grant(roles[code], permissions)
+    _grant_split_permissions_to_existing_roles(roles)
     return roles
+
+
+def _grant_split_permissions_to_existing_roles(roles):
+    """الأدوار القائمة تحتفظ بسلوكها بعد فصل الصلاحيات.
+
+    من كان يرى المرتبات بـhr:view يأخذ hr:view_payroll، ومن كان يدير النسخ
+    بـbackup:manage يأخذ التحميل والاستعادة. «مشاهدة فقط» مستثنى: قرار
+    16/12 أن المرتبات والنسخ لا تُرى فيه افتراضيًا.
+    """
+    codes = {
+        code: {rp.permission.code for rp in role.role_permissions.select_related("permission__module")}
+        for code, role in roles.items()
+    }
+    for code, role in roles.items():
+        if code == "viewer":
+            continue
+        pairs = set()
+        if "hr:view" in codes[code]:
+            pairs.add(("hr", "view_payroll"))
+        if "backup:manage" in codes[code]:
+            pairs.add(("backup", "download"))
+            pairs.add(("backup", "restore"))
+        if not pairs:
+            continue
+        for module_code, action in sorted(pairs):
+            permission = Permission.objects.filter(module__code=module_code, action=action).first()
+            if permission is not None:
+                RolePermission.objects.get_or_create(role=role, permission=permission)
 
 
 def assign_role(user, role, company, branch=None, *, actor=None):

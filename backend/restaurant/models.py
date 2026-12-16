@@ -1,8 +1,9 @@
 """نماذج المطعم — موديول مثال: صنف قائمة + طلب طاولة (بيانات أساسية فقط)."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import models
+from django.utils import timezone
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
@@ -43,6 +44,8 @@ class RestaurantOrder(models.Model):
         PREPARING = "PREPARING", "قيد التحضير"
         SERVED = "SERVED", "تم التقديم"
         PAID = "PAID", "مدفوع"
+        PARTIALLY_RETURNED = "PARTIALLY_RETURNED", "مرتجع جزئي"
+        RETURNED = "RETURNED", "مرتجع"
         CANCELLED = "CANCELLED", "ملغي"
 
     company = models.ForeignKey(
@@ -64,8 +67,13 @@ class RestaurantOrder(models.Model):
         related_name="restaurant_orders",
     )
     table_number = models.CharField("رقم الطاولة", max_length=16)
-    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.PENDING)
+    status = models.CharField("الحالة", max_length=20, choices=Status.choices, default=Status.PENDING)
     total_amount = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    # الإجمالي قبل الضريبة والضريبة نفسها: يُحسبان من بنود الطلب عند
+    # الدفع ويُخزنان مع الطلب، فالفاتورة/القيد لا يعتمدان على إعادة حساب
+    # لحظية تتغير لو عُدّل صنف أو سعره بعد الدفع.
+    subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
+    tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
     # عند الانتقال إلى «مدفوع» تُنشأ حركة خزينة (قبض) بقيدها:
     # مدين الخزينة / دائن إيرادات المبيعات. الحقل يحفظ الحركة نفسها
@@ -87,3 +95,113 @@ class RestaurantOrder(models.Model):
 
     def __str__(self):
         return f"طاولة {self.table_number} — {self.get_status_display()}"
+
+
+class RestaurantOrderLine(models.Model):
+    """بند طلب: صنف من القائمة بكمية وسعر ونسبة ضريبة.
+
+    الطلب كان إجماليه رقمًا مكتوبًا يدويًا بلا بنود، فلا يمكن حساب ضريبة
+    على بنوده ولا ترجيع صنف بعينه. البند هو أساس الاثنين: ضريبة كل سطر
+    بنسبته، والمرتجع الجزئي بكمية من سطر محدد.
+    """
+
+    order = models.ForeignKey(
+        RestaurantOrder,
+        on_delete=models.CASCADE,
+        related_name="lines",
+        verbose_name="الطلب",
+    )
+    menu_item = models.ForeignKey(
+        MenuItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="order_lines",
+        verbose_name="الصنف",
+    )
+    description = models.CharField("البيان", max_length=128, blank=True)
+    quantity = models.DecimalField("الكمية", max_digits=12, decimal_places=3, default=Decimal("1"))
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY, default=Decimal("0"))
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # ما رُجّع من هذا البند: لا يتجاوز الكمية، والباقي وحده قابل للترجيع.
+    returned_quantity = models.DecimalField("المرتجع من الكمية", max_digits=12, decimal_places=3, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند طلب"
+        verbose_name_plural = "بنود الطلبات"
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.description or self.menu_item_id} × {self.quantity}"
+
+    @property
+    def line_subtotal(self) -> Decimal:
+        return (self.quantity or Decimal("0")) * (self.unit_price or Decimal("0"))
+
+    @property
+    def line_tax(self) -> Decimal:
+        return (self.line_subtotal * (self.tax_rate or Decimal("0")) / Decimal("100")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+
+class RestaurantOrderReturn(models.Model):
+    """مرتجع على طلب مدفوع: قيد عكس على نفس خزينة القبض، مرة واحدة لكل مرتجع.
+
+    المرتجع جزئي بالبنود: كمية من بند أو أكثر، ويُعكس نصيبها وحده — إيراد
+    وضريبة وخزينة. الحركة المحفوظة هنا هي ما يمنع ترحيل نفس المرتجع مرتين.
+    """
+
+    order = models.ForeignKey(
+        RestaurantOrder,
+        on_delete=models.CASCADE,
+        related_name="returns",
+        verbose_name="الطلب",
+    )
+    return_date = models.DateField("تاريخ المرتجع", default=timezone.localdate)
+    subtotal = models.DecimalField("قبل الضريبة", **MONEY, default=Decimal("0"))
+    tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
+    total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    reason = models.CharField("السبب", max_length=255, blank=True)
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="restaurant_order_return",
+        verbose_name="حركة الخزينة",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مرتجع طلب"
+        verbose_name_plural = "مرتجعات الطلبات"
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"مرتجع طلب {self.order_id} — {self.total}"
+
+
+class RestaurantOrderReturnLine(models.Model):
+    """كمية مرتجعة من بند واحد داخل مرتجع."""
+
+    return_document = models.ForeignKey(
+        RestaurantOrderReturn,
+        on_delete=models.CASCADE,
+        related_name="lines",
+        verbose_name="المرتجع",
+    )
+    order_line = models.ForeignKey(
+        RestaurantOrderLine,
+        on_delete=models.PROTECT,
+        related_name="return_lines",
+        verbose_name="بند الطلب",
+    )
+    quantity = models.DecimalField("الكمية", max_digits=12, decimal_places=3)
+    subtotal = models.DecimalField("قبل الضريبة", **MONEY, default=Decimal("0"))
+    tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند مرتجع"
+        verbose_name_plural = "بنود المرتجع"
+        ordering = ["id"]

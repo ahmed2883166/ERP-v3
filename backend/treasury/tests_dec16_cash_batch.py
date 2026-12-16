@@ -61,8 +61,11 @@ class RestaurantOrderTreasuryReversalTests(_Base):
     """البند 5: طلب مطعم مدفوع 500 — عكس حركته من الخزينة مرفوض."""
 
     def _paid_order(self):
+        # الفرع إلزامي للقبض: الطلب بلا فرع لا يُقبض له (تغيير مقصود
+        # ١٦ ديسمبر مع ربط طلب المطعم بفرعه — كان يقبض من خزينة أي فرع).
         order = RestaurantOrder.objects.create(
             company=self.company,
+            branch=self.branch,
             table_number="9",
             status=RestaurantOrder.Status.PAID,
             total_amount=Decimal("500"),

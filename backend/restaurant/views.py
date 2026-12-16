@@ -6,7 +6,9 @@
 """
 
 from rest_framework import viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.response import Response
 
 from audit.services import audit_changes, audit_values, log_action
 from core.permissions import (
@@ -18,7 +20,7 @@ from core.permissions import (
 )
 
 from .models import MenuItem, RestaurantOrder
-from .services import RestaurantPostingError, post_restaurant_order
+from .services import RestaurantPostingError, post_restaurant_order, return_restaurant_order
 from .serializers import MenuItemSerializer, RestaurantOrderSerializer
 
 READ = ("restaurant", "view")
@@ -29,10 +31,11 @@ EDIT = {
     "update": ("restaurant", "edit"),
     "partial_update": ("restaurant", "edit"),
     "destroy": ("restaurant", "delete"),
+    "returns": ("restaurant", "edit"),
 }
 
 # حقول الطلب التي تُلتقط في سجل التدقيق: ماذا كان الطلب وما صار.
-ORDER_AUDIT_FIELDS = ("table_number", "status", "total_amount", "branch_id", "notes")
+ORDER_AUDIT_FIELDS = ("table_number", "status", "subtotal", "tax_total", "total_amount", "branch_id", "notes")
 
 # مراحل الطلب بالترتيب. الحالة لا ترجع لمرحلة سابقة، والمدفوع والملغي
 # حالتان نهائيتان لا تُعدَّلان — وإلا صار المدفوع قيد الانتظار بلا أثر.
@@ -41,15 +44,30 @@ _STATUS_RANK = {
     RestaurantOrder.Status.PREPARING: 1,
     RestaurantOrder.Status.SERVED: 2,
     RestaurantOrder.Status.PAID: 3,
+    RestaurantOrder.Status.PARTIALLY_RETURNED: 4,
+    RestaurantOrder.Status.RETURNED: 5,
 }
+
+# الحالات النهائية: لا تُغادر بحالة أخرى. المرتجع الجزئي/الكامل لا يُدخلان
+# من تعديل الحالة العادي — يدخلان من مسار المرتجع وحده، وإلا صار الطلب
+# «مرتجعًا» بلا قيد عكس ولا نقد خارج.
+_TERMINAL_STATUSES = (
+    RestaurantOrder.Status.PAID,
+    RestaurantOrder.Status.PARTIALLY_RETURNED,
+    RestaurantOrder.Status.RETURNED,
+    RestaurantOrder.Status.CANCELLED,
+)
+_RETURN_STATUSES = (RestaurantOrder.Status.PARTIALLY_RETURNED, RestaurantOrder.Status.RETURNED)
 
 
 def check_status_transition(old_status, new_status):
     """يرفض رجوع حالة الطلب لورا أو مغادرة حالة نهائية."""
     if old_status == new_status:
         return
-    if old_status in (RestaurantOrder.Status.PAID, RestaurantOrder.Status.CANCELLED):
+    if old_status in _TERMINAL_STATUSES:
         raise ValidationError({"status": "حالة الطلب نهائية، لا تُنقل إلى حالة أخرى."})
+    if new_status in _RETURN_STATUSES:
+        raise ValidationError({"status": "حالة المرتجع تُدخل من مسار المرتجع لا من تعديل الحالة."})
     if new_status == RestaurantOrder.Status.CANCELLED:
         return
     if _STATUS_RANK.get(new_status, 0) < _STATUS_RANK[old_status]:
@@ -93,6 +111,11 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         if requested_status in (RestaurantOrder.Status.PAID, RestaurantOrder.Status.CANCELLED):
             raise ValidationError({"status": "لا يُنشأ طلب بحالة نهائية (مدفوع/ملغي) — ابدأ بقيد الانتظار."})
         fill_branch(serializer, self)
+        # الطلب يُقبض في خزينة فرعه وقت الدفع، فبلا فرع لا مسار للقبض.
+        if serializer.validated_data.get("branch") is None:
+            raise ValidationError({"branch": "الطلب يحتاج فرعًا — قبضه يكون في خزينة فرعه."})
+        if not serializer.validated_data.get("lines") and not serializer.validated_data.get("total_amount"):
+            raise ValidationError({"lines": "أضف بندًا واحدًا على الأقل (أو إجماليًا للطلب القديم بلا بنود)."})
         order = serializer.save(company=self.get_company())
         log_action(
             user=self.request.user,
@@ -115,6 +138,10 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             if destination_id != branch.pk and destination_id != old_branch_id:
                 raise PermissionDenied("لا يمكن نقل الطلب خارج فرعك أو إزالة فرعه.")
         order = serializer.instance
+        if order.status in _RETURN_STATUSES:
+            raise ValidationError({"detail": "طلب عليه مرتجع — لا يُعدَّل؛ ابدأ طلبًا جديدًا."})
+        if order.status == RestaurantOrder.Status.PAID and "lines" in requested:
+            raise ValidationError({"lines": "طلب مدفوع — لا تُعدَّل بنوده بعد الدفع (مسارها مرتجع بكميات)."})
         before = audit_values(order, ORDER_AUDIT_FIELDS)
         check_status_transition(order.status, requested.get("status", order.status))
         # الطلب المدفوع: مبلغه هو ما دُفع فعلًا — لا يُعدَّل بعد الدفع
@@ -152,11 +179,45 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 document=order,
             )
 
+    @action(detail=True, methods=["post"])
+    def returns(self, request, pk=None):
+        """مرتجع جزئي بالبنود: كمية من بند أو أكثر، أو كامل للطلب القديم بلا بنود."""
+        order = self.get_object()
+        items = request.data.get("lines") or []
+        try:
+            document = return_restaurant_order(
+                order,
+                items,
+                reason=request.data.get("reason", ""),
+                user=request.user,
+            )
+        except RestaurantPostingError as exc:
+            raise ValidationError({"detail": str(exc)}) from exc
+        order.refresh_from_db()
+        log_action(
+            user=request.user,
+            company=order.company,
+            action="return",
+            resource_type="restaurant_order",
+            object_id=order.pk,
+            label=f"طاولة {order.table_number}",
+            details={
+                "return": document.pk,
+                "subtotal": str(document.subtotal),
+                "tax_total": str(document.tax_total),
+                "total": str(document.total),
+                "lines": items,
+                "status": order.status,
+            },
+            document=order,
+        )
+        return Response(self.get_serializer(order).data)
+
     def perform_destroy(self, instance):
         # طلب مدفوع حالته نهائية (كما في منع تغيير الحالة): حذفه يمحو
         # أثر عملية دُفع فيها، فلا يُسمح به.
-        if instance.status == RestaurantOrder.Status.PAID:
-            raise ValidationError({"detail": "لا يمكن حذف طلب مدفوع — حالته نهائية."})
+        if instance.status in (RestaurantOrder.Status.PAID, *_RETURN_STATUSES):
+            raise ValidationError({"detail": "لا يمكن حذف طلب مدفوع أو عليه مرتجع — حالته نهائية."})
         log_action(
             user=self.request.user,
             company=instance.company,

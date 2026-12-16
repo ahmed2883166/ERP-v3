@@ -14,6 +14,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { apiGet, apiPost, companyIdOf, type PrintTemplate } from "../api";
 import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
 import { ErrorBox } from "./ui";
 import { fmtDateDMY, todayISO } from "../dates";
 
@@ -203,6 +204,8 @@ export function PrintPreview({
   paper = "a4",
 }: PrintPreviewProps) {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canSaveTemplate = hasPerm("printing:manage");
   const companyId = companyIdOf(user);
   usePaperRule(paper);
   const [templates, setTemplates] = useState<PrintTemplate[]>([]);
@@ -249,6 +252,11 @@ export function PrintPreview({
   }, [companyId, docType]);
 
   const choose = async (key: string) => {
+    if (!canSaveTemplate) {
+      setTemplate(key);
+      setSaveError(null);
+      return;
+    }
     const label = templates.find((t) => t.key === key)?.name_ar ?? key;
     if (
       !window.confirm(

@@ -14,8 +14,8 @@ type Flash = { flash?: string };
 export function LeavePolicyPage() {
   // الشاشة كانت بلا فحص صلاحية: رابط التعديل وشاشة الحفظ تظهران لمن يملك
   // العرض فقط، والحفظ يرد 403 — الفحص هنا يمنع فتح نموذج لا يملك حفظه.
-  const { hasPerm } = usePermissions();
-  const canEditPolicy = hasPerm("hr:edit");
+  const { hasPerm, hasCompanyPerm } = usePermissions();
+  const canEditPolicy = hasPerm("hr:edit") && hasCompanyPerm("hr:edit");
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const navigate = useNavigate();
@@ -58,6 +58,7 @@ export function LeavePolicyPage() {
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canEditPolicy) return;
     setSaving(true);
     setError(null);
     try {

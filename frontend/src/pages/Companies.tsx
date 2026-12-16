@@ -310,7 +310,8 @@ function CreatedSummary({ result }: { result: CompanySetupResult }) {
 /** الشركات والفروع — عرض بسيط من واجهتي /core/companies/ و/core/branches/ الموجودتين. */
 export default function CompaniesPage() {
   const { user } = useAuth();
-  const { hasPerm } = usePermissions();
+  const { hasPerm, hasCompanyPerm } = usePermissions();
+  const canEditCompany = Boolean(user?.is_superuser) || (hasPerm("core:manage") && hasCompanyPerm("core:manage"));
   const companyId = companyIdOf(user);
   const companies = useLoad<Company[]>(() => apiGet<Company[]>("/core/companies/"), []);
   const branches = useLoad<Branch[]>(
@@ -323,7 +324,7 @@ export default function CompaniesPage() {
   const [created, setCreated] = useState<CompanySetupResult | null>(null);
   const current = (companies.data ?? []).find((c) => c.id === companyId);
   const toggleInvoiceApproval = async (required: boolean) => {
-    if (!current) return;
+    if (!current || !canEditCompany) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -340,7 +341,7 @@ export default function CompaniesPage() {
     }
   };
   const toggleSelfApproval = async (prevent: boolean) => {
-    if (!current) return;
+    if (!current || !canEditCompany) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -486,7 +487,7 @@ export default function CompaniesPage() {
           </Card>
           {current ? (
             <Card title="إعدادات الاعتماد">
-              {user?.is_superuser || hasPerm("core:manage") ? (
+              {canEditCompany ? (
                 <>
                   <label>
                     <input

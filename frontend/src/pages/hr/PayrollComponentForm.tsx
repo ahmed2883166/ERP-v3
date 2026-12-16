@@ -11,6 +11,7 @@ import {
   type PayrollComponent,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
 import { AccountPicker } from "../../components/AccountPicker";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import {
@@ -106,6 +107,8 @@ export default function PayrollComponentFormPage({
   const id = params.id ? Number(params.id) : null;
   const { user } = useAuth();
   const companyId = companyIdOf(user);
+  const { hasPerm, hasCompanyPerm } = usePermissions();
+  const canSave = hasPerm(mode === "edit" ? "hr:edit" : "hr:create") && hasCompanyPerm("hr:edit");
 
   const existing = useLoad<PayrollComponent | null>(
     () =>
@@ -153,6 +156,7 @@ export default function PayrollComponentFormPage({
         key={existing.data?.id ?? "new"}
         initial={existing.data ?? null}
         companyId={companyId}
+        canSave={canSave}
       />
     </div>
   );
@@ -161,9 +165,11 @@ export default function PayrollComponentFormPage({
 function PayrollComponentForm({
   initial,
   companyId,
+  canSave,
 }: {
   initial: PayrollComponent | null;
   companyId: number | null;
+  canSave: boolean;
 }) {
   const navigate = useNavigate();
   const editing = initial !== null;
@@ -210,6 +216,7 @@ function PayrollComponentForm({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canSave) return;
     setFormError(null);
     if (needsExpenseAccount(form.kind) && !form.expense_account) {
       setFormError("اختر الحساب المحاسبي للبند (حساب مصروف) من دليل الحسابات.");
@@ -392,7 +399,7 @@ function PayrollComponentForm({
           </p>
         )}
         <div className="form-actions">
-          <Button variant="primary" type="submit" disabled={saving}>
+          <Button variant="primary" type="submit" disabled={!canSave || saving}>
             {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ البند"}
           </Button>
           <Link className="btn btn-outline-secondary" to="/hr/payroll-components">

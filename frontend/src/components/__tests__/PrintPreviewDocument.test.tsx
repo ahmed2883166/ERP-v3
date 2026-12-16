@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { PrintPreview, type PrintDocument } from "../PrintPreview";
 
+vi.mock("../../permissions", () => ({
+  usePermissions: () => ({ hasPerm: () => false }),
+}));
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
   return {

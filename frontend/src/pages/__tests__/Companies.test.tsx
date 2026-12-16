@@ -13,7 +13,7 @@ vi.mock("../../api", async (importOriginal) => {
     apiPost: vi.fn(),
   };
 });
-const permState = vi.hoisted(() => ({ canManage: true }));
+const permState = vi.hoisted(() => ({ canManage: true, companyScope: true }));
 vi.mock("../../permissions", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../permissions")>();
   return {
@@ -23,6 +23,7 @@ vi.mock("../../permissions", async (importOriginal) => {
       permissions: [],
       loading: false,
       hasPerm: (code: string) => code === "core:manage" && permState.canManage,
+      hasCompanyPerm: (code: string) => code === "core:manage" && permState.canManage && permState.companyScope,
     }),
   };
 });
@@ -57,6 +58,7 @@ const company = {
 const mockedGet = vi.mocked(apiGet);
 
 beforeEach(() => {
+  permState.companyScope = true;
   mockedGet.mockReset();
   vi.mocked(apiPatch).mockReset();
   vi.mocked(apiPost).mockReset();
@@ -80,6 +82,15 @@ describe("شركة: إعداد منع الاعتماد الذاتي", () => {
     );
     await waitFor(() => expect(screen.getByText(/منع اعتماد المنشئ لمستنده:/)).toBeTruthy());
     expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("does not offer company policy changes to a branch-only manager", async () => {
+    authState.user = { ...authState.user, is_superuser: false };
+    permState.canManage = true;
+    permState.companyScope = false;
+    render(<MemoryRouter><CompaniesPage /></MemoryRouter>);
+    await screen.findByText(/منع اعتماد المنشئ لمستنده:/);
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
 
   it("يعرض المفتاح لمدير الشركة", async () => {

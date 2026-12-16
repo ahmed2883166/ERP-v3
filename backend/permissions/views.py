@@ -20,6 +20,7 @@ from .services import (
     assert_not_last_assignment,
     assert_not_own_assignment,
     assert_role_within_actor,
+    get_user_permissions,
     permissions_for_request,
 )
 
@@ -248,7 +249,7 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
 
 
 class MyPermissionsView(APIView):
-    """صلاحيات المستخدم الحالي: {roles, permissions}.
+    """صلاحيات المستخدم الحالي في الفرع النشط وعلى مستوى الشركة.
 
     الواجهة تستخدمها لإخفاء القوائم والأزرار التي لا يملكها المستخدم.
     """
@@ -266,5 +267,7 @@ class MyPermissionsView(APIView):
             {
                 "roles": roles,
                 "permissions": sorted(permissions_for_request(request, company)) if company else [],
+                # نفس النطاق الذي يستخدمه permission_is_company_wide للكتابة.
+                "company_permissions": sorted(get_user_permissions(request.user, company, None)) if company else [],
             }
         )

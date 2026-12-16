@@ -13,6 +13,7 @@ import { useAuth } from "./auth";
 interface MyPermissions {
   roles: string[];
   permissions: string[];
+  company_permissions?: string[];
 }
 
 interface PermissionsState {
@@ -21,6 +22,7 @@ interface PermissionsState {
   loading: boolean;
   /** True if the current user has the "module:action" permission. */
   hasPerm: (code: string) => boolean;
+  hasCompanyPerm: (code: string) => boolean;
 }
 
 const PermissionsContext = createContext<PermissionsState | null>(null);
@@ -38,6 +40,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
   const { authed } = useAuth();
   const [roles, setRoles] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<string[]>([]);
+  const [companyPermissions, setCompanyPermissions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   // الفرع النشط جزء من مفتاح التحميل: تبديله يغيّر مجموعة الصلاحيات.
   const [branch, setBranch] = useState<string | null>(() => getActiveBranch());
@@ -48,6 +51,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
     if (!authed) {
       setRoles([]);
       setPermissions([]);
+      setCompanyPermissions([]);
       setLoading(false);
       return;
     }
@@ -58,12 +62,14 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
         if (alive) {
           setRoles(d.roles ?? []);
           setPermissions(d.permissions ?? []);
+          setCompanyPermissions(d.company_permissions ?? []);
         }
       })
       .catch(() => {
         if (alive) {
           setRoles([]);
           setPermissions([]);
+          setCompanyPermissions([]);
         }
       })
       .finally(() => {
@@ -79,9 +85,14 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
     [permissions],
   );
 
+  const hasCompanyPerm = useCallback(
+    (code: string) => companyPermissions.includes(code),
+    [companyPermissions],
+  );
+
   const value = useMemo<PermissionsState>(
-    () => ({ roles, permissions, loading, hasPerm }),
-    [roles, permissions, loading, hasPerm],
+    () => ({ roles, permissions, loading, hasPerm, hasCompanyPerm }),
+    [roles, permissions, loading, hasPerm, hasCompanyPerm],
   );
 
   return (

@@ -44,33 +44,124 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
 
         self.assertEqual(sorted(unknown), [], "Frontend permissions must match the backend registry")
 
-    def test_special_create_links_match_the_endpoint_permission(self):
+    def test_all_create_links_match_the_post_endpoint_permission(self):
         from django.urls import resolve
 
-        # The frontend policies declare server-required scope separately from the DRF action.
-        policies = {
-            "purchasing/payments/new": ("/api/purchasing/payments/", False),
-            "purchasing/supplier-advances/new": ("/api/purchasing/supplier-advances/", False),
-            "contracting/retention-releases/new": ("/api/contracting/subcontractor-retention-releases/", False),
-            "treasury/movements/new": ("/api/treasury/transactions/", False),
-            "treasury/transfers/new": ("/api/treasury/transfers/", False),
-            "treasury/fx/new": ("/api/treasury/fx-transactions/", False),
-            "currency/new": ("/api/currency/rates/", True),
-            "tax/tax-codes/new": ("/api/tax/tax-codes/", True),
-            "tax/vat-return/new": ("/api/tax/vat-returns/", True),
-            "integrations/zakat/new": ("/api/integrations/zakat-returns/", False),
-            "price-lists/new": ("/api/price_lists/price-lists/", True),
-            "cost-centers/new": ("/api/cost_centers/cost-centers/", True),
-            "cash_commitments/new": ("/api/cash_commitments/commitments/", True),
+        # The mapping pairs UI routes with what the form actually submits.
+        # "all_branches" is separate because some views apply it after the DRF check.
+        all_branches = {
+            "cash_commitments/new",
+            "cost-centers/new",
+            "currency/new",
+            "price-lists/new",
+            "tax/tax-codes/new",
+            "tax/vat-return/new",
         }
-        source = (FRONTEND / "createPerm.ts").read_text(encoding="utf-8")
-        frontend = dict(re.findall(r'^\s*"([\w/-]+)": \[([^\]]+)\],', source, re.MULTILINE))
-        self.assertEqual(set(frontend), set(policies))
-        for route, (endpoint, all_branches) in policies.items():
+        endpoints = {
+            "accruals/new": "/api/accruals/accruals/",
+            "approvals/requests/new": "/api/approvals/requests/",
+            "assets/insurance-claims/new": "/api/assets/insurance-claims/",
+            "assets/movements/new": "/api/assets/movements/",
+            "assets/physical-counts/new": "/api/assets/physical-inventories/",
+            "assets/register/new": "/api/assets/assets/",
+            "cash_commitments/new": "/api/cash_commitments/commitments/",
+            "cheques/new": "/api/cheques/cheques/",
+            "contracting/billings/new": "/api/contracting/billings/",
+            "contracting/boq/new": "/api/contracting/boq-items/",
+            "contracting/contracts/new": "/api/contracting/contracts/",
+            "contracting/expenses/new": "/api/contracting/direct-expenses/",
+            "contracting/material-issues/new": "/api/contracting/material-issues/",
+            "contracting/projects/new": "/api/contracting/projects/",
+            "contracting/retention-releases/new": "/api/contracting/subcontractor-retention-releases/",
+            "contracting/sub-certificates/new": "/api/contracting/subcontractor-certificates/",
+            "contracting/sub-contracts/new": "/api/contracting/subcontractor-contracts/",
+            "contracting/sub-payments/new": "/api/contracting/subcontractor-payments/",
+            "contracting/subcontractors/new": "/api/contracting/subcontractors/",
+            "cost-centers/new": "/api/cost_centers/cost-centers/",
+            "currency/new": "/api/currency/rates/",
+            "custody/new": "/api/custody/custodies/",
+            "hr/attendance/new": "/api/hr/attendance/",
+            "hr/bonus-runs/new": "/api/hr/bonus-runs/",
+            "hr/business-trips/new": "/api/hr/business-trips/",
+            "hr/departments/new": "/api/hr/departments/",
+            "hr/employees/new": "/api/hr/employees/",
+            "hr/end-of-service/new": "/api/hr/eos-settlements/",
+            "hr/job-grades/new": "/api/hr/job-grades/",
+            "hr/job-positions/new": "/api/hr/job-positions/",
+            "hr/leave/new": "/api/hr/leave-requests/",
+            "hr/loans/new": "/api/hr/employee-loans/",
+            "hr/payroll-components/new": "/api/hr/payroll-components/",
+            "hr/payroll/new": "/api/hr/payroll-cycles/",
+            "hr/recruitment/new": "/api/hr/recruitment-requests/",
+            "hr/rules/new": "/api/hr/payroll-rule-sets/",
+            "hr/salary-increases/new": "/api/hr/salary-increase-decisions/",
+            "hr/settlements/new": "/api/hr/payroll-liability-settlements/",
+            "integrations/zakat/new": "/api/integrations/zakat-returns/",
+            "logistics/waybills/new": "/api/logistics/waybills/",
+            "medical/appointments/new": "/api/medical/appointments/",
+            "medical/patients/new": "/api/medical/patients/",
+            "medical/visits/new": "/api/medical/visits/",
+            "permissions/roles/new": "/api/permissions/roles/",
+            "petty_cash/new": "/api/petty_cash/funds/",
+            "prepaid/new": "/api/accruals/prepayments/",
+            "price-lists/new": "/api/price_lists/price-lists/",
+            "procurement/customer-refunds/new": "/api/procurement/customer-refunds/",
+            "procurement/landed-costs/new": "/api/procurement/landed-costs/",
+            "procurement/requisitions/new": "/api/procurement/requisitions/",
+            "procurement/service-acceptances/new": "/api/procurement/service-acceptances/",
+            "procurement/supplier-refunds/new": "/api/procurement/supplier-refunds/",
+            "purchasing/branch-policies/new": "/api/purchasing/branch-purchase-policies/",
+            "purchasing/goods-receipts/new": "/api/purchasing/goods-receipts/",
+            "purchasing/invoices/new": "/api/purchasing/invoices/",
+            "purchasing/orders/new": "/api/purchasing/orders/",
+            "purchasing/payments/new": "/api/purchasing/payments/",
+            "purchasing/returns/new": "/api/purchasing/returns/",
+            "purchasing/rfqs/new": "/api/purchasing/rfqs/",
+            "purchasing/supplier-advances/new": "/api/purchasing/supplier-advances/",
+            "reconciliation/new": "/api/reconciliation/reconciliations/",
+            "retail/adjustments/new": "/api/retail/adjustments/",
+            "retail/customer-advances/new": "/api/retail/customer-advances/",
+            "retail/delivery-notes/new": "/api/retail/delivery-notes/",
+            "retail/invoices/new": "/api/retail/invoices/",
+            "retail/nrv-assessments/new": "/api/retail/nrv-assessments/",
+            "retail/orders/new": "/api/retail/orders/",
+            "retail/products/new": "/api/retail/products/",
+            "retail/quotations/new": "/api/retail/quotations/",
+            "retail/receipts/new": "/api/retail/customer-receipts/",
+            "retail/returns/new": "/api/retail/returns/",
+            "retail/stock-counts/new": "/api/retail/stock-counts/",
+            "retail/transfers/new": "/api/retail/transfers/",
+            "services/contracts/new": "/api/services/contracts/",
+            "services/orders/new": "/api/services/orders/",
+            "tax/tax-codes/new": "/api/tax/tax-codes/",
+            "tax/vat-return/new": "/api/tax/vat-returns/",
+            "treasury/accounts/new": "/api/treasury/accounts/",
+            "treasury/fx/new": "/api/treasury/fx-transactions/",
+            "treasury/movements/new": "/api/treasury/transactions/",
+            "treasury/transfers/new": "/api/treasury/transfers/",
+            "warehouses/transfers/new": "/api/warehouses/transfers/",
+            "warehouses/warehouses/new": "/api/warehouses/warehouses/",
+        }
+        policies = (FRONTEND / "createPerm.ts").read_text(encoding="utf-8")
+        segments = dict(re.findall(r'^\s*"?([\w-]+)"?: "([\w-]+)",$', policies, re.MULTILINE))
+        overrides = dict(re.findall(r'^\s*"([\w/-]+)": \[([^\]]+)\],', policies, re.MULTILINE))
+        routes = {
+            route.strip("/")
+            for page in FRONTEND.rglob("*.tsx")
+            if "__tests__" not in page.parts and not page.name.endswith(".test.tsx")
+            for route in re.findall(r'<CreateLink\b[^>]*\bto="([^"]+)"', page.read_text(encoding="utf-8"))
+        }
+        self.assertEqual(routes, set(endpoints))
+        self.assertLessEqual(set(overrides), routes)
+        for route, endpoint in endpoints.items():
             with self.subTest(route=route, endpoint=endpoint):
                 callback = resolve(endpoint).func
                 action = callback.actions["post"]
                 server = [":".join(callback.cls.permission_map[action])]
-                if all_branches:
+                if route in all_branches:
                     server.append("core:branch_all")
-                self.assertEqual(re.findall(r'"([^"]+)"', frontend[route]), server)
+                if route in overrides:
+                    frontend = re.findall(r'"([^"]+)"', overrides[route])
+                else:
+                    frontend = [f"{segments[route.split('/', 1)[0]]}:create"]
+                self.assertEqual(frontend, server)

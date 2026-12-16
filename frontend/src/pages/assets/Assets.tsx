@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
+  apiPost,
   assetsApi,
   companyIdOf,
   fmtMoney,
@@ -75,6 +76,11 @@ export default function RegisterPage() {
   const [insuranceCompany, setInsuranceCompany] = useState("");
   const [insurancePolicy, setInsurancePolicy] = useState("");
   const [insuranceExpiry, setInsuranceExpiry] = useState("");
+  // فئة أصل جديدة: POST /assets/categories/ كان بلا أي مدخل في الشاشة.
+  const [newCatCode, setNewCatCode] = useState("");
+  const [newCatName, setNewCatName] = useState("");
+  const [savingCategory, setSavingCategory] = useState(false);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
   const [location, setLocation] = useState("");
   const [custodian, setCustodian] = useState("");
 
@@ -218,6 +224,26 @@ export default function RegisterPage() {
   };
 
   const selected = (assets.data ?? []).find((a) => a.id === selectedId) ?? null;
+
+  // إضافة فئة أصل من نفس الشاشة (كان الـ API بلا مدخل في الواجهة).
+  const addCategory = async () => {
+    setCategoryError(null);
+    setSavingCategory(true);
+    try {
+      const created = await apiPost<AssetCategory>("/assets/categories/", {
+        code: newCatCode.trim(),
+        name_ar: newCatName.trim(),
+      });
+      categories.setData([...(categories.data ?? []), created]);
+      setNewCatCode("");
+      setNewCatName("");
+      setSuccess("تمت إضافة فئة الأصل");
+    } catch (err) {
+      setCategoryError(err instanceof Error ? err.message : "تعذّر إضافة الفئة");
+    } finally {
+      setSavingCategory(false);
+    }
+  };
 
   const submitAsset = async (e: FormEvent) => {
     e.preventDefault();
@@ -387,6 +413,36 @@ export default function RegisterPage() {
 
       {!isNew && (
         <>
+      <Card title="فئات الأصول">
+        <p style={{ marginBottom: "0.5rem" }}>
+          فئة الأصل تحدّد حسابات الأصل والإهلاك. الفئات الحالية:{" "}
+          {(categories.data ?? []).map((c) => c.name_ar).join("، ") || "—"}
+        </p>
+        <ErrorBox message={categoryError} />
+        {canCreate && (
+          <div className="form-grid">
+            <label>
+              كود الفئة *
+              <input value={newCatCode} onChange={(e) => setNewCatCode(e.target.value)} />
+            </label>
+            <label>
+              اسم الفئة *
+              <input value={newCatName} onChange={(e) => setNewCatName(e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <Button
+                variant="primary"
+                type="button"
+                disabled={savingCategory || !newCatCode.trim() || !newCatName.trim()}
+                onClick={() => void addCategory()}
+              >
+                {savingCategory ? "جارٍ الحفظ…" : "+ إضافة فئة"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Card>
+
       <Card title="الأصول">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/assets/register/new">+ أصل جديد</CreateLink>

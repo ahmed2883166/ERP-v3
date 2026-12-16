@@ -675,6 +675,47 @@ def period_open_for(company: Company, entry_date) -> bool:
 TREASURY_ACCOUNT_CODES = ("1000", "1010")
 
 
+def ledger_treasury_root(account):
+    """كود جذر شجرة النقدية/البنك الذي ينتمي إليه حساب الدليل.
+
+    يعيد "1000" (نقدية) أو "1010" (بنك) أو "" لحساب خارج الشجرتين.
+    الحساب الفرعي تحت البنك بنكٌ ولو كان كوده 1015: الانتماء بالأب لا
+    بالكود، وهو ما كان يُسقط الحسابات الفرعية من قوائم الخزينة.
+    """
+    node = account
+    seen = set()
+    while node is not None and node.pk not in seen:
+        seen.add(node.pk)
+        if node.code in TREASURY_ACCOUNT_CODES:
+            return node.code
+        node = node.parent
+    return ""
+
+
+def cash_bank_account_ids(company):
+    """معرّفات حسابات الدليل داخل شجرة النقدية/البنك: الجذر وكل فروعه.
+
+    شجرة الحسابات صغيرة (عشرات الصفوف)، فالقراءة الواحدة والمرور على
+    الآباء في الذاكرة أوضح من استعلام تكراري لكل مستوى.
+    """
+    if company is None:
+        return []
+    rows = list(ChartOfAccount.objects.filter(company=company).values("id", "code", "parent_id"))
+    code_of = {row["id"]: row["code"] for row in rows}
+    parent_of = {row["id"]: row["parent_id"] for row in rows}
+    found = []
+    for row in rows:
+        node = row["id"]
+        seen = set()
+        while node is not None and node not in seen:
+            seen.add(node)
+            if code_of.get(node) in TREASURY_ACCOUNT_CODES:
+                found.append(row["id"])
+                break
+            node = parent_of.get(node)
+    return found
+
+
 def _negative_treasury_warnings(company, entry_date, prepared):
     """حسابات خزينة سيُنزلها هذا القيد تحت الصفر.
 

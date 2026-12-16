@@ -303,6 +303,12 @@ export default function ReconciliationPage() {
 
       {isNew && (
       <Card title="بيانات المطابقة">
+        {bankAccounts.length === 0 && (
+          <div className="alert alert-warning">
+            لا يوجد حساب بنكي بعد. أنشئ حسابًا فرعيًا تحت «البنك» في دليل الحسابات فيظهر هنا تلقائيًا،
+            أو أضِفه من شاشة <Link to="/treasury">الخزينة والبنوك</Link>.
+          </div>
+        )}
         <div className="form-grid">
           <label>
             حساب البنك

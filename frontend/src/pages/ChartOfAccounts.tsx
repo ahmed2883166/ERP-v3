@@ -148,6 +148,18 @@ function AccountForm({
   // عند التعديل: الحساب نفسه وكل أبنائه وأحفاده لا يصلحون أبًا له (دوران).
   const blocked = useMemo(() => (editing ? subtreeIds(editing, childrenOf) : new Set<number>()), [editing, childrenOf]);
   const parent = parentId ? byId.get(Number(parentId)) : undefined;
+  // الحساب الفرعي تحت «النقدية» أو «البنك» يصبح خزينة/بنكًا تلقائيًا،
+  // فنقولها للمستخدم في مكان الإدخال بدل أن يبحث عنه في شاشة أخرى.
+  const treasuryRoot = (() => {
+    let node = parent;
+    const seen = new Set<number>();
+    while (node && !seen.has(node.id)) {
+      seen.add(node.id);
+      if (node.code === "1000" || node.code === "1010") return node.code;
+      node = node.parent ? byId.get(node.parent) : undefined;
+    }
+    return "";
+  })();
   // نوع الحساب الفرعي هو نوع أبيه — لا يُختار يدويًا حين يوجد أب.
   const effectiveKind = parent ? parent.kind ?? "" : kind;
 
@@ -278,6 +290,11 @@ function AccountForm({
             </select>
           )}
           {parent ? <small className="muted">يأخذ نوع الحساب الأب تلقائيًا.</small> : null}
+          {treasuryRoot ? (
+            <small className="muted">
+              سيُنشأ له سجل {treasuryRoot === "1010" ? "بنك" : "خزينة"} تلقائيًا ويظهر في شاشة الخزينة والبنوك ومطابقة البنك.
+            </small>
+          ) : null}
         </div>
         {editing ? (
           <div className="col-md-3 d-flex align-items-end">

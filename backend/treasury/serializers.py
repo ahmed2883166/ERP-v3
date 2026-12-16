@@ -20,6 +20,10 @@ from .services import (
 class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    # الحساب في الدليل هو وجه البنك المحاسبي — يظهر في الشاشة حتى يرى
+    # المستخدم أن البنك وحسابه شيء واحد لا سجلين متوازيين.
+    account_code = serializers.CharField(source="account.code", read_only=True)
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
     # الرصيد المعروض على تاريخ <= اليوم: الحركة المؤرخة في المستقبل لا
     # تنقص رصيد اليوم. الرقم المخزَّن (كل ما رُحّل) يبقى متاحًا في
     # posted_balance لمرجع المطابقة الدفتري.
@@ -35,6 +39,8 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "kind",
             "kind_display",
             "account",
+            "account_code",
+            "account_name",
             "currency",
             "branch",
             "branch_name",

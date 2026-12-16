@@ -164,6 +164,12 @@ export default function TreasuryPage() {
     () => apiGet<TreasuryAccount[]>(accountsQuery()),
     [companyId, debouncedAccSearch],
   );
+  // حسابات نقدية/بنكية في دليل الحسابات بلا سجل خزينة — حساب أُنشئ قبل
+  // الربط التلقائي. تُعرض هنا بزر واحد بدل إعادة إدخال البنك مرتين.
+  const unlinked = useLoad<{ id: number; code: string; name_ar: string; kind: string }[]>(
+    () => apiGet(`/treasury/accounts/unlinked/?company=${companyId}`),
+    [companyId],
+  );
   // مطابقة الخزينة مع الدليل: الفرق يأتي محسوبًا من الخادم ولا يُعاد حسابه هنا.
   const reconciliation = useLoad<TreasuryReconRow[]>(
     () =>
@@ -237,8 +243,22 @@ export default function TreasuryPage() {
     transactions.setData(fresh);
   };
 
-  const refreshRecon = async () => {
-    reconciliation.setData(
+  const adoptLedgerAccounts = async (payload: { account?: number; all?: boolean }) => {
+    setAccError(null);
+    try {
+      await apiPost("/treasury/accounts/adopt/", { company: companyId, ...payload });
+      await refreshAccounts();
+      await refreshRecon();
+      const fresh = await apiGet<{ id: number; code: string; name_ar: string; kind: string }[]>(
+        `/treasury/accounts/unlinked/?company=${companyId}`,
+      );
+      unlinked.setData(fresh);
+    } catch (err) {
+      setAccError(err instanceof Error ? err.message : "تعذّر ربط الحساب");
+    }
+  };
+
+  const refreshRecon = async () => {    reconciliation.setData(
       await apiGet<TreasuryReconRow[]>(
         `/treasury/accounts/reconciliation/?company=${companyId}`,
       ),
@@ -537,6 +557,31 @@ export default function TreasuryPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/treasury/accounts/new">+ حساب جديد</CreateLink>
         </div>
+        {(unlinked.data ?? []).length > 0 && (
+          <div className="alert alert-warning">
+            <div style={{ marginBottom: "0.5rem" }}>
+              حسابات نقدية/بنكية في دليل الحسابات بلا سجل خزينة — أضفها كخزينة/بنك بدل إنشائها مرة ثانية:
+            </div>
+            <ul style={{ marginBottom: "0.5rem" }}>
+              {(unlinked.data ?? []).map((a) => (
+                <li key={a.id}>
+                  {a.code} — {a.name_ar} (
+                  {labelOf(TREASURY_KIND_AR, a.kind)}){" "}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-primary"
+                    onClick={() => void adoptLedgerAccounts({ account: a.id })}
+                  >
+                    أضِفه ك{labelOf(TREASURY_KIND_AR, a.kind)}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <Button variant="secondary" type="button" onClick={() => void adoptLedgerAccounts({ all: true })}>
+              ربط الكل
+            </Button>
+          </div>
+        )}
         <ListFilters
           search={accSearch}
           onSearchChange={setAccSearch}
@@ -557,6 +602,7 @@ export default function TreasuryPage() {
                 <tr>
                   <th>الاسم</th>
                   <th>النوع</th>
+                  <th>حساب الدليل</th>
                   <th>العملة</th>
                   <th>الرصيد الحالي</th>
                 </tr>
@@ -566,6 +612,9 @@ export default function TreasuryPage() {
                   <tr key={a.id}>
                     <td>{a.name}</td>
                     <td>{labelOf(TREASURY_KIND_AR, a.kind)}</td>
+                    <td className="nowrap">
+                      {a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"}
+                    </td>
                     <td>
                       {(currencies.data?.currencies ?? []).find(
                         (c) => c.id === a.currency,

@@ -2289,6 +2289,9 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
     )
     from .tracking import return_serials
 
+    # تاريخ حركة الاستعادة: يوم العكس نفسه (تاريخ قيد العكس) — لا تاريخ
+    # الترحيل، وإلا ظهر أثر العكس في فترة غلط في دفتر الحركة والتقارير.
+    reversal_date = timezone.localdate()
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
     assert_stock_not_restored(
         company=invoice.company,
@@ -2341,6 +2344,8 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
                     source_type="sales_invoice_reverse",
                     source_id=invoice.number,
                     created_by=created_by,
+                    movement_date=reversal_date,
+                    warehouse=_restore_layer_warehouse(restore_warehouse, remaining_breakdown),
                 )
         else:
             restore_stock(
@@ -2354,6 +2359,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
                 source_id=invoice.number,
                 created_by=created_by,
                 warehouse=restore_warehouse,
+                movement_date=reversal_date,
             )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH and line.batch_id:
@@ -3086,6 +3092,22 @@ def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None
             line.save(update_fields=["discount_amount", "line_total"])
 
 
+def _restore_layer_warehouse(restore_warehouse, breakdown):
+    """مخزن تُستلم فيه الشرائح عند إعادة طبقات مرتجع.
+
+    إن كانت كل شرائح الصرف من المخزن المختار نفسه، تعود لطبقاتها
+    الأصلية (None = أضف لطبقتها) فلا تُفتح طبقة مكررة بنفس المخزن.
+    وإن كان المخزن المختار غيره (إيداع المرتجع في مخزن آخر) تُمرَّر
+    ليُستلم في المخزن المختار لا في مخزن البيع الأصلي.
+    """
+    if restore_warehouse is None:
+        return None
+    ids = {chunk.get("warehouse_id") for chunk in breakdown or []}
+    if ids == {restore_warehouse.pk}:
+        return None
+    return restore_warehouse
+
+
 @transaction.atomic
 def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=None, branch=None) -> SalesReturn:
     """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع.
@@ -3316,6 +3338,10 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     source_type="sales_return",
                     source_id=sales_return.number,
                     created_by=created_by,
+                    movement_date=sales_return.return_date,
+                    # المخزن المختار للمرتجع: إيداع في مخزن آخر يستلم فيه،
+                    # والمرتجع لنفس المخزن يعود لطبقاته الأصلية.
+                    warehouse=_restore_layer_warehouse(restore_warehouse, taken),
                 )
         if exact_cogs is None:
             # تكلفة المرتجع من التكلفة الأصلية الدقيقة لبند الفاتورة
@@ -3340,6 +3366,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 source_id=sales_return.number,
                 created_by=created_by,
                 warehouse=restore_warehouse,
+                movement_date=sales_return.return_date,
             )
         # إعادة التشغيلة/السيريال — التشغيلة الافتراضية من بند الفاتورة
         # الأصلي، والسيريال إلزامي لمنتج متتبع بالسيريال.
@@ -4410,6 +4437,7 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 allow_inactive_warehouse=True,
                 batch=batch,
                 entry_date=adjustment.adjustment_date,
+                movement_date=adjustment.adjustment_date,
             )
         else:
             cost = consume_stock(
@@ -4425,6 +4453,8 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 location=location,
                 allow_inactive_warehouse=True,
                 batch=batch,
+                entry_date=adjustment.adjustment_date,
+                movement_date=adjustment.adjustment_date,
             )
         total_cost += cost
     return total_cost
@@ -4475,6 +4505,9 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
             # تصحيح جرد لا حركة تشغيلية: رصيد مخزن عُطِّل بعد الاستلام
             # يجب أن يقبل خصم العجز وإلا تعذّر اعتماد الجرد.
             allow_inactive_warehouse=True,
+            # تاريخ التسوية لا تاريخ الترحيل: جرد ٣١ ديسمبر يُرحَّل في
+            # يناير تبقى حركاته في ديسمبر مع قيده.
+            movement_date=adjustment.adjustment_date,
         )
         remaining -= take
     return total_cost
@@ -4972,6 +5005,7 @@ def post_stock_adjustment(
                 warehouse=gain_warehouse,
                 location=location,
                 batch=locked_batch,
+                movement_date=adjustment.adjustment_date,
             )
             gain_value += (diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         elif explicit_warehouse is None and locked_batch is not None and batch_parts:
@@ -5014,6 +5048,7 @@ def post_stock_adjustment(
                     warehouse=resolved_wh,
                     location=location,
                     entry_date=adjustment.adjustment_date,
+                    movement_date=adjustment.adjustment_date,
                 )
             else:
                 cogs = consume_stock(
@@ -5027,6 +5062,7 @@ def post_stock_adjustment(
                     created_by=created_by,
                     warehouse=resolved_wh,
                     location=location,
+                    movement_date=adjustment.adjustment_date,
                 )
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             line.save(update_fields=["unit_cost"])
@@ -5431,6 +5467,8 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
         return note
     from .tracking import return_serials
 
+    # يوم الإلغاء (العكس) لا تاريخ إنشاء الحركة.
+    cancel_date = timezone.localdate()
     assert_stock_not_restored(
         company=note.company,
         source_type="delivery_note_cancel",
@@ -5456,6 +5494,8 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
                 source_type="delivery_note_cancel",
                 source_id=note.number,
                 created_by=created_by,
+                movement_date=cancel_date,
+                warehouse=_restore_layer_warehouse(delivery_warehouse, line.layer_breakdown),
             )
         else:
             restore_stock(
@@ -5469,6 +5509,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
                 source_id=note.number,
                 created_by=created_by,
                 warehouse=delivery_warehouse,
+                movement_date=cancel_date,
             )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH and line.batch_id:
@@ -6366,6 +6407,8 @@ def post_nrv_assessment(
         source_type="nrv_assessment",
         source_id=str(assessment.pk),
         created_by=created_by,
+        # تاريخ التقييم لا تاريخ الترحيل: الحركة في فترة قيدها.
+        movement_date=assessment.assessment_date,
     )
     entry = post_journal(
         company=assessment.company,

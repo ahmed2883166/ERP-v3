@@ -1557,6 +1557,8 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             source_type="material_issue_reverse",
             source_id=issue.pk,
             created_by=actor,
+            # يوم العكس لا تاريخ الترحيل.
+            movement_date=timezone.localdate(),
         )
     else:
         restore_stock(
@@ -1569,6 +1571,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             source_type="material_issue_reverse",
             source_id=issue.pk,
             created_by=actor,
+            movement_date=timezone.localdate(),
         )
     reverse_journal(issue.journal_entry, created_by=actor)
     issue.status = MaterialIssue.Status.REVERSED
@@ -1804,6 +1807,8 @@ def post_material_issue_return(return_id, *, company, actor=None, branch_scope=N
         # المخزن المستلم: الإرجاع لمخزن الصرف نفسه يفترض أن الصرف كان منه،
         # والصرفية لا تحمل مخزنًا.
         warehouse=document.warehouse,
+        # تاريخ المرتجع لا تاريخ الترحيل.
+        movement_date=document.return_date,
     )
     if restored:
         breakdown = restored
@@ -1885,6 +1890,8 @@ def reverse_material_issue_return(return_id, *, company, actor=None, branch_scop
             warehouse=(
                 Warehouse.objects.filter(pk=warehouse_id, company=company).first() if warehouse_id is not None else None
             ),
+            # يوم عكس المرتجع لا تاريخ الترحيل.
+            movement_date=timezone.localdate(),
         )
     reverse_journal(document.journal_entry, created_by=actor)
     document.status = MaterialIssueReturn.Status.REVERSED

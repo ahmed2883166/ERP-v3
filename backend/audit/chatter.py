@@ -121,6 +121,23 @@ FALLBACK_LABELS = {
     "credit": "دائن",
     "from_status": "من حالة",
     "to_status": "إلى حالة",
+    # حقول البوليصة: اسم الحقل في الموديل إنجليزي، والمسمّى العربي يُقرأ هنا.
+    "cargo_description": "وصف البضاعة",
+    "origin": "من",
+    "destination": "إلى",
+    "client_price": "سعر الشركة",
+    "owner_price": "سعر صاحب العربية",
+    "pieces": "عدد الطرود",
+    "weight": "الوزن",
+    "plate_number": "رقم اللوحة",
+    "pickup_date": "تاريخ التحميل",
+    "delivery_date": "تاريخ التسليم",
+    "pricing_mode": "طريقة التسعير",
+    "delegate_name": "المندوب",
+    "driver": "السائق",
+    "vehicle": "العربية",
+    "owner": "صاحب العربية",
+    "shipper": "الشاحن",
 }
 
 _MONEY_FIELDS = frozenset(
@@ -252,11 +269,16 @@ def change_key(change):
 
 
 def change_label(model, change):
-    """مسمّى الحقل للعرض: المسمّى العربي إن كتبه الحدث، وإلا اسم الموديل."""
+    """مسمّى الحقل للعرض: المسمّى العربي إن كتبه الحدث، وإلا اسم الموديل.
+
+    الأحداث العامة تكتب `field` مساويًا لمفتاح الموديل (`cargo_description`)
+    ومعها `key`، فلا يُعرض المفتاح الإنجليزي: يُقرأ الاسم من الموديل.
+    """
     written = str(change.get("field") or "").strip()
-    if change.get("key") and written:
+    key = change_key(change)
+    if change.get("key") and written and written != key:
         return written
-    return field_label(model, change_key(change))
+    return field_label(model, key)
 
 
 def build_changes(resource_type, entries):

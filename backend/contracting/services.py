@@ -1681,6 +1681,8 @@ def material_return_cost(breakdown):
 
 
 def _assert_returnable(issue, quantity, warehouse):
+    if issue.status == MaterialIssue.Status.REVERSED:
+        raise ValueError("لا يمكن الإرجاع من صرفية معكوسة — العكس ردّ المواد كلها للمخزن أصلًا.")
     if issue.status != MaterialIssue.Status.POSTED:
         raise ValueError("لا يمكن الإرجاع من صرفية غير مرحّلة.")
     if quantity <= 0:

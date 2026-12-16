@@ -3,7 +3,7 @@
 import functools
 import io
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
@@ -141,6 +141,7 @@ from .services import (
     leave_policy_for,
     pay_payroll_cycle,
     post_payroll_cycle,
+    preview_payroll_cycle,
     reverse_liability_settlement,
     reverse_payroll_payment,
     reverse_payroll_posting,
@@ -696,6 +697,7 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
+        "bulk": ("hr", "create"),
     }
 
     def get_queryset(self):
@@ -704,6 +706,165 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         if employee:
             qs = qs.filter(employee_id=employee)
         return self.apply_branch_filter(qs)
+
+    @action(detail=False, methods=["post"], url_path="bulk")
+    def bulk(self, request):
+        """إسناد بند لمجموعة موظفين — بمعاينة على الخادم قبل الحفظ.
+
+        body: {component, scope: employee|list|department|all, employees: [], department,
+               value?, effective_from, effective_to?, commit: bool}
+        المعاينة (commit=false) تحسب مبلغ كل موظف بنفس دالة المحرك ولا تكتب
+        شيئًا؛ والتنفيذ (commit=true) ينشئ الإسناد ويتخطى من له إسناد سارٍ
+        للبند نفسه حتى لا يتكرر البند مرتين في المرتب.
+        """
+        from .services import calculate_component, component_base_amount
+
+        company = self.get_company()
+        data = request.data
+        component = PayrollComponent.objects.filter(company=company, pk=data.get("component")).first()
+        if component is None:
+            raise DRFValidationError({"component": "اختر بندًا من الشركة."})
+        if component.method in (
+            PayrollComponent.Method.EMPLOYEE_INSURANCE,
+            PayrollComponent.Method.EMPLOYER_INSURANCE,
+            PayrollComponent.Method.PROGRESSIVE_TAX,
+        ):
+            raise DRFValidationError({"component": "بند يُحسب من قواعد التأمينات والضرائب يُسند تلقائيًا؛ لا يُسند يدويًا."})
+        scope = (data.get("scope") or "list").lower()
+        if scope not in ("employee", "list", "department", "all"):
+            raise DRFValidationError({"scope": "نطاق غير معروف."})
+        effective_from = data.get("effective_from")
+        if not effective_from:
+            raise DRFValidationError({"effective_from": "تاريخ بداية السريان مطلوب."})
+        effective_to = data.get("effective_to") or None
+        if effective_to and effective_to < effective_from:
+            raise DRFValidationError({"effective_to": "تاريخ النهاية يسبق البداية."})
+        try:
+            override_value = data.get("value")
+            override_value = Decimal(str(override_value)) if override_value not in (None, "") else None
+        except (InvalidOperation, TypeError, ValueError):
+            raise DRFValidationError({"value": "أدخل رقمًا صحيحًا."}) from None
+        if override_value is not None and override_value < 0:
+            raise DRFValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+
+        employees = Employee.objects.filter(company=company).exclude(
+            status__in=(Employee.Status.RESIGNED, Employee.Status.RETIRED)
+        )
+        if scope == "employee":
+            employees = employees.filter(pk=data.get("employee"))
+        elif scope == "list":
+            ids = data.get("employees") or []
+            if not ids:
+                raise DRFValidationError({"employees": "اختر موظفًا واحدًا على الأقل."})
+            employees = employees.filter(pk__in=ids)
+        elif scope == "department":
+            department = data.get("department")
+            if not department:
+                raise DRFValidationError({"department": "اختر الإدارة."})
+            employees = employees.filter(department_id=department)
+        if not can_view_all_branches(request.user, company):
+            branch = getattr(request.user, "branch", None)
+            employees = employees.filter(branch=branch) if branch else employees.none()
+        employees = employees.order_by("code")
+        if not employees.exists():
+            raise DRFValidationError({"detail": "لا موظفين في هذا النطاق."})
+
+        ruleset = (
+            PayrollRuleSet.objects.filter(company=company, is_active=True)
+            .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=effective_from))
+            .order_by("-effective_from")
+            .first()
+        )
+        insurance = (ruleset.configuration or {}).get("insurance") if ruleset else {}
+        rule_configuration = {"insurance": insurance or {}}
+
+        rows = []
+        for employee in employees:
+            base_amount = component_base_amount(
+                component,
+                basic_salary=employee.basic_salary,
+                earnings=employee.basic_salary,
+                insurance_wage=employee.insurance_wage if employee.is_insured else Decimal("0"),
+                rule_configuration=rule_configuration,
+            )
+            try:
+                amount = calculate_component(
+                    component,
+                    override_value,
+                    employee.basic_salary,
+                    0,
+                    0,
+                    1,
+                    0,
+                    rule_configuration,
+                    None,
+                    employee.insurance_wage if employee.is_insured else Decimal("0"),
+                    base_amount,
+                    {"gross": employee.basic_salary},
+                )
+            except DjangoValidationError as exc:
+                raise DRFValidationError({"detail": "; ".join(exc.messages)}) from None
+            existing = EmployeeComponent.objects.filter(
+                employee=employee,
+                component=component,
+                is_active=True,
+            ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=effective_from))
+            rows.append(
+                {
+                    "employee": employee.pk,
+                    "code": employee.code,
+                    "name": employee.full_name_ar,
+                    "department": employee.department.name_ar if employee.department_id else "",
+                    "basic_salary": str(employee.basic_salary),
+                    "amount": str(amount),
+                    "skipped": existing.exists(),
+                    "reason": "له إسناد سارٍ لنفس البند" if existing.exists() else "",
+                }
+            )
+
+        commit = bool(data.get("commit"))
+        created = 0
+        if commit:
+            with transaction.atomic():
+                for row in rows:
+                    if row["skipped"]:
+                        continue
+                    EmployeeComponent.objects.create(
+                        employee_id=row["employee"],
+                        component=component,
+                        value=override_value,
+                        effective_from=effective_from,
+                        effective_to=effective_to,
+                        is_active=True,
+                    )
+                    created += 1
+            from audit.services import log_action
+
+            log_action(
+                user=request.user,
+                company=company,
+                action="create",
+                resource_type="employee_component_bulk",
+                object_id=component.pk,
+                label=component.name_ar,
+                details={
+                    "scope": scope,
+                    "created": created,
+                    "effective_from": str(effective_from),
+                    "value": str(override_value) if override_value is not None else "",
+                },
+            )
+        return Response(
+            {
+                "component": component.pk,
+                "component_name": component.name_ar,
+                "scope": scope,
+                "committed": commit,
+                "created": created,
+                "rows": rows,
+                "total": str(sum((Decimal(row["amount"]) for row in rows if not row["skipped"]), Decimal("0"))),
+            }
+        )
 
 
 class AttendanceViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -1188,6 +1349,666 @@ class PayrollRuleSetViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelView
         super().perform_destroy(instance)
 
 
+INSURANCE_KEYS = ("min_base", "max_base", "employee_rate", "employer_rate")
+
+
+def _insurance_numbers(source):
+    """أرقام التأمينات من إعدادات مجموعة القواعد كنصوص بمنزلتين عشريتين."""
+    source = source if isinstance(source, dict) else {}
+    numbers = {}
+    for key in INSURANCE_KEYS:
+        raw = source.get(key)
+        if raw in (None, ""):
+            numbers[key] = ""
+            continue
+        try:
+            numbers[key] = str(Decimal(str(raw)).quantize(Decimal("0.01")))
+        except (InvalidOperation, TypeError, ValueError):
+            numbers[key] = str(raw)
+    return numbers
+
+
+def _insurance_period_payload(ruleset, company):
+    """فترة تأمينات واحدة كما تعرضها الشاشة — من نفس إعدادات المحرك."""
+    configuration = ruleset.configuration if isinstance(ruleset.configuration, dict) else {}
+    linked = ruleset.payrollcycle_set.count()
+    components = PayrollComponent.objects.filter(
+        company=company,
+        method__in=(
+            PayrollComponent.Method.EMPLOYEE_INSURANCE,
+            PayrollComponent.Method.EMPLOYER_INSURANCE,
+        ),
+    ).values("id", "code", "name_ar", "method", "is_active")
+    return {
+        "id": ruleset.pk,
+        "name": ruleset.name,
+        "country": ruleset.country,
+        "effective_from": ruleset.effective_from,
+        "effective_to": ruleset.effective_to,
+        "retirement_age": ruleset.retirement_age,
+        "is_active": ruleset.is_active,
+        "insurance": _insurance_numbers(configuration.get("insurance")),
+        "insurance_expat": _insurance_numbers(configuration.get("insurance_expat")),
+        "linked_cycles": linked,
+        "locked": linked > 0,
+        "components": list(components),
+    }
+
+
+class InsuranceSettingsView(APIView):
+    """إعدادات التأمينات الاجتماعية كفترات سريان مؤرخة.
+
+    الفترة هي PayrollRuleSet نفسه — نفس المصدر الذي يقرأه محرك الاحتساب
+    (services._insurance_configuration_for)، فلا نسختان من الأرقام. حدود
+    الأجر التأميني ونسبتا الموظف وصاحب العمل تُحفظ في configuration،
+    والاحتساب يقرأ الفترة التي تقع فيها نهاية فترة الدورة لا آخر قيم.
+    """
+
+    permission_classes = [ModulePermission]
+    permission_map = {
+        "get": ("hr", "view"),
+        "post": ("hr", "create"),
+        "patch": ("hr", "edit"),
+    }
+
+    def _company(self, request):
+        company = company_from_request(request)
+        if company is None:
+            raise DRFValidationError({"detail": "الشركة مطلوبة."})
+        return company
+
+    def _assert_company_wide(self, request, company, verb):
+        from permissions.services import permission_is_company_wide
+
+        if not permission_is_company_wide(request.user, company, "hr", verb):
+            raise PermissionDenied(
+                "إعدادات التأمينات على مستوى الشركة كلها — تحتاج صلاحية hr من دور عام غير مقيّد بفرع."
+            )
+
+    def _numbers_from(self, data, *, required):
+        """تحقق من أرقام الفترة: غير سالبة، والحد الأقصى ≥ الأدنى، والنسب 0–100."""
+        numbers = {}
+        for key in INSURANCE_KEYS:
+            raw = data.get(key)
+            if raw in (None, ""):
+                if required:
+                    raise DRFValidationError({key: "هذا الحقل مطلوب."})
+                continue
+            try:
+                value = Decimal(str(raw))
+            except (InvalidOperation, TypeError, ValueError):
+                raise DRFValidationError({key: "أدخل رقمًا صحيحًا."}) from None
+            if value < 0:
+                raise DRFValidationError({key: "القيمة لا يمكن أن تكون سالبة."})
+            numbers[key] = str(value)
+        if "employee_rate" in numbers and Decimal(numbers["employee_rate"]) > 100:
+            raise DRFValidationError({"employee_rate": "نسبة الموظف لا تزيد عن 100%."})
+        if "employer_rate" in numbers and Decimal(numbers["employer_rate"]) > 100:
+            raise DRFValidationError({"employer_rate": "نسبة صاحب العمل لا تزيد عن 100%."})
+        if "min_base" in numbers and "max_base" in numbers:
+            if Decimal(numbers["max_base"]) < Decimal(numbers["min_base"]):
+                raise DRFValidationError({"max_base": "الحد الأقصى للأجر التأميني لا يقل عن الحد الأدنى."})
+        return numbers
+
+    def _preview(self, request, company):
+        """معاينة حصة الموظف والشركة لموظف في تاريخ — بنفس دالة المحرك."""
+        from .services import calculate_component
+
+        employee_id = request.query_params.get("employee")
+        on = request.query_params.get("on") or timezone.localdate()
+        employee = Employee.objects.filter(company=company, pk=employee_id).first()
+        if employee is None:
+            return Response({"detail": "اختر موظفًا من الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        ruleset = (
+            PayrollRuleSet.objects.filter(company=company, is_active=True, effective_from__lte=on)
+            .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=on))
+            .order_by("-effective_from")
+            .first()
+        )
+        if ruleset is None:
+            return Response(
+                {"detail": "لا توجد فترة تأمينات سارية في هذا التاريخ."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        configuration = ruleset.configuration if isinstance(ruleset.configuration, dict) else {}
+        insurance = configuration.get("insurance") or {}
+        components = {
+            component.method: component
+            for component in PayrollComponent.objects.filter(
+                company=company,
+                method__in=(
+                    PayrollComponent.Method.EMPLOYEE_INSURANCE,
+                    PayrollComponent.Method.EMPLOYER_INSURANCE,
+                ),
+            )
+        }
+        employee_component = components.get(PayrollComponent.Method.EMPLOYEE_INSURANCE)
+        employer_component = components.get(PayrollComponent.Method.EMPLOYER_INSURANCE)
+        if employee_component is None:
+            return Response({"detail": "بند تأمينات الموظف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        rule_configuration = {"insurance": insurance}
+        wage = employee.insurance_wage if employee.is_insured else Decimal("0")
+        employee_share = calculate_component(
+            employee_component, None, employee.basic_salary, 0, 0, 1, 0, rule_configuration, None, wage
+        )
+        employer_share = (
+            calculate_component(
+                employer_component, None, employee.basic_salary, 0, 0, 1, 0, rule_configuration, None, wage
+            )
+            if employer_component
+            else Decimal("0")
+        )
+        minimum = Decimal(str(insurance.get("min_base") or 0))
+        maximum = Decimal(str(insurance.get("max_base") or 0))
+        base = min(max(wage, minimum), maximum) if wage > 0 else Decimal("0")
+
+        def two_places(value):
+            return str(Decimal(str(value)).quantize(Decimal("0.01")))
+
+        return Response(
+            {
+                "employee": employee.pk,
+                "employee_name": employee.full_name_ar,
+                "on": on,
+                "period_id": ruleset.pk,
+                "insurance_wage": two_places(wage),
+                "base": two_places(base),
+                "min_base": two_places(minimum),
+                "max_base": two_places(maximum),
+                "employee_rate": two_places(insurance.get("employee_rate") or 0),
+                "employer_rate": two_places(insurance.get("employer_rate") or 0),
+                "employee_share": two_places(employee_share),
+                "employer_share": two_places(employer_share),
+            }
+        )
+
+    def get(self, request):
+        company = self._company(request)
+        if request.query_params.get("employee"):
+            return self._preview(request, company)
+        periods = [
+            _insurance_period_payload(ruleset, company)
+            for ruleset in PayrollRuleSet.objects.filter(company=company).order_by("-effective_from", "-id")
+        ]
+        today = timezone.localdate()
+        current = next(
+            (
+                period
+                for period in periods
+                if period["effective_from"] <= today
+                and (period["effective_to"] is None or period["effective_to"] >= today)
+            ),
+            None,
+        )
+        return Response(
+            {
+                "company": company.pk,
+                "country": company.country,
+                "country_name_ar": "مصر" if company.country == "EG" else "السعودية",
+                "current_id": current["id"] if current else None,
+                "periods": periods,
+            }
+        )
+
+    def post(self, request):
+        company = self._company(request)
+        self._assert_company_wide(request, company, "edit")
+        data = request.data
+        effective_from = data.get("effective_from")
+        if not effective_from:
+            raise DRFValidationError({"effective_from": "تاريخ بداية السريان مطلوب."})
+        numbers = self._numbers_from(data, required=True)
+        configuration = {"insurance": numbers}
+        expat = data.get("insurance_expat")
+        if isinstance(expat, dict) and any(str(expat.get(key) or "") != "" for key in INSURANCE_KEYS):
+            configuration["insurance_expat"] = self._numbers_from(expat, required=False)
+        name = (data.get("name") or "").strip() or f"تأمينات سارية من {effective_from}"
+        ruleset = PayrollRuleSet(
+            company=company,
+            country=company.country,
+            name=name,
+            effective_from=effective_from,
+            effective_to=data.get("effective_to") or None,
+            retirement_age=int(data.get("retirement_age") or 60),
+            configuration=configuration,
+            is_active=True,
+        )
+        try:
+            ruleset.full_clean()
+            ruleset.save()
+        except DjangoValidationError as exc:
+            raise DRFValidationError(getattr(exc, "message_dict", None) or exc.messages) from None
+        from audit.services import log_action
+
+        log_action(
+            user=request.user,
+            company=company,
+            action="create",
+            resource_type="insurance_settings",
+            object_id=ruleset.pk,
+            label=ruleset.name,
+            details={"effective_from": str(ruleset.effective_from), **numbers},
+        )
+        return Response(_insurance_period_payload(ruleset, company), status=status.HTTP_201_CREATED)
+
+    def patch(self, request, period_id):
+        company = self._company(request)
+        self._assert_company_wide(request, company, "edit")
+        ruleset = PayrollRuleSet.objects.filter(company=company, pk=period_id).first()
+        if ruleset is None:
+            return Response({"detail": "فترة التأمينات غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
+        locked = ruleset.payrollcycle_set.exists()
+        if locked:
+            # فترة استُخدمت في دورة: أرقامها تاريخ. يُسمح فقط بإغلاقها
+            # (أو تقصير سريانها) حتى تُضاف فترة جديدة بعدها.
+            changes_numbers = any(key in request.data for key in INSURANCE_KEYS) or any(
+                key in request.data for key in ("effective_from", "retirement_age", "insurance_expat")
+            )
+            if changes_numbers:
+                return Response(
+                    {
+                        "detail": "هذه الفترة مستخدمة في دورة مرتبات؛ أرقامها لا تُعدَّل بأثر رجعي. "
+                        "أغلقها بتاريخ نهاية ثم أضف فترة جديدة بالنسب الجديدة."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        configuration = dict(ruleset.configuration) if isinstance(ruleset.configuration, dict) else {}
+        numbers = dict(configuration.get("insurance") or {})
+        numbers.update(self._numbers_from(request.data, required=False))
+        configuration["insurance"] = numbers
+        expat = request.data.get("insurance_expat")
+        if isinstance(expat, dict) and any(str(expat.get(key) or "") != "" for key in INSURANCE_KEYS):
+            merged = dict(configuration.get("insurance_expat") or {})
+            merged.update(self._numbers_from(expat, required=False))
+            configuration["insurance_expat"] = merged
+        before = {
+            "effective_from": ruleset.effective_from,
+            "effective_to": ruleset.effective_to,
+            "configuration": ruleset.configuration,
+        }
+        ruleset.configuration = configuration
+        if request.data.get("effective_from"):
+            ruleset.effective_from = request.data["effective_from"]
+        if "effective_to" in request.data:
+            ruleset.effective_to = request.data.get("effective_to") or None
+        if request.data.get("retirement_age"):
+            ruleset.retirement_age = int(request.data["retirement_age"])
+        if request.data.get("name"):
+            ruleset.name = request.data["name"]
+        try:
+            ruleset.full_clean()
+            ruleset.save()
+        except DjangoValidationError as exc:
+            raise DRFValidationError(getattr(exc, "message_dict", None) or exc.messages) from None
+        from audit.services import log_action
+
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="insurance_settings",
+            object_id=ruleset.pk,
+            label=ruleset.name,
+            details={
+                "before": {key: str(value) for key, value in before.items()},
+                "after": {
+                    "effective_from": str(ruleset.effective_from),
+                    "effective_to": str(ruleset.effective_to),
+                    "insurance": configuration.get("insurance"),
+                },
+            },
+        )
+        return Response(_insurance_period_payload(ruleset, company))
+
+
+TAX_BRACKET_LIMIT = 60
+
+
+def _clean_bracket_groups(raw):
+    """تحقق من مجموعات شرائح الضريبة القادمة من الشاشة.
+
+    كل مجموعة: {"income_max": رقم أو null, "brackets": [{"up_to": رقم أو null, "rate": رقم}]}
+    الشروط: النسب 0–100، حدود تصاعدية متزايدة، آخر شريحة مفتوحة، وحدود
+    المجموعات تصاعدية وآخرها مفتوحة — وإلا رفض عربي واضح.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise DRFValidationError({"bracket_groups": "أضف شريحة واحدة على الأقل."})
+    if len(raw) > TAX_BRACKET_LIMIT:
+        raise DRFValidationError({"bracket_groups": "عدد الشرائح كبير جدًا."})
+    groups = []
+    previous_income_max = Decimal("-1")
+    for index, group in enumerate(raw, start=1):
+        if not isinstance(group, dict):
+            raise DRFValidationError({"bracket_groups": f"المجموعة {index} غير صحيحة."})
+        income_max = group.get("income_max")
+        if income_max in (None, ""):
+            income_max_value = None
+        else:
+            try:
+                income_max_value = Decimal(str(income_max))
+            except (InvalidOperation, TypeError, ValueError):
+                raise DRFValidationError({"bracket_groups": f"حد الدخل في المجموعة {index} غير صحيح."}) from None
+            if income_max_value <= 0 or income_max_value <= previous_income_max:
+                raise DRFValidationError(
+                    {"bracket_groups": f"حدود الدخل في المجموعات يجب أن تكون تصاعدية (المجموعة {index})."}
+                )
+            previous_income_max = income_max_value
+        brackets = group.get("brackets")
+        if not isinstance(brackets, list) or not brackets:
+            raise DRFValidationError({"bracket_groups": f"المجموعة {index} بلا شرائح."})
+        cleaned = []
+        previous_up_to = Decimal("0")
+        for position, bracket in enumerate(brackets, start=1):
+            if not isinstance(bracket, dict):
+                raise DRFValidationError({"bracket_groups": f"شريحة {position} في المجموعة {index} غير صحيحة."})
+            try:
+                rate = Decimal(str(bracket.get("rate")))
+            except (InvalidOperation, TypeError, ValueError):
+                raise DRFValidationError({"bracket_groups": f"نسبة شريحة {position} غير صحيحة."}) from None
+            if rate < 0 or rate > 100:
+                raise DRFValidationError({"bracket_groups": "نسبة الشريحة يجب أن تكون بين صفر و100."})
+            up_to = bracket.get("up_to")
+            if up_to in (None, ""):
+                up_to_value = None
+            else:
+                try:
+                    up_to_value = Decimal(str(up_to))
+                except (InvalidOperation, TypeError, ValueError):
+                    raise DRFValidationError({"bracket_groups": f"حد شريحة {position} غير صحيح."}) from None
+                if up_to_value <= previous_up_to:
+                    raise DRFValidationError({"bracket_groups": "حدود الشرائح يجب أن تكون تصاعدية."})
+                previous_up_to = up_to_value
+            cleaned.append({"up_to": None if up_to_value is None else str(up_to_value), "rate": str(rate)})
+        if cleaned[-1]["up_to"] is not None:
+            raise DRFValidationError(
+                {"bracket_groups": f"آخر شريحة في المجموعة {index} يجب أن تكون مفتوحة (بلا حد أعلى)."}
+            )
+        groups.append(
+            {
+                "income_max": None if income_max_value is None else str(income_max_value),
+                "brackets": cleaned,
+            }
+        )
+    if groups[-1]["income_max"] is not None:
+        raise DRFValidationError({"bracket_groups": "آخر مجموعة يجب أن تكون مفتوحة (بلا حد دخل أعلى)."})
+    return groups
+
+
+def _tax_version_payload(version, *, company, used_periods):
+    """إصدار جدول ضريبي كما تعرضه الشاشة."""
+    scoped = version.company_id is not None
+    return {
+        "id": version.pk,
+        "scope": "company" if scoped else "global",
+        "name_ar": version.tax_table.name_ar,
+        "law_reference": version.tax_table.law_reference,
+        "valid_from": version.valid_from,
+        "valid_to": version.valid_to,
+        "annual_personal_exemption": str(version.annual_personal_exemption),
+        "bracket_groups": version.bracket_groups,
+        "locked": bool(scoped and used_periods),
+        "linked_cycles": used_periods,
+    }
+
+
+class TaxSettingsView(APIView):
+    """إعدادات ضريبة المرتبات: إصدارات مؤرخة بشرائح قابلة للتعديل.
+
+    الإصدارات العامة (المبذورة من حزمة البلد) مرجع لكل الشركات ولا
+    يعدّلها إلا المشرف العام؛ وإصدار الشركة يتقدّم عليها ويعدّله مالك
+    الشركة بتاريخ سريان جديد — والمحرك يقرأ إصدار الشركة إن وُجد.
+    """
+
+    permission_classes = [ModulePermission]
+    permission_map = {
+        "get": ("hr", "view"),
+        "post": ("hr", "create"),
+        "patch": ("hr", "edit"),
+    }
+
+    def _company(self, request):
+        company = company_from_request(request)
+        if company is None:
+            raise DRFValidationError({"detail": "الشركة مطلوبة."})
+        return company
+
+    def _assert_company_wide(self, request, company, verb):
+        from permissions.services import permission_is_company_wide
+
+        if not permission_is_company_wide(request.user, company, "hr", verb):
+            raise PermissionDenied("إعدادات الضريبة على مستوى الشركة كلها — تحتاج صلاحية hr من دور عام غير مقيّد بفرع.")
+
+    def _table_for(self, company):
+        from .tax_packs import get_tax_pack
+
+        pack = get_tax_pack(company.country)
+        if not pack["has_income_tax"]:
+            raise DRFValidationError({"detail": "لا توجد ضريبة دخل على الرواتب في بلد الشركة."})
+        table = TaxTable.objects.filter(code=pack["tax_table_code"], country=company.country).first()
+        if table is None:
+            raise DRFValidationError({"detail": "جدول الضريبة المبذور غير موجود؛ راجع إعداد الشركة."})
+        return table
+
+    def _used_periods(self, company, version):
+        """هل يقع أي احتساب مرتبات للشركة داخل فترة الإصدار؟"""
+        cycles = PayrollCycle.objects.filter(company=company)
+        if version.valid_to:
+            cycles = cycles.filter(period_end__gte=version.valid_from, period_end__lte=version.valid_to)
+        else:
+            cycles = cycles.filter(period_end__gte=version.valid_from)
+        return cycles.count()
+
+    def get(self, request):
+        company = self._company(request)
+        if request.query_params.get("employee"):
+            return self._preview(request, company)
+        table = self._table_for(company)
+        versions = (
+            TaxTableVersion.objects.filter(tax_table=table)
+            .filter(Q(company__isnull=True) | Q(company=company))
+            .order_by("-valid_from", "-id")
+        )
+        today = timezone.localdate()
+        payload = []
+        current_id = None
+        for version in versions:
+            used = self._used_periods(company, version)
+            item = _tax_version_payload(version, company=company, used_periods=used)
+            payload.append(item)
+            if (
+                current_id is None
+                and item["scope"] == "company"
+                and version.valid_from <= today
+                and (version.valid_to is None or version.valid_to >= today)
+            ):
+                current_id = version.pk
+        if current_id is None:
+            for item in payload:
+                if (
+                    item["scope"] == "global"
+                    and item["valid_from"] <= today
+                    and (item["valid_to"] is None or item["valid_to"] >= today)
+                ):
+                    current_id = item["id"]
+                    break
+        components = PayrollComponent.objects.filter(
+            company=company, method=PayrollComponent.Method.PROGRESSIVE_TAX
+        ).values("id", "code", "name_ar", "method", "is_active")
+        return Response(
+            {
+                "company": company.pk,
+                "country": company.country,
+                "country_name_ar": "مصر" if company.country == "EG" else "السعودية",
+                "current_id": current_id,
+                "versions": payload,
+                "components": list(components),
+            }
+        )
+
+    def _preview(self, request, company):
+        """ضريبة شهرية لموظف في تاريخ: تأمينات الموظف ثم الشرائح — بنفس المحرك."""
+        from . import services as hr_services
+
+        employee = Employee.objects.filter(company=company, pk=request.query_params.get("employee")).first()
+        if employee is None:
+            raise DRFValidationError({"detail": "اختر موظفًا من الشركة."})
+        on = request.query_params.get("on") or timezone.localdate()
+        cycle = PayrollCycle.objects.filter(company=company, period_end=on).first()
+        if cycle is None:
+            cycle = (
+                PayrollCycle.objects.filter(company=company, period_end__lte=on).order_by("-period_end").first()
+                or PayrollCycle.objects.filter(company=company).order_by("period_end").first()
+            )
+        if cycle is None or cycle.rule_set_id is None:
+            raise DRFValidationError({"detail": "أنشئ دورة مرتبات أولًا حتى تُحسب المعاينة بنفس قواعدها."})
+        version = TaxTableVersion.effective_for(company.country, on, company=company)
+        tax_config = version.tax_config()
+        insurance = hr_services._insurance_configuration_for(cycle, employee)
+        employee_component = PayrollComponent.objects.filter(
+            company=company, method=PayrollComponent.Method.EMPLOYEE_INSURANCE
+        ).first()
+        insurance_share = Decimal("0")
+        if employee_component is not None and employee.is_insured:
+            insurance_share = hr_services.calculate_component(
+                employee_component,
+                None,
+                employee.basic_salary,
+                0,
+                0,
+                1,
+                0,
+                {"insurance": insurance},
+                None,
+                employee.insurance_wage,
+            )
+        monthly_base = max(Decimal("0"), employee.basic_salary - insurance_share)
+        exemption = hr_services._config_decimal(tax_config, "annual_personal_exemption")
+        annual_taxable = hr_services.annual_taxable_base(monthly_base, exemption)
+        monthly_tax = hr_services.money(hr_services.annual_income_tax(annual_taxable, tax_config) / Decimal("12"))
+        return Response(
+            {
+                "employee": employee.pk,
+                "employee_name": employee.full_name_ar,
+                "on": on,
+                "version_id": version.pk,
+                "scope": "company" if version.company_id else "global",
+                "basic_salary": str(employee.basic_salary),
+                "insurance_share": str(insurance_share),
+                "monthly_taxable": str(monthly_base),
+                "annual_taxable": str(annual_taxable),
+                "annual_personal_exemption": str(exemption),
+                "monthly_tax": str(monthly_tax),
+            }
+        )
+
+    def post(self, request):
+        company = self._company(request)
+        self._assert_company_wide(request, company, "edit")
+        table = self._table_for(company)
+        data = request.data
+        valid_from = data.get("valid_from")
+        if not valid_from:
+            raise DRFValidationError({"valid_from": "تاريخ بداية السريان مطلوب."})
+        try:
+            exemption = Decimal(str(data.get("annual_personal_exemption") or 0))
+        except (InvalidOperation, TypeError, ValueError):
+            raise DRFValidationError({"annual_personal_exemption": "أدخل رقمًا صحيحًا."}) from None
+        if exemption < 0:
+            raise DRFValidationError({"annual_personal_exemption": "الإعفاء لا يمكن أن يكون سالبًا."})
+        version = TaxTableVersion(
+            tax_table=table,
+            company=company,
+            valid_from=valid_from,
+            valid_to=data.get("valid_to") or None,
+            annual_personal_exemption=exemption,
+            bracket_groups=_clean_bracket_groups(data.get("bracket_groups")),
+        )
+        try:
+            version.full_clean()
+            version.save()
+        except DjangoValidationError as exc:
+            raise DRFValidationError(getattr(exc, "message_dict", None) or exc.messages) from None
+        from audit.services import log_action
+
+        log_action(
+            user=request.user,
+            company=company,
+            action="create",
+            resource_type="tax_settings",
+            object_id=version.pk,
+            label=f"{table.name_ar} من {version.valid_from}",
+            details={
+                "valid_from": str(version.valid_from),
+                "valid_to": str(version.valid_to),
+                "exemption": str(version.annual_personal_exemption),
+                "groups": len(version.bracket_groups or []),
+            },
+        )
+        return Response(_tax_version_payload(version, company=company, used_periods=0), status=status.HTTP_201_CREATED)
+
+    def patch(self, request, version_id):
+        company = self._company(request)
+        self._assert_company_wide(request, company, "edit")
+        version = TaxTableVersion.objects.filter(pk=version_id).first()
+        if version is None:
+            return Response({"detail": "الإصدار غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        if version.company_id != company.pk:
+            if version.company_id is None:
+                return Response(
+                    {"detail": "هذا إصدار عام مشترك بين الشركات؛ لا يُعدَّل من شاشة الشركة. أضف إصدارًا خاصًا بشركتك."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            return Response({"detail": "الإصدار يخص شركة أخرى."}, status=status.HTTP_403_FORBIDDEN)
+        used = self._used_periods(company, version)
+        if used:
+            return Response(
+                {
+                    "detail": "هذا الإصدار مستخدم في احتساب مرتبات؛ لا تُعدَّل شرائحه بأثر رجعي. "
+                    "أغلق سريانه وأضف إصدارًا جديدًا."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        before = {
+            "valid_from": str(version.valid_from),
+            "valid_to": str(version.valid_to),
+            "exemption": str(version.annual_personal_exemption),
+        }
+        if request.data.get("valid_from"):
+            version.valid_from = request.data["valid_from"]
+        if "valid_to" in request.data:
+            version.valid_to = request.data.get("valid_to") or None
+        if request.data.get("annual_personal_exemption") not in (None, ""):
+            try:
+                exemption = Decimal(str(request.data["annual_personal_exemption"]))
+            except (InvalidOperation, TypeError, ValueError):
+                raise DRFValidationError({"annual_personal_exemption": "أدخل رقمًا صحيحًا."}) from None
+            if exemption < 0:
+                raise DRFValidationError({"annual_personal_exemption": "الإعفاء لا يمكن أن يكون سالبًا."})
+            version.annual_personal_exemption = exemption
+        if request.data.get("bracket_groups") is not None:
+            version.bracket_groups = _clean_bracket_groups(request.data.get("bracket_groups"))
+        try:
+            version.full_clean()
+            version.save()
+        except DjangoValidationError as exc:
+            raise DRFValidationError(getattr(exc, "message_dict", None) or exc.messages) from None
+        from audit.services import log_action
+
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="tax_settings",
+            object_id=version.pk,
+            label=f"{version.tax_table.name_ar} من {version.valid_from}",
+            details={
+                "before": before,
+                "after": {"valid_from": str(version.valid_from), "valid_to": str(version.valid_to)},
+            },
+        )
+        return Response(_tax_version_payload(version, company=company, used_periods=0))
+
+
 class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = PayrollCycle.objects.select_related("rule_set").all()
     serializer_class = PayrollCycleSerializer
@@ -1199,6 +2020,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "calculate": ("hr", "post"),
+        "preview": HR_READ,
         "send_to_review": ("hr", "post"),
         "approve": ("hr", "approve"),
         "post": ("hr", "post"),
@@ -1287,6 +2109,13 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         cycle = self.get_object()
         result = calculate_payroll_cycle(cycle.pk, actor=request.user)
         return Response(result)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="preview")
+    def preview(self, request, pk=None):
+        """معاينة احتساب بلا حفظ — نفس المحرك داخل معاملة تُلغى."""
+        cycle = self.get_object()
+        return Response(preview_payroll_cycle(cycle.pk, actor=request.user))
 
     @_service_error
     @action(detail=True, methods=["post"])

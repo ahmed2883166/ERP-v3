@@ -25,7 +25,9 @@ from .views import (
     EmployeeViewSet,
     JobGradeViewSet,
     JobPositionViewSet,
+    InsuranceSettingsView,
     LeavePolicyView,
+    TaxSettingsView,
     LeaveRequestViewSet,
     PayrollComponentViewSet,
     PayrollCycleViewSet,
@@ -70,4 +72,12 @@ router.register("employee-benefits", EmployeeBenefitViewSet)
 urlpatterns = [
     path("", include(router.urls)),
     path("leave-policy/", LeavePolicyView.as_view(), name="hr-leave-policy"),
+    path("insurance-settings/", InsuranceSettingsView.as_view(), name="hr-insurance-settings"),
+    path("tax-settings/", TaxSettingsView.as_view(), name="hr-tax-settings"),
+    path("tax-settings/<int:version_id>/", TaxSettingsView.as_view(), name="hr-tax-settings-version"),
+    path(
+        "insurance-settings/<int:period_id>/",
+        InsuranceSettingsView.as_view(),
+        name="hr-insurance-settings-period",
+    ),
 ]

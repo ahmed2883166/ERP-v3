@@ -1,4 +1,7 @@
 export { default as AttendancePage } from "./Attendance";
+export { default as InsurancePage } from "./Insurance";
+export { default as TaxSettingsPage } from "./TaxSettings";
+export { default as ComponentAssignPage } from "./ComponentAssign";
 export { default as EmployeesPage } from "./Employees";
 export { default as LeavePage } from "./Leave";
 export { default as LoansPage } from "./Loans";

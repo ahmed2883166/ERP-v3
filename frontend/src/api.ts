@@ -2024,13 +2024,139 @@ export interface PayrollComponent {
   name_ar: string;
   kind: string;
   method: string;
+  base?: string;
+  formula?: string;
   default_value?: number;
   affects_taxable_base?: boolean;
   affects_insurance_base?: boolean;
+  used_in_bonus_runs?: boolean;
   pay_during_unpaid_leave?: boolean;
   is_active?: boolean;
   expense_account?: number | null;
   payable_account?: number | null;
+}
+
+/** شريحة ضريبة داخل مجموعة: حتى حد سنوي ونسبتها. */
+export interface TaxBracket {
+  up_to: string | null;
+  rate: string;
+}
+
+/** مجموعة شرائح تنطبق حتى حد دخل سنوي (فارغ = بلا حد). */
+export interface TaxBracketGroup {
+  income_max: string | null;
+  brackets: TaxBracket[];
+}
+
+export interface TaxVersion {
+  id: number;
+  scope: "company" | "global";
+  name_ar: string;
+  law_reference: string;
+  valid_from: string;
+  valid_to: string | null;
+  annual_personal_exemption: string;
+  bracket_groups: TaxBracketGroup[];
+  locked: boolean;
+  linked_cycles: number;
+}
+
+export interface TaxSettings {
+  company: number;
+  country: string;
+  country_name_ar: string;
+  current_id: number | null;
+  versions: TaxVersion[];
+  components: { id: number; code: string; name_ar: string; method: string; is_active: boolean }[];
+}
+
+export interface TaxSettingsPreview {
+  employee: number;
+  employee_name: string;
+  on: string;
+  version_id: number;
+  scope: string;
+  basic_salary: string;
+  insurance_share: string;
+  monthly_taxable: string;
+  annual_taxable: string;
+  annual_personal_exemption: string;
+  monthly_tax: string;
+}
+
+/** فترة تأمينات مؤرخة: حدود الأجر التأميني والنسب كما يقرأها المحرك. */
+export interface InsuranceNumbers {
+  min_base: string;
+  max_base: string;
+  employee_rate: string;
+  employer_rate: string;
+}
+
+export interface InsuranceComponentLink {
+  id: number;
+  code: string;
+  name_ar: string;
+  method: string;
+  is_active: boolean;
+}
+
+export interface InsurancePeriod {
+  id: number;
+  name: string;
+  country: string;
+  effective_from: string;
+  effective_to: string | null;
+  retirement_age: number;
+  is_active: boolean;
+  insurance: InsuranceNumbers;
+  insurance_expat: InsuranceNumbers;
+  linked_cycles: number;
+  locked: boolean;
+  components: InsuranceComponentLink[];
+}
+
+export interface InsuranceSettings {
+  company: number;
+  country: string;
+  country_name_ar: string;
+  current_id: number | null;
+  periods: InsurancePeriod[];
+}
+
+export interface InsurancePreview {
+  employee: number;
+  employee_name: string;
+  on: string;
+  period_id: number;
+  insurance_wage: string;
+  base: string;
+  min_base: string;
+  max_base: string;
+  employee_rate: string;
+  employer_rate: string;
+  employee_share: string;
+  employer_share: string;
+}
+
+export interface EmployeeComponentBulkRow {
+  employee: number;
+  code: string;
+  name: string;
+  department: string;
+  basic_salary: string;
+  amount: string;
+  skipped: boolean;
+  reason: string;
+}
+
+export interface EmployeeComponentBulkResult {
+  component: number;
+  component_name: string;
+  scope: string;
+  committed: boolean;
+  created: number;
+  rows: EmployeeComponentBulkRow[];
+  total: string;
 }
 
 export interface EmployeeComponent {
@@ -2161,6 +2287,40 @@ export interface PayrollResult {
   company_cost: number;
   calculation_snapshot?: Record<string, unknown>;
   lines?: PayrollResultLine[];
+}
+
+export interface PayrollPreviewLine {
+  code: string;
+  name: string;
+  kind: string;
+  amount: string;
+}
+
+export interface PayrollPreviewRow {
+  employee: number;
+  code: string;
+  name: string;
+  basic_salary: string;
+  earnings: string;
+  deductions: string;
+  net_pay: string;
+  company_cost: string;
+  lines: PayrollPreviewLine[];
+}
+
+export interface PayrollPreview {
+  cycle: number;
+  period_start: string;
+  period_end: string;
+  status: string;
+  employees: PayrollPreviewRow[];
+  totals: {
+    basic_salary: string;
+    earnings: string;
+    deductions: string;
+    net_pay: string;
+    company_cost: string;
+  };
 }
 
 export interface PayrollCycle {
@@ -2362,6 +2522,27 @@ export const hrApi = {
     list: (employee: number) =>
       apiGet<SalaryHistoryEntry[]>(`/hr/salary-history/${qs({ employee })}`),
   },
+  taxSettings: {
+    get: (company: number) =>
+      apiGet<TaxSettings>(`/hr/tax-settings/${qs({ company })}`),
+    preview: (employee: number, on: string) =>
+      apiGet<TaxSettingsPreview>(`/hr/tax-settings/${qs({ employee, on })}`),
+    create: (body: unknown) => apiPost<TaxVersion>("/hr/tax-settings/", body),
+    update: (id: number, body: unknown) =>
+      apiPatch<TaxVersion>(`/hr/tax-settings/${id}/`, body),
+  },
+  insurance: {
+    get: (company: number) =>
+      apiGet<InsuranceSettings>(`/hr/insurance-settings/${qs({ company })}`),
+    preview: (employee: number, on: string) =>
+      apiGet<InsurancePreview>(
+        `/hr/insurance-settings/${qs({ employee, on })}`,
+      ),
+    create: (body: unknown) =>
+      apiPost<InsurancePeriod>("/hr/insurance-settings/", body),
+    update: (id: number, body: unknown) =>
+      apiPatch<InsurancePeriod>(`/hr/insurance-settings/${id}/`, body),
+  },
   payrollComponents: {
     list: (company: number) =>
       apiGet<PayrollComponent[]>(`/hr/payroll-components/${qs({ company })}`),
@@ -2375,6 +2556,8 @@ export const hrApi = {
   employeeComponents: {
     list: (employee: number) =>
       apiGet<EmployeeComponent[]>(`/hr/employee-components/${qs({ employee })}`),
+    bulk: (body: unknown) =>
+      apiPost<EmployeeComponentBulkResult>("/hr/employee-components/bulk/", body),
     create: (body: unknown) => apiPost<EmployeeComponent>("/hr/employee-components/", body),
     update: (id: number, body: unknown) =>
       apiPut<EmployeeComponent>(`/hr/employee-components/${id}/`, body),
@@ -2447,6 +2630,8 @@ export const hrApi = {
     remove: (id: number) => apiDelete(`/hr/payroll-cycles/${id}/`),
     calculate: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/calculate/`),
+    preview: (id: number) =>
+      apiPostNoBody<PayrollPreview>(`/hr/payroll-cycles/${id}/preview/`),
     sendToReview: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/send_to_review/`),
     approve: (id: number) =>

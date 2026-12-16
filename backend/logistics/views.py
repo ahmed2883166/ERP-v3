@@ -29,6 +29,7 @@ from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
 
 from .models import (
+    City,
     Driver,
     DriverCustody,
     InsuranceRelease,
@@ -48,6 +49,7 @@ from .models import (
     WaybillExtraCharge,
 )
 from .serializers import (
+    CitySerializer,
     DriverCustodySerializer,
     DriverSerializer,
     InsuranceReleaseSerializer,
@@ -126,6 +128,23 @@ def _date(value, field):
         raise DRFValidationError({field: "تاريخ غير صحيح."}) from exc
 
 
+class CityViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """قائمة أسماء البلاد — مصدر «من/إلى» في كل شاشات النقل.
+
+    البلد الواحد مرة واحدة لكل شركة: التكرار (ولو بفرق مسافة أو حالة
+    حرف أو همزة) يُرفض 400 برسالة عربية من المسلسل.
+    """
+
+    queryset = City.objects.all()
+    serializer_class = CitySerializer
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["name"]
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
 class VehicleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Vehicle.objects.select_related("owner", "branch").all()
     serializer_class = VehicleSerializer
@@ -161,6 +180,29 @@ class DriverViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         serializer.save(company=self.get_company())
 
 
+def _linked_waybill(instance):
+    """البوليصة المرتبطة بالشحنة إن وُجدت — بلا اعتماد على اسم العلاقة العكسية.
+
+    الشحنة ← البوليصة علاقة واحدة-لواحد تُعرَّف على موديل البوليصة
+    (`Waybill.shipment`). الشحنة هنا تفحص علاقاتها العكسية بنفسها بدل
+    اسم محدَّد، فلا يتوقف الحارس على اسم `related_name` ولا على ترتيب
+    دمج الترحيلات.
+    """
+    for relation in instance._meta.related_objects:
+        if relation.related_model.__name__ != "Waybill":
+            continue
+        value = getattr(instance, relation.get_accessor_name(), None)
+        if value is None:
+            continue
+        exists = getattr(value, "exists", None)
+        if callable(exists):
+            if exists():
+                return value
+        else:
+            return value
+    return None
+
+
 class ShipmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Shipment.objects.select_related("customer").all()
     serializer_class = ShipmentSerializer
@@ -168,6 +210,16 @@ class ShipmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company())
+
+    def perform_destroy(self, instance):
+        # شحنة عليها بوليصة لا تُحذف: البوليصة مستند مالي مرتبط بها، وحذف
+        # الشحنة تحتها يفصل المستند عن أصله. الرفض هنا 400 برسالة عربية
+        # قبل أن يصل الأمر إلى قيد PROTECT في قاعدة البيانات.
+        if _linked_waybill(instance) is not None:
+            raise DRFValidationError(
+                {"detail": "الشحنة عليها بوليصة — احذف البوليصة الأولى ثم احذف الشحنة."}
+            )
+        super().perform_destroy(instance)
 
 
 class TripViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):

@@ -7,7 +7,50 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models
 
+from .normalization import clean_city_name, normalize_city_name
+
 MONEY = {"max_digits": 14, "decimal_places": 2}
+
+
+class City(models.Model):
+    """بلد/وجهة في قائمة الشركة — مصدر «من/إلى» في كل شاشات النقل.
+
+    البلد الواحد مرة واحدة لكل شركة: يُطبَّع الاسم قبل التخزين (مسافات،
+    حالة أحرف، همزات أ/إ/آ، تاء مربوطة/هاء، تشكيل) ويُقيَّد تفرّده على
+    (الشركة، الاسم المطبَّع) — فلا تدخل قائمتان لبلد واحد بكتابتين.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="cities",
+    )
+    name = models.CharField("اسم البلد", max_length=128)
+    normalized_name = models.CharField("الاسم المطبَّع", max_length=128, editable=False)
+    is_active = models.BooleanField("نشط", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "بلد"
+        verbose_name_plural = "أسماء البلاد"
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "normalized_name"],
+                name="uniq_city_company_normalized",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        self.name = clean_city_name(self.name)
+        self.normalized_name = normalize_city_name(self.name)
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"name", "normalized_name"}
+        super().save(*args, **kwargs)
 
 
 class Vehicle(NumberedDocumentMixin, models.Model):
@@ -141,8 +184,39 @@ class Shipment(models.Model):
         verbose_name="العميل",
         related_name="shipments",
     )
-    origin = models.CharField("من", max_length=128)
-    destination = models.CharField("إلى", max_length=128)
+    # البلد من قائمة الشركة (City) لا نصًا حرًا: «من/إلى» مصدرهما قائمة
+    # أسماء البلاد، فالاسم الواحد بكتابة واحدة في كل الشحنات.
+    from_city = models.ForeignKey(
+        City,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="من (بلد)",
+        related_name="shipments_from",
+    )
+    to_city = models.ForeignKey(
+        City,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="إلى (بلد)",
+        related_name="shipments_to",
+    )
+    # المنتج: صنف من منتجات الشركة (وبيجيب كود ضريبة الصنف)، أو اسم نصي
+    # حر لمنتج غير مسجل — وبلا كود ضريبة يُعدّ معفوًّا في الشاشة.
+    product = models.ForeignKey(
+        "retail.Product",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المنتج",
+        related_name="shipments",
+    )
+    product_name = models.CharField("اسم المنتج", max_length=200, blank=True)
+    # نص «من/إلى» يبقى للتوافق مع شاشة الشحنات القديمة والمسلسلات القائمة:
+    # يُملأ تلقائيًا من اسم البلد المختار، ولا يُكتب يدويًا مع وجود بلد.
+    origin = models.CharField("من", max_length=128, blank=True)
+    destination = models.CharField("إلى", max_length=128, blank=True)
     weight = models.DecimalField("الوزن (كجم)", max_digits=10, decimal_places=2, default=Decimal("0"))
     price = models.DecimalField("السعر", **MONEY, default=Decimal("0"))
     shipment_date = models.DateField("تاريخ الشحنة", null=True, blank=True)
@@ -153,6 +227,29 @@ class Shipment(models.Model):
         verbose_name = "شحنة"
         verbose_name_plural = "الشحنات"
         ordering = ["-id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(price__gte=0), name="ck_shipment_price_nonneg"),
+            models.CheckConstraint(condition=models.Q(weight__gte=0), name="ck_shipment_weight_nonneg"),
+        ]
+
+    def save(self, *args, **kwargs):
+        # نص من/إلى مرآة لاسم البلد المختار: مصدر واحد للاسم هو City.
+        if self.from_city_id:
+            self.origin = self.from_city.name
+        if self.to_city_id:
+            self.destination = self.to_city.name
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"origin", "destination"}
+        super().save(*args, **kwargs)
+
+    @property
+    def tax_code(self):
+        """كود ضريبة المنتج — بلا منتج أو بلا كود يعني معفوًّا."""
+        return getattr(self.product, "tax_code", None) if self.product_id else None
+
+    @property
+    def is_tax_exempt(self) -> bool:
+        return self.tax_code is None
 
     def __str__(self):
         return f"{self.origin} → {self.destination}"
@@ -448,8 +545,24 @@ class RoutePrice(models.Model):
         verbose_name="الشركة المشحون لها",
         related_name="route_prices",
     )
-    origin = models.CharField("من", max_length=128)
-    destination = models.CharField("إلى", max_length=128)
+    from_city = models.ForeignKey(
+        City,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="من (بلد)",
+        related_name="route_prices_from",
+    )
+    to_city = models.ForeignKey(
+        City,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="إلى (بلد)",
+        related_name="route_prices_to",
+    )
+    origin = models.CharField("من", max_length=128, blank=True)
+    destination = models.CharField("إلى", max_length=128, blank=True)
     vehicle_type = models.CharField("نوع العربية", max_length=64, blank=True)
     price = models.DecimalField("السعر", **MONEY)
     effective_from = models.DateField("ساري من")
@@ -463,6 +576,15 @@ class RoutePrice(models.Model):
         verbose_name = "سعر خط سير"
         verbose_name_plural = "أسعار خطوط السير"
         ordering = ["shipper__name", "origin", "destination", "-effective_from"]
+
+    def save(self, *args, **kwargs):
+        if self.from_city_id:
+            self.origin = self.from_city.name
+        if self.to_city_id:
+            self.destination = self.to_city.name
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"origin", "destination"}
+        super().save(*args, **kwargs)
 
 
 class Waybill(NumberedDocumentMixin, models.Model):

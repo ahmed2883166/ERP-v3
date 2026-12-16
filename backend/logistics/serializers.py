@@ -1,7 +1,8 @@
-from decimal import Decimal, ROUND_HALF_UP
+import datetime
 import os
+from decimal import Decimal, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from rest_framework import serializers
 from rest_framework.reverse import reverse
 
@@ -13,6 +14,7 @@ from core.permissions import default_branch_for_create
 from partners.models import Supplier
 from treasury.models import TreasuryAccount
 from .models import (
+    City,
     Driver,
     DriverCustody,
     InsuranceRelease,
@@ -31,6 +33,7 @@ from .models import (
     Waybill,
     WaybillExtraCharge,
 )
+from .normalization import clean_city_name, normalize_city_name
 from .services import (
     assert_no_overlapping_owner_agreement,
     compute_waybill_amounts,
@@ -102,6 +105,62 @@ def _check_branch_move(serializer, attrs):
     _active, all_branches = _branch_scope(serializer)
     if not all_branches:
         raise serializers.ValidationError({"branch": "لا يمكن تغيير فرع المستند بعد إنشائه."})
+
+
+class CitySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """بلد في قائمة الشركة — التكرار مرفوض برسالة عربية (400).
+
+    المقارنة على الاسم المطبَّع لا على النص كما كُتب: «القاهرة» و«القاهره»
+    و«القاهرة » بلد واحد. القيد الفريد في قاعدة البيانات يبقى الصمام الأخير
+    أمام طلبين متزامنين، وIntegrityError منه يُترجم 400 لا 500.
+    """
+
+    class Meta:
+        model = City
+        fields = ["id", "company", "name", "is_active", "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+    def validate_name(self, value):
+        name = clean_city_name(value)
+        if not name:
+            raise serializers.ValidationError("اسم البلد مطلوب.")
+        return name
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        name = attrs.get("name")
+        if name is None and self.instance is not None:
+            name = self.instance.name
+        normalized = normalize_city_name(name)
+        company = self._company()
+        if company is not None and normalized:
+            duplicates = City.objects.filter(company=company, normalized_name=normalized)
+            if self.instance is not None:
+                duplicates = duplicates.exclude(pk=self.instance.pk)
+            existing = duplicates.first()
+            if existing is not None:
+                raise serializers.ValidationError(
+                    {"name": f"البلد «{existing.name}» موجود بالفعل في القائمة — لا يُضاف مرتين."}
+                )
+        return attrs
+
+    def _save_unique(self, save):
+        # نقطة حفظ داخلية: طلبان متزامنان يمرّان فحص التفرّد معًا، فيرفع
+        # القيد الفريد IntegrityError — يُترجم 400 بدل 500، والمعاملة
+        # الخارجية تبقى سليمة.
+        try:
+            with transaction.atomic():
+                return save()
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {"name": "هذا البلد موجود بالفعل في القائمة — لا يُضاف مرتين."}
+            ) from None
+
+    def create(self, validated_data):
+        return self._save_unique(lambda: super(CitySerializer, self).create(validated_data))
+
+    def update(self, instance, validated_data):
+        return self._save_unique(lambda: super(CitySerializer, self).update(instance, validated_data))
 
 
 class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -190,7 +249,21 @@ class DriverSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
 
 
 class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """الشحنة: الشركة المشحون لها فوق، وتحتها من/إلى من قائمة البلاد + السعر + المنتج.
+
+    - «من/إلى» بلد من `City` (نفس الشركة)، ونص `origin/destination` مرآة لاسمه.
+    - المنتج صنف مسجل (وبيجيب كود ضريبته) أو اسم نصي حر.
+    - الحالة الضريبية محسوبة: بلا كود ضريبة = معفوّ.
+    """
+
     customer_name = serializers.CharField(source="customer.name", read_only=True)
+    from_city_name = serializers.CharField(source="from_city.name", read_only=True)
+    to_city_name = serializers.CharField(source="to_city.name", read_only=True)
+    tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
+    tax_rate = serializers.DecimalField(source="tax_code.rate", max_digits=5, decimal_places=2, read_only=True)
+    tax_category = serializers.CharField(source="tax_code.category", read_only=True)
+    is_tax_exempt = serializers.BooleanField(read_only=True)
+    tax_status_display = serializers.SerializerMethodField()
 
     class Meta:
         model = Shipment
@@ -199,8 +272,19 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             "company",
             "customer",
             "customer_name",
+            "from_city",
+            "from_city_name",
+            "to_city",
+            "to_city_name",
             "origin",
             "destination",
+            "product",
+            "product_name",
+            "tax_code_name",
+            "tax_rate",
+            "tax_category",
+            "is_tax_exempt",
+            "tax_status_display",
             "weight",
             "price",
             "shipment_date",
@@ -208,6 +292,46 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             "created_at",
         ]
         read_only_fields = ["company", "created_at"]
+
+    def get_tax_status_display(self, obj) -> str:
+        """خاضع بكذا٪ ولا معفوّ — من كود ضريبة المنتج، لا نسبة في الشاشة."""
+        code = obj.tax_code
+        if code is None:
+            return "معفى"
+        if code.category == "EXEMPT":
+            return "معفى"
+        return f"خاضع للضريبة {code.rate}%"
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        from_city = attrs.get("from_city", getattr(self.instance, "from_city", None))
+        to_city = attrs.get("to_city", getattr(self.instance, "to_city", None))
+        if from_city is not None and to_city is not None and from_city.pk == to_city.pk:
+            raise serializers.ValidationError(
+                {"to_city": "«إلى» لازم تكون بلدًا مختلفًا عن «من» — اختر بلد وصول غير بلد الشحن."}
+            )
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        name = (attrs.get("product_name") or getattr(self.instance, "product_name", "") or "").strip()
+        if product is None and not name:
+            raise serializers.ValidationError({"product_name": "اسم المنتج مطلوب — اختر منتجًا مسجلًا أو اكتب اسمه."})
+        if not name and product is not None:
+            attrs["product_name"] = product.name
+        return attrs
+
+    def _save_shipment(self, save):
+        try:
+            with transaction.atomic():
+                return save()
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {"detail": "تعذّر حفظ الشحنة — تحقق من بلد الشحن وبلد الوصول والمنتج."}
+            ) from None
+
+    def create(self, validated_data):
+        return self._save_shipment(lambda: super(ShipmentSerializer, self).create(validated_data))
+
+    def update(self, instance, validated_data):
+        return self._save_shipment(lambda: super(ShipmentSerializer, self).update(instance, validated_data))
 
 
 class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -390,8 +514,17 @@ class OwnerAgreementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """سعر الشركة على خط: بلد من + بلد إلى + فترة سريان بلا تداخل.
+
+    سعران ساريان لنفس (الشركة المشحون لها، الخط، نوع العربية) في نفس
+    التاريخ يعني بوليصة بسعرين — يُرفض 400، والفترة الفارغة الطرف تبقى
+    مفتوحة (بلا بداية = من الأزل، بلا نهاية = حتى إشعار آخر).
+    """
+
     shipper_name = serializers.CharField(source="shipper.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    from_city_name = serializers.CharField(source="from_city.name", read_only=True)
+    to_city_name = serializers.CharField(source="to_city.name", read_only=True)
 
     class Meta:
         model = RoutePrice
@@ -402,6 +535,10 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "branch_name",
             "shipper",
             "shipper_name",
+            "from_city",
+            "from_city_name",
+            "to_city",
+            "to_city_name",
             "origin",
             "destination",
             "vehicle_type",
@@ -425,7 +562,54 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         end = attrs.get("effective_to", getattr(self.instance, "effective_to", None))
         if start and end and end < start:
             raise serializers.ValidationError({"effective_to": "تاريخ انتهاء السعر قبل بدايته."})
+        self._reject_overlap(attrs, c, start, end)
         return attrs
+
+    def _reject_overlap(self, attrs, company, start, end):
+        """سعران ساريان لنفس الخط في نفس الوقت: 400 برسالة عربية."""
+        if company is None:
+            return
+        shipper = attrs.get("shipper", getattr(self.instance, "shipper", None))
+        if shipper is None:
+            return
+        from_city = attrs.get("from_city", getattr(self.instance, "from_city", None))
+        to_city = attrs.get("to_city", getattr(self.instance, "to_city", None))
+        vehicle_type = attrs.get("vehicle_type", getattr(self.instance, "vehicle_type", ""))
+        rows = RoutePrice.objects.filter(company=company, shipper=shipper, is_active=True)
+        if vehicle_type:
+            rows = rows.filter(vehicle_type=vehicle_type)
+        if self.instance is not None:
+            rows = rows.exclude(pk=self.instance.pk)
+        origin_text = normalize_city_name(
+            attrs.get("origin") or (from_city.name if from_city else "") or getattr(self.instance, "origin", "")
+        )
+        dest_text = normalize_city_name(
+            attrs.get("destination")
+            or (to_city.name if to_city else "")
+            or getattr(self.instance, "destination", "")
+        )
+        new_start = start or datetime.date.min
+        new_end = end or datetime.date.max
+        for row in rows:
+            same_origin = (
+                row.from_city_id is not None and from_city is not None and row.from_city_id == from_city.pk
+            ) or normalize_city_name(row.origin) == origin_text
+            same_destination = (
+                row.to_city_id is not None and to_city is not None and row.to_city_id == to_city.pk
+            ) or normalize_city_name(row.destination) == dest_text
+            if not (same_origin and same_destination):
+                continue
+            row_start = row.effective_from or datetime.date.min
+            row_end = row.effective_to or datetime.date.max
+            if new_start <= row_end and row_start <= new_end:
+                raise serializers.ValidationError(
+                    {
+                        "effective_from": (
+                            f"يوجد سعر سارٍ لنفس الخط في هذه الفترة "
+                            f"({row.origin} → {row.destination}) — عدّل السعر القائم أو أنشئ فترة لا تتداخل معه."
+                        )
+                    }
+                )
 
 
 class WaybillExtraChargeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

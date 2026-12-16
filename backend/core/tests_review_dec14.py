@@ -69,3 +69,37 @@ class CompanyWideAccountTakeoverTests(TestCase):
         self.assertEqual(resp.status_code, 403, resp.content)
         self.company_user.refresh_from_db()
         self.assertTrue(self.company_user.is_active)
+
+    def test_branch_manager_cannot_pull_branch_all_account_into_his_branch(self):
+        """الربط بفرع المدير كان خطوة أولى للاستيلاء: بعدها يصبح الحساب
+        داخل نطاقه فيصفّر كلمة مروره ويدخل به بصلاحية كل الفروع."""
+        ops_role = _make_role(self.company, "ops_all", "كل الفروع", [("core", "view"), ("core", "branch_all")])
+        ops = User.objects.create_user(
+            username="ops-all",
+            password="OpsPass!2026",
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=None,
+        )
+        assign_role(ops, ops_role, self.company, None)
+        resp = self.client.patch(f"/api/core/users/{ops.pk}/", {"branch": self.branch.pk}, format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        ops.refresh_from_db()
+        self.assertIsNone(ops.branch_id)
+        # ولا يكتمل الاستيلاء بتصفير كلمة المرور بعدها.
+        resp = self.client.post(
+            f"/api/core/users/{ops.pk}/reset-password/",
+            {"password": "Hijack!2026x"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 403, resp.content)
+        ops.refresh_from_db()
+        self.assertTrue(ops.check_password("OpsPass!2026"))
+
+    def test_branch_manager_can_complete_assignment_within_his_scope(self):
+        """الاستثناء المقصود يبقى: حساب عام بصلاحيات لا تزيد على صلاحيات
+        المدير يُربط بفرعه (استكمال التعيين) بلا كسب صلاحية."""
+        resp = self.client.patch(f"/api/core/users/{self.company_user.pk}/", {"branch": self.branch.pk}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.company_user.refresh_from_db()
+        self.assertEqual(self.company_user.branch_id, self.branch.pk)

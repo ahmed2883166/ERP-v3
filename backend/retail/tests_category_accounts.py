@@ -346,4 +346,22 @@ class ReportAccountCoverageTests(TestCase):
         self.assertTrue(sheet["balanced"], sheet)
         # المخزون المتبقي 6 × 50 = 300 على حساب الفئة.
         components = _ratio_components(self.company, today.replace(month=1, day=1), today)
-        self.assertEqual(Decimal(str(components["inventory"])), Decimal("300.00"))
+        self.assertEqual(Decimal(str(components["closing"]["inventory"])), Decimal("300.00"))
+
+    def test_ratio_assets_match_balance_sheet_with_category_inventory_account(self):
+        """الميزانية والنسب يقرأون نفس تعريف المخزون.
+
+        حساب مخزون الفئة (1250) جذر مستقل لا ابن لـ1200، فبدون ضمّه إلى
+        تعريف المخزون يسقط من أصول النسب ويختلف عن الميزانية — وهو نفس
+        الاختلاف الذي يشتكي منه المستخدم بين التقرير وحساب 1200 في الأستاذ.
+        """
+        from reports.services import _ratio_components, balance_sheet
+
+        today = datetime.date.today()
+        sheet = balance_sheet(self.company, today)
+        components = _ratio_components(self.company, today.replace(month=1, day=1), today)
+        closing = components["closing"]
+        # الرصيد الافتتاحي: 10 × 50 على حساب الفئة المخصص 1250.
+        self.assertEqual(Decimal(str(closing["inventory"])), Decimal("500.00"))
+        self.assertEqual(Decimal(str(closing["total_assets"])), Decimal(str(sheet["assets"])))
+        self.assertTrue(sheet["balanced"], sheet)

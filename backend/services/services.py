@@ -651,24 +651,30 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     billed = {}
     for order in orders:
         order_billed = order_material_charge(order)
-        # أجرة الساعات لا تدخل قيمة الاشتراك الثابتة؛ تُفوتر صراحة.
-        if order.amount <= 0:
-            hourly_charge = order_service_charge(order)
-            if hourly_charge > 0:
-                lines.append(
-                    {
-                        "product": product,
-                        "quantity": Decimal("1"),
-                        "unit_price": hourly_charge,
-                        "description": f"أجرة ساعات — {order.title}"[:255],
-                        # ضريبة الساعات بنسبة أمر الشغل نفسه لا نسبة
-                        # العقد: أمر بنسبة 7% داخل عقد 14% كان يُفوتر
-                        # بضريبة العقد (400 ساعة/ساعات × 7% فرق 28).
-                        "tax_rate": order.tax_rate,
-                        "discount_amount": Decimal("0"),
-                    }
-                )
-                order_billed += hourly_charge
+        # أجرة الخدمة — مبلغ ثابت متفق عليه أو ساعات فعلية × سعر الساعة —
+        # لا تدخل قيمة الاشتراك الثابتة؛ تُفوتر صراحة في الدورة.
+        # الأمر بمبلغ ثابت (> 0) كان يُستثنى من الفوترة مرتين: لا تدخله
+        # الدورة (الشرط كان amount <= 0) ولا يُفوتر منفردًا (مسار
+        # create_invoice_from_orders يرفض أوامر الاشتراك) — فمبلغه يبقى
+        # خارج أي فاتورة للأبد. صار يُفوتر مع أول دورة تُولَّد له، والأمر
+        # يُوسم INVOICED بمجرد دخوله الفاتورة فلا يُفوتر مرتين.
+        service_charge = order_service_charge(order)
+        if service_charge > 0:
+            description = order.title if order.amount > 0 else f"أجرة ساعات — {order.title}"
+            lines.append(
+                {
+                    "product": product,
+                    "quantity": Decimal("1"),
+                    "unit_price": service_charge,
+                    "description": description[:255],
+                    # الضريبة بنسبة أمر الشغل نفسه لا نسبة العقد: أمر
+                    # بنسبة 7% داخل عقد 14% كان يُفوتر بضريبة العقد
+                    # (400 ساعة/ساعات × 7% فرق 28).
+                    "tax_rate": order.tax_rate,
+                    "discount_amount": Decimal("0"),
+                }
+            )
+            order_billed += service_charge
         lines.extend(_material_invoice_lines(order, product))
         billed[order.pk] = _money(order_billed)
     if not lines:
@@ -1039,12 +1045,10 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         .order_by("completed_at", "id")
     ):
         monthly = order.contract_id and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
-        # نفس قاعدة دورة الاشتراك: الأمر بمبلغ ثابت (> 0) تغطيه قيمة
-        # الاشتراك، وأمر الاشتراك بلا مبلغ ثابت تُفوتر أجرة ساعاته صراحةً.
-        # استثناء الأجرة لكل أوامر الاشتراك كان يعرض 0 بينما الفاتورة
-        # تدرج الساعات — تقرير يخالف الفوترة.
-        service_charge_billed = (not monthly) or (order.amount or Decimal("0")) <= 0
-        estimated = order_billable_amount(order, include_service=service_charge_billed)
+        # أجرة الخدمة تُفوتر في الدورة دائمًا — ساعات كانت أو مبلغًا
+        # ثابتًا — فالتقرير يعرضها كما ستظهر في الفاتورة. استثناء أمر
+        # الاشتراك بمبلغ ثابت كان يعرض 0 بينما مبلغه يضيع بلا فاتورة.
+        estimated = order_billable_amount(order)
         unbilled_total += estimated
         unbilled.append(
             {
@@ -1059,10 +1063,9 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
             }
         )
 
-    # أوامر بمبلغ ثابت (> 0) تحت عقد اشتراك شهري: دورة العقد تغطي الخدمة
-    # بالاشتراك، والأمر لا يُفوتر منفردًا — فمبلغه الثابت لا يدخل أي
-    # فاتورة. القرار المحاسبي مفتوح (هل يُفوتر فوق الاشتراك؟)، فهذا
-    # التقرير يُظهر المال المعلّق بوضوح ولا يغيّر الفوترة نفسها.
+    # أوامر بمبلغ ثابت (> 0) تحت عقد اشتراك شهري منفذة ولم تُفوتر بعد:
+    # تُفوتر مرة واحدة مع أول دورة عقد تُولَّد لها، فلا يبقى مبلغها خارج
+    # أي فاتورة. هذا التقرير يعرض المال المعلّق قبل توليد الدورة فقط.
     fixed_under_subscription = []
     fixed_under_subscription_total = Decimal("0")
     fixed_orders = (
@@ -1108,7 +1111,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "unbilled_done": unbilled,
         "unbilled_total": str(_money(unbilled_total)),
         "fixed_under_subscription_label": (
-            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر — الاشتراك يغطي الخدمة فلا تدخل أي فاتورة"
+            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر بعد — تُفوتر مرة واحدة مع أول دورة عقد"
         ),
         "fixed_under_subscription": fixed_under_subscription,
         "fixed_under_subscription_total": str(_money(fixed_under_subscription_total)),

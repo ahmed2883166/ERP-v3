@@ -352,10 +352,12 @@ class SubscriptionTests(ServicesBase):
         cycle = resp.data
         self.assertEqual(cycle["amount"], "3000.00")
         self.assertEqual(cycle["invoice_status"], "DRAFT")
-        self.assertEqual(cycle["invoice_total"], "3080.00")
+        # 3000 اشتراك + 80 خامة + 999 مبلغ الأمر الثابت (كان يُسقط المبلغ
+        # الثابت تمامًا فلا يدخل أي فاتورة — تغيير مقصود ١٦ ديسمبر).
+        self.assertEqual(cycle["invoice_total"], "4079.00")
         order_obj = ServiceOrder.objects.get(pk=order["id"])
         self.assertEqual(order_obj.status, ServiceOrder.Status.INVOICED)
-        self.assertEqual(order_obj.billed_amount, Decimal("80.00"))
+        self.assertEqual(order_obj.billed_amount, Decimal("1079.00"))
 
         resp = self.client.post(
             f"/api/services/contracts/{contract['id']}/generate-cycle/",

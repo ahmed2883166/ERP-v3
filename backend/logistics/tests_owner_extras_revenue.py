@@ -3,6 +3,10 @@
 المصروف الذي يتحمله صاحب العربية لم يدخل في مستحقه الإجمالي (owner_gross)،
 فيُخصم من مستحقه في التسوية ويُخفَّض به المصروف المسجل — لا يُقيَّد في 4200
 كإيراد وهمي يضخّم الربح (LG-03).
+
+وربح البوليصة المعروض يتبعه: المصروف على صاحب العربية يزيد ربحنا بنفس
+المبلغ، فيُضمّ إلى profit_amount ليطابق صافي القيد بعد الإضافة والتسوية
+(كان يُسقطه فيقل رقم المستند عن الدفتر).
 """
 
 from decimal import Decimal
@@ -28,7 +32,9 @@ class OwnerBorneExtraTests(LogisticsBase):
         # أرقام البوليصة لا تتغير: المصروف على صاحب العربية ليس جزءًا من مستحقه.
         self.assertEqual(delivered["owner_gross"], "9000.00")
         self.assertEqual(delivered["grand_total"], "10000.00")
-        self.assertEqual(delivered["profit_amount"], "1000.00")
+        # الربح = 10000 − 9000 + 300: مصروف صاحب العربية يزيد ربحنا بعد أن
+        # يُخصم من مستحقه في التسوية، فيطابق رقم المستند صافي القيد.
+        self.assertEqual(delivered["profit_amount"], "1300.00")
         self.assertEqual(self.gl("6100"), Decimal("9000.00"))
         self.assertEqual(self.gl("4200"), Decimal("0.00"))
         self.assertEqual(self.gl("2120"), Decimal("0.00"))
@@ -68,7 +74,7 @@ class OwnerBorneExtraTests(LogisticsBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["owner_gross"], "9000.00")
         self.assertEqual(resp.data["grand_total"], "10000.00")
-        self.assertEqual(resp.data["profit_amount"], "1000.00")
+        self.assertEqual(resp.data["profit_amount"], "1300.00")
 
     def test_owner_extra_paid_by_us_still_recovers_expense_only(self):
         self.route_price(price="10000")

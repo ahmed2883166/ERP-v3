@@ -178,12 +178,19 @@ def compute_waybill_amounts(waybill) -> dict:
         commission = ZERO
         base_entitlement = owner_price
         profit = money(client_price - owner_price)
-    # مصروف علينا يُدفع لصاحب العربية وينقص الربح.
-    profit = money(profit - extras["USER"])
+    # مصروف علينا يُدفع لصاحب العربية وينقص الربح، ومصروف على صاحب العربية
+    # يزيده: هذا الأخير لم يدخل مستحقه الإجمالي (owner_gross)، فيُخصم من
+    # مستحقه في التسوية ويُخفَّض به المصروف المسجّل في الدفتر. رقم الربح
+    # المعروض على البوليصة كان يُسقطه فيقل عن صافي القيد بعد الإضافة
+    # والتسوية — والدفتر هو المرجع، فالمستند يتبعه.
+    profit = money(profit - extras["USER"] + extras["OWNER"])
     owner_gross = money(base_entitlement + extras["CLIENT"] + extras["USER"])
     client_total = money(client_price + extras["CLIENT"])
-    if client_total != money(owner_gross + profit):
-        raise ValueError("حساب البوليصة غير متوازن: إجمالي الشركة لا يساوي مستحق صاحب العربية + الربح.")
+    # ما يدفعه العميل + ما يتحمله صاحب العربية = مستحقه + ربحنا.
+    if money(client_total + extras["OWNER"]) != money(owner_gross + profit):
+        raise ValueError(
+            "حساب البوليصة غير متوازن: إجمالي الشركة مع مصروف صاحب العربية لا يساوي مستحق صاحب العربية + الربح."
+        )
     additions_subtotal = money(extras["CLIENT"] + extras["OWNER"] + extras["USER"])
     return {
         "additions_subtotal": additions_subtotal,
@@ -2467,9 +2474,13 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     - الإيراد: إيراد الرحلة المسجّل على مستندها (رقم إداري — الفاتورة
       الضريبية تُصدر من المبيعات، فلا يُرحَّل هنا ولا يتكرر في الدفاتر).
     - المصروفات: مصروفات الرحلات المرحّلة فقط؛ المعكوس لا يُحسب.
-    - شريحة الفترة: الرحلة بتاريخ رحلتها، والمصروف بتاريخ مصروفه. في جدول
-      الرحلات تُحسب كل مصروفات الرحلة المختارة حتى لو تجاوز تاريخها الفترة،
-      فرحلة واحدة لا تظهر بربح ناقص.
+    - شريحة الفترة واحدة للجدولين: الرحلة بتاريخ رحلتها، والمصروف بتاريخ
+      مصروفه. جدول الرحلات كان يجمع كل مصروفات الرحلة حتى لو وقعت خارج
+      الفترة، وجدول العربيات مصروفات الفترة وحدها، فكان مجموع الجدولين
+      يختلف لنفس الفترة (فرق رحلة عبرت آخر الشهر). الأساس الآن الفترة في
+      الاثنين، وكلاهما من نفس صفوف المصروفات المرحّلة.
+    - رحلة خارج الفترة لها مصروف داخلها تظهر بصف موسوم in_period=false،
+      بإيراد صفر ومصروفها المرحّل، فلا يختفي مصروف من مجموع الرحلات.
     """
     trips_qs = Trip.objects.filter(company=company).select_related("vehicle", "driver", "customer", "branch")
     if branch is not None:
@@ -2492,13 +2503,6 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     expenses_by_trip = {}
     for expense in period_expenses:
         expenses_by_trip.setdefault(expense.trip_id, []).append(expense)
-    all_trip_expenses = {}
-    trip_ids = [trip.pk for trip in trips]
-    if trip_ids:
-        for expense in TripExpense.objects.filter(
-            company=company, status=TripExpense.Status.POSTED, trip_id__in=trip_ids
-        ).select_related("trip", "vehicle"):
-            all_trip_expenses.setdefault(expense.trip_id, []).append(expense)
 
     def kind_totals(expenses):
         totals = {kind: ZERO for kind in TripExpense.Kind.values}
@@ -2507,10 +2511,18 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         return {kind: str(value) for kind, value in totals.items()}
 
     by_trip = []
-    for trip in trips:
-        expenses = all_trip_expenses.get(trip.pk, [])
+    period_trip_ids = {trip.pk for trip in trips}
+    report_trips = list(trips)
+    outside_ids = sorted(set(expenses_by_trip) - period_trip_ids)
+    if outside_ids:
+        outside_trips = Trip.objects.filter(pk__in=outside_ids).select_related("vehicle", "driver", "customer")
+        report_trips.extend(sorted(outside_trips, key=lambda row: (row.trip_date, row.pk)))
+    for trip in report_trips:
+        in_period = trip.pk in period_trip_ids
+        expenses = expenses_by_trip.get(trip.pk, [])
         expenses_total = money(sum((money(e.amount) for e in expenses), ZERO))
-        revenue = money(trip.revenue)
+        # إيراد الرحلة يخص فترة تاريخها، ومصروفها يخص فترة تاريخه.
+        revenue = money(trip.revenue) if in_period else ZERO
         profit = money(revenue - expenses_total)
         distance = Decimal(trip.distance_km or 0)
         by_trip.append(
@@ -2524,6 +2536,7 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
                 "route": f"{trip.origin} → {trip.destination}",
                 "status": trip.status,
                 "status_display": trip.get_status_display(),
+                "in_period": in_period,
                 "revenue": str(revenue),
                 "expenses_total": str(expenses_total),
                 "expenses_by_kind": kind_totals(expenses),
@@ -2598,11 +2611,9 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
             }
         )
 
-    # الإجماليات = مجموع صفوف العربيات بالضبط: صف العربية يحمل مصروفات
-    # الفترة كلها (حتى مصروف رحلة خارج الفترة)، فحسابها من جدول الرحلات
-    # كان يُسقط ذلك المصروف فتظهر الإجماليات أقل من مجموع العربيات
-    # (فرق 1,000 في مراجعة 14/12). جدول الرحلات يبقى يعرض كل مصروفات
-    # رحلته كما هو موثّق أعلاه.
+    # الإجماليات من مجموع صفوف العربيات، وهي نفس مجموع صفوف الرحلات بعد
+    # توحيد الأساس على الفترة: إيراد الرحلات الواقعة في الفترة ومصروفات
+    # الفترة كلها، بلا مصروف يتكرر أو يسقط بين الجدولين.
     total_revenue = money(sum((Decimal(row["revenue"]) for row in by_vehicle), ZERO))
     total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_vehicle), ZERO))
     total_distance = sum((Decimal(row["distance_km"]) for row in by_vehicle), ZERO)

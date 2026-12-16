@@ -3781,24 +3781,35 @@ def compute_order_totals(order: SalesOrder) -> SalesOrder:
 def accept_quotation(quotation: SalesQuotation, *, created_by=None, branch=None) -> SalesQuotation:
     """قبول عرض سعر (مع التحقق من صلاحيته).
 
-    العرض المنتهي يُحفظ بحالة EXPIRED ثم يُرفض القبول؛ الحفظ يسبق الرفض
-    خارج أي savepoint خاص بهذه الدالة حتى لا يتراجع مع الاستثناء.
+    العرض المنتهي يُحفظ بحالة EXPIRED ثم يُرفض القبول؛ الحفظ يقع خارج كتلة
+    القفل والذرية حتى لا يتراجع مع الاستثناء.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — عرض فرع آخر مرفوض.
     """
     assert_document_branch(quotation, branch, label="عرض السعر")
-    if quotation.status not in (
-        SalesQuotation.Status.DRAFT,
-        SalesQuotation.Status.SENT,
-    ):
-        raise ValueError("لا يمكن قبول عرض بهذه الحالة.")
-    if quotation.valid_until and quotation.valid_until < timezone.localdate():
+    # قفل صف العرض قبل فحص الحالة: قبولان متزامنان كانا يمران معًا فيأخذ
+    # العرض رقمين من العدّاد ويُقبل مرتين بلا فحص ثانٍ (بند محتمل في
+    # مراجعة ١٦/١٢). القفل يجعل الثاني يرى الحالة ACCEPTED فيُرفض.
+    expired = False
+    with transaction.atomic():
+        locked = SalesQuotation.objects.select_for_update().get(pk=quotation.pk)
+        quotation.status = locked.status
+        quotation.number = locked.number
+        if quotation.status not in (
+            SalesQuotation.Status.DRAFT,
+            SalesQuotation.Status.SENT,
+        ):
+            raise ValueError("لا يمكن قبول عرض بهذه الحالة.")
+        if quotation.valid_until and quotation.valid_until < timezone.localdate():
+            expired = True
+        else:
+            assign_number(quotation, "quotation_counter", "QUOT")
+            quotation.status = SalesQuotation.Status.ACCEPTED
+            quotation.save(update_fields=["number", "status"])
+    if expired:
         quotation.status = SalesQuotation.Status.EXPIRED
         quotation.save(update_fields=["status"])
         raise ValueError("انتهت صلاحية العرض.")
-    assign_number(quotation, "quotation_counter", "QUOT")
-    quotation.status = SalesQuotation.Status.ACCEPTED
-    quotation.save(update_fields=["number", "status"])
     return quotation
 
 
@@ -5402,18 +5413,22 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     if counted_cash < 0:
         raise ValueError("النقدية المعدودة لا تكون سالبة.")
     now = timezone.now()
-    cash_sales = Decimal("0")
-    invoices = SalesInvoice.objects.filter(
-        company=session.company,
-        branch=session.branch,
-        status=SalesInvoice.Status.POSTED,
+    # حركات الدرج تُقاس بوقت وقوعها داخل الوردية لا بوقت إنشاء المستند:
+    # فاتورة نقدية أُنشئت قبل الوردية ورُحّلت وقُبضت داخلها كانت تسقط من
+    # المتوقع (فرق وهمي)، وفاتورة أُنشئت في وردية ورُحّلت في التالية كانت
+    # تُحسب في الورديتين. القبض يُقاس بـ`SalesPayment.created_at` (وقت
+    # القبض نفسه)، والمرتجع بوقت ترحيل قيده، وحركات الخزينة بوقت إنشائها.
+    cash_sales = SalesPayment.objects.filter(
+        invoice__company=session.company,
+        invoice__branch=session.branch,
+        invoice__status=SalesInvoice.Status.POSTED,
+        method=SalesPayment.Method.CASH,
+        treasury_account_id=session.treasury_account_id,
         created_at__gte=session.opened_at,
         created_at__lte=now,
-    ).prefetch_related("payments")
-    for inv in invoices:
-        for pay in inv.payments.all():
-            if pay.method == SalesPayment.Method.CASH and pay.treasury_account_id == session.treasury_account_id:
-                cash_sales += pay.amount
+    ).aggregate(total=models_Sum("amount"))["total"] or Decimal("0")
+    # المرتجع: تاريخ الترحيل (قيده) — مرتجع أُنشئ مسودةً في وردية ورُحّل في
+    # التالية ينتمي للتالية، والمرتجع بلا قيد (بيانات قديمة) يُقاس بإنشائه.
     cash_returns = sum(
         (
             r.total
@@ -5422,8 +5437,16 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
                 branch=session.branch,
                 status=SalesReturn.Status.POSTED,
                 treasury_account=session.treasury_account,
-                created_at__gte=session.opened_at,
-                created_at__lte=now,
+            ).filter(
+                models_Q(
+                    journal_entry__created_at__gte=session.opened_at,
+                    journal_entry__created_at__lte=now,
+                )
+                | models_Q(
+                    journal_entry__isnull=True,
+                    created_at__gte=session.opened_at,
+                    created_at__lte=now,
+                )
             )
         ),
         Decimal("0"),
@@ -5443,7 +5466,17 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
         created_at__gte=session.opened_at,
         created_at__lte=now,
     ).aggregate(total=_Sum("amount"))["total"] or Decimal("0")
-    expected = session.opening_balance + cash_sales + other_cash_receipts - cash_returns
+    # نقد خرج من الدرج خلال الوردية (مصروف مدفوع نقدًا، عهدة، سداد مورد):
+    # كان لا يُطرح أبدًا، فالدرج يعدّ أقل من المتوقع بفرق وهمي في كل وردية
+    # فيها صرف (بند ٢/٩).
+    drawer_payments = _TreasuryTransaction.objects.filter(
+        company=session.company,
+        treasury_account=session.treasury_account,
+        kind=_TreasuryTransaction.Kind.PAYMENT,
+        created_at__gte=session.opened_at,
+        created_at__lte=now,
+    ).aggregate(total=_Sum("amount"))["total"] or Decimal("0")
+    expected = session.opening_balance + cash_sales + other_cash_receipts - cash_returns - drawer_payments
     session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
     session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)
     session.cash_difference = (counted_cash - expected).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -5474,6 +5507,8 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             "counted_cash": str(session.counted_cash),
             "cash_difference": str(session.cash_difference),
             "opening_balance": str(session.opening_balance),
+            "other_cash_receipts": str(other_cash_receipts),
+            "drawer_payments": str(drawer_payments),
             "treasury_account": session.treasury_account_id,
             "branch": session.branch_id,
         },

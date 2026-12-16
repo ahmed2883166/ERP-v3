@@ -113,14 +113,18 @@ class PriceListSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             instance.save()
             if lines_data is not None:
                 # تحديث بند بند بدل حذف الكل وإعادة إنشائه: الحذف كان
-                # يفقد معرّفات البنود ويكسر أي مرجع لها. المفتاح
-                # (المنتج، الحد الأدنى للكمية).
+                # يفقد معرّفات البنود ويكسر أي مرجع لها. المفتاح هو مفتاح
+                # التفرّد في الموديل نفسه: (المنتج، الحد الأدنى للكمية،
+                # تاريخ السريان) — بلا التاريخ كان بندان مجدولان لنفس المنتج
+                # والحد الأدنى يجعلان `update_or_create` يرمي
+                # MultipleObjectsReturned (خطأ 500 عند حفظ القائمة — بند ٢/١١).
                 keep_ids = []
                 for line_data in lines_data:
                     line, _ = PriceListLine.objects.update_or_create(
                         price_list=instance,
                         product=line_data["product"],
                         min_quantity=line_data.get("min_quantity", Decimal("1")),
+                        valid_from=line_data.get("valid_from"),
                         defaults=line_data,
                     )
                     keep_ids.append(line.pk)

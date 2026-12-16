@@ -9,7 +9,7 @@
 
 from decimal import Decimal
 
-from django.db.models import Q
+from django.db.models import F, Q
 
 from .models import PriceList, PriceListLine
 from django.utils import timezone
@@ -38,11 +38,15 @@ def price_from_list(price_list, product, on_date=None, quantity=Decimal("1")):
     # كمية 0 صريحة تُحسب كما هي، لا كأنها 1: `quantity or "1"` كان
     # يحوّل الصفر إلى واحد فيسعّر بند الكمية الكبيرة بدل الصغيرة.
     quantity = Decimal("1") if quantity is None else Decimal(str(quantity))
+    # بين بندين صالحين بنفس الحد الأدنى: الأحدث سريانًا (valid_from) يغلب
+    # الأقدم، والبند غير المجدول (بلا تاريخ سريان) يغلب غيره عند تساوي
+    # التاريخ؛ وأخيرًا الأحدث إنشاءً. كان الترتيب `-min_quantity, id`
+    # فيأخذ البند الأقدم سريانًا ويسعّر بسعر انتهى (بند ٢/١١).
     line = (
         _valid_on(
             PriceListLine.objects.filter(price_list=price_list, product=product, min_quantity__lte=quantity), on_date
         )
-        .order_by("-min_quantity", "id")
+        .order_by("-min_quantity", F("valid_from").desc(nulls_last=True), "-id")
         .first()
     )
     return line.price if line is not None else None

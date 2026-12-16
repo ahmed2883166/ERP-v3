@@ -1173,16 +1173,24 @@ def require_service_acceptance(invoice) -> None:
     # فاتورتين كل منهما 5 كانتا تمرّان معًا فيصير المفوتر 10 على استلام 5.
     already_invoiced = invoiced_quantities_for_order(order, exclude_invoice=invoice)
     lines = list(invoice.lines.select_related("purchase_order_line__product").all())
+    # بنود الفاتورة الحالية تُجمَّع على بند الأمر نفسه قبل المقارنة: بندان
+    # 5+5 على بند واحد كان كلٌّ منهما يُقارن وحده بـ«5 مستلمة» فيمرّان
+    # معًا وتُرحَّل فاتورة 1,000 مقابل خدمة مستلمة 500 (بند ٢/٧).
+    current = {}
     for line in lines:
         if not line.purchase_order_line_id:
             continue
-        pol = line.purchase_order_line
+        current[line.purchase_order_line_id] = current.get(line.purchase_order_line_id, Decimal("0")) + Decimal(
+            str(line.quantity)
+        )
+    for pol_id, quantity in current.items():
+        pol = next(line.purchase_order_line for line in lines if line.purchase_order_line_id == pol_id)
         have = accepted.get(pol.pk, Decimal("0"))
         prior = already_invoiced.get(pol.pk, Decimal("0"))
-        if have < prior + line.quantity:
+        if have < prior + quantity:
             raise ValueError(
                 f"أمر الشراء {order.display_number} خدمة — يلزم استلام معتمد "
                 f"قبل ترحيل الفاتورة: المستلَم المعتمد من {pol.product.name} "
-                f"({have}) أقل من المفوتر كاملًا ({prior + line.quantity}"
-                + (f" = {prior} مفوترة سابقًا + {line.quantity} هذه الفاتورة)." if prior else ").")
+                f"({have}) أقل من المفوتر كاملًا ({prior + quantity}"
+                + (f" = {prior} مفوترة سابقًا + {quantity} هذه الفاتورة)." if prior else ").")
             )

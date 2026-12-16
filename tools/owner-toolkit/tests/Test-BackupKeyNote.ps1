@@ -1,0 +1,113 @@
+#requires -Version 5.1
+# ============================================================================
+# اختبارات ملاحظة مفتاح النسخ الاحتياطي.
+# لا تحتاج ويندوز ولا قاعدة بيانات ولا إنترنت:
+#   pwsh -File tests\Test-BackupKeyNote.ps1        (PowerShell 7 على أي نظام)
+#   powershell -ExecutionPolicy Bypass -File tests\Test-BackupKeyNote.ps1
+# ============================================================================
+
+$ErrorActionPreference = "Stop"
+$ToolkitRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $ToolkitRoot "lib\Admrail-Common.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-BackupKeyNote.ps1")
+
+$script:Failures = 0
+$script:Checks = 0
+
+function Check {
+    param([string]$Name, [scriptblock]$Condition)
+    $script:Checks++
+    try {
+        $result = & $Condition
+        if ($result -eq $true) {
+            Write-Host ("  [نجح]  " + $Name) -ForegroundColor Green
+        } else {
+            $script:Failures++
+            Write-Host ("  [فشل]  " + $Name) -ForegroundColor Red
+        }
+    } catch {
+        $script:Failures++
+        Write-Host ("  [خطأ]  " + $Name + " -> " + $_.Exception.Message) -ForegroundColor Red
+    }
+}
+
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ("backupkeynote-test-" + [guid]::NewGuid().ToString("N"))
+$notes = Join-Path ([System.IO.Path]::GetTempPath()) ("backupkeynote-notes-" + [guid]::NewGuid().ToString("N"))
+$key = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_key"
+try {
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    New-Item -ItemType Directory -Force -Path $notes | Out-Null
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $envPath = Join-Path $root ".env"
+    [System.IO.File]::WriteAllLines($envPath, @(
+        "# إعداد محلي",
+        "DEBUG=true",
+        ("BACKUP_ENCRYPTION_KEY=" + $key),
+        "SECRET_KEY=other"
+    ), $utf8)
+    $script:AppRootCache = $root
+
+    Write-Host "1) قراءة المفتاح من .env"
+    Check "نفس المفتاح بلا توليد" { (Get-BackupKeyForNote -EnvPath $envPath) -eq $key }
+    Check "المفتاح في .env ما اتغيّرش" { (Get-Content -LiteralPath $envPath -Encoding UTF8) -contains ("BACKUP_ENCRYPTION_KEY=" + $key) }
+
+    Write-Host "2) كتابة الملاحظة"
+    $notePath = Join-Path $notes "مفتاح النسخ الاحتياطي - Admrail.txt"
+    $saved = Save-BackupKeyNoteFromEnv -Path $notePath -EnvPath $envPath
+    Check "الملف اتعمل" { (Test-Path -LiteralPath $saved -PathType Leaf) }
+    $text = [System.IO.File]::ReadAllText($saved)
+    Check "فيه المفتاح نفسه" { $text.Contains($key) }
+    Check "فيه تاريخ الإنشاء" { $text -match "تاريخ الإنشاء: \d{4}-\d{2}-\d{2} \d{2}:\d{2}" }
+    Check "فيه تحذير عربي" { $text.Contains("بيفك كل النسخ الاحتياطية") -and $text.Contains("متبعتوش") }
+    Check "فيه اسم الجهاز" { $text -match "الجهاز:" }
+    Check "الملف خارج مجلد البرنامج" { -not (Test-BackupKeyNoteInsideApp -Path $saved -AppRoot $root) }
+
+    Write-Host "3) الضغط تاني: نفس المفتاح، بلا توليد جديد"
+    $before = [System.IO.File]::ReadAllText($saved)
+    Start-Sleep -Milliseconds 1100
+    $saved2 = Save-BackupKeyNoteFromEnv -Path $notePath -EnvPath $envPath
+    $after = [System.IO.File]::ReadAllText($saved2)
+    Check "نفس المسار" { $saved -eq $saved2 }
+    Check "المفتاح ما اتغيّرش في .env" { (Get-BackupKeyForNote -EnvPath $envPath) -eq $key }
+    Check "سطر المفتاح نفسه في الملاحظة" {
+        $old = ($before -split "`r?`n" | Where-Object { $_ -eq $key })
+        $new = ($after -split "`r?`n" | Where-Object { $_ -eq $key })
+        ($old.Count -eq 1) -and ($new.Count -eq 1)
+    }
+    Check "بقية السطور كما هي" {
+        $strip = { param($t) (($t -split "`r?`n") | Where-Object { $_ -notmatch "^تاريخ الإنشاء:" }) -join "`n" }
+        (& $strip $before) -eq (& $strip $after)
+    }
+
+    Write-Host "4) اسم الملف ومكانه"
+    $p = Get-BackupKeyNotePath -Directory $notes
+    Check "الاسم عربي واضح" { (Split-Path -Leaf $p) -eq "مفتاح النسخ الاحتياطي - Admrail.txt" }
+    Check "المسار جوّه المجلد المطلوب" { (Split-Path -Parent $p) -eq $notes }
+    $inside = Join-Path $root "note.txt"
+    Check "حارس مجلد البرنامج يرفض مسارًا جوّه البرنامج" { (Test-BackupKeyNoteInsideApp -Path $inside -AppRoot $root) -eq $true }
+
+    Write-Host "5) الحالات الناقصة"
+    $noKeyEnv = Join-Path $root "no-key.env"
+    [System.IO.File]::WriteAllLines($noKeyEnv, @("DEBUG=true"), $utf8)
+    $threw = $false
+    try { $null = Get-BackupKeyForNote -EnvPath $noKeyEnv } catch { $threw = $_.Exception.Message -match "مفتاح النسخ الاحتياطي غير موجود" }
+    Check "مفتاح غائب => رسالة عربية" { $threw }
+    $threw2 = $false
+    try { $null = Get-BackupKeyForNote -EnvPath (Join-Path $root "missing.env") } catch { $threw2 = $_.Exception.Message -match "غير موجود" }
+    Check ".env غائب => رسالة عربية" { $threw2 }
+    $threw3 = $false
+    try { $null = Save-BackupKeyNoteFromEnv -Path (Join-Path $notes "x.txt") -EnvPath $noKeyEnv } catch { $threw3 = $true }
+    Check "الزر لا يكتب ملاحظة بلا مفتاح" { $threw3 -and -not (Test-Path -LiteralPath (Join-Path $notes "x.txt")) }
+} finally {
+    foreach ($dir in @($root, $notes)) {
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Write-Host ""
+if ($script:Failures -eq 0) {
+    Write-Host ("كل الاختبارات نجحت: " + $script:Checks) -ForegroundColor Green
+    exit 0
+}
+Write-Host ("فشل " + $script:Failures + " من " + $script:Checks) -ForegroundColor Red
+exit 1

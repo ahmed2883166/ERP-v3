@@ -60,6 +60,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/partner-statement",
   "/reports/analytical-expenses",
   "/reports/fx-reclass-review",
+  "/reports/purchase-price-variance",
+  "/reports/top-suppliers",
   "/reports/stock-ledger",
   "/reports/subcontractor-payables",
   "/cost-centers",

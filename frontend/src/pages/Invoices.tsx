@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent, Fragment } from "react";
+import { DocumentChatter } from "../components/DocumentChatter";
 import { availableByProduct, stockWarning } from "../invoiceStock";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -9,7 +10,6 @@ import {
   companyIdOf,
   fmtMoney,
   resolvePrice,
-  type AuditLogEntry,
   type Branch,
   type Invoice,
   type Partner,
@@ -113,9 +113,6 @@ export default function InvoicesPage() {
   const [pendingRequested, setPendingOnly] = useState(false);
   const pendingOnly = canApprove && pendingRequested;
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [historyById, setHistoryById] = useState<
-    Record<number, AuditLogEntry[]>
-  >({});
   const [rejectReason, setRejectReason] = useState("");
   // ورقة الفاتورة تُبنى في الخادم (ترويسة + بنود + إجماليات + المبلغ
   // بالحروف + رمز QR للفاتورة الإلكترونية) — لا نسخة محلية من البيانات.
@@ -573,23 +570,13 @@ export default function InvoicesPage() {
     }
   };
 
-  const toggleExpand = async (inv: Invoice) => {
+  const toggleExpand = (inv: Invoice) => {
     if (expandedId === inv.id) {
       setExpandedId(null);
       return;
     }
     setExpandedId(inv.id);
     setRejectReason("");
-    if (!historyById[inv.id]) {
-      try {
-        const rows = await apiGet<AuditLogEntry[]>(
-          `/retail/invoices/${inv.id}/history/`,
-        );
-        setHistoryById((prev) => ({ ...prev, [inv.id]: rows }));
-      } catch {
-        // السجل اختياري — يبقى التفاصيل بدون خط زمني عند فشل التحميل.
-      }
-    }
   };
 
   return (
@@ -1016,7 +1003,7 @@ export default function InvoicesPage() {
             ) : (invoices.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد فواتير مطابقة." />
             ) : (
-              <div className="table-wrap">
+              <div className={expandedId ? "table-wrap table-wrap--expanded" : "table-wrap"}>
                 {/* تثبيت عمود الإجراءات وعمود الحالة معًا (sticky-actions). */}
                 <table className={`table${showActions ? " sticky-actions table-dense" : ""}`}>
                   <thead>
@@ -1263,42 +1250,10 @@ export default function InvoicesPage() {
                                     </tbody>
                                   </table>
                                 )}
-                                <h4 className="sub-title">سجل الفاتورة</h4>
-                                {(historyById[inv.id] ?? []).length === 0 ? (
-                                  <EmptyState title="لا توجد أحداث مسجلة بعد." />
-                                ) : (
-                                  <ul className="audit-changes">
-                                    {(historyById[inv.id] ?? []).map(
-                                      (entry) => (
-                                        <li key={entry.id}>
-                                          {entry.action_label ?? entry.action} —{" "}
-                                          {entry.user_name ?? "—"} —{" "}
-                                          {fmtDateTimeDMY(entry.created_at)}
-                                          {Array.isArray(
-                                            entry.details?.changes,
-                                          ) &&
-                                            entry.details.changes.length >
-                                              0 && (
-                                              <ul className="audit-changes">
-                                                {entry.details.changes.map(
-                                                  (c, i) => (
-                                                    <li key={i}>
-                                                      {c.field}:{" "}
-                                                      <del>{c.old || "—"}</del>{" "}
-                                                      ←{" "}
-                                                      <strong>
-                                                        {c.new || "—"}
-                                                      </strong>
-                                                    </li>
-                                                  ),
-                                                )}
-                                              </ul>
-                                            )}
-                                        </li>
-                                      ),
-                                    )}
-                                  </ul>
-                                )}
+                                <DocumentChatter
+                                  endpoint={`/retail/invoices/${inv.id}/history/`}
+                                  title="سجل الفاتورة"
+                                />
                                 <AttachmentsCard
                                   model="retail.salesinvoice"
                                   objectId={inv.id}

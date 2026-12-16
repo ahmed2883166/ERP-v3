@@ -8,9 +8,11 @@
 from django.test import SimpleTestCase, TestCase
 
 from accounting.views import JournalEntryViewSet
+from contracting.views import MaterialIssueReturnViewSet, MaterialIssueViewSet
 from audit.history import document_history_queryset
 from audit.models import AuditLog
 from contracting.views import ProgressBillingViewSet
+from logistics.views import WaybillViewSet
 from hr.audit_trail import hr_audit_fields
 from hr.models import Employee, EmployeeBonus
 from hr.views import BonusRunViewSet, SalaryIncreaseDecisionViewSet
@@ -20,7 +22,7 @@ from purchasing.views import (
     PurchaseReturnViewSet,
     SupplierPaymentViewSet,
 )
-from retail.views import CustomerReceiptViewSet, SalesInvoiceViewSet, SalesReturnViewSet
+from retail.views import CustomerReceiptViewSet, SalesInvoiceViewSet, SalesOrderViewSet, SalesReturnViewSet
 
 
 class DocumentHistoryWiringTests(SimpleTestCase):
@@ -38,6 +40,10 @@ class DocumentHistoryWiringTests(SimpleTestCase):
         (ProgressBillingViewSet, "progress_billing", ("contracting", "view")),
         (SalaryIncreaseDecisionViewSet, "salary_increase_decision", ("hr", "view")),
         (BonusRunViewSet, "bonus_run", ("hr", "view")),
+        (SalesOrderViewSet, "sales_order", ("retail", "view")),
+        (MaterialIssueViewSet, "material_issue", ("contracting", "view")),
+        (MaterialIssueReturnViewSet, "material_issue_return", ("contracting", "view")),
+        (WaybillViewSet, "waybill", ("logistics", "view")),
     )
 
     def test_each_document_declares_its_history(self):
@@ -45,6 +51,8 @@ class DocumentHistoryWiringTests(SimpleTestCase):
             with self.subTest(viewset=viewset.__name__):
                 self.assertEqual(viewset.history_resource_type, resource_type)
                 self.assertEqual(viewset.permission_map["history"], read_permission)
+                # الملاحظات تُقرأ بنفس صلاحية السجل (تُضاف تلقائيًا).
+                self.assertEqual(viewset.permission_map["notes"], read_permission)
                 actions = {action.__name__ for action in viewset.get_extra_actions()}
                 self.assertIn("history", actions)
 
@@ -68,7 +76,7 @@ class HrAuditFieldTests(SimpleTestCase):
 
 
 class DocumentHistoryQuerysetTests(TestCase):
-    """الاستعلام المشترك: مستند واحد فقط، وبالترتيب الزمني."""
+    """الاستعلام المشترك: مستند واحد فقط، والأحدث أولًا (ترتيب chatter)."""
 
     def test_filters_by_type_and_document_and_orders(self):
         AuditLog.objects.create(resource_type="purchase_order", object_id=1, action="create")
@@ -78,4 +86,4 @@ class DocumentHistoryQuerysetTests(TestCase):
 
         rows = document_history_queryset(company=None, resource_type="purchase_order", object_id=1)
 
-        self.assertEqual([row.action for row in rows], ["create", "update"])
+        self.assertEqual([row.action for row in rows], ["update", "create"])

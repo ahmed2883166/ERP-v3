@@ -861,6 +861,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         branch=invoice.branch,
     )
     invoice.journal_entry = entry
+    previous_status = invoice.status
     invoice.status = PurchaseInvoice.Status.POSTED
     invoice.save(
         update_fields=[
@@ -885,7 +886,11 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"total": str(invoice.total)},
+        details={
+            "from_status": previous_status,
+            "to_status": invoice.status,
+            "total": str(invoice.total),
+        },
     )
 
     if grn is not None:
@@ -1093,6 +1098,7 @@ def reverse_purchase_invoice(
                     raise ValueError(f"السيريال {sold[0]} مباع — لا يمكن عكس فاتورة الشراء.")
                 ProductSerial.objects.filter(**scope).delete()
     reverse_journal(invoice.journal_entry, created_by=user)
+    previous_status = invoice.status
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
     log_action(
@@ -1103,7 +1109,11 @@ def reverse_purchase_invoice(
         object_id=invoice.pk,
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
-        details={"total": str(invoice.total)},
+        details={
+            "from_status": previous_status,
+            "to_status": invoice.status,
+            "total": str(invoice.total),
+        },
     )
     if invoice.purchase_order_id:
         po, locked_pols = _lock_purchase_order(invoice.purchase_order_id)

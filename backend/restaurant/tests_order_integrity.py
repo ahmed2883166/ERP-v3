@@ -87,7 +87,7 @@ class RestaurantOrderIntegrityTests(TestCase):
         last = rows.last()
         self.assertEqual(
             last.details["changes"],
-            [{"field": "table_number", "old": "33", "new": "34"}],
+            [{"field": "table_number", "key": "table_number", "old": "33", "new": "34"}],
         )
 
     def test_unchanged_patch_writes_no_audit_row(self):

@@ -35,7 +35,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { DateInput } from "../components/DateInput";
-import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
@@ -658,7 +658,7 @@ export default function PurchaseInvoicesPage() {
       )}
       {historyDoc && (
         <Card title={`سجل فاتورة الشراء رقم ${historyDoc.number ?? historyDoc.id}`}>
-          <DocumentHistoryPanel endpoint={`/purchasing/invoices/${historyDoc.id}/history/`} />
+          <DocumentChatter endpoint={`/purchasing/invoices/${historyDoc.id}/history/`} title="" />
           <div className="form-actions">
             <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>
               إغلاق

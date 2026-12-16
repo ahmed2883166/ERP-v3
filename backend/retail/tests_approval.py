@@ -195,9 +195,10 @@ class InvoiceApprovalTests(TestCase):
         resp = self.client.get(f"/api/retail/invoices/{inv_id}/history/", format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         actions = [row["action"] for row in resp.data]
-        self.assertEqual(actions, ["create", "update", "submit", "approve", "post", "reverse"])
+        # الترتيب تنازلي بقصد: سجل المستند يعرض الأحدث أولًا (زي أودو).
+        self.assertEqual(actions, ["reverse", "post", "approve", "submit", "update", "create"])
         update_row = [r for r in resp.data if r["action"] == "update"][0]
-        changes = update_row["details"]["changes"]
+        changes = update_row["changes"]
         price_change = [c for c in changes if c.get("field") == "بند «صنف أ» — السعر"]
         self.assertEqual(len(price_change), 1)
         self.assertEqual(price_change[0]["old"], "100.00")
@@ -230,8 +231,9 @@ class InvoiceApprovalTests(TestCase):
         url = f"/api/retail/invoices/{invoice_id}/history/"
         resp = self.client.get(url)
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual([row["action"] for row in resp.data], ["create", "update", "update"])
-        self.assertEqual([row["id"] for row in resp.data[1:]], [entry.pk for entry in legacy_events])
+        # الترتيب تنازلي بقصد: سجل المستند يعرض الأحدث أولًا (زي أودو).
+        self.assertEqual([row["action"] for row in resp.data], ["update", "update", "create"])
+        self.assertEqual([row["id"] for row in resp.data[:2]], [entry.pk for entry in reversed(legacy_events)])
 
         self.sales_user.branch = another_branch
         self.sales_user.save(update_fields=["branch"])

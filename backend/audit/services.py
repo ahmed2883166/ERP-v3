@@ -50,6 +50,9 @@ RESOURCE_LABELS = {
     "bank_reconciliation": "مطابقة بنك",
     "cheque": "شيك",
     "stock_transfer": "تحويل مخزون",
+    "waybill": "بوليصة شحن",
+    "material_issue": "صرفية مواد",
+    "material_issue_return": "مرتجع صرفية مواد",
     "warehouse_transfer": "تحويل مخازن",
     "stock_adjustment": "تسوية مخزون",
     "stock_cost_variance": "فرق تكلفة صرف مخزون",
@@ -224,7 +227,10 @@ def audit_snapshot(instance, fields):
 def audit_changes(old, new):
     """قائمة قديم ← جديد للحقول التي تغيرت فعلًا بين لقطتين."""
     return [
-        {"field": field, "old": old.get(field), "new": new.get(field)}
+        # `key` هو مفتاح الحقل في الموديل — يُستخدم لحلّ الاسم العربي
+        # والقيمة المفهومة في سجل المستند (audit/chatter.py)، بينما يبقى
+        # `field` كما هو لعرض سجل التدقيق العام.
+        {"field": field, "key": field, "old": old.get(field), "new": new.get(field)}
         for field in new
         if old.get(field) != new.get(field)
     ]

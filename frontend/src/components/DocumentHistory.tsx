@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
-import { apiGet, type AuditLogEntry } from "../api";
+import { apiGet, type DocumentChatterEntry } from "../api";
 import { fmtDateTimeDMY } from "../dates";
 
 /**
- * سجل حياة المستند — نفس شكل «سجل الفاتورة» في شاشة فواتير البيع:
- * العملية — المستخدم — التاريخ، وتحتها التعديلات بالقديم والجديد.
+ * سجل المستند في القوائم — نفس محتوى تاب «السجل» في `DocumentChatter` لكن
+ * بلا تاب ملاحظة، لأنه يظهر داخل صف القائمة لا في شاشة المستند.
  *
- * السجل اختياري: فشل تحميله لا يمنع بقية تفاصيل المستند (نفس سلوك
- * سجل الفاتورة)، والتحميل يبدأ عند ظهور البانل فقط.
+ * الـAPI يرسل الحقل باسمه العربي وقيمته كنص مفهومة (اسم العميل لا معرّفه)،
+ * فتعرض الواجهة ما وصلها. الشكل القديم (`details.changes`) يظل مقروءًا حتى
+ * لا ينكسر عرض سجل قديم لم يُحدَّث.
+ *
+ * السجل اختياري: فشل تحميله لا يمنع بقية تفاصيل المستند، لكنه يُقال صراحةً.
  */
 export function DocumentHistoryPanel({
   endpoint,
@@ -16,19 +19,17 @@ export function DocumentHistoryPanel({
   endpoint: string;
   title?: string;
 }) {
-  const [entries, setEntries] = useState<AuditLogEntry[] | null>(null);
+  const [entries, setEntries] = useState<DocumentChatterEntry[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setEntries(null);
-    apiGet<AuditLogEntry[]>(endpoint)
+    apiGet<DocumentChatterEntry[]>(endpoint)
       .then((rows) => {
         if (!cancelled) setEntries(rows);
       })
       .catch(() => {
-        // السجل اختياري — يبقى المستند معروضًا، لكن الفشل يُقال صراحة
-        // بدل أن يظهر كأن المستند بلا أي حدث.
         if (!cancelled) {
           setEntries([]);
           setLoadFailed(true);
@@ -50,23 +51,29 @@ export function DocumentHistoryPanel({
         </p>
       ) : (
         <ul className="audit-changes">
-          {entries.map((entry) => (
-            <li key={entry.id}>
-              {entry.action_label ?? entry.action} — {entry.user_name ?? "—"} —{" "}
-              {fmtDateTimeDMY(entry.created_at)}
-              {Array.isArray(entry.details?.changes) &&
-                entry.details.changes.length > 0 && (
+          {entries.map((entry) => {
+            const changes =
+              entry.changes ??
+              (entry as unknown as { details?: { changes?: typeof entry.changes } })
+                .details?.changes ??
+              [];
+            return (
+              <li key={entry.id}>
+                {entry.action_label ?? entry.action} — {entry.user_name ?? "—"} —{" "}
+                {fmtDateTimeDMY(entry.created_at)}
+                {changes.length > 0 && (
                   <ul className="audit-changes">
-                    {entry.details.changes.map((c, i) => (
-                      <li key={i}>
-                        {c.field}: <del>{c.old || "—"}</del> ←{" "}
-                        <strong>{c.new || "—"}</strong>
+                    {changes.map((change, index) => (
+                      <li key={index}>
+                        {change.label ?? change.field}: <del>{change.old || "—"}</del> ←{" "}
+                        <strong>{change.new || "—"}</strong>
                       </li>
                     ))}
                   </ul>
                 )}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

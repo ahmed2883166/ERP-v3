@@ -855,8 +855,11 @@ class RetentionReleaseViewSet(_ProjectDocumentBranchMixin, CompanyScopedMixin, v
         return Response(self.get_serializer(release).data)
 
 
-class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class MaterialIssueViewSet(
+    DocumentHistoryMixin, AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
     audit_resource_type = "material_issue"
+    history_resource_type = "material_issue"
     audit_fields = MATERIAL_ISSUE_AUDIT_FIELDS
     audit_label_field = "number"
     queryset = MaterialIssue.objects.select_related("project", "branch", "product", "company", "journal_entry").all()
@@ -864,6 +867,7 @@ class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin,
     permission_map = {
         "list": C_READ,
         "retrieve": C_READ,
+        "history": C_READ,
         "create": ("contracting", "create"),
         "update": ("contracting", "edit"),
         "partial_update": ("contracting", "edit"),
@@ -966,10 +970,13 @@ class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin,
         return Response(body, status=status.HTTP_201_CREATED)
 
 
-class MaterialIssueReturnViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class MaterialIssueReturnViewSet(
+    DocumentHistoryMixin, AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
     """قائمة مرتجعات صرفيات المواد — للقراءة، مع عكس المستند."""
 
     audit_resource_type = "material_issue_return"
+    history_resource_type = "material_issue_return"
     audit_fields = MATERIAL_ISSUE_RETURN_AUDIT_FIELDS
     audit_label_field = "number"
     queryset = MaterialIssueReturn.objects.select_related(
@@ -986,6 +993,7 @@ class MaterialIssueReturnViewSet(AuditLogMixin, BranchScopedMixin, CompanyScoped
     permission_map = {
         "list": C_READ,
         "retrieve": C_READ,
+        "history": C_READ,
         # create ممنوع دلاليًا (انظر create أدناه): صلاحية القراءة تكفي
         # للوصول لرد 405 المفهوم بدل 403 غامض — الإجراء لا يُنشئ شيئًا.
         "create": C_READ,

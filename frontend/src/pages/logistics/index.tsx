@@ -17,6 +17,7 @@ import {
 import { useAuth } from "../../auth";
 import { fmtDateDMY } from "../../dates";
 import { docNumber } from "../../labels";
+import { DocumentChatter } from "../../components/DocumentChatter";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../../components/ui";
@@ -472,6 +473,7 @@ export function WaybillsPage() {
         <label>إيصال/مرفق<input type="file" onChange={(e)=>setReceipt(e.target.files?.[0] ?? null)} /></label>
         <button type="submit" className="btn btn-primary">إضافة إلى الإضافات</button>
       </form>}
+      <DocumentChatter endpoint={`/logistics/waybills/${selected.id}/history/`} title="سجل البوليصة" />
       <AttachmentsCard model="logistics.waybill" objectId={selected.id} title="مرفقات البوليصة" />
       {attachAddition && (
         <AttachmentsCard

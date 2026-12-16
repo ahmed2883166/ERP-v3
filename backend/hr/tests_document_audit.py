@@ -102,7 +102,7 @@ class BonusRunCrudAuditTests(HrTestBase):
         self.assertEqual(len(deletes), 1)
         self.assertEqual(deletes[0].details["snapshot"]["title"], "دورة مكافآت")
 
-    def test_history_endpoint_returns_the_run_events_in_order(self):
+    def test_history_endpoint_returns_the_run_events_newest_first(self):
         run_id = self._create_run()
         self.client.force_authenticate(user=self.approver)
         self.client.post(f"/api/hr/bonus-runs/{run_id}/approve/", {}, format="json")
@@ -112,8 +112,9 @@ class BonusRunCrudAuditTests(HrTestBase):
 
         self.assertEqual(resp.status_code, 200, resp.content)
         actions = [row["action"] for row in resp.data]
-        self.assertEqual(actions[0], "create")
-        self.assertIn("approve", actions)
+        # ترتيب chatter: الأحدث أولًا — آخر حركة على المستند في الأعلى.
+        self.assertEqual(actions[0], "approve")
+        self.assertIn("create", actions)
 
 
 class EmployeeBonusCrudAuditTests(HrTestBase):

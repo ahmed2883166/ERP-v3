@@ -85,7 +85,7 @@ class RestaurantOrderAuditTests(TestCase):
         changes = rows.first().details["changes"]
         self.assertEqual(
             changes,
-            [{"field": "status", "old": "PENDING", "new": "PREPARING"}],
+            [{"field": "status", "key": "status", "old": "PENDING", "new": "PREPARING"}],
         )
 
     def test_status_cannot_go_backwards(self):

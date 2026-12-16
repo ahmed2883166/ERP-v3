@@ -250,7 +250,7 @@ class AdminChangeAuditTests(TestCase):
         resp = self.client.patch(f"/api/core/branches/{branch_id}/", {"name": "فرع معدّل"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         entry = self._entry("branch", branch_id, "update")
-        self.assertIn({"field": "name", "old": "فرع جديد", "new": "فرع معدّل"}, entry.details["changes"])
+        self.assertIn({"field": "name", "key": "name", "old": "فرع جديد", "new": "فرع معدّل"}, entry.details["changes"])
 
         resp = self.client.delete(f"/api/core/branches/{branch_id}/")
         self.assertEqual(resp.status_code, 204, resp.content)
@@ -286,10 +286,10 @@ class AdminChangeAuditTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         entry = self._entry("user", user_id, "update")
         self.assertIn(
-            {"field": "branch_id", "old": self.branch.pk, "new": self.branch2.pk},
+            {"field": "branch_id", "key": "branch_id", "old": self.branch.pk, "new": self.branch2.pk},
             entry.details["changes"],
         )
-        self.assertIn({"field": "is_active", "old": True, "new": False}, entry.details["changes"])
+        self.assertIn({"field": "is_active", "key": "is_active", "old": True, "new": False}, entry.details["changes"])
 
         # الحذف من فرع الإدارة: أعد المستخدم لفرع المدير أولًا حتى يظهر له.
         User.objects.filter(pk=user_id).update(branch=self.branch)
@@ -316,7 +316,7 @@ class AdminChangeAuditTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         entry = self._entry("role", role_id, "update")
         self.assertIn(
-            {"field": "permissions", "old": ["core:view"], "new": ["core:manage", "core:view"]},
+            {"field": "permissions", "key": "permissions", "old": ["core:view"], "new": ["core:manage", "core:view"]},
             entry.details["changes"],
         )
 
@@ -346,7 +346,7 @@ class AdminChangeAuditTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         entry = self._entry("user_role", assignment_id, "update")
         self.assertIn(
-            {"field": "branch_id", "old": self.branch.pk, "new": self.branch2.pk},
+            {"field": "branch_id", "key": "branch_id", "old": self.branch.pk, "new": self.branch2.pk},
             entry.details["changes"],
         )
         self.assertEqual(UserRole.objects.get(pk=assignment_id).branch_id, self.branch2.pk)

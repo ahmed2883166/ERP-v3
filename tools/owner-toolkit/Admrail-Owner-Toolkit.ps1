@@ -41,6 +41,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Common.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Postgres.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Backup.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-BackupKeyNote.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Server.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-PgReset.ps1")
@@ -645,6 +646,90 @@ function Show-InputDialog {
     [void]$dialog.ShowDialog($script:Form)
     $dialog.Dispose()
     return $script:__inputResult
+}
+
+function Show-BackupKeyNoteUi {
+    <#
+      نافذة ملاحظة مفتاح النسخ: النص كامل (المفتاح + التحذير) في مربع للقراءة فقط،
+      وزر «نسخ» وزر «حفظ في ملف». القيمة لا تُكتب في السجل — المسار فقط.
+    #>
+    param([string]$Key)
+    if ([string]::IsNullOrWhiteSpace($Key)) { $Key = Get-BackupKeyForNote }
+    $script:__backupKeyNote = $Key
+    $noteText = New-BackupKeyNoteText -Key $Key
+    $dialog = New-Object System.Windows.Forms.Form
+    $dialog.Text = "مفتاح النسخ الاحتياطي"
+    $dialog.ClientSize = New-Object System.Drawing.Size(640, 420)
+    $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $dialog.MaximizeBox = $false
+    $dialog.MinimizeBox = $false
+    $dialog.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
+    $dialog.RightToLeftLayout = $true
+    $dialog.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+
+    $layout = New-Object System.Windows.Forms.TableLayoutPanel
+    $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $layout.ColumnCount = 1
+    $layout.RowCount = 4
+    $layout.Padding = New-Object System.Windows.Forms.Padding(16)
+    [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+
+    $warning = "المفتاح ده بيفك كل النسخ الاحتياطية. خليه بعيد عن مجلد البرنامج، ومتبعتوش في أي محادثة. الملاحظة محفوظة على سطح المكتب."
+    $warnLabel = New-UiLabel -Text $warning -X 0 -Y 0 -W 580 -H 44 -Size 9 -Color "#a33"
+    $warnLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $layout.Controls.Add($warnLabel, 0, 0)
+
+    $box = New-Object System.Windows.Forms.TextBox
+    $box.Multiline = $true
+    $box.ReadOnly = $true
+    $box.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $box.WordWrap = $true
+    $box.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $box.Font = New-Object System.Drawing.Font("Consolas", (Get-UiScale "FontSize"))
+    [void](Set-UiProp $box 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+    $box.Text = $noteText
+    $layout.Controls.Add($box, 0, 1)
+
+    $copy = New-UiButton -Text "نسخ" -X 0 -Y 0
+    $copy.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $copy.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $copy.Add_Click({
+        try {
+            Set-Clipboard -Value $script:__backupKeyNoteText
+            Write-Ui "نُسخ نص الملاحظة إلى الحافظة (القيمة غير مسجّلة في السجل)."
+        } catch {
+            Show-UiError $_.Exception.Message "نسخ الملاحظة"
+        }
+    })
+    $layout.Controls.Add($copy, 0, 2)
+
+    $save = New-UiButton -Text "حفظ في ملف" -X 0 -Y 0
+    $save.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $save.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $save.Add_Click({
+        try {
+            $saved = Save-BackupKeyNote -Key $script:__backupKeyNote
+            Write-Ui ("حُفظت الملاحظة في: " + $saved)
+            Show-UiInfo ("حُفظت الملاحظة في:" + [Environment]::NewLine + $saved + [Environment]::NewLine + [Environment]::NewLine + "الصلاحيات مقصورة على حساب ويندوز الحالي.") "ملاحظة المفتاح"
+        } catch {
+            Show-UiError $_.Exception.Message "ملاحظة المفتاح"
+        }
+    })
+    $layout.Controls.Add($save, 0, 2)
+
+    $close = New-UiButton -Text "إغلاق" -X 0 -Y 0
+    $close.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $close.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $close.Add_Click({ $dialog.Close() })
+    $layout.Controls.Add($close, 0, 3)
+
+    $script:__backupKeyNoteText = $noteText
+    $dialog.Controls.Add($layout)
+    $dialog.AcceptButton = $close
+    $dialog.CancelButton = $close
+    [void]$dialog.ShowDialog($script:Form)
+    $dialog.Dispose()
 }
 
 function Invoke-PgPasswordResetUi {
@@ -1269,7 +1354,11 @@ function Build-ToolkitWindowCore {
             $script:setupAdmin.Text = ""
             $script:setupUserPass.Text = ""
             Update-UiStatus
-            Show-UiInfo ("الإعداد الأول اكتمل.`nقاعدة البيانات: " + $result.Database + "`nملف الإعداد: " + $result.EnvPath + "`n`nمهم: احفظ مفتاح النسخ الاحتياطي في مكان آمن خارج الجهاز.`n" + $result.BackupKey) "الإعداد الأول"
+            Show-UiInfo ("الإعداد الأول اكتمل.`nقاعدة البيانات: " + $result.Database + "`nملف الإعداد: " + $result.EnvPath) "الإعداد الأول"
+            $notePath = ""
+            try { $notePath = Save-BackupKeyNote -Key $result.BackupKey } catch { Write-ToolkitLog ("تعذّر حفظ ملاحظة مفتاح النسخ: " + $_.Exception.Message) "WARN" }
+            if ($notePath) { Write-Ui ("ملاحظة مفتاح النسخ محفوظة في: " + $notePath) }
+            Show-BackupKeyNoteUi -Key $result.BackupKey
         }
     }))
 
@@ -1635,6 +1724,13 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "إجراءات النسخ الاحتياطي"))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "نسخة الآن" -X 880 -Y 292 -W 200 -H 40 -BackColor "#d8f0d8" -OnClick { Invoke-BackupNow }))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "استعادة نسخة" -X 660 -Y 292 -W 200 -H 40 -OnClick { Invoke-RestoreBackup }))
+    Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "حفظ المفتاح في ملاحظة" -X 440 -Y 292 -W 200 -H 40 -OnClick {
+        Invoke-Ui {
+            $saved = Save-BackupKeyNoteFromEnv
+            Write-Ui ("ملاحظة مفتاح النسخ: " + $saved)
+            Show-BackupKeyNoteUi -Key (Get-BackupKeyForNote)
+        }
+    }))
     Add-StackItem -Key 'backup' -StackHost $stackBackup -Control ((New-UiButton -Text "فحص مفتاح التشفير" -X 880 -Y 340 -W 200 -H 36 -OnClick {
         Invoke-Ui {
             $result = Test-BackupEncryptionKey

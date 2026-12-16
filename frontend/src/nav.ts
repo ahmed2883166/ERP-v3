@@ -436,7 +436,8 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
   const groups: NavGroup[] = [];
   const used = new Set<string>();
   for (const def of NAV_GROUP_DEFS) {
-    const candidates = menus.filter((m) => m.path !== "/" && def.test(m));
+    // أول قسم يكسب: البند الذي دخل مجموعة سابقة لا يتكرر في مجموعة تالية.
+    const candidates = menus.filter((m) => m.path !== "/" && !used.has(m.path) && def.test(m));
     if (candidates.length === 0) continue;
     if (def.children && def.children.length > 0) {
       // مجموعات فرعية: كل عنصر يدخل أول مجموعة فرعية تطابقه.
@@ -444,11 +445,11 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
       const taken = new Set<string>();
       for (const child of def.children) {
         const items = candidates.filter(
-          (m) => !taken.has(m.key) && child.test(m),
+          (m) => !taken.has(m.path) && child.test(m),
         );
         if (items.length === 0) continue;
         childGroups.push({ key: child.key, label: child.label, items });
-        for (const item of items) taken.add(item.key);
+        for (const item of items) taken.add(item.path);
       }
       if (childGroups.length === 0) continue;
       groups.push({
@@ -458,13 +459,13 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
         children: childGroups,
         bottom: def.bottom,
       });
-      for (const item of candidates) used.add(item.key);
+      for (const item of candidates) used.add(item.path);
       continue;
     }
     groups.push({ key: def.key, label: def.label, items: candidates, bottom: def.bottom });
-    for (const item of candidates) used.add(item.key);
+    for (const item of candidates) used.add(item.path);
   }
-  const rest = menus.filter((m) => m.path !== "/" && !used.has(m.key));
+  const rest = menus.filter((m) => m.path !== "/" && !used.has(m.path));
   if (rest.length > 0) groups.push({ key: "other", label: "أخرى", items: rest });
   return groups;
 }

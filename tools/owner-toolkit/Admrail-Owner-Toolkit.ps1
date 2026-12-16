@@ -43,6 +43,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Backup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Server.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-PgReset.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Doctor.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Package.ps1")
@@ -645,6 +646,35 @@ function Show-InputDialog {
     return $script:__inputResult
 }
 
+function Invoke-PgPasswordResetUi {
+    <# إعادة تعيين كلمة سر postgres: تحذير مكتوب، تأكيد صريح، كلمة سر جديدة مرتين #>
+    $warning = "إعادة تعيين كلمة سر postgres`n`n" +
+        "استخدمها فقط لو PostgreSQL ده جديد أو مش مشترك مع برامج تانية. الخطوات بتفتح الاتصال المحلي بدون كلمة سر لثوانٍ معدودة، وأي برنامج تاني على نفس الجهاز يقدر يدخل في الفترة دي." + "`n`n" +
+        "اللي هيحصل: نسخة احتياطية من pg_hba.conf ← trust مؤقت لـ127.0.0.1 و ::1 ← إعادة تشغيل الخدمة ← تعيين كلمة السر ← إرجاع الملف الأصلي وإعادة التشغيل مرة تانية، حتى لو فشل أي شيء في النص." + "`n`n" +
+        "لو PostgreSQL ده بيخدم برامج تانية، أوقف هنا واستخدم pgAdmin."
+    if (-not (Confirm-Ui $warning "إعادة تعيين كلمة سر postgres")) { return $false }
+    $newPassword = Show-InputDialog -Title "كلمة سر postgres الجديدة" -Prompt "اكتب كلمة السر الجديدة لمستخدم postgres:" -Password
+    if ([string]::IsNullOrEmpty($newPassword)) { return $false }
+    $again = Show-InputDialog -Title "تأكيد كلمة السر" -Prompt "اكتب نفس كلمة السر مرة أخرى:" -Password
+    if ($again -ne $newPassword) {
+        Show-UiError "الكلمتان غير متطابقتين — لم يتغيّر شيء." "إعادة تعيين كلمة سر postgres"
+        return $false
+    }
+    $script:pgResetSucceeded = $false
+    Invoke-Ui {
+        $result = Reset-PgAdminPassword -NewPassword $newPassword -Confirm -OnLine { param($line) Write-Ui $line }
+        if ($result.Ok) {
+            $script:PgAdminPassword = $newPassword
+            $script:pgResetSucceeded = $true
+            Write-Ui ("تم تغيير كلمة سر postgres والتحقق منها. النسخة الاحتياطية: " + $result.BackupPath)
+            Show-UiInfo ("تم تغيير كلمة سر postgres وتم التحقق منها." + "`n`n" + "نسخة pg_hba.conf محفوظة في:" + "`n" + $result.BackupPath) "إعادة تعيين كلمة سر postgres"
+        } else {
+            Show-UiError ("تعيين كلمة السر تم لكن التحقق فشل — راجع السجل. النسخة الاحتياطية في: " + $result.BackupPath) "إعادة تعيين كلمة سر postgres"
+        }
+    }
+    return $script:pgResetSucceeded
+}
+
 function Get-PgAdminFromUi {
     <# يطلب كلمة سر مدير PostgreSQL إن لم تكن في الذاكرة ويتحقق منها #>
     # اكتشاف المنفذ أولًا: الاختبار على 5432 دائمًا يرفض كلمة السر الصحيحة لو التثبيت على منفذ آخر.
@@ -664,6 +694,9 @@ function Get-PgAdminFromUi {
         $script:PgAdminPassword = $null
         $endpoint = Get-PgEndpoint
         Show-UiError ("كلمة سر مدير PostgreSQL غير صحيحة — جرّبنا المستخدم «postgres» على " + $endpoint.HostName + ":" + $endpoint.Port + ". اكتب كلمة السر التي اخترتها وقت تثبيت PostgreSQL.") "دخول غير ناجح"
+        if (Confirm-Ui "نسيت كلمة سر postgres؟ ممكن نعملها إعادة تعيين من الأداة." "دخول غير ناجح") {
+            if (Invoke-PgPasswordResetUi) { return $true }
+        }
         return $false
     }
     $script:PgAdminPassword = $password
@@ -1447,6 +1480,7 @@ function Build-ToolkitWindowCore {
         }
     }))
 
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "إعادة تعيين كلمة سر postgres (نسيتها)" -X 660 -Y 468 -W 420 -H 36 -BackColor "#fdf0d5" -OnClick { Invoke-PgPasswordResetUi }))
     Add-StackItem -Key 'db' -StackHost $stackDb -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "البيانات التجريبية"))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "املا البرنامج ببيانات تجريبية" -X 20 -Y 292 -W 320 -H 36 -OnClick { Invoke-SeedDemoUi }))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiLabel -Text "بيانات العرض تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء." -X 20 -Y 336 -W 420 -H 44 -Size 9 -Color "#555555"))

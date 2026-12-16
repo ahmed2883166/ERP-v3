@@ -36,6 +36,35 @@ afterEach(() => {
 });
 
 describe("كاش القراءات المشترك", () => {
+  it("نفس المسار ببارامترات استعلام مختلفة = طلبان ونتيجتان مختلفتان", async () => {
+    fetchMock
+      .mockResolvedValueOnce(ok([{ id: 1, total: 100 }]))
+      .mockResolvedValueOnce(ok([{ id: 2, total: 200 }]));
+
+    // شاشات التقارير: نفس المسار لفترتين مختلفتين — المفتاح يشمل الاستعلام كله.
+    const first = await apiGet<{ id: number; total: number }[]>(
+      "/reports/trial-balance/?from=2026-01-01&to=2026-01-31",
+    );
+    const second = await apiGet<{ id: number; total: number }[]>(
+      "/reports/trial-balance/?from=2026-02-01&to=2026-02-28",
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(first[0].total).toBe(100);
+    expect(second[0].total).toBe(200);
+  });
+
+  it("ترتيب بارامترات الاستعلام نفسه يخصّص المفتاح (لا خلط بين فترتين)", async () => {
+    fetchMock
+      .mockResolvedValueOnce(ok({ total: 10 }))
+      .mockResolvedValueOnce(ok({ total: 20 }));
+
+    await apiGet("/reports/income-statement/?from=a&to=b");
+    await apiGet("/reports/income-statement/?to=b&from=a");
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("نفس المسار مرتين = طلب شبكة واحد", async () => {
     fetchMock.mockResolvedValue(ok([{ id: 1 }]));
     const a = await apiGet("/core/branches/?company=1");

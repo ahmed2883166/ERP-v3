@@ -74,7 +74,9 @@ class CityListTests(LogisticsBase):
         City.objects.create(company=other, name="أسوان")
         resp = self.client.get(self.url)
         self.assertEqual(resp.status_code, 200, resp.content)
-        names = [row["name"] for row in resp.data["results"]] if "results" in resp.data else [r["name"] for r in resp.data]
+        names = (
+            [row["name"] for row in resp.data["results"]] if "results" in resp.data else [r["name"] for r in resp.data]
+        )
         self.assertEqual(names, ["القاهرة"])
 
 

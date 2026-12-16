@@ -216,9 +216,7 @@ class ShipmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # الشحنة تحتها يفصل المستند عن أصله. الرفض هنا 400 برسالة عربية
         # قبل أن يصل الأمر إلى قيد PROTECT في قاعدة البيانات.
         if _linked_waybill(instance) is not None:
-            raise DRFValidationError(
-                {"detail": "الشحنة عليها بوليصة — احذف البوليصة الأولى ثم احذف الشحنة."}
-            )
+            raise DRFValidationError({"detail": "الشحنة عليها بوليصة — احذف البوليصة الأولى ثم احذف الشحنة."})
         super().perform_destroy(instance)
 
 

@@ -5,51 +5,71 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0026_company_name_unique'),
-        ('logistics', '0010_city'),
-        ('partners', '0004_customer_payment_terms_days_and_more'),
-        ('retail', '0042_stock_movement_date_and_layer_received_date'),
+        ("core", "0026_company_name_unique"),
+        ("logistics", "0010_city"),
+        ("partners", "0004_customer_payment_terms_days_and_more"),
+        ("retail", "0042_stock_movement_date_and_layer_received_date"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='shipment',
-            name='from_city',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='shipments_from', to='logistics.city', verbose_name='من (بلد)'),
+            model_name="shipment",
+            name="from_city",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="shipments_from",
+                to="logistics.city",
+                verbose_name="من (بلد)",
+            ),
         ),
         migrations.AddField(
-            model_name='shipment',
-            name='product',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='shipments', to='retail.product', verbose_name='المنتج'),
+            model_name="shipment",
+            name="product",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="shipments",
+                to="retail.product",
+                verbose_name="المنتج",
+            ),
         ),
         migrations.AddField(
-            model_name='shipment',
-            name='product_name',
-            field=models.CharField(blank=True, max_length=200, verbose_name='اسم المنتج'),
+            model_name="shipment",
+            name="product_name",
+            field=models.CharField(blank=True, max_length=200, verbose_name="اسم المنتج"),
         ),
         migrations.AddField(
-            model_name='shipment',
-            name='to_city',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='shipments_to', to='logistics.city', verbose_name='إلى (بلد)'),
+            model_name="shipment",
+            name="to_city",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="shipments_to",
+                to="logistics.city",
+                verbose_name="إلى (بلد)",
+            ),
         ),
         migrations.AlterField(
-            model_name='shipment',
-            name='destination',
-            field=models.CharField(blank=True, max_length=128, verbose_name='إلى'),
+            model_name="shipment",
+            name="destination",
+            field=models.CharField(blank=True, max_length=128, verbose_name="إلى"),
         ),
         migrations.AlterField(
-            model_name='shipment',
-            name='origin',
-            field=models.CharField(blank=True, max_length=128, verbose_name='من'),
+            model_name="shipment",
+            name="origin",
+            field=models.CharField(blank=True, max_length=128, verbose_name="من"),
         ),
         migrations.AddConstraint(
-            model_name='shipment',
-            constraint=models.CheckConstraint(condition=models.Q(('price__gte', 0)), name='ck_shipment_price_nonneg'),
+            model_name="shipment",
+            constraint=models.CheckConstraint(condition=models.Q(("price__gte", 0)), name="ck_shipment_price_nonneg"),
         ),
         migrations.AddConstraint(
-            model_name='shipment',
-            constraint=models.CheckConstraint(condition=models.Q(('weight__gte', 0)), name='ck_shipment_weight_nonneg'),
+            model_name="shipment",
+            constraint=models.CheckConstraint(condition=models.Q(("weight__gte", 0)), name="ck_shipment_weight_nonneg"),
         ),
     ]

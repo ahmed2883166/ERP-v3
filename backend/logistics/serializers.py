@@ -152,9 +152,7 @@ class CitySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             with transaction.atomic():
                 return save()
         except IntegrityError:
-            raise serializers.ValidationError(
-                {"name": "هذا البلد موجود بالفعل في القائمة — لا يُضاف مرتين."}
-            ) from None
+            raise serializers.ValidationError({"name": "هذا البلد موجود بالفعل في القائمة — لا يُضاف مرتين."}) from None
 
     def create(self, validated_data):
         return self._save_unique(lambda: super(CitySerializer, self).create(validated_data))
@@ -584,9 +582,7 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             attrs.get("origin") or (from_city.name if from_city else "") or getattr(self.instance, "origin", "")
         )
         dest_text = normalize_city_name(
-            attrs.get("destination")
-            or (to_city.name if to_city else "")
-            or getattr(self.instance, "destination", "")
+            attrs.get("destination") or (to_city.name if to_city else "") or getattr(self.instance, "destination", "")
         )
         new_start = start or datetime.date.min
         new_end = end or datetime.date.max

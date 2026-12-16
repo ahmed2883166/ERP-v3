@@ -5,30 +5,43 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('logistics', '0011_shipment_from_city_shipment_product_and_more'),
+        ("logistics", "0011_shipment_from_city_shipment_product_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='routeprice',
-            name='from_city',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='route_prices_from', to='logistics.city', verbose_name='من (بلد)'),
+            model_name="routeprice",
+            name="from_city",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="route_prices_from",
+                to="logistics.city",
+                verbose_name="من (بلد)",
+            ),
         ),
         migrations.AddField(
-            model_name='routeprice',
-            name='to_city',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='route_prices_to', to='logistics.city', verbose_name='إلى (بلد)'),
+            model_name="routeprice",
+            name="to_city",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="route_prices_to",
+                to="logistics.city",
+                verbose_name="إلى (بلد)",
+            ),
         ),
         migrations.AlterField(
-            model_name='routeprice',
-            name='destination',
-            field=models.CharField(blank=True, max_length=128, verbose_name='إلى'),
+            model_name="routeprice",
+            name="destination",
+            field=models.CharField(blank=True, max_length=128, verbose_name="إلى"),
         ),
         migrations.AlterField(
-            model_name='routeprice',
-            name='origin',
-            field=models.CharField(blank=True, max_length=128, verbose_name='من'),
+            model_name="routeprice",
+            name="origin",
+            field=models.CharField(blank=True, max_length=128, verbose_name="من"),
         ),
     ]

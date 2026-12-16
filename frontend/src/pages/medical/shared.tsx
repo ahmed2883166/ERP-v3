@@ -78,6 +78,10 @@ export const CLAIM_STATUS_AR: Record<string, string> = {
   APPROVED: "معتمَدة",
   PARTIALLY_APPROVED: "معتمَدة جزئيًا",
   REJECTED: "مرفوضة",
+  // حالتان في InsuranceClaim.Status كانتا تسقطان إلى نص إنجليزي خام في
+  // القائمة (الشريحة تعرض المفتاح إن غاب عن الخريطة).
+  DISPUTED: "معترَض عليها",
+  SETTLED: "مسوَّاة",
 };
 
 export const PAYMENT_KIND_AR: Record<string, string> = {

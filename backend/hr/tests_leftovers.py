@@ -272,7 +272,11 @@ class BonusDisciplinaryTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["annual_days"], "30.00")
 
-    def test_gosi_flag_on_employee(self):
+    def test_gosi_flag_is_saudi_only(self):
+        # نظام GOSI الجديد بند سعودي: شركة مصر ترفضه (كان يُحفظ لها قبل
+        # حصر بنود البلد — انظر hr/tests_country_gate_payroll).
         resp = self.client.patch(f"/api/hr/employees/{self.employee.pk}/", {"is_gosi_new_law": True}, format="json")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertTrue(resp.data["is_gosi_new_law"])
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("is_gosi_new_law", resp.data)
+        self.employee.refresh_from_db()
+        self.assertFalse(self.employee.is_gosi_new_law)

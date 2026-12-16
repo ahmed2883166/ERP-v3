@@ -134,6 +134,20 @@ def assert_feature_available(country, code):
     raise CountryFeatureError(f"«{meta['name_ar']}» يخص {allowed} فقط — شركة {country_name(country)} لا تستخدمه.")
 
 
+def assert_item_country(company_country, item_country, label_ar="هذا البند"):
+    """بند/بيانات تخص بلدًا معينًا: لا تُقرأ ولا تُستخدم من شركة بلد آخر.
+
+    مثال: جدول ضريبة الدخل المصري لا يُقرأ لشركة سعودية. الرسالة عربية
+    وتسمّي البلدين، والقاعدة هنا وحدها (لا شرط في كل شاشة).
+    """
+    company_country = (company_country or "").strip().upper()
+    item_country = (item_country or "").strip().upper()
+    if company_country and item_country and company_country != item_country:
+        raise CountryFeatureError(
+            f"{label_ar} يخص {country_name(item_country)} فقط — شركة {country_name(company_country)} لا تستخدمه."
+        )
+
+
 def menu_visible(country, menu):
     """هل يظهر بند القائمة لبلد الشركة؟
 

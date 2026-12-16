@@ -1026,9 +1026,23 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
 
 
 class TaxTableViewSet(viewsets.ReadOnlyModelViewSet):
+    """جداول الضرائب — كل شركة ترى جداول بلدها وحده.
+
+    جدول ضريبة الدخل المصري بند مصري، وجدول GOSI سعودي: القاعدة في
+    core/country_features (assert_item_country)، والتصفية هنا على الخادم،
+    فطلب جدول بلد آخر بالمعرّف لا يجده (404) لا يقرأه.
+    """
+
+    # المصفوفة الأساسية للراوتر (basename)؛ التصفية في get_queryset.
     queryset = TaxTable.objects.all()
     serializer_class = TaxTableSerializer
     permission_map = {"list": HR_READ, "retrieve": HR_READ}
+
+    def get_queryset(self):
+        company = company_from_request(self.request)
+        if company is None:
+            return TaxTable.objects.none()
+        return TaxTable.objects.filter(country=company.country)
 
 
 class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -1039,7 +1053,8 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
 
     queryset = TaxTableVersion.objects.select_related("tax_table").all()
     serializer_class = TaxTableVersionSerializer
-    company_field = "tax_table__country"  # غير مستخدم للتصفية؛ كل الجداول عامة.
+    # التصفية ببلد الشركة عبر بلد الجدول: الشركة ترى إصدارات جداول بلدها فقط.
+    company_field = "tax_table__country"
     permission_map = {
         "list": HR_READ,
         "retrieve": HR_READ,
@@ -1049,12 +1064,9 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
         "destroy": ("hr", "delete"),
     }
 
-    def get_queryset(self):
-        # جداول الضرائب بيانات قانونية عامة — لا تُقيد بشركة.
-        return TaxTableVersion.objects.select_related("tax_table").all()
-
     def get_company(self):
-        return None
+        # شركة الطلب — لتصفية الإصدارات ببلد الشركة (CompanyScopedMixin).
+        return company_from_request(self.request)
 
     def _assert_system_table_admin(self, verb):
         """جداول الضرائب عامة على كل الشركات (بلا شركة) — إدارتها للمشرف العام."""

@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db.models import Q
 from core.clock import today as clock_today
-from core.country_features import is_feature_available
+from core.country_features import CountryFeatureError, assert_item_country, is_feature_available
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -775,6 +775,20 @@ class TaxTableVersionSerializer(ValidatedModelSerializer):
             ]
             if changed:
                 raise serializers.ValidationError("لا يمكن تعديل إصدار جدول ضريبي؛ أضف إصدارًا جديدًا بتاريخ سريان جديد.")
+        # إصدار جدول بلد آخر لا يُقبل لشركة هذا البلد (نفس جدول بنود البلد).
+        table = attrs.get("tax_table") or getattr(self.instance, "tax_table", None)
+        if table is not None:
+            request = self.context.get("request")
+            company = None
+            if request is not None:
+                from core.permissions import company_from_request
+
+                company = company_from_request(request)
+            if company is not None:
+                try:
+                    assert_item_country(company.country, table.country, "هذا الجدول الضريبي")
+                except CountryFeatureError as exc:
+                    raise serializers.ValidationError({"tax_table": str(exc)}) from None
         return attrs
 
 
@@ -827,9 +841,7 @@ class PayrollRuleSetSerializer(ValidatedModelSerializer):
                 }
             )
         if configuration.get("insurance_expat") and not is_feature_available(country, "saudi_payroll"):
-            raise serializers.ValidationError(
-                {"configuration": "تأمينات الوافدين (GOSI) تخص الشركات السعودية فقط."}
-            )
+            raise serializers.ValidationError({"configuration": "تأمينات الوافدين (GOSI) تخص الشركات السعودية فقط."})
         if country == "SA" and configuration.get("tax"):
             raise serializers.ValidationError(
                 {

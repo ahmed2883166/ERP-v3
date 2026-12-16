@@ -4865,6 +4865,13 @@ def top_suppliers(company, date_from, date_to, limit=10, branch=None) -> dict:
 # - أثر فروق العملة على النقدية يأتي عبر تسوية فروق العملة في الربح، فلا
 #   يُضاف سطر fx_effect المباشر مرة ثانية في الطريقة غير المباشرة.
 
+# التصنيف في المجموعتين أدناه يمشي على شجرة الحسابات لا على مطابقة الكود
+# حرفيًا: كل حساب تحت جذر داخل المجموعة يدخل مع جذره في أي عمق (1101 تحت
+# 1100، و2002 تحت 2001 تحت 2000)، وإلا سقط رصيد الحساب الفرعي من التغير في
+# رأس المال العامل وظهر الفرق في «غير مصنف» مع أن التدفق تشغيلي. الشجرة من
+# دليل الشركة نفسه، فدليل مخصص يمشي على شجرته. كل حساب يُحتسب في مجموعة
+# واحدة فقط (claimed) فلا يتكرر رصيد بين مجموعتين متداخلتين.
+
 # مجموعات التسويات غير النقدية: (المفتاح، الاسم، أكواد مصروفات، أكواد إيرادات)
 _CFI_NON_CASH_GROUPS = (
     ("depreciation", "إهلاك الأصول الثابتة", ("6400",), ()),
@@ -4874,12 +4881,27 @@ _CFI_NON_CASH_GROUPS = (
 )
 
 # التغير في رأس المال العامل: (المفتاح، الاسم، أكواد أصول، أكواد خصوم)
+# 1156 مديونية تأمينات الموظف و1420 ذمم تعويضات تأمين الأصول أصول تشغيلية
+# (تُنشأ عند الحاجة، فهي في CURRENT_ASSET_CODES لا في الدليل الافتراضي دائمًا)،
+# و2220 الزكاة المستحقة التزام تشغيلي — كانت الثلاثة خارج المجموعات كلها
+# فسقط تغيرها في «غير مصنف». 1900 جارٍ بين الفروع مقصود استبعاده: تحويل بين
+# فرعين ليس تدفقًا تشغيليًا، ويُصفَّر على مستوى الشركة.
 _CFI_WORKING_CAPITAL_GROUPS = (
     ("receivables", "العملاء وأوراق القبض", ("1100", "1120", "1140", "1230"), ()),
     ("inventory", "المخزون", ("1200", "1210", "1220"), ()),
-    ("prepaid", "مصروفات مقدمة وأصول تشغيلية", ("1150", "1160", "1170", "1180", "1190", "1300", "1310", "1990"), ()),
+    (
+        "prepaid",
+        "مصروفات مقدمة وأصول تشغيلية",
+        ("1150", "1156", "1160", "1170", "1180", "1190", "1300", "1310", "1420", "1990"),
+        (),
+    ),
     ("payables", "الموردون", (), ("2000", "2020")),
-    ("accruals", "مصروفات وضرائب مستحقة", (), ("2100", "2110", "2120", "2130", "2200", "2210", "2300", "2320")),
+    (
+        "accruals",
+        "مصروفات وضرائب مستحقة",
+        (),
+        ("2100", "2110", "2120", "2130", "2200", "2210", "2220", "2300", "2320"),
+    ),
     ("advances", "إيرادات مقدمة من العملاء", (), ("2140",)),
 )
 
@@ -4910,6 +4932,33 @@ def _cfi_sum(index, codes):
     return total
 
 
+def _cfi_account_tree(company):
+    """خريطة كود ← كود الأب من دليل حسابات الشركة (فراغ للجذر)."""
+    from accounting.models import ChartOfAccount
+
+    return dict(ChartOfAccount.objects.filter(company=company).values_list("code", "parent__code"))
+
+
+def _cfi_group_codes(index, roots, parents):
+    """أكواد الأرصدة المنتمية لشجرة أي جذر: الجذر نفسه وكل ما تحته في أي عمق.
+
+    مجموعة (set) فلا يُحتسب الحساب مرتين لو كان جذرًا فرعيًا داخل قائمة
+    الجذور نفسها، ولا يعتمد على أن الأكواد موجودة في دليل الحسابات: حساب
+    بكود جذر لكنه غير مسجَّل (نادر) يبقى داخلًا كما كان.
+    """
+    roots = set(roots)
+    matched = set()
+    for code in index:
+        node, seen = code, set()
+        while node and node not in seen:
+            if node in roots:
+                matched.add(code)
+                break
+            seen.add(node)
+            node = parents.get(node)
+    return matched
+
+
 def cash_flow_indirect(company, date_from, date_to, branch=None):
     """قائمة التدفقات النقدية بالطريقة غير المباشرة لنفس الفترة.
 
@@ -4924,9 +4973,22 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     opening_index = _cfi_rows(company, date_from - datetime.timedelta(days=1), branch=branch)
     closing_index = _cfi_rows(company, date_to, branch=branch)
 
+    # شجرة الحسابات مرة واحدة للفترة: تُستخدم لضم الحسابات الفرعية إلى
+    # جذورها في كل مجموعة، و«claimed» يمنع احتساب رصيد في مجموعتين.
+    parents = _cfi_account_tree(company)
+    claimed = set()
+
+    def _codes(roots):
+        codes = _cfi_group_codes(closing_index, roots, parents) | _cfi_group_codes(opening_index, roots, parents)
+        codes -= claimed
+        claimed.update(codes)
+        return codes
+
     adjustments = []
     adjustments_total = ZERO
     for key, label, expense_codes, revenue_codes in _CFI_NON_CASH_GROUPS:
+        expense_codes = _codes(expense_codes)
+        revenue_codes = _codes(revenue_codes)
         expense_part = _cfi_sum(closing_index, expense_codes) - _cfi_sum(opening_index, expense_codes)
         revenue_part = _cfi_sum(closing_index, revenue_codes) - _cfi_sum(opening_index, revenue_codes)
         # مصروف غير نقدي يُضاف للربح، وإيراد غير نقدي يُخصم منه.
@@ -4939,6 +5001,8 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     working_capital = []
     working_capital_total = ZERO
     for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+        asset_codes = _codes(asset_codes)
+        liability_codes = _codes(liability_codes)
         asset_change = _cfi_sum(closing_index, asset_codes) - _cfi_sum(opening_index, asset_codes)
         liability_change = _cfi_sum(closing_index, liability_codes) - _cfi_sum(opening_index, liability_codes)
         if key == "inventory":

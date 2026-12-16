@@ -91,3 +91,68 @@ class CashFlowIndirectTests(TestCase):
         self.assertFalse(payload["reconciles"])
         # المجموعان يبقيان متساويين: الفرق داخل القائمة نفسها.
         self.assertEqual(payload["net_cash_flow"], payload["direct_net_cash_flow"])
+
+    # --- تصنيف الحسابات الفرعية والحسابات خارج الدليل الافتراضي ---------
+
+    def _sub_account(self, code, parent_code, name):
+        from accounting.models import ChartOfAccount
+        from accounting.services import get_account
+
+        parent = get_account(self.company, parent_code)
+        return ChartOfAccount.objects.create(
+            company=self.company, code=code, name_ar=name, kind=parent.kind, parent=parent
+        )
+
+    def test_sub_accounts_roll_into_their_parents(self):
+        # حساب فرعي تحت العملاء، وحسابان تحت الموردين أحدهما تحت الآخر (عمق 3):
+        # رصيد الحساب الفرعي يجب أن يدخل تغير رأس المال العامل مع جذره، لا أن
+        # يسقط في «غير مصنف».
+        self._sub_account("1101", "1100", "عملاء فرع طنطا")
+        self._sub_account("2001", "2000", "موردون فرع طنطا")
+        self._sub_account("2002", "2001", "موردون فرع المحلة")
+        self._entry([("1101", "1000", "0"), ("4000", "0", "1000")])
+        self._entry([("1200", "300", "0"), ("2001", "0", "300")])
+        self._entry([("1200", "200", "0"), ("2002", "0", "200")])
+
+        payload = cash_flow_indirect(self.company, self.today, self.today, branch=self.branch)
+        working = {row["key"]: Decimal(row["amount"]) for row in payload["working_capital"]}
+        self.assertEqual(working["receivables"], Decimal("-1000.00"))
+        self.assertEqual(working["inventory"], Decimal("-500.00"))
+        self.assertEqual(working["payables"], Decimal("500.00"))
+        self.assertEqual(Decimal(payload["unclassified"]), Decimal("0.00"))
+        self.assertTrue(payload["reconciles"])
+        direct = cash_flow(self.company, self.today, self.today, branch=self.branch)
+        self.assertEqual(payload["operating"]["net"], direct["operating"]["net"])
+
+    def test_operating_accounts_outside_the_default_chart_are_classified(self):
+        # 1156 و1420 أصلان تشغيليان و2220 التزام تشغيلي: ليست في الدليل
+        # الافتراضي دائمًا (تُنشأ عند الحاجة) وكانت خارج مجموعات رأس المال
+        # العامل، فيظهر تغيرها كفرق غير مصنف رغم أنه تشغيلي.
+        from accounting.services import get_or_create_account
+
+        for code in ("1156", "1420", "2220", "4220", "6220"):
+            get_or_create_account(self.company, code)
+        self._entry([("1156", "200", "0"), ("2210", "0", "200")])
+        self._entry([("1420", "500", "0"), ("4220", "0", "500")])
+        self._entry([("6220", "400", "0"), ("2220", "0", "400")])
+
+        payload = cash_flow_indirect(self.company, self.today, self.today, branch=self.branch)
+        working = {row["key"]: Decimal(row["amount"]) for row in payload["working_capital"]}
+        self.assertEqual(working["prepaid"], Decimal("-700.00"))
+        self.assertEqual(working["accruals"], Decimal("600.00"))
+        self.assertEqual(Decimal(payload["unclassified"]), Decimal("0.00"))
+        self.assertTrue(payload["reconciles"])
+        direct = cash_flow(self.company, self.today, self.today, branch=self.branch)
+        self.assertEqual(payload["operating"]["net"], direct["operating"]["net"])
+
+    def test_non_cash_sub_account_rolls_into_its_root(self):
+        # تسوية الإهلاك تمشي على شجرة 6400 كذلك: مصروف إهلاك على حساب فرعي
+        # (6405) يجب أن يظهر كتسوية غير نقدية لا كفرق غير مصنف.
+        self._sub_account("6405", "6400", "إهلاك آلات المصنع")
+        self._entry([("6405", "100", "0"), ("1410", "0", "100")])
+
+        payload = cash_flow_indirect(self.company, self.today, self.today, branch=self.branch)
+        adjustments = {row["key"]: Decimal(row["amount"]) for row in payload["adjustments"]}
+        self.assertEqual(adjustments["depreciation"], Decimal("100.00"))
+        self.assertEqual(Decimal(payload["unclassified"]), Decimal("0.00"))
+        self.assertTrue(payload["reconciles"])

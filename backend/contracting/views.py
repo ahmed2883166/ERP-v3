@@ -981,6 +981,9 @@ class MaterialIssueReturnViewSet(AuditLogMixin, BranchScopedMixin, CompanyScoped
     permission_map = {
         "list": C_READ,
         "retrieve": C_READ,
+        # create ممنوع دلاليًا (انظر create أدناه): صلاحية القراءة تكفي
+        # للوصول لرد 405 المفهوم بدل 403 غامض — الإجراء لا يُنشئ شيئًا.
+        "create": C_READ,
         "reverse": ("contracting", "reverse"),
     }
 
@@ -990,6 +993,23 @@ class MaterialIssueReturnViewSet(AuditLogMixin, BranchScopedMixin, CompanyScoped
         if issue_id:
             queryset = queryset.filter(material_issue_id=issue_id)
         return queryset
+
+    def create(self, request, *args, **kwargs):
+        """لا إنشاء مستقل لمرتجع صرفية المواد — يُنشأ من الصرفية نفسها.
+
+        المستند مشتق من الصرفية: فرعه ومخزنه وتفصيل طبقاته كلها من
+        حركة الصرف، فطلب إنشاء حر يفتح باب مستند بلا صرفية (نفس عيب
+        #136) وكان بيرمي 500 لأن الفرع يُملأ من الصرفية لا من الطلب.
+        """
+        return Response(
+            {
+                "detail": (
+                    "مرتجع صرفية المواد لا يُنشأ كطلب مستقل — أنشئه من الصرفية نفسها عبر "
+                    "/api/contracting/material-issues/{id}/partial-return/."
+                )
+            },
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])

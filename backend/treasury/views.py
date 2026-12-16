@@ -683,7 +683,9 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         as_of = request.query_params.get("as_of") or request.query_params.get("date")
         try:
-            return Response(unrealized_fx_summary(company, as_of))
+            # نفس نطاق الترحيل: المعاينة كانت على الشركة كلها وقيد الترحيل
+            # بفرع المستخدم، فتظهر أرقام لا يطابقها القيد.
+            return Response(unrealized_fx_summary(company, as_of, branch=self.get_active_branch()))
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 

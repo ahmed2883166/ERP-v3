@@ -1372,21 +1372,39 @@ def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None)
     return doc
 
 
-def unrealized_fx_summary(company, as_of, rate_by_currency=None):
+def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
     """فروق العملة غير المحققة لأرصدة الخزائن بالعملات الأجنبية.
 
     لكل حساب خزينة بعملة غير عملة الشركة: الرصيد الأجنبي من المستندات
-    المرحّلة غير المعكوسة، والقيمة الدفترية الأساسية، والقيمة بسعر
-    الإقفال — والفرق بينهما هو غير المحقق.
+    المرحّلة غير المعكوسة، والقيمة الدفترية الأساسية (المستندات الأصلية
+    زائد ما رُحّل عليه من فروق إعادة تقييم سابقة حتى التاريخ)، والقيمة
+    بسعر الإقفال — والفرق بينهما هو غير المحقق.
+
+    فروق إعادة التقييم السابقة تُخصم من القيمة الدفترية: بلا خصمها كانت
+    كل إعادة تقييم تقارن القيمة الأصلية بسعر الإقفال من جديد فتُرحّل
+    الفرق نفسه كل شهر (500 في يناير و500 أخرى في فبراير بنفس السعر).
+    الأثر محفوظ لكل خزينة على حدة في TreasuryFxRevaluationAdjustment،
+    فيُخصم من الخزينة نفسها، ويُستبعد أثر قيد عُكس (حالته ليست POSTED).
+
+    القيمة الدفترية تُبنى من مستندات العملة الأجنبية وحدها: الحركات
+    بالعملة الأساسية على حساب أجنبي (رصيد افتتاحي أو حركة عادية أو
+    تحويل) لا تحمل مبلغًا أجنبيًا محفوظًا، فتُستبعد من طرفي المقارنة
+    معًا — وإلا نُسبت قيمة بلا رصيد أجنبي يقابلها.
+
+    branch: نطاق الفرع. قيد إعادة التقييم يُرحّل بفرع المستخدم، فالمبالغ
+    تُحسب لخزائن ذلك الفرع وحده؛ None تعني الشركة كلها.
     """
     from currency.models import ExchangeRate
-    from .models import TreasuryFxTransaction
+    from .models import TreasuryFxRevaluationAdjustment, TreasuryFxTransaction
 
     as_of = _require_date(as_of, "تاريخ التقييم")
     base_currency_id = company.currency_id
     rows = []
     total = Decimal("0")
-    for account in TreasuryAccount.objects.filter(company=company).select_related("currency"):
+    accounts = TreasuryAccount.objects.filter(company=company)
+    if branch is not None:
+        accounts = accounts.filter(branch=branch)
+    for account in accounts.select_related("currency"):
         if not account.currency_id or account.currency_id == base_currency_id:
             continue
         docs = TreasuryFxTransaction.objects.filter(
@@ -1401,7 +1419,14 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None):
             sign = Decimal("1") if doc.kind == TreasuryTransaction.Kind.RECEIPT else Decimal("-1")
             fc_balance += sign * doc.amount_fc
             book_value += sign * doc.base_amount
-        if fc_balance == 0:
+        prior_adjustments = TreasuryFxRevaluationAdjustment.objects.filter(
+            treasury_account=account,
+            entry__company=company,
+            entry__entry_date__lte=as_of,
+            entry__status=JournalEntry.Status.POSTED,
+        )
+        book_value += sum((row.amount for row in prior_adjustments), Decimal("0"))
+        if fc_balance == 0 and book_value == 0:
             continue
         rate = None
         if rate_by_currency and account.currency_id in rate_by_currency:
@@ -1416,6 +1441,8 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None):
         if rate is None:
             raise ValueError(f"لا سعر صرف للعملة {account.currency.code} بتاريخ {as_of}.")
         revalued = (fc_balance * rate).quantize(Decimal("0.01"))
+        # مركز أُغلق (رصيد أجنبي صفر) وقيمته الدفترية متبقية: الفرق يُعرض
+        # ويُرحَّل — إسقاط الصف كان يترك القيمة المتبقية في الحساب أبدًا.
         difference = (revalued - book_value).quantize(Decimal("0.01"))
         rows.append(
             {
@@ -1435,14 +1462,21 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None):
 
 @transaction.atomic
 def post_unrealized_fx(company, as_of, *, user=None, branch=None):
-    """يرحّل فرق العملة غير المحقق: تعديل قيمة حساب الخزينة مقابل 4720/5720."""
-    summary = unrealized_fx_summary(company, as_of)
+    """يرحّل فرق العملة غير المحقق: تعديل قيمة حساب الخزينة مقابل 4720/5720.
+
+    الفرق يُرحّل لكل خزينة على حدة. الإجمالي الصفري لا يمنع الترحيل:
+    حساب فرقه +500 وحساب فرقه −500 كان يوقف الترحيل كليًا فيبقى الحسابان
+    على قيمتهما القديمة؛ الصفر يعني فقط ألا سطر ربح ولا خسارة، والأثر
+    على الحسابين يُرحّل كما هو. ونطاق الفرع يمرَّر للملخص نفسه حتى تتطابق
+    مبالغ القيد مع خزائن الفرع الذي يُرحَّل بفرعه.
+    """
+    summary = unrealized_fx_summary(company, as_of, branch=branch)
     total = Decimal(summary["total_difference"])
-    if total == 0 or not summary["rows"]:
-        return summary
+    rows = [row for row in summary["rows"] if Decimal(row["difference"]) != 0]
     # إعادة الضغط على «ترحيل الفرق» كانت تُرحّل الفرق نفسه مرة أخرى:
     # الحساب يقارن القيمة الدفترية الأصلية بسعر الإقفال ولا يرى القيد
-    # السابق، فيتضاعف الفرق في 4720/5720. قيد واحد لكل تاريخ إقفال؛
+    # السابق، فيتضاعف الفرق في 4720/5720. قيد واحد لكل (تاريخ إقفال،
+    # نطاق): ترحيل فرع لا يصطدم بقيد الشركة لأن ملخصه يخصم أثره أصلًا.
     # التعديل يكون بعكس القيد ثم ترحيله من جديد.
     # قيد العكس يحمل المصدر نفسه، فلا يُحسب قيدًا قائمًا: وإلا تعذّر
     # إعادة الترحيل بعد العكس وهو المسار الوحيد لتعديل الفرق.
@@ -1452,19 +1486,22 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
         entry_date=as_of,
         status=JournalEntry.Status.POSTED,
         reversal_of__isnull=True,
+        branch=branch,
     ).first()
     if already is not None:
         raise ValueError(
             f"فرق العملة غير المحقق حتى {as_of} مُرحَّل بالفعل في القيد {already.number} — "
             "اعكس القيد ثم أعد الترحيل، وإلا تكرر الفرق مرتين."
         )
+    # لا فرق متبقٍّ بعد خصم ما رُحّل: لا قيد ولا خطأ — الضغط مرة ثانية على
+    # «ترحيل الفرق» في تاريخ سبق ترحيله ينتهي بلا أثر.
+    if not rows:
+        return summary
     gain_account = get_or_create_account(company, FX_GAIN_UNREALIZED) if total > 0 else None
     loss_account = get_or_create_account(company, FX_LOSS_UNREALIZED) if total < 0 else None
     lines = []
-    for row in summary["rows"]:
+    for row in rows:
         difference = Decimal(row["difference"])
-        if difference == 0:
-            continue
         account = TreasuryAccount.objects.select_related("account").get(pk=row["treasury_account_id"])
         if difference > 0:
             lines.append({"account": account.account, "debit": difference, "credit": Decimal("0")})
@@ -1472,7 +1509,7 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
             lines.append({"account": account.account, "debit": Decimal("0"), "credit": -difference})
     if total > 0:
         lines.append({"account": gain_account, "debit": Decimal("0"), "credit": total})
-    else:
+    elif total < 0:
         lines.append({"account": loss_account, "debit": -total, "credit": Decimal("0")})
     entry = post_journal(
         company=company,
@@ -1486,13 +1523,12 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
     # الرصيد التشغيلي يتحرك مع الدليل: القيد وحده على حساب الخزينة في
     # الدليل كان يترك current_balance على حاله فتظهر شاشة المطابقة
     # فرقًا دائمًا لا يُغلق. الأثر يُحفظ لكل خزينة على حدة (عدة
-    # خزائن قد تتشارك حساب دليل واحدًا) ليردّه عكس القيد بالمبلغ نفسه.
+    # خزائن قد تتشارك حساب دليل واحدًا) ليردّه عكس القيد بالمبلغ نفسه،
+    # ويُخصم من القيمة الدفترية في إعادة التقييم التالية.
     from .models import TreasuryFxRevaluationAdjustment
 
-    for row in summary["rows"]:
+    for row in rows:
         difference = Decimal(row["difference"])
-        if difference == 0:
-            continue
         locked_account = TreasuryAccount.objects.select_for_update(of=("self",)).get(pk=row["treasury_account_id"])
         locked_account.current_balance += difference
         locked_account.save(update_fields=["current_balance"])

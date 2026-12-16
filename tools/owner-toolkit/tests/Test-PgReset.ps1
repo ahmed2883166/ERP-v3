@@ -87,6 +87,7 @@ function Invoke-PsqlNoPassword {
 function Test-PgAdminCredential { return $true }
 function Write-ToolkitLog { param([string]$Text, [string]$Level = "INFO") }
 
+# قيمة اختبار فقط (مش سر): فيها علامة اقتباس عشان نتأكد إن الهروب في ALTER USER شغال.
 $newPassword = "Abc'123"
 $result = Reset-PgAdminPassword -NewPassword $newPassword -Confirm -AdminUser "postgres"
 

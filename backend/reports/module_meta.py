@@ -42,6 +42,12 @@ MODULE_META = {
             "icon": "calendar",
         },
         {"key": "stock-report", "label_ar": "تقرير المخزون", "path": "/reports/stock", "icon": "warehouse"},
+        {
+            "key": "stock-ledger",
+            "label_ar": "دفتر حركة المخزون",
+            "path": "/reports/stock-ledger",
+            "icon": "warehouse",
+        },
         # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية.
         {
             "key": "income-statement-comparison",
@@ -62,6 +68,12 @@ MODULE_META = {
             "icon": "scale",
         },
         {"key": "cash-flow", "label_ar": "التدفقات النقدية", "path": "/reports/cash-flow", "icon": "cash"},
+        {
+            "key": "cash-flow-indirect",
+            "label_ar": "التدفقات النقدية غير المباشرة",
+            "path": "/reports/cash-flow-indirect",
+            "icon": "cash",
+        },
         {
             "key": "equity-statement",
             "label_ar": "التغيرات في حقوق الملكية",

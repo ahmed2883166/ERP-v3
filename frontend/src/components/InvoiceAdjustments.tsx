@@ -212,7 +212,7 @@ export function AdjustmentItemsCard({
                   <td>{item.customer_name ?? item.patient_name}</td>
                   <td>{item.name}</td>
                   <td>{item.kind === "DEDUCTION" ? "خصم" : "إضافة"}</td>
-                  <td>{item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)}</td>
+                  <td className="num">{item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)}</td>
                   <td>{item.account_name}</td>
                   <td>{item.tax_rate}</td>
                   {showReturnPolicy && (

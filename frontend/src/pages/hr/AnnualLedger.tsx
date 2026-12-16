@@ -74,7 +74,7 @@ export default function AnnualLedgerPage() {
               <thead><tr><th>السريان</th><th>السابق</th><th>الجديد</th><th>السبب</th></tr></thead>
               <tbody>
                 {data.salary_history.map((h, i) => (
-                  <tr key={i}><td className="nowrap">{fmtDateDMY(h.effective_date)}</td><td>{fmtMoney(h.previous_salary)}</td><td>{fmtMoney(h.new_salary)}</td><td>{h.reason || h.change_type}</td></tr>
+                  <tr key={i}><td className="nowrap">{fmtDateDMY(h.effective_date)}</td><td className="num">{fmtMoney(h.previous_salary)}</td><td className="num">{fmtMoney(h.new_salary)}</td><td>{h.reason || h.change_type}</td></tr>
                 ))}
               </tbody>
             </table></div>
@@ -84,9 +84,9 @@ export default function AnnualLedgerPage() {
               <tbody>
                 {data.monthly_payroll.map((m, i) => (
                   <tr key={i}>
-                    <td>{m.period_start} — {m.period_end}</td><td>{fmtMoney(m.basic_salary)}</td>
-                    <td>{fmtMoney(m.earnings)}</td><td>{fmtMoney(m.deductions)}</td>
-                    <td><strong>{fmtMoney(m.net)}</strong></td><td>{fmtMoney(m.company_cost)}</td>
+                    <td>{m.period_start} — {m.period_end}</td><td className="num">{fmtMoney(m.basic_salary)}</td>
+                    <td className="num">{fmtMoney(m.earnings)}</td><td className="num">{fmtMoney(m.deductions)}</td>
+                    <td><strong>{fmtMoney(m.net)}</strong></td><td className="num">{fmtMoney(m.company_cost)}</td>
                   </tr>
                 ))}
                 <tr>
@@ -112,7 +112,7 @@ export default function AnnualLedgerPage() {
               <thead><tr><th>المرجع</th><th>الصرف</th><th>الأصل</th><th>المتبقي</th><th>الحالة</th></tr></thead>
               <tbody>
                 {data.loans.map((l, i) => (
-                  <tr key={i}><td className="nowrap">{l.reference}</td><td>{fmtDateDMY(l.issue_date)}</td><td>{fmtMoney(l.principal)}</td><td>{fmtMoney(l.outstanding_balance)}</td><td>{labelOf(DOCUMENT_STATUS_AR, l.status)}</td></tr>
+                  <tr key={i}><td className="nowrap">{l.reference}</td><td>{fmtDateDMY(l.issue_date)}</td><td className="num">{fmtMoney(l.principal)}</td><td className="num">{fmtMoney(l.outstanding_balance)}</td><td>{labelOf(DOCUMENT_STATUS_AR, l.status)}</td></tr>
                 ))}
               </tbody>
             </table></div>
@@ -122,7 +122,7 @@ export default function AnnualLedgerPage() {
               <thead><tr><th>التاريخ</th><th>المبلغ</th><th>السبب</th></tr></thead>
               <tbody>
                 {data.bonuses.map((b, i) => (
-                  <tr key={i}><td className="nowrap">{fmtDateDMY(b.date)}</td><td>{fmtMoney(b.amount)}</td><td>{b.reason}</td></tr>
+                  <tr key={i}><td className="nowrap">{fmtDateDMY(b.date)}</td><td className="num">{fmtMoney(b.amount)}</td><td>{b.reason}</td></tr>
                 ))}
               </tbody>
             </table></div>
@@ -131,7 +131,7 @@ export default function AnnualLedgerPage() {
               <thead><tr><th>التاريخ</th><th>الإجراء</th><th>الوصف</th><th>الخصم</th></tr></thead>
               <tbody>
                 {data.disciplinary.map((d, i) => (
-                  <tr key={i}><td className="nowrap">{fmtDateDMY(d.date)}</td><td>{d.action}</td><td>{d.description}</td><td>{d.deduction_amount ? fmtMoney(d.deduction_amount) : "—"}</td></tr>
+                  <tr key={i}><td className="nowrap">{fmtDateDMY(d.date)}</td><td>{d.action}</td><td>{d.description}</td><td className="num">{d.deduction_amount ? fmtMoney(d.deduction_amount) : "—"}</td></tr>
                 ))}
               </tbody>
             </table></div>

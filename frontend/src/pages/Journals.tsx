@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -22,6 +22,7 @@ import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 interface DraftLine {
@@ -57,6 +58,7 @@ const STATUS_OPTIONS = [
 ];
 
 export default function JournalsPage() {
+  const [openLines, setOpenLines] = useState<number | null>(null);
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -423,7 +425,8 @@ export default function JournalsPage() {
                   </thead>
                   <tbody>
                     {(journals.data ?? []).map((j) => (
-                      <tr key={j.id}>
+                      <Fragment key={j.id}>
+                      <tr>
                         <td>{j.number ?? j.id}</td>
                         <td className="nowrap">{fmtDateDMY(j.entry_date)}</td>
                         <td style={{ whiteSpace: "nowrap" }}>
@@ -437,7 +440,8 @@ export default function JournalsPage() {
                         </td>
                         <td>{labelOf(DOCUMENT_STATUS_AR, j.status)}</td>
                         <td>
-                          {(j.lines ?? []).map((l, i) => {
+                          <div className="journal-lines-cell">
+                          {(j.lines ?? []).slice(0, 1).map((l, i) => {
                             // سطر واحد قصير لكل حساب: الطرف اللي فيه مبلغ فقط
                             // (مدين أو دائن)، والعملة الأجنبية لما تكون فعلية.
                             const isDebit = Number(l.debit ?? 0) > 0;
@@ -467,8 +471,27 @@ export default function JournalsPage() {
                               </div>
                             );
                           })}
+                          {(j.lines ?? []).length > 1 && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm journal-lines-toggle"
+                              aria-expanded={openLines === j.id}
+                              onClick={() => setOpenLines(openLines === j.id ? null : j.id)}
+                            >
+                              البنود ({(j.lines ?? []).length})
+                            </button>
+                          )}
+                          </div>
                         </td>
                         <td className="row-actions">
+                          <RowActions
+                            primary={
+                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                              >
+                                سجل
+                              </Button>
+                            }
+                          >
                           {canDelete && j.status === "DRAFT" && (
                             <Button variant="outline-danger" size="sm" type="button" disabled={busyId === j.id} onClick={() => void deleteDraft(j)}
                             >
@@ -488,12 +511,26 @@ export default function JournalsPage() {
                                 من شاشة المستند
                               </span>
                             ))}
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
-                          >
-                            سجل
-                          </Button>
+                          </RowActions>
                         </td>
                       </tr>
+                      {openLines === j.id && (
+                        <tr className="journal-lines-row">
+                          <td colSpan={5}>
+                            {(j.lines ?? []).map((l, i) => {
+                              const isDebit = Number(l.debit ?? 0) > 0;
+                              return (
+                                <div key={i} className="journal-lines-detail">
+                                  {isDebit ? "مدين" : "دائن"}{" "}
+                                  {isDebit ? fmtMoney(l.debit) : fmtMoney(l.credit)} —{" "}
+                                  {l.account_name ?? l.account}
+                                </div>
+                              );
+                            })}
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     ))}
                   </tbody>
                 </table>

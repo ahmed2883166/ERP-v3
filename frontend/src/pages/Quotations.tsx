@@ -26,6 +26,7 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 export default function QuotationsPage() {
@@ -253,10 +254,13 @@ export default function QuotationsPage() {
                       <td>{statusAr(q.status)}</td>
                       {showActions && (
                         <td className="row-actions">
-                          {canView && <PrintDocumentButton
-                            docType="sales_quotation"
-                            id={q.id}
-                          />}
+                          <RowActions
+                            primary={
+                              canView ? (
+                                <PrintDocumentButton docType="sales_quotation" id={q.id} />
+                              ) : null
+                            }
+                          >
                           {canEdit && q.status === "DRAFT" && (
                             <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(q.id)} onClick={() => void actions.act(q.id, "send")}
                             >
@@ -283,6 +287,7 @@ export default function QuotationsPage() {
                               تحويل لأمر بيع
                             </Button>
                           )}
+                          </RowActions>
                         </td>
                       )}
                     </tr>

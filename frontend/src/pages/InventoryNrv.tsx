@@ -209,11 +209,11 @@ export function InventoryNrvPanel() {
                     <td className="nowrap">{fmtDateDMY(a.assessment_date)}</td>
                     <td>{a.product_name ?? "—"}</td>
                     <td>{a.branch_name ?? "—"}</td>
-                    <td>{fmtMoney(Number(a.nrv_per_unit))}</td>
+                    <td className="num">{fmtMoney(Number(a.nrv_per_unit))}</td>
                     <td>{a.quantity}</td>
-                    <td>{fmtMoney(Number(a.book_value_before))}</td>
-                    <td>{fmtMoney(Number(a.book_value_after))}</td>
-                    <td>{fmtMoney(Number(a.adjustment_amount))}</td>
+                    <td className="num">{fmtMoney(Number(a.book_value_before))}</td>
+                    <td className="num">{fmtMoney(Number(a.book_value_after))}</td>
+                    <td className="num">{fmtMoney(Number(a.adjustment_amount))}</td>
                     <td>{statusAr(a.status)}</td>
                     <td>{a.journal_number ?? "—"}</td>
                     {(canPost || canReverse) && (

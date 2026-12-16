@@ -22,6 +22,7 @@ import { inputValue, readInput } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 // تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
@@ -371,28 +372,31 @@ export default function TransfersPage() {
                         >
                           {receiptsFor === t.id ? "إخفاء الاستلامات" : "الاستلامات"}
                         </Button>
-                        {canPost && (
-                          <>
-                          {t.status === "DRAFT" && (
+                        <RowActions
+                          primary={
                             <>
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "post", docNumber(t))}
-                              >
-                                ترحيل (خطوة واحدة)
-                              </Button>
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "ship")}
-                              >
-                                شحن (خطوتان)
-                              </Button>
+                              {canPost && t.status === "DRAFT" && (
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "post", docNumber(t))}
+                                >
+                                  ترحيل (خطوة واحدة)
+                                </Button>
+                              )}
+                              {canPost && RECEIVABLE.includes(t.status ?? "") && (
+                                <Button variant="outline-secondary" size="sm" type="button" onClick={() => startReceive(t)}
+                                >
+                                  تأكيد الاستلام
+                                </Button>
+                              )}
                             </>
-                          )}
-                          {RECEIVABLE.includes(t.status ?? "") && (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startReceive(t)}
-                            >
-                              تأكيد الاستلام
-                            </Button>
-                          )}
-                          </>
+                          }
+                        >
+                        {canPost && t.status === "DRAFT" && (
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "ship")}
+                          >
+                            شحن (خطوتان)
+                          </Button>
                         )}
+                        </RowActions>
                       </td>
                     </tr>
                     {receiptsFor === t.id && (

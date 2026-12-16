@@ -411,7 +411,7 @@ export default function AccrualsPage() {
                 {payTarget.payments.map((p) => (
                   <tr key={p.id}>
                     <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
-                    <td>{fmtMoney(p.amount)}</td>
+                    <td className="num">{fmtMoney(p.amount)}</td>
                     <td>{p.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && p.status !== "REVERSED" && (

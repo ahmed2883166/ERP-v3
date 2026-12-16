@@ -137,9 +137,9 @@ export default function BusinessTripsPage() {
                   <td>{Number(t.exchange_rate) === 1
                     ? <span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>
                     : <><span className="nowrap">{fmtMoney(t.allowance_total)} {t.currency_code}</span>{" = "}{fmtMoney(t.allowance_total_base)}</>}</td>
-                  <td>{fmtMoney(t.advance_amount)}</td>
-                  <td>{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</td>
-                  <td>{t.difference_amount ? fmtMoney(t.difference_amount) : "—"}</td>
+                  <td className="num">{fmtMoney(t.advance_amount)}</td>
+                  <td className="num">{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</td>
+                  <td className="num">{t.difference_amount ? fmtMoney(t.difference_amount) : "—"}</td>
                   <td>{STATUS[t.status] ?? t.status}</td>
                   <td>
                     {t.status === "draft" && Number(t.advance_amount) > 0 && canPost && (

@@ -305,7 +305,7 @@ export default function PurchaseReturnsPage() {
                         <td>{r.supplier_name ?? "—"}</td>
                         <td>{statusAr(r.status)}</td>
                         <td>{linesSummary(r.lines ?? [])}</td>
-                        <td>{fmtMoney(r.total ?? 0)}</td>
+                        <td className="num">{fmtMoney(r.total ?? 0)}</td>
                         <td>{r.journal_number ?? "—"}</td>
                         <td>
                           <PrintDocumentButton

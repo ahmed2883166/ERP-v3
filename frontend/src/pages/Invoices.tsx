@@ -42,6 +42,7 @@ import { DateInput } from "../components/DateInput";
 import { today } from "./commercial";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 interface DraftLine {
@@ -1041,6 +1042,26 @@ export default function InvoicesPage() {
                           </td>
                           {showActions && (
                             <td className="row-actions">
+                              <RowActions
+                                primary={
+                                  <>
+                                    {(inv.status === "APPROVED" ||
+                                      (inv.status === "DRAFT" && !approvalRequired)) &&
+                                      canPost && (
+                                        <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
+                                        >
+                                          ترحيل
+                                        </Button>
+                                      )}
+                                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
+                                    >
+                                      {expandedId === inv.id
+                                        ? "إخفاء التفاصيل"
+                                        : "التفاصيل"}
+                                    </Button>
+                                  </>
+                                }
+                              >
                               {approvalRequired &&
                                 (inv.status === "DRAFT" || inv.status === "REJECTED") &&
                                 canEdit && (
@@ -1057,14 +1078,6 @@ export default function InvoicesPage() {
                                     اعتماد
                                   </Button>
                                 )}
-                              {(inv.status === "APPROVED" ||
-                                (inv.status === "DRAFT" && !approvalRequired)) &&
-                                canPost && (
-                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
-                                >
-                                  ترحيل
-                                </Button>
-                              )}
                               {inv.status === "APPROVED" && canApprove && (
                                 <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void returnToDraft(inv)}
                                   title="إلغاء الاعتماد وإعادة الفاتورة مسودة للتعديل — يلزم سبب مكتوب"
@@ -1093,18 +1106,12 @@ export default function InvoicesPage() {
                                   {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
                                 </Button>
                               )}
-                              {canView && <>
-                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
-                              >
-                                {expandedId === inv.id
-                                  ? "إخفاء التفاصيل"
-                                  : "التفاصيل"}
-                              </Button>
+                              {canView && (
                               <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}
                               >
                                 طباعة
                               </Button>
-                              </>}
+                              )}
                               {overLimitId === inv.id && canPost && canApprove && (
                                 <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void actOverrideLimit(inv)}
                                   title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"
@@ -1112,6 +1119,7 @@ export default function InvoicesPage() {
                                   تجاوز الحد والترحيل
                                 </Button>
                               )}
+                              </RowActions>
                             </td>
                           )}
                         </tr>
@@ -1183,7 +1191,7 @@ export default function InvoicesPage() {
                                             "—"}
                                         </td>
                                         <td>{line.quantity}</td>
-                                        <td>{fmtMoney(line.unit_price ?? line.price ?? 0)}</td>
+                                        <td className="num">{fmtMoney(line.unit_price ?? line.price ?? 0)}</td>
                                         <td>
                                           {fmtMoney(
                                             line.quantity *
@@ -1223,7 +1231,7 @@ export default function InvoicesPage() {
                                     <tbody>
                                       <tr>
                                         <td>إجمالي الفاتورة</td>
-                                        <td>{fmtMoney(inv.total)}</td>
+                                        <td className="num">{fmtMoney(inv.total)}</td>
                                       </tr>
                                       <tr>
                                         <td>مرتجع من الفاتورة</td>
@@ -1231,7 +1239,7 @@ export default function InvoicesPage() {
                                       </tr>
                                       <tr>
                                         <td>المدفوع على الفاتورة</td>
-                                        <td>{fmtMoney(inv.paid_amount ?? 0)}</td>
+                                        <td className="num">{fmtMoney(inv.paid_amount ?? 0)}</td>
                                       </tr>
                                       <tr>
                                         <td>
@@ -1244,7 +1252,7 @@ export default function InvoicesPage() {
                                       {Number(inv.excess_amount ?? 0) > 0 && (
                                         <tr>
                                           <td>رصيد دائن للعميل (دُفع فوق المستحق بعد المرتجع)</td>
-                                          <td>{fmtMoney(inv.excess_amount ?? 0)}</td>
+                                          <td className="num">{fmtMoney(inv.excess_amount ?? 0)}</td>
                                         </tr>
                                       )}
                                     </tbody>

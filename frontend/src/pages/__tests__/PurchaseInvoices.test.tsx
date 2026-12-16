@@ -160,8 +160,10 @@ describe("Purchase invoice action column", () => {
       id: 1, number: "PI-001", supplier_name: "مورد", invoice_date: "2026-12-01", status: "DRAFT", total: 100,
     }]) : Promise.resolve([]));
     render(<MemoryRouter initialEntries={["/purchasing/invoices"]}><PurchaseInvoicesPage /></MemoryRouter>);
-    expect(await screen.findByRole("button", { name: "حذف المسودة" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "تفاصيل" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "تفاصيل" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
+    // حذف المسودة إجراء ثانوي: داخل قائمة «…» وليس ظاهرًا على الصف.
+    fireEvent.click(screen.getAllByTitle("إجراءات أخرى")[0]);
+    expect(await screen.findByRole("button", { name: "حذف المسودة" })).toBeVisible();
   });
 });

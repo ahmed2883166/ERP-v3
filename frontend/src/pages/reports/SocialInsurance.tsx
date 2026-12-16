@@ -146,12 +146,12 @@ export function SocialInsurancePage() {
                       <td>
                         {r.period_start} ← {r.period_end}
                       </td>
-                      <td>{r.insurance_wage == null ? "—" : fmtMoney(r.insurance_wage)}</td>
-                      <td>{r.insurance_base == null ? "—" : fmtMoney(r.insurance_base)}</td>
+                      <td className="num">{r.insurance_wage == null ? "—" : fmtMoney(r.insurance_wage)}</td>
+                      <td className="num">{r.insurance_base == null ? "—" : fmtMoney(r.insurance_base)}</td>
                       <td>{r.employee_rate}</td>
                       <td>{r.employer_rate}</td>
-                      <td>{fmtMoney(r.employee_share)}</td>
-                      <td>{fmtMoney(r.employer_share)}</td>
+                      <td className="num">{fmtMoney(r.employee_share)}</td>
+                      <td className="num">{fmtMoney(r.employer_share)}</td>
                     </tr>
                   ))}
                 </tbody>

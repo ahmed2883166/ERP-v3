@@ -249,7 +249,7 @@ export default function PurchaseOrdersPage() {
                     <td>{o.supplier_name ?? "—"}</td>
                     <td>{statusAr(o.status)}</td>
                     <td>{linesSummary(o.lines ?? [])}</td>
-                    <td>{fmtMoney(o.total ?? 0)}</td>
+                    <td className="num">{fmtMoney(o.total ?? 0)}</td>
                     <td><PrintDocumentButton docType="purchase_order" id={o.id} /></td>
                     <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === o.id ? null : o)}>سجل</button></td>
                     <td>

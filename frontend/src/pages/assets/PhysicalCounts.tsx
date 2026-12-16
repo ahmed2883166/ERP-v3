@@ -98,6 +98,8 @@ export default function PhysicalCountsPage() {
   const [filterStatus, setFilterStatus] = useState("");
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [drafts, setDrafts] = useState<Record<number, LineDraft>>({});
+  // الصفوف المعدّلة فقط: زرار «حفظ العدّ» يظهر على الصف اللي اتغيّر، لا كل الصفوف.
+  const [dirty, setDirty] = useState<Record<number, boolean>>({});
   const [resolveNotes, setResolveNotes] = useState<Record<number, string>>({});
 
   const [countDate, setCountDate] = useState(today());
@@ -188,6 +190,7 @@ export default function PhysicalCountsPage() {
         found: draft.found,
       });
       await reloadOne(inv.id);
+      setDirty((prev) => ({ ...prev, [line.id]: false }));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "تعذّر حفظ العدّ");
     }
@@ -226,11 +229,13 @@ export default function PhysicalCountsPage() {
     }
   };
 
-  const setDraft = (lineId: number, patch: Partial<LineDraft>) =>
+  const setDraft = (lineId: number, patch: Partial<LineDraft>) => {
     setDrafts((prev) => ({
       ...prev,
       [lineId]: { ...prev[lineId], ...patch },
     }));
+    setDirty((prev) => ({ ...prev, [lineId]: true }));
+  };
 
   if (list.loading) return <Loading />;
   return (
@@ -422,9 +427,13 @@ export default function PhysicalCountsPage() {
                         <td>{COUNT_RESULT_LABELS[line.result] ?? line.result}</td>
                         <td>
                           {inv.status === "DRAFT" ? (
-                            <button type="button" onClick={() => saveLine(inv, line)}>
-                              حفظ العدّ
-                            </button>
+                            dirty[line.id] ? (
+                              <button type="button" onClick={() => saveLine(inv, line)}>
+                                حفظ العدّ
+                              </button>
+                            ) : (
+                              <span className="muted">محفوظ</span>
+                            )
                           ) : line.resolved ? (
                             <>
                               {line.resolution_label}

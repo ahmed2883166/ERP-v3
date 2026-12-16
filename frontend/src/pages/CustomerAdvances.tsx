@@ -515,11 +515,11 @@ export default function CustomerAdvancesPage() {
                         </td>
                         <td>{adv.customer_name ?? "—"}</td>
                         <LedgerAccountCell code={adv.ledger_account_code} name={adv.ledger_account_name} />
-                        <td>{fmtMoney(adv.amount)}</td>
-                        <td>{fmtMoney(adv.recognized_amount)}</td>
-                        <td>{fmtMoney(adv.allocated_amount ?? 0)}</td>
-                        <td>{fmtMoney(adv.refunded_amount ?? 0)}</td>
-                        <td>{fmtMoney(remaining)}</td>
+                        <td className="num">{fmtMoney(adv.amount)}</td>
+                        <td className="num">{fmtMoney(adv.recognized_amount)}</td>
+                        <td className="num">{fmtMoney(adv.allocated_amount ?? 0)}</td>
+                        <td className="num">{fmtMoney(adv.refunded_amount ?? 0)}</td>
+                        <td className="num">{fmtMoney(remaining)}</td>
                         <td>
                           <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
                           {autoLocked && (
@@ -762,7 +762,7 @@ export default function CustomerAdvancesPage() {
                                       <tr key={allocation.id}>
                                         <td className="nowrap">{fmtDateDMY(allocation.allocation_date)}</td>
                                         <td>{allocation.invoice_number ?? allocation.invoice}</td>
-                                        <td>{fmtMoney(allocation.amount)}</td>
+                                        <td className="num">{fmtMoney(allocation.amount)}</td>
                                         <td>
                                           <StatusBadge tone={allocation.origin === "MANUAL" ? "amber" : "blue"}>
                                             {allocation.origin === "MANUAL" ? "يدوي" : "تلقائي"}
@@ -803,7 +803,7 @@ export default function CustomerAdvancesPage() {
                                   <tbody>
                                     {(adv.refunds ?? []).map((refund) => (
                                       <tr key={refund.id}>
-                                        <td>{fmtMoney(refund.amount)}</td>
+                                        <td className="num">{fmtMoney(refund.amount)}</td>
                                         <td className="nowrap">{fmtDateDMY(refund.refund_date)}</td>
                                         <td>{refund.treasury_account_name ?? "—"}</td>
                                         <td>{refund.notes || "—"}</td>

@@ -426,7 +426,7 @@ export default function RFQsPage() {
                                     <td>{statusAr(q.status)}</td>
                                     <td>{q.delivery_days ?? "—"}</td>
                                     <td>{q.valid_until ?? "—"}</td>
-                                    <td>{q.total ? fmtMoney(Number(q.total)) : "—"}</td>
+                                    <td className="num">{q.total ? fmtMoney(Number(q.total)) : "—"}</td>
                                     <td className="row-actions">
                                       {q.status === "DRAFT" && canEdit && (
                                         <Button variant="primary" size="sm" type="button" disabled={quoteActions.busy(q.id, "send")} onClick={() => void sendQuote(q)}
@@ -541,7 +541,7 @@ export default function RFQsPage() {
                                   {comparison.totals.map((t) => (
                                     <tr key={t.quote_id}>
                                       <td>{t.supplier_name}</td>
-                                      <td>{fmtMoney(Number(t.total))}</td>
+                                      <td className="num">{fmtMoney(Number(t.total))}</td>
                                       <td>{t.delivery_days} يوم</td>
                                       <td>
                                         {canApprove && r.status !== "AWARDED" && (

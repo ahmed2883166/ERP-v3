@@ -183,12 +183,12 @@ export default function InsuranceClaimsPage() {
                   <tr key={c.id}>
                     <td>{c.asset_code} — {c.asset_name}</td>
                     <td className="nowrap">{c.incident_type_label} {fmtDateDMY(c.incident_date)}</td>
-                    <td>{fmtMoney(c.net_book_value_at_incident)}</td>
-                    <td>{fmtMoney(c.damage_loss_amount)}</td>
-                    <td>{fmtMoney(c.claimed_amount)}</td>
-                    <td>{c.approved_amount ? fmtMoney(c.approved_amount) : "—"}</td>
-                    <td>{fmtMoney(c.collected_amount)}</td>
-                    <td>{fmtMoney(c.outstanding_amount)}</td>
+                    <td className="num">{fmtMoney(c.net_book_value_at_incident)}</td>
+                    <td className="num">{fmtMoney(c.damage_loss_amount)}</td>
+                    <td className="num">{fmtMoney(c.claimed_amount)}</td>
+                    <td className="num">{c.approved_amount ? fmtMoney(c.approved_amount) : "—"}</td>
+                    <td className="num">{fmtMoney(c.collected_amount)}</td>
+                    <td className="num">{fmtMoney(c.outstanding_amount)}</td>
                     <td>{c.status_label}</td>
                     <td>
                       <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>

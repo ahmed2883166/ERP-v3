@@ -61,9 +61,16 @@ describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
     vi.spyOn(window, "confirm").mockReset();
   });
 
+  // «ترحيل» هو الإجراء الأساسي الظاهر على الصف، والبقية داخل قائمة «…».
+  const openRowMenu = () => {
+    fireEvent.click(screen.getAllByTitle("إجراءات أخرى")[0]);
+  };
+
   const reachOverride = async () => {
     render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
+    await screen.findByText("تجاوز حد الائتمان للعميل");
+    openRowMenu();
     return screen.findByRole("button", { name: "تجاوز الحد والترحيل" });
   };
 
@@ -71,8 +78,9 @@ describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
     allowed = ["retail:view"];
     render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
     expect(await screen.findByRole("button", { name: "التفاصيل" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "طباعة" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
+    openRowMenu();
+    expect(await screen.findByRole("button", { name: "طباعة" })).toBeVisible();
   });
 
   it("does not offer a credit override to a posting role without approval permission", async () => {
@@ -80,6 +88,7 @@ describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
     render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     await screen.findByText("تجاوز حد الائتمان للعميل");
+    openRowMenu();
     expect(screen.queryByRole("button", { name: "تجاوز الحد والترحيل" })).not.toBeInTheDocument();
   });
 

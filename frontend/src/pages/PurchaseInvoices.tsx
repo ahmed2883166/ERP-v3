@@ -37,6 +37,7 @@ import {
 import { DateInput } from "../components/DateInput";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 // إذن استلام مرحّل يمكن ربط الفاتورة به (بلا استلام مخزون ثانٍ).
@@ -584,14 +585,26 @@ export default function PurchaseInvoicesPage() {
                       </td>
                       {showActions && (
                         <td className="row-actions">
-                          {canPost && inv.status === "DRAFT" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
-                                void actions.act(inv.id, "post", inv.number)
-                              }
-                            >
-                              ترحيل
-                            </Button>
-                          )}
+                          <RowActions
+                            primary={
+                              <>
+                                {canPost && inv.status === "DRAFT" && (
+                                  <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
+                                      void actions.act(inv.id, "post", inv.number)
+                                    }
+                                  >
+                                    ترحيل
+                                  </Button>
+                                )}
+                                {canView && (
+                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
+                                  >
+                                    تفاصيل
+                                  </Button>
+                                )}
+                              </>
+                            }
+                          >
                           {canReverse && inv.status === "POSTED" && (
                             <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() =>
                                 void actions.act(inv.id, "reverse", inv.number)
@@ -607,10 +620,6 @@ export default function PurchaseInvoicesPage() {
                             </Button>
                           )}
                           {canView && <>
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}
-                          >
-                            تفاصيل
-                          </Button>
                           <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}
                           >
                             طباعة
@@ -624,6 +633,7 @@ export default function PurchaseInvoicesPage() {
                             مرفقات
                           </Button>
                           </>}
+                          </RowActions>
                         </td>
                       )}
                       <td>

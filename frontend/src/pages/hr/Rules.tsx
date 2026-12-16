@@ -362,7 +362,7 @@ export default function RulesPage() {
                     <td>{r.country === "SA" ? "السعودية" : "مصر"}</td>
                     <td className="nowrap">{fmtDateDMY(r.effective_from)}</td>
                     <td className="nowrap">{r.effective_to ? fmtDateDMY(r.effective_to) : "—"}</td>
-                    <td>{r.retirement_age}</td>
+                    <td className="num">{r.retirement_age}</td>
                     <td>{r.is_active ? "نعم" : "لا"}</td>
                     <td>
                       {canEdit && (
@@ -438,7 +438,7 @@ export default function RulesPage() {
                     <td>{v.table_code ?? v.tax_table}</td>
                     <td className="nowrap">{fmtDateDMY(v.valid_from)}</td>
                     <td className="nowrap">{v.valid_to ? fmtDateDMY(v.valid_to) : "—"}</td>
-                    <td>{fmtMoney(v.annual_personal_exemption)}</td>
+                    <td className="num">{fmtMoney(v.annual_personal_exemption)}</td>
                   </tr>
                 ))}
               </tbody>

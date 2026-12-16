@@ -196,7 +196,7 @@ export default function SettlementsPage() {
                 {(settlements.data ?? []).map((s) => (
                   <tr key={s.id}>
                     <td className="nowrap">{fmtDateDMY(s.settlement_date)}</td>
-                    <td>{fmtMoney(s.amount)}</td>
+                    <td className="num">{fmtMoney(s.amount)}</td>
                     <td>{s.cycle ?? "—"}</td>
                     <td>{s.description ?? "—"}</td>
                     <td>{s.status === "reversed" ? "معكوسة" : s.status === "posted" ? "مرحّلة" : s.status ?? "—"}</td>

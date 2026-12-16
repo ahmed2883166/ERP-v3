@@ -494,10 +494,10 @@ export default function RegisterPage() {
                     <td>{a.code}</td>
                     <td>{a.name_ar}</td>
                     <td>{a.category_name}</td>
-                    <td>{fmtMoney(a.original_cost)}</td>
-                    <td>{fmtMoney(a.accumulated_depreciation)}</td>
-                    <td>{fmtMoney(a.net_book_value)}</td>
-                    <td>{fmtMoney(a.monthly_amount)}</td>
+                    <td className="num">{fmtMoney(a.original_cost)}</td>
+                    <td className="num">{fmtMoney(a.accumulated_depreciation)}</td>
+                    <td className="num">{fmtMoney(a.net_book_value)}</td>
+                    <td className="num">{fmtMoney(a.monthly_amount)}</td>
                     <td title={SOURCE_LABELS[a.acquisition_source] ?? ""}>
                       {fmtDateDMY(a.acquisition_date)}
                     </td>
@@ -819,10 +819,10 @@ export default function RegisterPage() {
                     {schedule.data.units.map((u) => (
                       <tr key={u.component ?? "base"}>
                         <td>{u.component_name}</td>
-                        <td>{fmtMoney(u.cost)}</td>
-                        <td>{fmtMoney(u.monthly_amount)}</td>
-                        <td>{fmtMoney(u.accumulated)}</td>
-                        <td>{fmtMoney(u.remaining_depreciable)}</td>
+                        <td className="num">{fmtMoney(u.cost)}</td>
+                        <td className="num">{fmtMoney(u.monthly_amount)}</td>
+                        <td className="num">{fmtMoney(u.accumulated)}</td>
+                        <td className="num">{fmtMoney(u.remaining_depreciable)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -923,10 +923,10 @@ export default function RegisterPage() {
                           <td className="nowrap">{fmtDateDMY(r.effective_date)}</td>
                           <td>{r.component_code ?? "الجزء الأساسي"}</td>
                           <td>{r.reason}</td>
-                          <td>{fmtMoney(r.old_salvage_value)} ← {fmtMoney(r.new_salvage_value)}</td>
+                          <td className="num">{fmtMoney(r.old_salvage_value)} ← {fmtMoney(r.new_salvage_value)}</td>
                           <td>{r.old_remaining_life_months} ← {r.new_remaining_life_months} شهر</td>
-                          <td>{fmtMoney(r.book_value_at_effective)}</td>
-                          <td>{fmtMoney(r.previous_monthly_amount)} ← {fmtMoney(r.new_monthly_amount)}</td>
+                          <td className="num">{fmtMoney(r.book_value_at_effective)}</td>
+                          <td className="num">{fmtMoney(r.previous_monthly_amount)} ← {fmtMoney(r.new_monthly_amount)}</td>
                           <td>{r.created_by_name ?? "—"}</td>
                         </tr>
                       ))}
@@ -1031,14 +1031,14 @@ export default function RegisterPage() {
                         <tr key={r.id}>
                           <td className="nowrap">{fmtDateDMY(r.event_date)}</td>
                           <td>{r.component_code ?? "الجزء الأساسي"}</td>
-                          <td>{fmtMoney(r.recoverable_value)}</td>
-                          <td>{fmtMoney(r.carrying_amount_before)}</td>
+                          <td className="num">{fmtMoney(r.recoverable_value)}</td>
+                          <td className="num">{fmtMoney(r.carrying_amount_before)}</td>
                           <td>
                             {fmtMoney(r.hypothetical_book_value)}
                             {r.is_capped ? " (سقف)" : ""}
                           </td>
-                          <td>{fmtMoney(r.reversal_amount)}</td>
-                          <td>{fmtMoney(r.carrying_amount_after)}</td>
+                          <td className="num">{fmtMoney(r.reversal_amount)}</td>
+                          <td className="num">{fmtMoney(r.carrying_amount_after)}</td>
                           <td>{r.status_label ?? IMPAIRMENT_REVERSAL_STATUS_LABELS[r.status] ?? r.status}</td>
                           <td>{r.reversal_journal_number ?? r.journal_number ?? "—"}</td>
                           <td>

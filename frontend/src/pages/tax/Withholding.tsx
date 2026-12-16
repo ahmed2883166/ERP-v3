@@ -181,7 +181,7 @@ export function WithholdingPage() {
                     {rates.data.map((r) => (
                       <tr key={r.id}>
                         <td>{r.name}</td>
-                        <td>{r.rate}%</td>
+                        <td className="num">{r.rate}%</td>
                         <td>{r.is_active ? "نعم" : "لا"}</td>
                         {canManage && (
                           <td>
@@ -247,9 +247,9 @@ export function WithholdingPage() {
                     {report.data.suppliers.map((r) => (
                       <tr key={r.supplier_id}>
                         <td>{r.supplier_name}</td>
-                        <td>{r.invoices}</td>
-                        <td>{fmtMoney(r.base)}</td>
-                        <td>{fmtMoney(r.wht_amount)}</td>
+                        <td className="num">{r.invoices}</td>
+                        <td className="num">{fmtMoney(r.base)}</td>
+                        <td className="num">{fmtMoney(r.wht_amount)}</td>
                       </tr>
                     ))}
                     <tr>
@@ -283,9 +283,9 @@ export function WithholdingPage() {
                     {report.data.customers.map((r) => (
                       <tr key={r.customer_id}>
                         <td>{r.customer_name}</td>
-                        <td>{r.invoices}</td>
-                        <td>{fmtMoney(r.base)}</td>
-                        <td>{fmtMoney(r.wht_amount)}</td>
+                        <td className="num">{r.invoices}</td>
+                        <td className="num">{fmtMoney(r.base)}</td>
+                        <td className="num">{fmtMoney(r.wht_amount)}</td>
                       </tr>
                     ))}
                     <tr>

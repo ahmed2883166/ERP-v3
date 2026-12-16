@@ -560,9 +560,9 @@ export default function PosPage() {
                     <tr key={l.id ?? i}>
                       <td>{l.product_name ?? l.product}</td>
                       <td>{l.quantity}</td>
-                      <td>{fmtMoney(l.unit_price)}</td>
-                      <td>{fmtMoney(l.discount_amount ?? 0)}</td>
-                      <td>{fmtMoney(l.line_total ?? l.quantity * Number(l.unit_price))}</td>
+                      <td className="num">{fmtMoney(l.unit_price)}</td>
+                      <td className="num">{fmtMoney(l.discount_amount ?? 0)}</td>
+                      <td className="num">{fmtMoney(l.line_total ?? l.quantity * Number(l.unit_price))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -731,7 +731,7 @@ export default function PosPage() {
                                 }}
                               />
                             </td>
-                            <td>{fmtMoney(lineTotal)}</td>
+                            <td className="num">{fmtMoney(lineTotal)}</td>
                             <td>
                               <Button variant="outline-secondary" size="sm" type="button" aria-label={`حذف ${l.product.name}`} title="حذف البند" onClick={() => removeLine(l.product.id)}
                               >
@@ -894,10 +894,10 @@ export default function PosPage() {
                     <td>{s.branch_name ?? s.branch}</td>
                     <td>{s.treasury_account_name ?? "—"}</td>
                     <td>{statusAr(s.status)}</td>
-                    <td>{fmtMoney(s.opening_balance)}</td>
-                    <td>{s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"}</td>
-                    <td>{s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"}</td>
-                    <td>{s.cash_difference != null ? fmtMoney(s.cash_difference) : "—"}</td>
+                    <td className="num">{fmtMoney(s.opening_balance)}</td>
+                    <td className="num">{s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"}</td>
+                    <td className="num">{s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"}</td>
+                    <td className="num">{s.cash_difference != null ? fmtMoney(s.cash_difference) : "—"}</td>
                   </tr>
                 ))}
               </tbody>

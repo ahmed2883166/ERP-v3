@@ -12,6 +12,9 @@ import './tables.css'
 import App from './App.tsx'
 import { AuthProvider } from './auth.tsx'
 import { PermissionsProvider } from './permissions.tsx'
+import { installTableTooltips } from './table-tooltips.ts'
+
+installTableTooltips()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

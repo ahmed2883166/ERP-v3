@@ -1192,6 +1192,8 @@ def restore_stock_layers(
     تُعيد الشرائح كما استُعيدت فعلًا (layer_id الفعلي أو None لمسار
     AVG/STD، والكمية والتكلفة والمخزن) — يُحفظ هذا التفصيل في مستند
     الإرجاع ليعكس نفسه لاحقًا بخصم الطبقات نفسها لا بـFIFO عام.
+    movement_date: تاريخ المستند/العكس تُسجَّل به حركة المخزون — طبقة
+    تعود لطبقتها أو كطبقة جديدة على السواء؛ فارغ = تاريخ الإنشاء.
     """
     restored: list[dict] = []
     for chunk in breakdown:
@@ -1223,6 +1225,7 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse,
                 batch=(ProductBatch.objects.filter(pk=original_batch_id).first() if original_batch_id else None),
+                movement_date=movement_date,
             )
             # الطبقة أُنشئت في المخزن المستلم — تُحفظ الشريحة بلا معرّف طبقة
             # أصلي (الطبقة الأصلية في مخزن آخر) وبمخزنها الصحيح، فيخصمها
@@ -1254,6 +1257,7 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse or warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
+                movement_date=movement_date,
             )
             restored.append(
                 {
@@ -1290,6 +1294,7 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
+                movement_date=movement_date,
             )
             restored.append(
                 {
@@ -1325,6 +1330,7 @@ def restore_stock_layers(
             source_id=source_id,
             created_by=created_by,
             warehouse=layer.warehouse,
+            movement_date=movement_date,
         )
         restored.append(
             {
@@ -1353,7 +1359,11 @@ def restore_stock(
     location=None,
     movement_date=None,
 ) -> dict:
-    """إعادة كمية للمخزون بتكلفة وحدة معروفة (مرتجع/عكس) — كاستلام موثّق."""
+    """إعادة كمية للمخزون بتكلفة وحدة معروفة (مرتجع/عكس) — كاستلام موثّق.
+
+    movement_date: تاريخ المستند/العكس تُسجَّل به حركة المخزون؛
+    فارغ = تاريخ الإنشاء (السلوك القديم).
+    """
     return receive_stock(
         company=company,
         branch=branch,
@@ -1366,6 +1376,7 @@ def restore_stock(
         created_by=created_by,
         warehouse=warehouse,
         location=location,
+        movement_date=movement_date,
     )
 
 
@@ -1694,6 +1705,7 @@ def restore_receipt_layers(
             source_id=source_id,
             created_by=created_by,
             warehouse=warehouse,
+            movement_date=movement_date,
         )
         return (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
     resolved = _resolve_warehouse(company, branch, warehouse)
@@ -2399,6 +2411,7 @@ def consume_stock_layers(
                 warehouse=warehouse if warehouse is not None else warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
                 entry_date=entry_date,
+                movement_date=movement_date,
             )
             continue
         if layer.quantity < quantity:
@@ -2419,6 +2432,7 @@ def consume_stock_layers(
             source_id=source_id,
             created_by=created_by,
             warehouse=layer.warehouse,
+            movement_date=movement_date,
         )
         total += quantity * unit_cost
     return total.quantize(CENT, rounding=ROUND_HALF_UP)

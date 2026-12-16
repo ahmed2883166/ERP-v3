@@ -2289,6 +2289,9 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
     )
     from .tracking import return_serials
 
+    # تاريخ حركة الاستعادة: يوم العكس نفسه (تاريخ قيد العكس) — لا تاريخ
+    # الترحيل، وإلا ظهر أثر العكس في فترة غلط في دفتر الحركة والتقارير.
+    reversal_date = timezone.localdate()
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
     assert_stock_not_restored(
         company=invoice.company,
@@ -2341,6 +2344,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
                     source_type="sales_invoice_reverse",
                     source_id=invoice.number,
                     created_by=created_by,
+                    movement_date=reversal_date,
                 )
         else:
             restore_stock(
@@ -2354,6 +2358,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
                 source_id=invoice.number,
                 created_by=created_by,
                 warehouse=restore_warehouse,
+                movement_date=reversal_date,
             )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH and line.batch_id:
@@ -3316,6 +3321,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     source_type="sales_return",
                     source_id=sales_return.number,
                     created_by=created_by,
+                    movement_date=sales_return.return_date,
                 )
         if exact_cogs is None:
             # تكلفة المرتجع من التكلفة الأصلية الدقيقة لبند الفاتورة
@@ -3340,6 +3346,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 source_id=sales_return.number,
                 created_by=created_by,
                 warehouse=restore_warehouse,
+                movement_date=sales_return.return_date,
             )
         # إعادة التشغيلة/السيريال — التشغيلة الافتراضية من بند الفاتورة
         # الأصلي، والسيريال إلزامي لمنتج متتبع بالسيريال.
@@ -5431,6 +5438,8 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
         return note
     from .tracking import return_serials
 
+    # يوم الإلغاء (العكس) لا تاريخ إنشاء الحركة.
+    cancel_date = timezone.localdate()
     assert_stock_not_restored(
         company=note.company,
         source_type="delivery_note_cancel",
@@ -5456,6 +5465,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
                 source_type="delivery_note_cancel",
                 source_id=note.number,
                 created_by=created_by,
+                movement_date=cancel_date,
             )
         else:
             restore_stock(
@@ -5469,6 +5479,7 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
                 source_id=note.number,
                 created_by=created_by,
                 warehouse=delivery_warehouse,
+                movement_date=cancel_date,
             )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH and line.batch_id:

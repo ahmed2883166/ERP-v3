@@ -1052,6 +1052,8 @@ def reverse_purchase_invoice(
             source_type="purchase_invoice_line",
             source_id=str(line.pk),
             created_by=user,
+            # يوم عكس الفاتورة لا تاريخ الترحيل.
+            movement_date=timezone.localdate(),
         )
         # عكس التتبع: خصم الكمية من التشغيلة المستلمة (يُرفض إن
         # صُرف جزء منها بالفعل)، وحذف السيريالات المنشأة عند الاستلام
@@ -1471,6 +1473,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 # والمتوسط يُخصم من مخزنه لا من مخزن آخر.
                 warehouse=_grn_warehouse(invoice_line, pr.company, pr.branch),
                 removed_layers=removed_layers,
+                # تاريخ المرتجع لا تاريخ الترحيل: الحركة تظهر في فترتها.
+                movement_date=pr.return_date,
                 insufficient_layer_message=(
                     f"الكمية المتبقية في طبقة فاتورة الشراء من {line.product.name} "
                     f"لا تكفي لمرتجع {line.quantity} — صُرف جزء منها بالفعل، "
@@ -1699,6 +1703,8 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         raise ValueError("المرتجع بلا قيد.")
     from retail.costing import restore_stock
 
+    # يوم العكس نفسه: الحركة والقيود في الفترة نفسها.
+    reversal_date = timezone.localdate()
     lines = list(
         pr.lines.select_related("product", "invoice_line", "invoice_line__goods_receipt_line__goods_receipt").all()
     )
@@ -1721,6 +1727,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 created_by=user,
                 warehouse=_grn_warehouse(invoice_line, pr.company, pr.branch),
                 removed_layers=line.removed_layers,
+                movement_date=reversal_date,
             )
         else:
             restore_stock(
@@ -1732,6 +1739,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_type="purchase_return_reversal",
                 source_id=str(line.pk),
                 created_by=user,
+                movement_date=reversal_date,
             )
         # إعادة التتبع: التشغيلة إلى رصيدها، والسيريالات إلى متاحة.
         from retail.models import ProductBatch, ProductSerial
@@ -3182,6 +3190,8 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             source_id=str(line.pk),
             created_by=user,
             warehouse=grn.warehouse,
+            # يوم عكس الإذن لا تاريخ الترحيل.
+            movement_date=timezone.localdate(),
         )
         from retail.models import ProductBatch, ProductSerial
 

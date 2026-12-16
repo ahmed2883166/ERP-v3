@@ -458,6 +458,9 @@ export default function WarehouseTransfersPage() {
           role="dialog"
           aria-modal="true"
           aria-label="تأكيد عكس التحويل"
+          // تمركز رأسي لهذه النافذة وحدها: الـbackdrop المشترك أعلى الشاشة
+          // (مناسب لمعاينة الطباعة الطويلة)، ونافذة قرار قصيرة في النص أهدى.
+          style={{ alignItems: "center" }}
           onClick={() => setReverseTarget(null)}
         >
           <div

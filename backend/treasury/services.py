@@ -74,6 +74,32 @@ def available_balance_as_of(account, day=None):
             )
             then_part = effect if active else Decimal("0")
         balance -= now_part - then_part
+    # فروق إعادة التقييم ليست حركة خزينة، فقيدها غيّر current_balance ولم
+    # يُدخل في «المتاح حتى يوم». قيد مؤرخ بعد اليوم كان يظهر في رصيد تاريخ
+    # أسبق له (قبض 10 يناير والمتاح كما في 15 يناير صار 5,500 بعد إعادة
+    # تقييم 31 يناير). الأثر يُطرح بنفس منطق الحركات: ما يفعله اليوم ناقص
+    # ما كان يفعله في ذلك اليوم — فقيد عُكس لاحقًا يبقى محسوبًا في تاريخه.
+    from .models import TreasuryFxRevaluationAdjustment
+
+    adjustments = list(
+        TreasuryFxRevaluationAdjustment.objects.filter(treasury_account=account)
+        .select_related("entry")
+        .values("amount", "entry_id", "entry__entry_date", "entry__status")
+    )
+    if adjustments:
+        adjustment_flips = journal_reversal_flips([row["entry_id"] for row in adjustments if row["entry_id"]])
+        for row in adjustments:
+            amount = row["amount"] or Decimal("0")
+            now_effect = amount if row["entry__status"] == JournalEntry.Status.POSTED else Decimal("0")
+            then_effect = (
+                amount
+                if row["entry_id"]
+                and row["entry__entry_date"] <= day
+                and entry_active_as_of(row["entry_id"], adjustment_flips, day, row["entry__status"])
+                else Decimal("0")
+            )
+            balance -= now_effect - then_effect
+
     future_in = TreasuryTransfer.objects.filter(
         to_account=account,
         transfer_date__gt=day,
@@ -982,14 +1008,18 @@ def _document_has_own_reversal_path(model):
 
 
 def _document_relations():
-    """علاقات المستندات بحركة الخزينة: كل علاقة عكسية من تطبيق آخر."""
+    """علاقات المستندات بحركة الخزينة: كل علاقة عكسية من تطبيق آخر.
+
+    الحراسة تشمل كل مستند بلا استثناء، لا المستندات التي في نموذجها حقل
+    `reversal*` فقط: سلفة موظف أو مصروف رحلة أو دفعة مقدمة بلا حقل عكس
+    كانت حركتها تُعكس من شاشة الخزينة فيرد النقد ويبقى المستند قائمًا
+    ومربوطًا بحركة معكوسة، ولا مسار لإصلاحه من شاشته. القاعدة: حركة
+    المستند تُعكس بعكس/إلغاء المستند نفسه، فالمستند والحركة والقيد
+    يُعكسون معًا أو لا شيء.
+    """
     global _document_relations_cache
     if _document_relations_cache is None:
-        _document_relations_cache = [
-            rel
-            for rel in TreasuryTransaction._meta.related_objects
-            if _document_has_own_reversal_path(rel.related_model)
-        ]
+        _document_relations_cache = list(TreasuryTransaction._meta.related_objects)
     return _document_relations_cache
 
 
@@ -1018,7 +1048,8 @@ def _assert_document_owned_transaction_reversed_from_document(txn):
     screen = treasury_transaction_owner_screen(txn)
     if screen is not None:
         raise ValueError(
-            f"هذه حركة ناتجة عن مستند — اعكس المستند من {screen} ليُعكس المستند وحركته وقيده معًا، لا من حركة الخزينة."
+            f"هذه حركة ناتجة عن مستند — اعكس أو ألغِ المستند من {screen} ليُعكس المستند وحركته وقيده معًا، "
+            "لا من حركة الخزينة."
         )
 
 
@@ -1414,6 +1445,11 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
     تحويل) لا تحمل مبلغًا أجنبيًا محفوظًا، فتُستبعد من طرفي المقارنة
     معًا — وإلا نُسبت قيمة بلا رصيد أجنبي يقابلها.
 
+    ما استُبعد من طرفي المقارنة (رصيد افتتاحي، حركة بالعملة الأساسية،
+    تحويل) يُعرض لكل خزانة في ``unrevalued_base`` = رصيد الأستاذ في
+    التاريخ − القيمة الدفترية، فيتساوى الأستاذ مع المُعاد تقييمه زائد
+    غير المُعاد تقييمه، ويظهر أي انحراف بدل أن يُفقد بصمت.
+
     branch: نطاق الفرع. قيد إعادة التقييم يُرحّل بفرع المستخدم، فالمبالغ
     تُحسب لخزائن ذلك الفرع وحده؛ None تعني الشركة كلها.
     """
@@ -1424,6 +1460,7 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
     base_currency_id = company.currency_id
     rows = []
     total = Decimal("0")
+    total_unrevalued = Decimal("0")
     accounts = TreasuryAccount.objects.filter(company=company)
     if branch is not None:
         accounts = accounts.filter(branch=branch)
@@ -1451,6 +1488,14 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
         book_value += sum((row.amount for row in prior_adjustments), Decimal("0"))
         if fc_balance == 0 and book_value == 0:
             continue
+        # الجزء الذي لا يحمل مبلغًا أجنبيًا محفوظًا (رصيد افتتاحي أو حركة
+        # بالعملة الأساسية أو تحويل على الحساب الأجنبي) مُستبعد من طرفي
+        # المقارنة — وهذا صحيح، فلا يُعاد تقييم قيمة بلا مبلغ أجنبي.
+        # لكن استبعاده بصمت كان يترك فرقًا بين رصيد الأستاذ والقيمة
+        # الدفترية بلا تفسير في أي تقرير. يُعرض هنا صريحًا ليتساوى
+        # الأستاذ مع: القيمة المُعاد تقييمها + الجزء غير المُعاد تقييمه.
+        ledger_balance = available_balance_as_of(account, as_of)
+        unrevalued_base = (ledger_balance - book_value).quantize(Decimal("0.01"))
         rate = None
         if rate_by_currency and account.currency_id in rate_by_currency:
             rate = _money(rate_by_currency[account.currency_id])
@@ -1477,10 +1522,18 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
                 "rate": str(rate),
                 "revalued": str(revalued),
                 "difference": str(difference),
+                "ledger_balance": str(ledger_balance),
+                "unrevalued_base": str(unrevalued_base),
             }
         )
         total += difference
-    return {"as_of": str(as_of), "rows": rows, "total_difference": str(total.quantize(Decimal("0.01")))}
+        total_unrevalued += unrevalued_base
+    return {
+        "as_of": str(as_of),
+        "rows": rows,
+        "total_difference": str(total.quantize(Decimal("0.01"))),
+        "total_unrevalued_base": str(total_unrevalued.quantize(Decimal("0.01"))),
+    }
 
 
 @transaction.atomic

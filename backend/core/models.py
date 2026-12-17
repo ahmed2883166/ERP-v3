@@ -60,6 +60,17 @@ class Company(models.Model):
     )
     # رموز الأنشطة المختارة: ["retail", "services", ...]
     activities = models.JSONField("الأنشطة", default=list, blank=True)
+    # حساب المالك: الحساب الذي أُنشئت به الشركة (مسار الإعداد الأولي أو الكامل).
+    # تفعيل/إيقاف الموديولات والأنشطة مقصور عليه (أو على المشرف العام) —
+    # لا على كل من يحمل دور «مدير النظام» داخل الشركة.
+    owner = models.ForeignKey(
+        "User",
+        verbose_name="حساب المالك",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="owned_companies",
+    )
     # طريقة تقييم المخزون الافتراضية (جرد مستمر) — يمكن تجاوزها لكل منتج.
     default_cost_method = models.CharField(
         "طريقة تقييم المخزون الافتراضية",

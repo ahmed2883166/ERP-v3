@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from audit.services import log_action
 from core.entitlements import EntitlementError
-from core.permissions import assert_company_wide_admin, company_from_request
+from core.permissions import assert_company_wide_admin, assert_owner, company_from_request
 
 from .models import ActivityType, Module
 from .serializers import ActivityTypeSerializer, ModuleSerializer
@@ -90,6 +90,8 @@ class AvailableModulesView(APIView):
 
 class ActivateModuleView(APIView):
     required_permission = ("core", "manage")
+    # مسار تفعيل: نطاق الشركة (assert_company_wide_admin) + الملكية (assert_owner).
+    owner_only = True
 
     def post(self, request):
         company = _resolve_company(request)
@@ -102,6 +104,8 @@ class ActivateModuleView(APIView):
         # تفعيل/تعطيل موديول يغيّر شاشات الشركة كلها وقواعدها المحاسبية،
         # فلا يكفيه core:manage من فرع واحد.
         assert_company_wide_admin(request.user, company, action="تفعيل الموديولات")
+        # وقرار ترخيص لا قرار تشغيل: مالك الشركة أو المشرف العام وحده.
+        assert_owner(request.user, company, action="تفعيل الموديولات")
         was_active = is_module_active(company, code)
         try:
             activate_module(company, code)
@@ -115,6 +119,7 @@ class ActivateModuleView(APIView):
 
 class DeactivateModuleView(APIView):
     required_permission = ("core", "manage")
+    owner_only = True
 
     def post(self, request):
         company = _resolve_company(request)
@@ -127,6 +132,7 @@ class DeactivateModuleView(APIView):
         # تفعيل/تعطيل موديول يغيّر شاشات الشركة كلها وقواعدها المحاسبية،
         # فلا يكفيه core:manage من فرع واحد.
         assert_company_wide_admin(request.user, company, action="تفعيل الموديولات")
+        assert_owner(request.user, company, action="إيقاف الموديولات")
         was_active = is_module_active(company, code)
         try:
             deactivate_module(company, code)
@@ -140,6 +146,7 @@ class ActivateActivityView(APIView):
     """تفعيل نشاط كامل: POST {company, activity}"""
 
     required_permission = ("core", "manage")
+    owner_only = True
 
     def post(self, request):
         company = _resolve_company(request)
@@ -150,6 +157,7 @@ class ActivateActivityView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         assert_company_wide_admin(request.user, company, action="تفعيل الأنشطة")
+        assert_owner(request.user, company, action="تفعيل الأنشطة")
         old_activities = list(company.activities or [])
         try:
             activate_activity(company, activity)

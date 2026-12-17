@@ -680,6 +680,8 @@ export interface User {
   pending_email?: string;
   role?: string;
   is_superuser?: boolean;
+  /** حساب مالك الشركة (الحساب الذي أُنشئت به) — تفعيل الوحدات مقصور عليه. */
+  is_owner?: boolean;
   theme?: "light" | "dark" | "emerald" | "emerald-dark" | "ocean";
   branch?: number | null;
   company?: number | { id: number; name?: string } | null;

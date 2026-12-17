@@ -264,6 +264,10 @@ def create_company_with_full_setup(
         )
         manager_created = True
 
+    # مالك الشركة = حساب المدير الذي أُنشئت به — تفعيل الموديولات مقصور عليه.
+    company.owner = user
+    company.save(update_fields=["owner"])
+
     roles = seed_default_roles(company)
     assignment = assign_role(user, roles["admin"], company, branch)
     seed_company_hr_defaults(company)

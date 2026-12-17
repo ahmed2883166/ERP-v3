@@ -252,6 +252,41 @@ def write_branch_from_request(request):
     return own
 
 
+def company_owner_id(company):
+    """معرّف حساب مالك الشركة: الحقل الصريح، وإلا أقدم حساب بدور مدير (توريث).
+
+    التوريث للتثبيتات التي أُنشئت قبل وجود الحقل: حساب الإعداد الأولي هو أقدم
+    حساب بدور ADMIN في الشركة، فالحارس لا يقفل التفعيل على المالك القائم.
+    """
+    if company is None:
+        return None
+    if getattr(company, "owner_id", None):
+        return company.owner_id
+    from .models import User
+
+    return (
+        User.objects.filter(company=company, role=User.Role.ADMIN).order_by("id").values_list("id", flat=True).first()
+    )
+
+
+def assert_owner(user, company=None, *, action="هذا الإجراء"):
+    """إجراء مالك الشركة أو المشرف العام وحده: تفعيل/إيقاف الموديولات والأنشطة.
+
+    هذا قرار ترخيص لا قرار تشغيل: مدير الشركة — ولو ملك كل الصلاحيات وكل
+    الفروع — لا يفعّل نشاطًا ولا يوقف موديولًا. الخادم هو الحكم، والواجهة
+    تخفي الأزرار توضيحًا فقط.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    if user is None or not getattr(user, "is_authenticated", False):
+        raise PermissionDenied("تسجيل الدخول مطلوب.")
+    if getattr(user, "is_superuser", False):
+        return
+    if company is not None and company_owner_id(company) == user.pk:
+        return
+    raise PermissionDenied(f"{action} من صلاحية مالك البرنامج وحده — كلّم المالك لتفعيل أو إيقاف الموديولات والأنشطة.")
+
+
 def assert_company_wide_admin(user, company, *, action="هذا الإجراء"):
     """إجراء يخص الشركة كلها: فرع، سنة مالية، إعدادات محاسبية، موديولات.
 

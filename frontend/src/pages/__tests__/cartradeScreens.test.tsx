@@ -145,6 +145,7 @@ describe("cartrade screens", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByText("CH-1")).toBeTruthy());
-    expect(screen.getByText("30,000.00")).toBeTruthy();
+    // صف الإجماليات صار جزءًا من التقرير: الرقم نفسه يظهر مرتين (صف العربية + الإجمالي).
+    expect(screen.getAllByText("30,000.00").length).toBe(2);
   });
 });

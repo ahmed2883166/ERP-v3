@@ -3,14 +3,22 @@
 //
 // كل شاشة تقرأ من مسارات الموديول نفسها (/cartrade/...) بلا قوائم مكرّرة في
 // الواجهة: الأصناف والعملاء وحسابات الخزينة والفروع تُقرأ من مصادرها.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
+import { ReportPrint } from "../../components/ReportPrint";
+import { ReportToolbar } from "../../components/ReportToolbar";
+import { RowActions } from "../../components/RowActions";
 import {
   Card,
+  DocumentStatusBadge,
   ErrorBox,
   Loading,
   PageHeader,
+  StatusBadge,
   useLoad,
 } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
@@ -48,6 +56,20 @@ const RESERVATION_STATUS: Record<string, string> = {
   CONVERTED: "محول لبيع",
 };
 
+// ألوان الشارات: نفس تدرّج البرنامج (أخضر سليم، كهرماني معلّق، أزرق منتهٍ،
+// رمادي ملغى/معكوس، أحمر مرفوض).
+const VEHICLE_TONE: Record<string, "grey" | "blue" | "green" | "amber" | "red"> = {
+  AVAILABLE: "green",
+  RESERVED: "amber",
+  SOLD: "blue",
+  CANCELLED: "grey",
+};
+const RESERVATION_TONE: Record<string, "grey" | "blue" | "green" | "amber" | "red"> = {
+  ACTIVE: "green",
+  CANCELLED: "grey",
+  CONVERTED: "blue",
+};
+
 function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -68,8 +90,8 @@ function Field({
   placeholder?: string;
 }) {
   return (
-    <label>
-      {label}
+    <label className="field">
+      <span>{label}</span>
       <input
         type={type}
         required={required}
@@ -92,8 +114,8 @@ function DateField({
   onChange: (iso: string) => void;
 }) {
   return (
-    <label>
-      {label}
+    <label className="field">
+      <span>{label}</span>
       <DateInput value={value} onChange={onChange} />
     </label>
   );
@@ -113,8 +135,8 @@ function Picker({
   required?: boolean;
 }) {
   return (
-    <label>
-      {label}
+    <label className="field">
+      <span>{label}</span>
       <select
         required={required}
         value={value}
@@ -195,6 +217,20 @@ export function CartradeVehiclesPage() {
   });
 
   const rows = vehicles.data ?? [];
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const filtered = useMemo(
+    () =>
+      (vehicles.data ?? []).filter((v) => {
+        if (status && v.status !== status) return false;
+        const q = search.trim().toLowerCase();
+        if (!q) return true;
+        return `${v.chassis_number ?? ""} ${v.make ?? ""} ${v.model_name ?? ""} ${v.color ?? ""}`
+          .toLowerCase()
+          .includes(q);
+      }),
+    [vehicles.data, search, status],
+  );
   const current = rows.find((r) => Number(r.id) === selected) ?? null;
   const serialProducts = (products.data ?? []).filter(
     (p) => p.tracking_mode === "SERIAL",
@@ -341,63 +377,83 @@ export function CartradeVehiclesPage() {
           />
         </div>
         <div className="form-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() => void createVehicle()}
-          >
+          <Button variant="primary" disabled={busy} onClick={() => void createVehicle()}>
             إضافة العربية
-          </button>
+          </Button>
         </div>
       </Card>
 
       <Card title="قائمة السيارات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الشاسيه أو الماركة…"
+          statusOptions={Object.entries(VEHICLE_STATUS).map(([value, label]) => ({
+            value,
+            label,
+          }))}
+          status={status}
+          onStatusChange={setStatus}
+          count={filtered.length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
         {vehicles.loading ? (
           <Loading />
+        ) : vehicles.error ? (
+          <ErrorBox message={vehicles.error} />
+        ) : filtered.length === 0 ? (
+          <EmptyState title="لا توجد سيارات مطابقة." />
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الشاسيه</th>
-                <th>الماركة/الموديل</th>
-                <th>الحالة</th>
-                <th>التكلفة</th>
-                <th>سعر البيع المطلوب</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((v) => (
-                <tr
-                  key={v.id}
-                  className={Number(v.id) === selected ? "selected" : undefined}
-                >
-                  <td>{v.chassis_number}</td>
-                  <td>
-                    {v.make} {v.model_name}
-                  </td>
-                  <td>{VEHICLE_STATUS[v.status] ?? v.status}</td>
-                  <td>{fmtMoney(v.total_cost)}</td>
-                  <td>{fmtMoney(v.sale_price_asked)}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline-secondary"
-                      onClick={() => setSelected(Number(v.id))}
-                    >
-                      اختيار
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {rows.length === 0 ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
                 <tr>
-                  <td colSpan={6}>لا توجد سيارات بعد.</td>
+                  <th>الشاسيه</th>
+                  <th>الماركة/الموديل</th>
+                  <th>الحالة</th>
+                  <th className="num">التكلفة</th>
+                  <th className="num">سعر البيع المطلوب</th>
+                  <th>إجراءات</th>
                 </tr>
-              ) : null}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {filtered.map((v) => (
+                  <tr
+                    key={v.id}
+                    className={Number(v.id) === selected ? "selected" : undefined}
+                  >
+                    <td className="nowrap">{v.chassis_number}</td>
+                    <td>
+                      {v.make} {v.model_name}
+                    </td>
+                    <td>
+                      <StatusBadge tone={VEHICLE_TONE[v.status] ?? "grey"}>
+                        {VEHICLE_STATUS[v.status] ?? v.status}
+                      </StatusBadge>
+                    </td>
+                    <td className="num">{fmtMoney(v.total_cost)}</td>
+                    <td className="num">{fmtMoney(v.sale_price_asked)}</td>
+                    <td>
+                      <RowActions
+                        primary={
+                          <Button
+                            size="sm"
+                            variant="outline-secondary"
+                            onClick={() => setSelected(Number(v.id))}
+                          >
+                            اختيار
+                          </Button>
+                        }
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </Card>
 
@@ -431,14 +487,11 @@ export function CartradeVehiclesPage() {
                 onChange={(v) => setReceive({ ...receive, unit_cost: v })}
               />
             </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => void receivePurchase()}
-            >
-              استلام وترحيل الشراء
-            </button>
+            <div className="form-actions">
+              <Button variant="primary" disabled={busy} onClick={() => void receivePurchase()}>
+                استلام وترحيل الشراء
+              </Button>
+            </div>
           </Card>
 
           <Card title={`بيع — ${current.chassis_number}`}>
@@ -465,8 +518,8 @@ export function CartradeVehiclesPage() {
                 value={sell.sale_date}
                 onChange={(v) => setSell({ ...sell, sale_date: v })}
               />
-              <label>
-                طريقة الدفع
+              <label className="field">
+                <span>طريقة الدفع</span>
                 <select
                   value={sell.payment_method}
                   onChange={(e) =>
@@ -488,14 +541,11 @@ export function CartradeVehiclesPage() {
                 }))}
               />
             </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => void sellVehicle()}
-            >
-              بيع وترحيل الفاتورة
-            </button>
+            <div className="form-actions">
+              <Button variant="primary" disabled={busy} onClick={() => void sellVehicle()}>
+                بيع وترحيل الفاتورة
+              </Button>
+            </div>
           </Card>
         </>
       ) : null}
@@ -526,7 +576,20 @@ export function CartradeExpensesPage() {
     description: "",
   });
 
-  const rows = expenses.data ?? [];
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const filtered = useMemo(
+    () =>
+      (expenses.data ?? []).filter((e) => {
+        if (status && e.status !== status) return false;
+        const q = search.trim().toLowerCase();
+        if (!q) return true;
+        return `${e.display_number ?? e.number ?? ""} ${e.vehicle_code ?? e.vehicle_label ?? ""} ${e.description ?? ""}`
+          .toLowerCase()
+          .includes(q);
+      }),
+    [expenses.data, search, status],
+  );
 
   const addExpense = () =>
     guard(async () => {
@@ -591,8 +654,8 @@ export function CartradeExpensesPage() {
               label: b.name_ar ?? b.name,
             }))}
           />
-          <label>
-            النوع
+          <label className="field">
+            <span>النوع</span>
             <select
               value={form.kind}
               onChange={(e) => setForm({ ...form, kind: e.target.value })}
@@ -623,68 +686,86 @@ export function CartradeExpensesPage() {
           />
         </div>
         <div className="form-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() => void addExpense()}
-          >
+          <Button variant="primary" disabled={busy} onClick={() => void addExpense()}>
             إضافة المصروف
-          </button>
+          </Button>
         </div>
       </Card>
 
       <Card title="المصاريف">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم المصروف أو العربية…"
+          statusOptions={Object.entries(EXPENSE_STATUS).map(([value, label]) => ({
+            value,
+            label,
+          }))}
+          status={status}
+          onStatusChange={setStatus}
+          count={filtered.length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
         {expenses.loading ? (
           <Loading />
+        ) : expenses.error ? (
+          <ErrorBox message={expenses.error} />
+        ) : filtered.length === 0 ? (
+          <EmptyState title="لا توجد مصاريف مطابقة." />
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الرقم</th>
-                <th>العربية</th>
-                <th>النوع</th>
-                <th>المبلغ</th>
-                <th>التاريخ</th>
-                <th>الحالة</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((e) => (
-                <tr key={e.id}>
-                  <td>{e.display_number ?? e.number}</td>
-                  <td>
-                    {e.vehicle_code ??
-                      e.vehicle_label ??
-                      e.vehicle_chassis ??
-                      e.vehicle}
-                  </td>
-                  <td>{EXPENSE_KINDS[e.kind] ?? e.kind}</td>
-                  <td>{fmtMoney(e.amount)}</td>
-                  <td>{isoToDMYInput(e.expense_date) || "—"}</td>
-                  <td>{EXPENSE_STATUS[e.status] ?? e.status}</td>
-                  <td>
-                    {e.status === "DRAFT" ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        disabled={busy}
-                        onClick={() => void postExpense(Number(e.id))}
-                      >
-                        ترحيل
-                      </button>
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
-              {rows.length === 0 ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
                 <tr>
-                  <td colSpan={7}>لا توجد مصاريف.</td>
+                  <th>الرقم</th>
+                  <th>العربية</th>
+                  <th>النوع</th>
+                  <th className="num">المبلغ</th>
+                  <th>التاريخ</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
                 </tr>
-              ) : null}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {filtered.map((e) => (
+                  <tr key={e.id}>
+                    <td className="nowrap">{e.display_number ?? e.number}</td>
+                    <td>
+                      {e.vehicle_code ??
+                        e.vehicle_label ??
+                        e.vehicle_chassis ??
+                        e.vehicle}
+                    </td>
+                    <td>{EXPENSE_KINDS[e.kind] ?? e.kind}</td>
+                    <td className="num">{fmtMoney(e.amount)}</td>
+                    <td className="nowrap">{isoToDMYInput(e.expense_date) || "—"}</td>
+                    <td>
+                      <DocumentStatusBadge status={e.status} />
+                    </td>
+                    <td>
+                      {e.status === "DRAFT" ? (
+                        <RowActions
+                          primary={
+                            <Button
+                              size="sm"
+                              variant="outline-secondary"
+                              disabled={busy}
+                              onClick={() => void postExpense(Number(e.id))}
+                            >
+                              ترحيل
+                            </Button>
+                          }
+                        />
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </Card>
     </>
@@ -701,7 +782,20 @@ export function CartradeReservationsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const { busy, guard } = useBusyGuard();
-  const rows = reservations.data ?? [];
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const filtered = useMemo(
+    () =>
+      (reservations.data ?? []).filter((r) => {
+        if (status && r.status !== status) return false;
+        const q = search.trim().toLowerCase();
+        if (!q) return true;
+        return `${r.display_number ?? r.number ?? ""} ${r.vehicle_code ?? r.vehicle_label ?? ""} ${r.customer_name ?? ""}`
+          .toLowerCase()
+          .includes(q);
+      }),
+    [reservations.data, search, status],
+  );
 
   const cancel = (id: number) =>
     guard(async () => {
@@ -724,51 +818,76 @@ export function CartradeReservationsPage() {
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
       <Card title="الحجوزات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الحجز أو العميل…"
+          statusOptions={Object.entries(RESERVATION_STATUS).map(([value, label]) => ({
+            value,
+            label,
+          }))}
+          status={status}
+          onStatusChange={setStatus}
+          count={filtered.length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
         {reservations.loading ? (
           <Loading />
+        ) : reservations.error ? (
+          <ErrorBox message={reservations.error} />
+        ) : filtered.length === 0 ? (
+          <EmptyState title="لا توجد حجوزات مطابقة." />
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الرقم</th>
-                <th>العربية</th>
-                <th>العميل</th>
-                <th>العربون</th>
-                <th>حتى</th>
-                <th>الحالة</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id}>
-                  <td>{r.display_number ?? r.number}</td>
-                  <td>{r.vehicle_code ?? r.vehicle_label ?? r.vehicle}</td>
-                  <td>{r.customer_name ?? r.customer}</td>
-                  <td>{fmtMoney(r.deposit_amount)}</td>
-                  <td>{isoToDMYInput(r.reserved_until) || "—"}</td>
-                  <td>{RESERVATION_STATUS[r.status] ?? r.status}</td>
-                  <td>
-                    {r.status === "ACTIVE" ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        disabled={busy}
-                        onClick={() => void cancel(Number(r.id))}
-                      >
-                        إلغاء
-                      </button>
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
-              {rows.length === 0 ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
                 <tr>
-                  <td colSpan={7}>لا توجد حجوزات.</td>
+                  <th>الرقم</th>
+                  <th>العربية</th>
+                  <th>العميل</th>
+                  <th className="num">العربون</th>
+                  <th>حتى</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
                 </tr>
-              ) : null}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {filtered.map((r) => (
+                  <tr key={r.id}>
+                    <td className="nowrap">{r.display_number ?? r.number}</td>
+                    <td>{r.vehicle_code ?? r.vehicle_label ?? r.vehicle}</td>
+                    <td>{r.customer_name ?? r.customer}</td>
+                    <td className="num">{fmtMoney(r.deposit_amount)}</td>
+                    <td className="nowrap">{isoToDMYInput(r.reserved_until) || "—"}</td>
+                    <td>
+                      <StatusBadge tone={RESERVATION_TONE[r.status] ?? "grey"}>
+                        {RESERVATION_STATUS[r.status] ?? r.status}
+                      </StatusBadge>
+                    </td>
+                    <td>
+                      {r.status === "ACTIVE" ? (
+                        <RowActions
+                          primary={
+                            <Button
+                              size="sm"
+                              variant="outline-secondary"
+                              disabled={busy}
+                              onClick={() => void cancel(Number(r.id))}
+                            >
+                              إلغاء
+                            </Button>
+                          }
+                        />
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </Card>
     </>
@@ -813,6 +932,21 @@ export function CartradeProfitabilityPage() {
       ? (report as unknown as Row[])
       : [];
 
+  // صف الإجماليات: مجموع أرقام الشاشة نفسها، فلا يُقرأ التقرير سطرًا سطرًا.
+  const num = (value: unknown) => Number(value ?? 0) || 0;
+  const totals = rows.reduce(
+    (acc, r) => ({
+      cost: acc.cost + num(r.total_cost ?? r.cost),
+      sale: acc.sale + num(r.sale_price ?? r.revenue),
+      profit: acc.profit + num(r.profit ?? r.margin),
+    }),
+    { cost: 0, sale: 0, profit: 0 },
+  );
+  const query = new URLSearchParams({ company: String(companyId ?? 0) });
+  if (from) query.set("date_from", from);
+  if (to) query.set("date_to", to);
+  const [showPrint, setShowPrint] = useState(false);
+
   return (
     <>
       <PageHeader
@@ -837,36 +971,80 @@ export function CartradeProfitabilityPage() {
         </div>
       </Card>
       <Card title="النتيجة">
+        <ReportToolbar
+          path="/cartrade/vehicles/profitability/"
+          query={query.toString()}
+          disabled={rows.length === 0}
+          onPrint={() => setShowPrint(true)}
+        />
         {loading ? (
           <Loading />
+        ) : rows.length === 0 ? (
+          <EmptyState title="لا توجد بيانات في الفترة." />
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>العربية</th>
-                <th>التكلفة</th>
-                <th>سعر البيع</th>
-                <th>الربح</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={r.id ?? i}>
-                  <td>{r.chassis_number ?? r.vehicle ?? r.label ?? "—"}</td>
-                  <td>{fmtMoney(r.total_cost ?? r.cost)}</td>
-                  <td>{fmtMoney(r.sale_price ?? r.revenue)}</td>
-                  <td>{fmtMoney(r.profit ?? r.margin)}</td>
-                </tr>
-              ))}
-              {rows.length === 0 ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
                 <tr>
-                  <td colSpan={4}>لا توجد بيانات في الفترة.</td>
+                  <th>العربية</th>
+                  <th className="num">التكلفة</th>
+                  <th className="num">سعر البيع</th>
+                  <th className="num">الربح</th>
                 </tr>
-              ) : null}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={r.id ?? i}>
+                    <td>{r.chassis_number ?? r.vehicle ?? r.label ?? "—"}</td>
+                    <td className="num">{fmtMoney(r.total_cost ?? r.cost)}</td>
+                    <td className="num">{fmtMoney(r.sale_price ?? r.revenue)}</td>
+                    <td className="num">{fmtMoney(r.profit ?? r.margin)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th>الإجمالي</th>
+                  <th className="num">{fmtMoney(totals.cost)}</th>
+                  <th className="num">{fmtMoney(totals.sale)}</th>
+                  <th className="num">{fmtMoney(totals.profit)}</th>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         )}
       </Card>
+      {showPrint ? (
+        <ReportPrint
+          docType="cartrade_profitability"
+          title="ربحية العربيات"
+          period={
+            from || to
+              ? `${isoToDMYInput(from) || "البداية"} ← ${isoToDMYInput(to) || "الآن"}`
+              : undefined
+          }
+          note="سعر البيع ناقص تكلفة العربية والمصاريف المرسملة."
+          sections={[
+            {
+              columns: ["العربية", "التكلفة", "سعر البيع", "الربح"],
+              rows: rows.map((r) => [
+                String(r.chassis_number ?? r.vehicle ?? r.label ?? "—"),
+                fmtMoney(r.total_cost ?? r.cost),
+                fmtMoney(r.sale_price ?? r.revenue),
+                fmtMoney(r.profit ?? r.margin),
+              ]),
+              totalRow: [
+                "الإجمالي",
+                fmtMoney(totals.cost),
+                fmtMoney(totals.sale),
+                fmtMoney(totals.profit),
+              ],
+              numericFrom: 1,
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      ) : null}
     </>
   );
 }

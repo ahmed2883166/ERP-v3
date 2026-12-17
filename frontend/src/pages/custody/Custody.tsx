@@ -3,10 +3,12 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
+  costCentersApi,
   custodyApi,
   fmtMoney,
   hrApi,
   type Account,
+  type CostCenter,
   type Custody,
   type Employee,
   type TreasuryAccount,
@@ -41,6 +43,7 @@ interface SettleLineDraft {
   expense_account: string;
   amount: string;
   receipt_ref: string;
+  cost_center: string;
 }
 
 export default function CustodyPage() {
@@ -74,7 +77,7 @@ export default function CustodyPage() {
 
   const [settleId, setSettleId] = useState<number | null>(null);
   const [settleLines, setSettleLines] = useState<SettleLineDraft[]>([
-    { expense_account: "", amount: "", receipt_ref: "" },
+    { expense_account: "", amount: "", receipt_ref: "", cost_center: "" },
   ]);
   const [returnedAmount, setReturnedAmount] = useState("0");
   const [settlementDate, setSettlementDate] = useState(today());
@@ -90,6 +93,12 @@ export default function CustodyPage() {
   );
   const glAccounts = useLoad<Account[]>(
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  // مركز التكلفة (بند ٨٧): اختياري في الشاشة، والخادم يفرضه إذا كانت
+  // الشركة تعمل بمراكز نشطة وكان حساب المصروف تحليليًا (6xxx).
+  const costCenters = useLoad<CostCenter[]>(
+    () => costCentersApi.list(companyId ?? 0),
     [companyId],
   );
   const ledgerTree = useLedgerTree(companyId, "1160");
@@ -158,6 +167,7 @@ export default function CustodyPage() {
           expense_account: Number(l.expense_account),
           amount: l.amount,
           receipt_ref: l.receipt_ref,
+          cost_center: l.cost_center ? Number(l.cost_center) : null,
         })),
         returned_amount: returnedAmount,
         // المرتجع يعود لحساب الخزينة الذي صُرفت منه العهدة أصلًا
@@ -172,7 +182,7 @@ export default function CustodyPage() {
             : "."),
       );
       setSettleId(null);
-      setSettleLines([{ expense_account: "", amount: "", receipt_ref: "" }]);
+      setSettleLines([{ expense_account: "", amount: "", receipt_ref: "", cost_center: "" }]);
       setReturnedAmount("0");
       await refresh();
     } catch (err) {
@@ -412,6 +422,26 @@ export default function CustodyPage() {
                     required />
                 </label>
                 <label>
+                  مركز التكلفة
+                  <select
+                    value={line.cost_center}
+                    onChange={(e) => {
+                      const next = [...settleLines];
+                      next[i].cost_center = e.target.value;
+                      setSettleLines(next);
+                    }}
+                  >
+                    <option value="">بدون</option>
+                    {(costCenters.data ?? [])
+                      .filter((c) => c.is_active)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label>
                   مرجع الإيصال
                   <input type="text" value={line.receipt_ref}
                     onChange={(e) => {
@@ -427,7 +457,10 @@ export default function CustodyPage() {
               type="button"
               className="btn-small"
               onClick={() =>
-                setSettleLines([...settleLines, { expense_account: "", amount: "", receipt_ref: "" }])
+                setSettleLines([
+                  ...settleLines,
+                  { expense_account: "", amount: "", receipt_ref: "", cost_center: "" },
+                ])
               }
             >
               + سطر مصروف

@@ -47,6 +47,14 @@ class IntegrationSettings(models.Model):
     certificate = EncryptedCharField("الشهادة الرقمية", max_length=8192, blank=True)
     private_key = EncryptedCharField("المفتاح الخاص", max_length=8192, blank=True)
     api_base_url = models.URLField("عنوان خدمة الربط", blank=True)
+    # عنوان المنشأة لمستند ZATCA: رقم المبنى أربعة أرقام شرط في قواعد
+    # ZATCA (BR-KSA-37) والمدينة والحي والرمز البريدي حقول إلزامية في
+    # عنوان المورّد. العنوان النصي الحر في Company لا يكفي للمستند.
+    seller_building_number = models.CharField("رقم المبنى (٤ أرقام)", max_length=4, blank=True)
+    seller_street = models.CharField("الشارع", max_length=255, blank=True)
+    seller_district = models.CharField("الحي", max_length=255, blank=True)
+    seller_city = models.CharField("المدينة", max_length=255, blank=True)
+    seller_postal_code = models.CharField("الرمز البريدي", max_length=16, blank=True)
     # توكن ETA المؤقت: يُخزَّن مشفّرًا مع وقت انتهائه، ويُعاد استخدامه حتى
     # قرب انتهائه بدل طلب توكن جديد مع كل إرسال (توثيق ETA يعدّ ذلك نمطًا
     # خاطئًا صريحًا). لا يُعاد في أي رد API.
@@ -98,6 +106,10 @@ class EInvoiceRecord(models.Model):
     authority_reference = models.CharField("مرجع الجهة", max_length=255, blank=True)
     qr_payload = models.TextField("حمولة رمز QR", blank=True)
     payload_hash = models.CharField("بصمة الحمولة", max_length=64, blank=True)
+    # ZATCA: العدّاد التسلسلي للفاتورة (ICV، KSA-16) وبصمة الفاتورة
+    # (invoice hash) التي تصير «بصمة الفاتورة السابقة» (PIH) للتالية.
+    icv = models.PositiveIntegerField("العدّاد التسلسلي (ICV)", null=True, blank=True)
+    invoice_hash = models.CharField("بصمة الفاتورة (ZATCA)", max_length=128, blank=True)
     last_error = models.TextField("آخر خطأ", blank=True)
     submitted_at = models.DateTimeField("وقت الإرسال", null=True, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -107,6 +119,15 @@ class EInvoiceRecord(models.Model):
         verbose_name = "سجل فاتورة إلكترونية"
         verbose_name_plural = "سجلات الفواتير الإلكترونية"
         ordering = ["-created_at"]
+        constraints = [
+            # عدّاد تسلسلي واحد لكل شركة: تكراره يجعل سلسلة ZATCA غير
+            # متصلة ويرفض المستند. السجلات القديمة (icv فارغ) مستثناة.
+            models.UniqueConstraint(
+                fields=("company", "icv"),
+                condition=models.Q(icv__isnull=False),
+                name="uq_einvoice_icv_per_company",
+            )
+        ]
 
 
 class EInvoiceSubmission(models.Model):

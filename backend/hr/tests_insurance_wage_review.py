@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 from core.models import User
 from core.services import create_company_with_setup
 from hr.models import Employee
-from hr.services import seed_default_components, seed_default_ruleset
+from hr.services import seed_default_components, seed_default_ruleset, seed_egypt_tax_table
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 
@@ -35,6 +35,9 @@ class InsuranceWageReviewTests(TestCase):
         assign_role(cls.user, roles["admin"], cls.company, branch)
         seed_default_ruleset(cls.company)
         seed_default_components(cls.company)
+        # بذرة جدول ضريبة الدخل: هجرة بيانات لا يعيد flush أي TransactionTestCase
+        # تشغيلها، فالاختبار يبذرها بنفسه بدل الاعتماد على بقائها.
+        seed_egypt_tax_table()
         cls.employee = Employee.objects.create(
             company=cls.company,
             code="E1",

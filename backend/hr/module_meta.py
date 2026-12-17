@@ -26,6 +26,12 @@ MODULE_META = {
             "icon": "rules",
         },
         {
+            "key": "payroll-components-assign",
+            "label_ar": "إسناد بند مرتب لمجموعة",
+            "path": "/hr/payroll-components/assign",
+            "icon": "rules",
+        },
+        {
             "key": "payslips",
             "label_ar": "قسائم الرواتب والتحويل البنكي",
             "path": "/hr/payslips",

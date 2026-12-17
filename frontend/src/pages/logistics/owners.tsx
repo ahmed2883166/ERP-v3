@@ -8,6 +8,7 @@ import { apiGet, apiPatch, apiPost, companyIdOf, fmtMoney, type Partner } from "
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { TableEmpty } from "../../components/TableEmpty";
+import { useBusyGuard } from "../../hooks/useBusyGuard";
 
 type Row = Record<string, any>;
 
@@ -63,17 +64,21 @@ export function OwnerProfilesPage() {
     profiles.setData(await apiGet<Row[]>(`/logistics/owner-profiles/?company=${companyId ?? 0}`));
   };
 
-  const run = async (fn: () => Promise<unknown>, message: string) => {
-    setError(null);
-    setNotice(null);
-    try {
-      await fn();
-      await reload();
-      setNotice(message);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "تعذّر الحفظ");
-    }
-  };
+  // بند ٧/٥: ضغطتان متتاليتان كانتا تنشئان ملف صاحب عربية مرتين.
+  const { busy, guard } = useBusyGuard();
+
+  const run = (fn: () => Promise<unknown>, message: string) =>
+    guard(async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        await fn();
+        await reload();
+        setNotice(message);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "تعذّر الحفظ");
+      }
+    });
 
   const save = () =>
     run(async () => {
@@ -141,8 +146,8 @@ export function OwnerProfilesPage() {
               </select>
             </label>
             <Field label="ملاحظات" value={form.notes} onChange={(v) => setForm({ ...form, notes: v })} />
-            <button type="submit" className="btn btn-primary" disabled={!form.owner}>
-              حفظ صاحب العربية
+            <button type="submit" className="btn btn-primary" disabled={!form.owner || busy}>
+              {busy ? "جارٍ الحفظ…" : "حفظ صاحب العربية"}
             </button>
           </form>
         )}
@@ -208,8 +213,8 @@ export function OwnerProfilesPage() {
               </select>
             </label>
             <Field label="ملاحظات" value={edit.notes ?? ""} onChange={(v) => setEdit({ ...edit, notes: v })} />
-            <button type="submit" className="btn btn-primary">
-              حفظ التعديل
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? "جارٍ الحفظ…" : "حفظ التعديل"}
             </button>
             <button type="button" className="btn btn-outline-secondary" onClick={() => setEdit(null)}>
               إلغاء

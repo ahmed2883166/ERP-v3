@@ -501,6 +501,12 @@ def create_approval_request(
     if not reason:
         raise ValueError("سبب طلب الاعتماد مطلوب.")
     doc, snapshot, total, pct, amount = resolve_document(company, doc_type, document_id)
+    # الاعتماد يسبق الترحيل: طلب اعتماد على مستند مُرحَّل كان يُنشأ ويُعلَّم
+    # المستند «مسودة» بلقطة حالته POSTED — أي إعادة مستند مُرحَّل إلى
+    # دورة الاعتماد بعد أن أثّر في الدفاتر.
+    doc_status = str(getattr(doc, "status", "") or "").upper()
+    if doc_status in {"POSTED", "REVERSED", "CANCELLED", "PAID"}:
+        raise ValueError("لا يُطلب اعتماد على مستند مُرحَّل أو ملغى أو معكوس — الاعتماد يسبق الترحيل.")
     if branch is not None:
         doc_branch = document_branch(doc, doc_type)
         if doc_branch is not None and doc_branch.pk != branch.pk:

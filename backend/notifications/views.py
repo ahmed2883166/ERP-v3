@@ -5,7 +5,9 @@ from django.core.validators import validate_email
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.throttling import SimpleRateThrottle
 
+from audit.services import log_action
 from core.permissions import CompanyScopedMixin
 
 from .models import EmailLog
@@ -16,6 +18,17 @@ READ = ("notifications", "view")
 MANAGE = ("notifications", "manage")
 
 
+class TestEmailThrottle(SimpleRateThrottle):
+    """حدّ إرسال بريد الاختبار لكل شركة: كان مفتوحًا لأي عنوان بلا حد."""
+
+    scope = "notification_test_email"
+
+    def get_cache_key(self, request, view):
+        company_id = getattr(getattr(request, "user", None), "company_id", None)
+        ident = f"company:{company_id}" if company_id else self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
 class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = EmailLog.objects.all()
     serializer_class = EmailLogSerializer
@@ -24,6 +37,11 @@ class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         "retrieve": READ,
         "send_test": MANAGE,
     }
+
+    def get_throttles(self):
+        if self.action == "send_test":
+            return [TestEmailThrottle()]
+        return super().get_throttles()
 
     @action(detail=False, methods=["post"], url_path="send-test")
     def send_test(self, request):
@@ -48,4 +66,14 @@ class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
                 {"detail": "تعذّر إرسال الرسالة — راجع إعدادات SMTP وسجل البريد."},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+        # إرسال لبريد يحدده المستخدم حدث إداري: يُسجَّل بمن أرسله وإلى من.
+        log_action(
+            user=request.user,
+            company=company,
+            action="send",
+            resource_type="notification_test_email",
+            object_id=company.pk,
+            label=f"بريد اختبار إلى {to}",
+            details={"to": to},
+        )
         return Response({"detail": "أُرسلت رسالة الاختبار."})

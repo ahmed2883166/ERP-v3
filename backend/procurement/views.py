@@ -334,4 +334,10 @@ class PurchaseServiceAcceptanceViewSet(_ProcurementViewSet):
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        return self._act(cancel_service_acceptance, self.get_object(), user=request.user)
+        # عكس استلام معتمد يحتاج سببًا — يُقرأ من جسم الطلب.
+        return self._act(
+            cancel_service_acceptance,
+            self.get_object(),
+            user=request.user,
+            reason=request.data.get("reason", ""),
+        )

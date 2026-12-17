@@ -91,6 +91,28 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         self.request._attachment_readable_ct_ids = readable
         return readable
 
+    def _documents_in_branch_q(self, branch):
+        """مرفقات مستندات الفرع الحالي — بحسب فرع المستند الآن لا لحظة الرفع.
+
+        `Attachment.branch` لقطة وقت الرفع؛ نقل المستند لفرع آخر كان
+        يتركها قديمة، فيظهر المرفق للفرع القديم ويختفي عن الجديد (بل
+        ويرد التنزيل 404 لصاحب الفرع الجديد). الفرع الحكم هو فرع المستند،
+        والمرفق الذي حُذف مستنده لا يظهر لأحد.
+        """
+        from django.apps import apps
+        from django.db.models import Q, Subquery
+
+        condition = Q(pk__in=[])
+        app_labels = {key.split(".")[0] for key in DOCUMENT_SCOPES}
+        for content_type in ContentType.objects.filter(app_label__in=app_labels):
+            scope = DOCUMENT_SCOPES.get(f"{content_type.app_label}.{content_type.model}")
+            if scope is None:
+                continue
+            model_class = apps.get_model(content_type.app_label, content_type.model)
+            document_ids = model_class.objects.filter(**{scope.branch_field: branch}).values("pk")
+            condition |= Q(content_type=content_type, object_id__in=Subquery(document_ids))
+        return condition
+
     def _scope_by_branch(self, qs):
         """الفرع النشط — والمرفق بلا فرع لا يظهر لمستخدم محدود بفرع.
 
@@ -100,7 +122,7 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         """
         branch = self.get_active_branch()
         if branch is not None:
-            return qs.filter(branch=branch)
+            return qs.filter(self._documents_in_branch_q(branch))
         if can_view_all_branches(self.request.user, self.get_company()):
             return qs
         return qs.none()
@@ -237,14 +259,14 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         if attachment.company_id != (company.pk if company is not None else None):
             return Response({"detail": "غير مصرح."}, status=status.HTTP_403_FORBIDDEN)
         scope, document = self._document_for_attachment(attachment)
-        if scope is None:
+        if scope is None or document is None:
+            # مستند أم محذوف: الملف لا يُفتح بلا مستند يحكم نطاقه.
             return Response({"detail": DOCUMENT_GONE}, status=status.HTTP_404_NOT_FOUND)
-        if document is not None:
-            # فرع المستند الحالي هو الحكم لو تغيّر بعد الرفع.
-            try:
-                self._assert_document_in_branch(document, scope)
-            except NotFound:
-                return Response({"detail": DOCUMENT_GONE}, status=status.HTTP_404_NOT_FOUND)
+        # فرع المستند الحالي هو الحكم لو تغيّر بعد الرفع.
+        try:
+            self._assert_document_in_branch(document, scope)
+        except NotFound:
+            return Response({"detail": DOCUMENT_GONE}, status=status.HTTP_404_NOT_FOUND)
         try:
             handle = attachment.file.open("rb")
         except (FileNotFoundError, OSError):

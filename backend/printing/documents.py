@@ -152,23 +152,58 @@ def _document_branch(obj, branch_path: str):
     return current
 
 
-def _qr_for_sales_invoice(invoice) -> str:
-    """رمز QR للفاتورة الإلكترونية — من نفس باني الحمولة المستخدم في الإرسال.
+# جهات الفاتورة الإلكترونية المعروفة بتسميتها الظاهرة على الورقة.
+EINVOICE_AUTHORITY_LABELS = {
+    "EG": ("eta", "رمز الفاتورة الإلكترونية (ETA)"),
+    "SA": ("zatca", "رمز الفاتورة الإلكترونية (ZATCA)"),
+}
+# حالات المستند الرسمي التي يجوز أن تحمل رمزًا رسميًا. المسودة وما بعد
+# الإلغاء/العكس ليست مستندًا صادرًا، فرمز رسمي عليها يوهم بأنها كذلك.
+EINVOICE_QR_STATUSES = ("APPROVED", "POSTED")
 
-    فشل البناء لا يُبتلع: فاتورة إلكترونية بلا رمز مستند ناقص، فتُرفض
-    الطباعة الرسمية برسالة واضحة بدل ورقة صامتة بلا رمز.
+
+def _einvoice_qr(invoice) -> tuple[str, str]:
+    """(رمز QR، تسميته) — أو ("", "") لغير مستند إلكتروني.
+
+    - بلد بلا فاتورة إلكترونية (أو غير معروف) ⇒ بلا رمز.
+    - مسودة/ملغاة/معكوسة/مرفوضة ⇒ بلا رمز: الرمز الرسمي يُولَد مع المستند
+      الصادر (كالختم والترقيم)، لا مع كل ورقة تُفتح للعرض.
+    - الرمز الرسمي المسجَّل عند الإرسال (سجل الجهة) أولى من إعادة بنائه.
+    - التسمية تتبع جهة البلد: ETA لمصر وZATCA للسعودية، لا اسم جهة واحدة.
     """
-    from integrations.services import build_qr_payload
-
+    company = invoice.company
+    entry = EINVOICE_AUTHORITY_LABELS.get((company.country or "").upper())
+    if entry is None:
+        return "", ""
+    authority, note = entry
+    if getattr(invoice, "status", "") not in EINVOICE_QR_STATUSES:
+        return "", ""
+    payload = ""
     try:
-        payload = build_qr_payload(invoice)
-        return qr_svg_data_uri(payload)
-    except Exception as exc:  # noqa: BLE001 — أي فشل هنا يعني رمزًا ناقصًا
-        logger.exception("تعذّر بناء رمز QR للفاتورة %s", getattr(invoice, "number", ""))
-        raise ValueError(
-            "تعذّر توليد رمز QR للفاتورة الإلكترونية — لا تُطبع نسخة رسمية بلا رمز. "
-            f"راجع بيانات الشركة والفاتورة ثم أعد المحاولة ({type(exc).__name__})."
-        ) from exc
+        from integrations.models import EInvoiceRecord
+
+        record = EInvoiceRecord.objects.filter(sales_invoice=invoice).first()
+        if record is not None and record.authority == authority and record.qr_payload:
+            payload = record.qr_payload
+    except Exception:  # noqa: BLE001 — غياب السجل لا يمنع الطباعة
+        payload = ""
+    if not payload:
+        from integrations.services import build_qr_payload
+
+        try:
+            payload = build_qr_payload(invoice)
+        except Exception as exc:  # noqa: BLE001 — أي فشل هنا يعني رمزًا ناقصًا
+            logger.exception("تعذّر بناء رمز QR للفاتورة %s", getattr(invoice, "number", ""))
+            raise ValueError(
+                "تعذّر توليد رمز QR للفاتورة الإلكترونية — لا تُطبع نسخة رسمية بلا رمز. "
+                f"راجع بيانات الشركة والفاتورة ثم أعد المحاولة ({type(exc).__name__})."
+            ) from exc
+    return qr_svg_data_uri(payload), note
+
+
+def _qr_for_sales_invoice(invoice) -> str:
+    """رمز QR للفاتورة الإلكترونية — سلسلة SVG أو "" لغير المستند الرسمي."""
+    return _einvoice_qr(invoice)[0]
 
 
 def _base(company, doc_type: str, title: str, branch, currency, template: str) -> dict:
@@ -241,11 +276,12 @@ def build_sales_invoice(invoice, company, template: str) -> dict:
         totals.append(("خصم ضريبة الخصم والإضافة", invoice.wht_amount, False))
     totals.append(("الإجمالي", invoice.total, True))
     if invoice.currency_id and invoice.currency_id != company.currency_id:
-        totals.append(("الإجمالي بالأساسي", invoice.total * invoice.exchange_rate, True))
+        # `invoice.total` أساسي أصلًا (والأجنبي في `total_fc`)؛ ضربه في سعر
+        # الصرف مرة ثانية كان يُظهر 5,700 × 50 = 285,000 في ورقة العميل.
+        totals.append(("الإجمالي بالأساسي", invoice.total, True))
     doc["totals"] = _totals(totals)
     doc["amount_in_words"] = amount_in_words(words_total, currency)
-    doc["qr_svg"] = _qr_for_sales_invoice(invoice)
-    doc["qr_note"] = "رمز الفاتورة الإلكترونية (ETA)"
+    doc["qr_svg"], doc["qr_note"] = _einvoice_qr(invoice)
     return doc
 
 
@@ -451,7 +487,9 @@ def build_purchase_invoice(invoice, company, template: str) -> dict:
         totals.append(("خصم ضريبة الخصم والإضافة", invoice.wht_amount, False))
     totals.append(("الإجمالي", invoice.total, True))
     if invoice.currency_id and invoice.currency_id != company.currency_id:
-        totals.append(("الإجمالي بالأساسي", invoice.total * invoice.exchange_rate, True))
+        # `invoice.total` أساسي أصلًا (والأجنبي في `total_fc`)؛ ضربه في سعر
+        # الصرف مرة ثانية كان يُظهر 5,700 × 50 = 285,000 في ورقة العميل.
+        totals.append(("الإجمالي بالأساسي", invoice.total, True))
     doc["totals"] = _totals(totals)
     doc["amount_in_words"] = amount_in_words(words_total, currency)
     if (invoice.notes or "").strip():

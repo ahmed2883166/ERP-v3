@@ -59,6 +59,9 @@ def _next_number(company, kind: str) -> str:
 
 @transaction.atomic
 def submit_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisition:
+    # قفل الصف وإعادة القراءة: الفحص والحفظ كانا على نسخة غير مقفولة،
+    # فطلبان متزامنان (تقديم/إلغاء) يمرّان معًا على نفس الطلب.
+    req = PurchaseRequisition.objects.select_for_update().get(pk=req.pk)
     if req.status != PurchaseRequisition.Status.DRAFT:
         raise ValueError("لا يمكن تقديم طلب ليس في حالة مسودة.")
     if not req.lines.exists():
@@ -91,6 +94,7 @@ def submit_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
 
 @transaction.atomic
 def review_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisition:
+    req = PurchaseRequisition.objects.select_for_update().get(pk=req.pk)
     if req.status != PurchaseRequisition.Status.SUBMITTED:
         raise ValueError("لا يمكن مراجعة طلب لم يُقدَّم بعد.")
     assert_not_self_approval(req.company_id, req.requester_id, user)
@@ -112,6 +116,7 @@ def review_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
 
 @transaction.atomic
 def cancel_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisition:
+    req = PurchaseRequisition.objects.select_for_update().get(pk=req.pk)
     if req.status in (PurchaseRequisition.Status.CONVERTED, PurchaseRequisition.Status.CANCELLED):
         raise ValueError("لا يمكن إلغاء طلب محوَّل أو ملغي بالفعل.")
     req.status = PurchaseRequisition.Status.CANCELLED
@@ -1048,6 +1053,16 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
         raise ValueError("مورد الاستلام لا يطابق مورد أمر الشراء — لا يُعتمد استلام على أمر غيره.")
     if order.branch_id is not None and acc.branch_id != order.branch_id:
         raise ValueError("فرع الاستلام لا يطابق فرع أمر الشراء — لا يُعتمد استلام على فرع غيره.")
+    # حالة الأمر: لا استلام خدمة على أمر مسودة أو ملغي. الأمر المعتمد أو
+    # المستلم جزئيًا هو ما يُستلم عليه (استلام جزئي متكرر مسموح).
+    if order.status not in (
+        PurchaseOrder.Status.APPROVED,
+        PurchaseOrder.Status.PARTIAL,
+        PurchaseOrder.Status.RECEIVED,
+    ):
+        raise ValueError(
+            f"لا يُعتمد استلام خدمة على أمر شراء بحالة «{order.get_status_display()}» — الأمر يجب أن يكون معتمدًا."
+        )
     acc.purchase_order = order
     locked_lines = {
         pol.pk: pol
@@ -1094,19 +1109,30 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
 
 
 @transaction.atomic
-def cancel_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
-    if acc.status != acc.Status.DRAFT:
-        raise ValueError("لا يمكن إلغاء استلام معتمد — سجّل استلامًا جديدًا.")
+def cancel_service_acceptance(acc: PurchaseServiceAcceptance, user=None, reason=""):
+    """إلغاء استلام مسودة أو **عكس استلام معتمد**.
+
+    الاستلام المعتمد كان لا يُلغى أبدًا: خطأ في كمية معتمدة يحجز كمية
+    أمر الشراء بلا أي مسار إصلاح. الإلغاء يعيد الكمية المتاحة تلقائيًا
+    (المعتمد يُحسب من الاستلامات المعتمدة فقط) ويُسجَّل بالسبب والفاعل.
+    """
+    acc = PurchaseServiceAcceptance.objects.select_for_update().get(pk=acc.pk)
+    if acc.status == acc.Status.CANCELLED:
+        raise ValueError("الاستلام ملغي بالفعل.")
+    reason = str(reason or "").strip()
+    if acc.status == acc.Status.ACCEPTED and not reason:
+        raise ValueError("عكس استلام معتمد يحتاج سببًا مكتوبًا.")
+    was_accepted = acc.status == acc.Status.ACCEPTED
     acc.status = acc.Status.CANCELLED
     acc.save(update_fields=["status"])
     log_action(
         user=user,
         company=acc.company,
-        action="cancel",
+        action="reverse" if was_accepted else "cancel",
         resource_type="service_acceptance",
         object_id=acc.pk,
         label=acc.display_number,
-        details={},
+        details={"reason": reason, "reversed": was_accepted},
     )
     return acc
 
@@ -1121,8 +1147,10 @@ def require_service_acceptance(invoice) -> None:
     if not invoice.purchase_order_id:
         return
     order = invoice.purchase_order
-    acceptances = PurchaseServiceAcceptance.objects.filter(purchase_order=order).exclude(
-        status=PurchaseServiceAcceptance.Status.CANCELLED
+    # البوابة تحسب **الاستلامات المعتمدة** فقط: استلام مسودة لم يثبت
+    # استلام الخدمة، فحظره للفوترة كان يحجب فاتورة سليمة بسبب ورقة مسودة.
+    acceptances = PurchaseServiceAcceptance.objects.filter(
+        purchase_order=order, status=PurchaseServiceAcceptance.Status.ACCEPTED
     )
     if not acceptances.exists():
         return

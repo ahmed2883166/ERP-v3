@@ -199,6 +199,16 @@ class Employee(CompanyScopedModel):
     address = models.TextField("العنوان", blank=True)
     branch = models.ForeignKey("core.Branch", on_delete=models.PROTECT, related_name="employees")
     department = models.ForeignKey(Department, null=True, blank=True, on_delete=models.PROTECT)
+    # مركز التكلفة التحليلي للموظف (16 ديسمبر): مصدر بُعد مرتبات الموظف.
+    # اختياري — موظف بلا مركز يظهر في سلة «بدون مركز تكلفة» في التقرير.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="employees",
+        verbose_name="مركز التكلفة",
+    )
     position = models.ForeignKey(JobPosition, null=True, blank=True, on_delete=models.PROTECT)
     manager = models.ForeignKey(
         "self",
@@ -285,7 +295,7 @@ class Employee(CompanyScopedModel):
         super().clean()
         if self.branch_id and self.branch.company_id != self.company_id:
             raise ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
-        for field in ("department", "position", "manager"):
+        for field in ("department", "position", "manager", "cost_center"):
             value = getattr(self, field, None)
             if value and value.company_id != self.company_id:
                 raise ValidationError({field: "يجب أن يتبع نفس الشركة."})
@@ -1088,6 +1098,16 @@ class PayrollResult(models.Model):
         on_delete=models.PROTECT,
         related_name="payroll_results",
         verbose_name="فرع النتيجة",
+    )
+    # لقطة مركز التكلفة وقت الاحتساب (مثل لقطة الفرع): نقل الموظف لمركز آخر
+    # لاحقًا لا يعيد تصنيف مرتبات فترة سابقة.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payroll_results",
+        verbose_name="مركز التكلفة وقت الاحتساب",
     )
     basic_salary_snapshot = models.DecimalField("الأساسي وقت الاحتساب", max_digits=18, decimal_places=4)
     earnings_total = models.DecimalField("إجمالي الاستحقاقات", max_digits=18, decimal_places=4)

@@ -61,11 +61,64 @@ class _PaymentTermCompanyMixin:
         return term
 
 
-class CustomerSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class _PriceListKindMixin:
+    """قائمة أسعار الشريك بنوعها الصحيح: عميل ← قائمة بيع، مورد ← شراء.
+
+    `resolve_price` يتخطى بصمت أي قائمة نوعها لا يطابق نوع التسعير،
+    فربط عميل بقائمة شراء كان يبدو مضبوطًا ولا أثر له على السعر.
+    """
+
+    price_list_kind = None
+
+    def validate_price_list(self, price_list):
+        if price_list is None or self.price_list_kind is None:
+            return price_list
+        if price_list.kind != self.price_list_kind:
+            raise serializers.ValidationError("نوع القائمة لا يطابق الشريك: العميل يأخذ قائمة بيع والمورد قائمة شراء.")
+        return price_list
+
+
+class CustomerSerializer(
+    _PriceListKindMixin, _PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     # المستحق الحالي + حالة حد الائتمان — للعرض في قوائم العملاء
     # (حساب لكل عميل؛ القوائم قصيرة عادةً).
     outstanding = serializers.SerializerMethodField()
     credit_status = serializers.SerializerMethodField()
+    # حقل إدخال فقط: تأكيد صريح عند تكرار اسم عميل موجود (كالمورد).
+    confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
+    price_list_kind = "SALE"
+
+    def validate(self, attrs):
+        """تحذير (لا منع) عند تكرار اسم العميل — بلا هذا كان عميلان
+        بنفس الاسم ينشئان برصيدين منفصلين بلا أي تنبيه."""
+        attrs = super().validate(attrs)
+        if self.instance is not None:
+            return attrs
+        company = self.context.get("company") or attrs.get("company")
+        if company is None:
+            request = self.context.get("request")
+            company = getattr(getattr(request, "user", None), "company", None)
+        name = str(attrs.get("name") or "").strip()
+        if not company or not name:
+            return attrs
+        raw = getattr(self, "initial_data", {}) or {}
+        confirmed = bool(attrs.pop("confirm_duplicate_name", False)) or str(
+            raw.get("confirm_duplicate_name", "")
+        ).lower() in ("1", "true", "yes")
+        if confirmed:
+            return attrs
+        duplicate = Customer.objects.filter(company=company, name__iexact=name).first()
+        if duplicate is not None:
+            raise serializers.ValidationError(
+                {
+                    "name": (
+                        f"يوجد عميل بنفس الاسم بالفعل (#{duplicate.pk}). "
+                        "إن كان عميلًا مختلفًا فأرسل confirm_duplicate_name=true للتأكيد."
+                    )
+                }
+            )
+        return attrs
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -92,9 +145,11 @@ class CustomerSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMix
             "discount_fixed",
             "payment_term",
             "payment_terms_days",
+            "price_list",
             "outstanding",
             "credit_status",
             "created_at",
+            "confirm_duplicate_name",
         ]
         read_only_fields = ["company", "created_at", "outstanding", "credit_status"]
         # قيود الموديل كانت ترمي IntegrityError 500 على خصم > 100% أو
@@ -125,9 +180,12 @@ class CustomerSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMix
         return "ok"
 
 
-class SupplierSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SupplierSerializer(
+    _PriceListKindMixin, _PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     # حقل إدخال فقط: تأكيد صريح عند تكرار اسم مورد موجود.
     confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
+    price_list_kind = "PURCHASE"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -150,6 +208,7 @@ class SupplierSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMix
             "opening_balance",
             "payment_term",
             "payment_terms_days",
+            "price_list",
             "is_active",
             "created_at",
             "confirm_duplicate_name",
@@ -199,5 +258,7 @@ class OpeningBalanceAdjustSerializer(CompanyScopedRelatedFieldsMixin, serializer
     فمبلغ نصي أو سالب يصل إلى الخدمة ويُرفض برسالة عامة.
     """
 
-    new_opening_balance = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0"))
+    # بلا حد أدنى: الرصيد الافتتاحي السالب مشروع (عميل له رصيد دائن/
+    # دفعة مقدمة، أو مورد عليه دفعة لنا)، والإنشاء والخدمة يدعمونه.
+    new_opening_balance = serializers.DecimalField(max_digits=18, decimal_places=2)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")

@@ -18,7 +18,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import branch_from_request, company_from_request
+from core.permissions import branch_from_request, can_view_all_branches, company_from_request
 
 from .services import (
     entities_list,
@@ -233,7 +233,14 @@ class ExportView(APIView):
         _require_entity_permission(request, company, entity_key)
         # التصدير داخل نطاق الفرع: مستخدم فرع لا يُنزل بيانات فرع آخر.
         branch = branch_from_request(request)
-        buf = export_workbook(entity_key, company, branch=branch)
+        buf = export_workbook(
+            entity_key,
+            company,
+            branch=branch,
+            # الشريك كيان على مستوى الشركة، فأرقامه المالية (رصيد افتتاحي/حد
+            # ائتمان) تخص الشركة كلها — تُصدَّر فارغة لمن لا يملك كل الفروع.
+            hide_partner_money=not can_view_all_branches(request.user, company),
+        )
         # تصدير ملف بيانات كيان أثرٌ يُسأل عنه بعدين: من نزّل رواتب/أرصدة
         # ومتى. كان التصدير بلا أي سطر في سجل التدقيق.
         from audit.services import log_action

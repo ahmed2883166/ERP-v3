@@ -356,6 +356,12 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "core.exceptions.erp_exception_handler",
     "DEFAULT_PAGINATION_CLASS": "core.pagination.DefaultPagination",
     "PAGE_SIZE": 100,
+    # حدود معدل موضعية (تُستخدم في الـviews التي تحدّد throttle_classes):
+    # استقبال بصمات الأجهزة وبريد الاختبار كانا مفتوحين بلا أي حد.
+    "DEFAULT_THROTTLE_RATES": {
+        "device_punch_ingest": os.environ.get("DEVICE_PUNCH_THROTTLE", "240/min"),
+        "notification_test_email": os.environ.get("NOTIFICATION_TEST_THROTTLE", "10/hour"),
+    },
 }
 
 # عمر رمز الدخول (أيام) — يُفرض في core.authentication. 0 تعني بلا انتهاء

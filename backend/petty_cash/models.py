@@ -200,6 +200,16 @@ class PettyCashExpense(models.Model):
         related_name="petty_cash_expenses",
     )
     expense_date = models.DateField("تاريخ المصروف")
+    # بُعد تحليلي اختياري (16 ديسمبر): يُمرَّر لقيد المصروف فيظهر في تقرير
+    # المصروفات التحليلية. بلا إجبار: مصروف بلا مركز يترحّل عادي.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="petty_cash_expenses",
+    )
     description = models.CharField("البيان", max_length=500)
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount",

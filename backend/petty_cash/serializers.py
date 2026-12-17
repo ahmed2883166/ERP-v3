@@ -27,6 +27,7 @@ class PettyCashExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "expense_date",
             "description",
             "expense_account",
+            "cost_center",
             "expense_account_code",
             "expense_account_name",
             "amount",

@@ -221,10 +221,14 @@ def collect_alerts(company, branch=None, today=None):
         )
 
     # 1ب) أقساط استحقاق متأخرة أو قريبة (المتبقي من القسط فقط).
+    #     الفرع فرع الاستحقاق الأب، لا فرع القسط (القسط لا فرع له)، فتُصفّى
+    #     بنفس نطاق الاستحقاقات فوق: فرع الطلب أو ما لا فرع له.
     from accruals.models import AccrualInstallment
 
+    installment_scope = Q(accrual__branch=branch) | Q(accrual__branch__isnull=True) if branch is not None else Q()
     for inst in (
         AccrualInstallment.objects.filter(
+            installment_scope,
             company=company,
             accrual__status__in=(Accrual.Status.OPEN, Accrual.Status.PARTIALLY_PAID),
             due_date__lte=soon,

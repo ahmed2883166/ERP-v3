@@ -1240,6 +1240,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             cycle=cycle,
             employee=employee,
             branch_id=employee.branch_id,
+            cost_center_id=employee.cost_center_id,
             # الأساسي وقت الاحتساب = المحتسب فعلًا، عشان كشف المرتب
             # يوري رقم واحد متسق مع بند BASIC بدل الراتب التعاقدي.
             basic_salary_snapshot=money(basic_amount),
@@ -1488,6 +1489,22 @@ def post_payroll_cycle(cycle_id, actor=None):
             .prefetch_related("lines__component")
         )
         lines = []
+
+        def _center(account):
+            """مركز تكلفة سطر المصروف: لقطة النتيجة، وإلا مركز الموظف الحالي.
+
+            قيد اليومية يرفض المركز على غير حسابات 6xxx ويرفض المركز المعطّل،
+            وسطر المرتبات قد يقع على حساب غير مصروف (أصل/التزام) — فلا نمرّر
+            مركزًا هناك. المركز المعطّل يُترك فارغًا بدل أن يوقف ترحيل
+            المرتبات: التعطيل يوقف الإسناد الجديد، والمرتب يبقى واجب الترحيل.
+            """
+            center = result.cost_center or result.employee.cost_center
+            if center is None or not center.is_active or account is None:
+                return None
+            if account.kind != ChartOfAccount.Kind.EXPENSE or not str(account.code).startswith("6"):
+                return None
+            return center
+
         for result in results:
             if result.net_pay < 0:
                 raise ValidationError(f"صافي المرتب سالب للموظف {result.employee.code}؛ راجع الاستقطاعات.")
@@ -1508,6 +1525,7 @@ def post_payroll_cycle(cycle_id, actor=None):
                                 "debit": line.amount,
                                 "credit": Decimal("0"),
                                 "description": line.name_snapshot,
+                                "cost_center": _center(account),
                             }
                         )
                 elif line.kind_snapshot == "employer_share" and line.display_only:
@@ -1543,6 +1561,7 @@ def post_payroll_cycle(cycle_id, actor=None):
                                 "debit": line.amount,
                                 "credit": Decimal("0"),
                                 "description": line.name_snapshot,
+                                "cost_center": _center(expense),
                             }
                         )
                         lines.append(

@@ -13,6 +13,8 @@ import uuid
 
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 
@@ -102,3 +104,19 @@ class Attachment(models.Model):
 
     def __str__(self):
         return f"{self.original_name} ({self.company.name})"
+
+
+@receiver(post_delete, sender=Attachment)
+def delete_stored_file(sender, instance, **kwargs):
+    """حذف الصف يحذف ملفه من التخزين.
+
+    كان الحذف يمسح الصف فقط، فيبقى الملف في media بلا أي صف يشير إليه:
+    تخزين يتيم لا يُنظَّف أبدًا، ولو حُذف المستند الأم بقي الملف قابلًا
+    للوصول عبر مساره. أي مسار حذف (واجهة، إدارة، حذف جماعي) يمرّ هنا.
+    """
+    if not instance.file:
+        return
+    try:
+        instance.file.delete(save=False)
+    except OSError:  # ملف مفقود أصلًا: الحذف الصف يكفي.
+        pass

@@ -135,6 +135,7 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
             created_by=request.user,
             branch=_require_branch(request),
             ledger_account=data.get("ledger_account"),
+            cost_center=data.get("cost_center"),
         )
         return Response(self.get_serializer(accrual).data, status=status.HTTP_201_CREATED)
 

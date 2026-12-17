@@ -46,6 +46,16 @@ class Accrual(models.Model):
         verbose_name="الفرع",
         related_name="accruals",
     )
+    # بُعد تحليلي اختياري على سطر المصروف: يُمرَّر إلى post_journal فيظهر
+    # في تقرير المصروفات التحليلية. بلا إجبار: استحقاق بلا مركز يترحّل عادي.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="accruals",
+    )
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount",
         on_delete=models.PROTECT,

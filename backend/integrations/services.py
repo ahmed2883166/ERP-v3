@@ -117,9 +117,36 @@ def build_qr_payload(invoice, record=None) -> str:
     return base64.b64encode(raw).decode()
 
 
+def _document_totals(invoice):
+    """مجاميع المستند **بعملته**: الأجنبي بمجاميعه الأجنبية، وإلا بالأساسية.
+
+    الحمولات الرسمية كانت تخلط: البنود بعملة الفاتورة والترويسة بالإجماليات
+    الأساسية، فتخرج حمولة بعملتين وإجماليات لا تطابق بنودها (فاتورة 100
+    دولار بسعر 50 تظهر بندًا 100 وإجمالي 5,700).
+    """
+    foreign = bool(invoice.currency_id and invoice.currency_id != invoice.company.currency_id)
+    if foreign and invoice.total_fc is not None:
+        return {
+            "subtotal": invoice.subtotal_fc or Decimal("0"),
+            "discount": invoice.discount_total_fc or Decimal("0"),
+            "tax": invoice.tax_total_fc or Decimal("0"),
+            "total": invoice.total_fc or Decimal("0"),
+            "foreign": True,
+        }
+    return {
+        "subtotal": invoice.subtotal,
+        "discount": invoice.discount_total,
+        "tax": invoice.tax_total,
+        "total": invoice.total,
+        "foreign": False,
+    }
+
+
 def build_eta_payload(invoice, record) -> dict:
     """وثيقة ETA JSON (فاتورة مبيعات) بالحقول الرسمية الأساسية."""
     company, customer, lines = _invoice_snapshot(invoice)
+    totals = _document_totals(invoice)
+    rate = invoice.exchange_rate or Decimal("1")
     invoice_lines = []
     for line in lines:
         net = _money(line.line_total)
@@ -140,7 +167,9 @@ def build_eta_payload(invoice, record) -> dict:
                 "itemsDiscount": _decimal_str(line.discount_amount),
                 "unitValue": {
                     "currencySold": (invoice.currency.code if invoice.currency_id else company.currency.code),
-                    "amountEGP": _decimal_str(line.unit_price),
+                    # amountEGP بالعملة الأساسية دائمًا، والسعر المعلن بعملة
+                    # الفاتورة: كان يضع سعر العملة الأجنبية في خانة الجنيه.
+                    "amountEGP": _decimal_str(_money(line.unit_price) * rate),
                 },
                 "discount": {"rate": 0, "amount": _decimal_str(line.discount_amount)},
                 "taxableItems": [
@@ -207,13 +236,13 @@ def build_eta_payload(invoice, record) -> dict:
             "terms": "",
         },
         "invoiceLines": invoice_lines,
-        "totalDiscountAmount": _decimal_str(invoice.discount_total),
-        "totalSalesAmount": _decimal_str(invoice.subtotal),
-        "netAmount": _decimal_str(invoice.subtotal - invoice.discount_total),
-        "taxTotals": [{"taxType": "T1", "amount": _decimal_str(invoice.tax_total)}],
-        "totalAmount": _decimal_str(invoice.total),
+        "totalDiscountAmount": _decimal_str(totals["discount"]),
+        "totalSalesAmount": _decimal_str(totals["subtotal"]),
+        "netAmount": _decimal_str(totals["subtotal"] - totals["discount"]),
+        "taxTotals": [{"taxType": "T1", "amount": _decimal_str(totals["tax"])}],
+        "totalAmount": _decimal_str(totals["total"]),
         "extraDiscountAmount": 0,
-        "totalItemsDiscountAmount": _decimal_str(invoice.discount_total),
+        "totalItemsDiscountAmount": _decimal_str(totals["discount"]),
     }
 
 
@@ -221,6 +250,7 @@ def build_zatca_payload(invoice, record) -> str:
     """فاتورة ZATCA بصيغة UBL 2.1 XML بالحقول الرسمية الأساسية."""
     company, customer, lines = _invoice_snapshot(invoice)
     currency = invoice.currency.code if invoice.currency_id else company.currency.code
+    totals = _document_totals(invoice)
     line_xml = []
     for idx, line in enumerate(lines, start=1):
         net = _money(line.line_total)
@@ -259,13 +289,13 @@ def build_zatca_payload(invoice, record) -> str:
 <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
 <cac:PartyLegalEntity><cbc:RegistrationName>{escape(customer.name if customer else "عميل نقدي")}</cbc:RegistrationName></cac:PartyLegalEntity>
 </cac:Party></cac:AccountingCustomerParty>
-<cac:TaxTotal><cbc:TaxAmount currencyID="{currency}">{_money(invoice.tax_total):.2f}</cbc:TaxAmount></cac:TaxTotal>
+<cac:TaxTotal><cbc:TaxAmount currencyID="{currency}">{_money(totals["tax"]):.2f}</cbc:TaxAmount></cac:TaxTotal>
 <cac:LegalMonetaryTotal>
-<cbc:LineExtensionAmount currencyID="{currency}">{_money(invoice.subtotal):.2f}</cbc:LineExtensionAmount>
-<cbc:TaxExclusiveAmount currencyID="{currency}">{_money(invoice.subtotal - invoice.discount_total):.2f}</cbc:TaxExclusiveAmount>
-<cbc:TaxInclusiveAmount currencyID="{currency}">{_money(invoice.total):.2f}</cbc:TaxInclusiveAmount>
-<cbc:AllowanceTotalAmount currencyID="{currency}">{_money(invoice.discount_total):.2f}</cbc:AllowanceTotalAmount>
-<cbc:PayableAmount currencyID="{currency}">{_money(invoice.total):.2f}</cbc:PayableAmount>
+<cbc:LineExtensionAmount currencyID="{currency}">{_money(totals["subtotal"]):.2f}</cbc:LineExtensionAmount>
+<cbc:TaxExclusiveAmount currencyID="{currency}">{_money(totals["subtotal"] - totals["discount"]):.2f}</cbc:TaxExclusiveAmount>
+<cbc:TaxInclusiveAmount currencyID="{currency}">{_money(totals["total"]):.2f}</cbc:TaxInclusiveAmount>
+<cbc:AllowanceTotalAmount currencyID="{currency}">{_money(totals["discount"]):.2f}</cbc:AllowanceTotalAmount>
+<cbc:PayableAmount currencyID="{currency}">{_money(totals["total"]):.2f}</cbc:PayableAmount>
 </cac:LegalMonetaryTotal>
 {"".join(line_xml)}
 </Invoice>"""
@@ -322,14 +352,56 @@ class ZatcaAdapter:
 ADAPTERS = {EtaAdapter.authority: EtaAdapter(), ZatcaAdapter.authority: ZatcaAdapter()}
 
 
+def _transient_record(invoice, authority=None) -> EInvoiceRecord:
+    """سجل في الذاكرة لمعاينة فاتورة لم يُنشأ لها سجل بعد — بلا حفظ.
+
+    المعاينة تُستدعى بصلاحية قراءة (`tax:view`)، فلا يجوز أن تنشئ سجلًا
+    رسميًا ولا تكتب حمولة/هاش.
+    """
+    settings_obj = get_settings(invoice.company)
+    authority = authority or (
+        settings_obj.authority
+        if settings_obj.authority != IntegrationSettings.Authority.NONE
+        else IntegrationSettings.Authority(einvoice_authority_for_country(invoice.company.country))
+    )
+    record = EInvoiceRecord(
+        sales_invoice=invoice,
+        company=invoice.company,
+        authority=authority,
+    )
+    record.seller_tax_number = settings_obj.tax_registration_number or invoice.company.tax_number or ""
+    record.buyer_tax_number = (invoice.customer.tax_number if invoice.customer_id else "") or ""
+    record.qr_payload = build_qr_payload(invoice, record)
+    return record
+
+
+def build_payload(invoice, record) -> str:
+    """حمولة الجهة الرسمية للسجل — نقطة اختيار المحوّل الوحيدة."""
+    adapter = ADAPTERS.get(record.authority)
+    if adapter is None:
+        raise ValueError(f"جهة الفاتورة الإلكترونية غير معروفة: {record.authority!r} — استخدم eta أو zatca.")
+    return adapter.build_payload(invoice, record)
+
+
 def payload_preview(invoice, authority=None):
-    """معاينة/تصدير الحمولة — تعمل دائمًا حتى والربط معطّل."""
-    record = ensure_record(invoice, authority=authority)
-    adapter = ADAPTERS[record.authority]
-    payload = adapter.build_payload(invoice, record)
-    record.payload_hash = hashlib.sha256(payload.encode()).hexdigest()
-    record.save(update_fields=["payload_hash", "updated_at"])
-    return record, payload
+    """معاينة/تصدير الحمولة — تعمل دائمًا حتى والربط معطّل، وبلا أي كتابة.
+
+    قبل الإصلاح كانت المعاينة تنشئ السجل وتكتب الجهة المطلوبة على سجل
+    قائم: معاينة بجهة أخرى على سجل «مقبول» كانت تعيد توجيه سجل رسمي
+    وتغيّر QR وهاش الحمولة مع بقاء الحالة والمرجع، وبجهة غير معروفة
+    ترمي KeyError (500). الآن:
+    - سجل قائم: تُبنى الحمولة منه كما هو، وجهة مخالفة تُرفض (400).
+    - بلا سجل: سجل غير محفوظ في الذاكرة فقط.
+    """
+    record = EInvoiceRecord.objects.filter(sales_invoice=invoice).first()
+    if record is not None:
+        if authority and authority != record.authority:
+            raise ValueError(
+                "جهة السجل الرسمي لا تُغيَّر من المعاينة — السجل مسجَّل على جهة أخرى؛ الإرسال يتبع جهة الربط المضبوطة."
+            )
+        return record, build_payload(invoice, record)
+    record = _transient_record(invoice, authority=authority)
+    return record, build_payload(invoice, record)
 
 
 ACTIVE_SUBMISSION_STATUSES = (
@@ -372,7 +444,10 @@ def queue_submission(invoice):
         )
     if not settings_obj.has_credentials:
         raise IntegrationUnavailable("بيانات اعتماد الربط غير مكتملة — أدخل معرّف العميل والسر/الشهادة أولًا.")
-    record, payload = payload_preview(invoice, authority=settings_obj.authority)
+    record = ensure_record(invoice, authority=settings_obj.authority)
+    payload = build_payload(invoice, record)
+    record.payload_hash = hashlib.sha256(payload.encode()).hexdigest()
+    record.save(update_fields=["payload_hash", "updated_at"])
     record = EInvoiceRecord.objects.select_for_update().get(pk=record.pk)
     if record.submissions.filter(status__in=ACTIVE_SUBMISSION_STATUSES).exists():
         raise ValueError(f"يوجد طلب إرسال نشط بالفعل للفاتورة {invoice.number} — لا يُنشأ طلب مكرر.")
@@ -528,8 +603,16 @@ def approve_zakat(obj: ZakatReturn, user=None):
     assert_feature_available(obj.company.country, "zakat")
     if obj.status != ZakatReturn.Status.DRAFT:
         raise ValueError("الإقرار ليس مسودة.")
+    # الإقرار يُقدَّم بعد انتهاء الفترة: اعتماد فترة جارية/مستقبلية كان
+    # يرحّل استحقاقًا بتاريخ مستقبلي ويسمح بسداد زكاة لم تستحق بعد.
+    if obj.period_end >= timezone.localdate():
+        raise ValueError(f"لا يُعتمد إقرار عن فترة لم تنته بعد (تنتهي في {obj.period_end}).")
     assert_not_self_approval(obj.company_id, obj.created_by_id, user)
     compute_zakat(obj)
+    # وعاء صفري/سالب لا يُعتمد ولا يُسدَّد: كان يُعلَّم «معتمد» ثم «مسدد»
+    # بلا أي قيد ولا حركة خزينة، فيبدو مسددًا وهو لم يُحسب.
+    if obj.amount <= 0:
+        raise ValueError("الوعاء الزكوي صفر أو سالب — لا زكاة مستحقة. عدّل المكوّنات أو النسبة قبل الاعتماد.")
     if obj.amount > 0:
         from accounting.services import get_or_create_account, post_journal
 
@@ -564,6 +647,8 @@ def pay_zakat(obj: ZakatReturn, treasury_account, user=None, confirm_negative_tr
     obj = ZakatReturn.objects.select_for_update().select_related("company").get(pk=obj.pk)
     if obj.status != ZakatReturn.Status.APPROVED:
         raise ValueError("اعتمد الإقرار قبل السداد.")
+    if obj.amount <= 0:
+        raise ValueError("لا مبلغ مستحق على الإقرار — لا سداد بلا استحقاق.")
     if treasury_account.company_id != obj.company_id:
         raise ValueError("حساب الخزينة لا يتبع نفس الشركة.")
     if obj.amount > 0:
@@ -594,6 +679,9 @@ def pay_zakat(obj: ZakatReturn, treasury_account, user=None, confirm_negative_tr
 # ---------------------------------------------------------------------------
 # بصمة الحضور: استيراد، معاينة، مطابقة، تجميع دخول/خروج
 # ---------------------------------------------------------------------------
+
+# تسامح دقائق بين ساعة الجهاز وساعة الخادم قبل رفض البصمة كتاريخ مستقبلي.
+PUNCH_FUTURE_TOLERANCE_MINUTES = 5
 
 _TYPE_ALIASES = {
     "in": RawPunch.PunchType.IN,
@@ -656,6 +744,10 @@ def _parse_punch_row(company, row, index, branch=None):
         errors.append("الوقت مفقود")
     if punched_at is not None and timezone.is_naive(punched_at):
         punched_at = timezone.make_aware(punched_at)
+    if punched_at is not None and punched_at > timezone.now() + timedelta(minutes=PUNCH_FUTURE_TOLERANCE_MINUTES):
+        # بصمة بتاريخ مستقبلي (ساعة جهاز مضبوطة غلط) كانت تُنشئ حضورًا
+        # بتاريخ مستقبلي يدخل التقارير والمرتبات.
+        errors.append(f"وقت البصمة مستقبلي: {punched_at:%Y-%m-%d %H:%M}")
     punch_type = _TYPE_ALIASES.get(str(raw_type).strip().lower(), RawPunch.PunchType.UNKNOWN)
     employee = None
     if device_code not in (None, ""):
@@ -713,16 +805,17 @@ def commit_punches(company, raw_rows, source=RawPunch.Source.IMPORT, user=None, 
     for p in preview["_parsed"]:
         if p["errors"]:
             continue
+        # مفتاح التكرار كما هو في قيد قاعدة البيانات `uq_raw_punch_once`
+        # (شركة، كود، وقت، نوع) — بلا فرع. نفس الكود/الوقت في فرعين يُحسب
+        # بصمة واحدة فيُحجب بصمة الفرع الثاني؛ إصلاحه يحتاج هجرة على القيد
+        # نفسه، فمتروك لقرار منفصل بدل كسر القيد.
+        punch_branch = p["employee"].branch if p["employee"] is not None else branch
         _, was_created = RawPunch.objects.get_or_create(
             company=company,
             device_code=p["device_code"],
             punched_at=p["punched_at"],
             punch_type=p["punch_type"],
-            defaults={
-                "employee": p["employee"],
-                "source": source,
-                "branch": p["employee"].branch if p["employee"] is not None else branch,
-            },
+            defaults={"employee": p["employee"], "source": source, "branch": punch_branch},
         )
         created += int(was_created)
         duplicates += int(not was_created)
@@ -789,6 +882,11 @@ def pair_punches(company, user=None, branch=None):
         )
         # لا نطمس إجازة/عطلة يدوية؛ البصمة تحدّث الحضور فقط.
         if record.status in (AttendanceRecord.Status.LEAVE, AttendanceRecord.Status.HOLIDAY):
+            continue
+        # ولا نطمس تصحيحًا يدويًا (غياب مؤكد مثلًا): السجل الذي كتبه إنسان
+        # وبلا أثر بصمة سابق لا يُعاد إلى «حاضر» باستيراد لاحق. سجلات
+        # البصمة تُوسم في ملاحظاتها بـ«بصمة:»، فأي سجل يدوي بلا وسمها يبقى.
+        if record.entered_by_id is not None and not (record.notes or "").startswith("بصمة:"):
             continue
         record.status = AttendanceRecord.Status.PRESENT
         record.worked_hours = worked
@@ -867,6 +965,10 @@ def match_raw_punch(punch, employee, user=None):
 
     if employee.company_id != punch.company_id:
         raise ValueError("الموظف تابع لشركة أخرى — لا يمكن ربطه ببصمة هذه الشركة.")
+    # البصمة تخص فرعًا: ربطها بموظف فرع آخر كان ينقل حضور موظف من فرع إلى
+    # فرع آخر بكود غير مطابق — أي تجميع حضور فرع عند غيره.
+    if punch.branch_id is not None and employee.branch_id != punch.branch_id:
+        raise ValueError("الموظف تابع لفرع آخر غير فرع البصمة — راجع فرع البصمة أو اربطها بموظف الفرع نفسه.")
     punch.employee = employee
     punch.branch = employee.branch
     punch.save(update_fields=["employee", "branch"])

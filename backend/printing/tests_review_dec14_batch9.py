@@ -12,6 +12,8 @@ class _Company:
     def __init__(self, name):
         self.name = name
         self.tax_number = "123456789"
+        # بلد له فاتورة إلكترونية: الرمز صار مشروطًا ببلد الشركة (16 ديسمبر).
+        self.country = "EG"
 
 
 class _Invoice:
@@ -21,6 +23,8 @@ class _Invoice:
         self.total = Decimal("100")
         self.tax_total = Decimal("14")
         self.number = "INV-1"
+        # مستند صادر: المسودة لا تحمل رمزًا رسميًا (16 ديسمبر).
+        self.status = "POSTED"
 
 
 class QrFailureTests(SimpleTestCase):

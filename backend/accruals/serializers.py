@@ -5,6 +5,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounting.models import ChartOfAccount
+from cost_centers.models import CostCenter
 from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
 from treasury.models import TreasuryAccount
 
@@ -76,6 +77,7 @@ class AccrualSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "branch",
             "description",
             "expense_account",
+            "cost_center",
             "expense_account_code",
             "expense_account_name",
             "ledger_account",
@@ -181,6 +183,9 @@ class AccrualCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
         queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
     )
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    # بُعد تحليلي اختياري (16 ديسمبر): يُمرَّر لقيد المصروف. الشركة تُقيَّد
+    # بالميكسن (CompanyScopedRelatedFieldsMixin).
+    cost_center = serializers.PrimaryKeyRelatedField(queryset=CostCenter.objects.all(), required=False, allow_null=True)
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=1000)
     due_date = BlankableDateField()
     record_date = BlankableDateField()

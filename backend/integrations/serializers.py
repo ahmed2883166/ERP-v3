@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin, OptionalTextFieldsMixin
@@ -175,6 +177,37 @@ class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "created_at",
         ]
         read_only_fields = ["company", "base", "amount", "status", "journal_entry", "payment_entry", "created_at"]
+        # النسبة السالبة كانت تُنتج زكاة سالبة تُعتمد وتُسدَّد بلا أي قيد.
+        extra_kwargs = {"rate": {"min_value": Decimal("0.01"), "max_value": Decimal("100")}}
+
+    def validate(self, attrs):
+        """لا إقرارين متداخلين لنفس الشركة: الجزء المشترك كان يُستحق مرتين."""
+        attrs = super().validate(attrs)
+        start = attrs.get("period_start") or getattr(self.instance, "period_start", None)
+        end = attrs.get("period_end") or getattr(self.instance, "period_end", None)
+        company = getattr(self.instance, "company", None) or self.context.get("company")
+        if company is None:
+            request = self.context.get("request")
+            company = getattr(getattr(request, "user", None), "company", None)
+        if not (start and end and company):
+            return attrs
+        if end < start:
+            raise serializers.ValidationError({"period_end": "نهاية الفترة قبل بدايتها."})
+        overlapping = ZakatReturn.objects.filter(
+            company=company,
+            period_start__lte=end,
+            period_end__gte=start,
+        ).exclude(pk=getattr(self.instance, "pk", None))
+        existing = overlapping.first()
+        if existing is not None:
+            raise serializers.ValidationError(
+                {
+                    "period_start": (
+                        f"فترة متداخلة مع إقرار قائم (#{existing.pk}: {existing.period_start} → {existing.period_end})."
+                    )
+                }
+            )
+        return attrs
 
 
 class AttendanceSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

@@ -255,6 +255,16 @@ class CustodySettlementLine(models.Model):
         related_name="custody_settlement_lines",
     )
     amount = models.DecimalField("المبلغ", **MONEY)
+    # بُعد تحليلي اختياري (16 ديسمبر): يُمرَّر لسطر المصروف في post_journal،
+    # فيظهر في تقرير المصروفات التحليلية. بلا إجبار.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="custody_settlement_lines",
+    )
     receipt_ref = models.CharField("مرجع الإيصال / البيان", max_length=255)
 
     class Meta:

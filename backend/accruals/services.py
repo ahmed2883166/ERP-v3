@@ -211,6 +211,7 @@ def record_accrual(
     created_by=None,
     branch=None,
     ledger_account=None,
+    cost_center=None,
 ) -> Accrual:
     """تسجيل مصروف مستحق: مدين المصروف / دائن 2120.
 
@@ -242,7 +243,8 @@ def record_accrual(
         entry_date=record_date,
         description=f"مصروف مستحق: {description}",
         lines=[
-            {"account": expense_account, "debit": amount, "credit": ZERO},
+            # مركز التكلفة على سطر المصروف وحده — الالتزام ليس بُعدًا تحليليًا.
+            {"account": expense_account, "debit": amount, "credit": ZERO, "cost_center": cost_center},
             {"account": liability_account, "debit": ZERO, "credit": amount},
         ],
         source_type="accrual",
@@ -259,6 +261,7 @@ def record_accrual(
         due_date=due_date,
         record_date=record_date,
         record_journal=journal,
+        cost_center=cost_center,
         created_by=created_by,
     )
     log_action(

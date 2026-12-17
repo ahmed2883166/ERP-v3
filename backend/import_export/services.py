@@ -342,6 +342,7 @@ def _validate_rows(entity_key, company, mapping, rows, *, branch):
     clean_mapping = _validate_mapping(entity_key, mapping)
     clean_rows, errors = [], []
     seen_unique = set()
+    seen_partners = set()
     unique_key = {"products": "sku", "employees": "code"}.get(entity_key)
 
     for row in rows:
@@ -389,6 +390,41 @@ def _validate_rows(entity_key, company, mapping, rows, *, branch):
             if Employee.objects.filter(company=company, code=parsed["code"]).exists():
                 errors.append(
                     {"row": row_no, "field": "code", "message": f"كود الموظف «{parsed['code']}» موجود مسبقًا."}
+                )
+                continue
+        # تكرار الشركاء: بالاسم أو الرقم الضريبي، في الملف وفي القاعدة.
+        # إعادة رفع الملف نفسه كانت تنشئ عميلًا ثانيًا برصيد افتتاحي ثانٍ
+        # وقيد 1100 مكرر بلا أي تحذير.
+        if entity_key in ("customers", "suppliers"):
+            model = Customer if entity_key == "customers" else Supplier
+            label = "عميل" if entity_key == "customers" else "مورد"
+            name = (parsed.get("name") or "").strip()
+            tax_number = (parsed.get("tax_number") or "").strip()
+            key = (name.casefold(), tax_number)
+            if key in seen_partners:
+                errors.append(
+                    {
+                        "row": row_no,
+                        "field": "name",
+                        "message": f"{label} مكرر داخل الملف نفسه (نفس الاسم والرقم الضريبي).",
+                    }
+                )
+                continue
+            seen_partners.add(key)
+            duplicate_filter = Q(name__iexact=name)
+            if tax_number:
+                duplicate_filter |= Q(tax_number=tax_number)
+            duplicate = model.objects.filter(company=company).filter(duplicate_filter).first()
+            if duplicate is not None:
+                errors.append(
+                    {
+                        "row": row_no,
+                        "field": "name",
+                        "message": (
+                            f"يوجد {label} بنفس الاسم أو الرقم الضريبي (#{duplicate.pk}: {duplicate.name}) — "
+                            "عدّل السجل القائم بدل إنشاء نسخة ثانية."
+                        ),
+                    }
                 )
                 continue
         # حلّ الروابط بالاسم
@@ -604,7 +640,16 @@ def _display_value(value):
 # ---------------------------------------------------------------------------
 # التصدير والقوالب
 # ---------------------------------------------------------------------------
-def _export_rows(entity_key, company, branch=None):
+def _mask_partner_money(hide):
+    """إخفاء الأرقام المالية للشريك لمستخدم مقيّد بفرع."""
+
+    def value(amount):
+        return "" if hide else amount
+
+    return value
+
+
+def _export_rows(entity_key, company, branch=None, hide_partner_money=False):
     """صفوف التصدير: (العناوين، صفوف القيم) — نفس حقول الاستيراد."""
     defn = entity_def(entity_key)
     headers = [f["label_ar"] for f in defn["fields"]]
@@ -626,11 +671,17 @@ def _export_rows(entity_key, company, branch=None):
                 ]
             )
     elif entity_key == "customers":
+        # العميل كيان على مستوى الشركة (بلا فرع)، فصفوفه تُصدَّر كاملة
+        # لمستخدم الفرع — لكن **أرقامه المالية** (الرصيد الافتتاحي وحد
+        # الائتمان) أرصدة فروع أخرى، فتُصدَّر فارغة لمستخدم مقيّد بفرع
+        # وتظهر كاملة لمن يملك كل الفروع. نفس المعالجة للمورّد.
+        money = _mask_partner_money(hide_partner_money)
         for c in Customer.objects.filter(company=company):
-            rows.append([c.name, c.phone, c.email, c.tax_number, c.credit_limit, c.opening_balance])
+            rows.append([c.name, c.phone, c.email, c.tax_number, money(c.credit_limit), money(c.opening_balance)])
     elif entity_key == "suppliers":
+        money = _mask_partner_money(hide_partner_money)
         for s in Supplier.objects.filter(company=company):
-            rows.append([s.name, s.phone, s.email, s.tax_number, s.opening_balance])
+            rows.append([s.name, s.phone, s.email, s.tax_number, money(s.opening_balance)])
     elif entity_key == "employees":
         # فرع الموظف هو نطاق التصدير: مستخدم فرع لا يُنزل رواتب
         # فروع أخرى في ملف Excel.
@@ -678,9 +729,9 @@ def _workbook_cell(value):
     return value
 
 
-def export_workbook(entity_key, company, branch=None):
+def export_workbook(entity_key, company, branch=None, hide_partner_money=False):
     """ملف Excel ببيانات الكيان الحالية — داخل نطاق الفرع المطلوب."""
-    headers, rows = _export_rows(entity_key, company, branch=branch)
+    headers, rows = _export_rows(entity_key, company, branch=branch, hide_partner_money=hide_partner_money)
     return build_workbook(headers, rows)
 
 

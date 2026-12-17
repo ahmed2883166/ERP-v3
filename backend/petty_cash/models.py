@@ -32,6 +32,9 @@ class PettyCashFund(models.Model):
     class Status(models.TextChoices):
         ACTIVE = "ACTIVE", "نشط"
         CLOSED = "CLOSED", "مغلق"
+        # صندوق أُنشئ بالخطأ وأُلغي تمويله قبل أي حركة: يبقى في السجل
+        # للتدقيق ولا يُحذف، وكل عمليات الصندوق ترفض غير النشط.
+        CANCELLED = "CANCELLED", "ملغى"
 
     company = models.ForeignKey(
         "core.Company",

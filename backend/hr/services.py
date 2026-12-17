@@ -3507,6 +3507,60 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
 # --- 7) تسوية نهاية الخدمة المسجلة ------------------------------------------
 
 
+@transaction.atomic
+def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None):
+    """إلغاء صرف سلفة موظف: عكس حركة الخزينة وقيدها وإلغاء الأقساط.
+
+    السلفة المصروفة كانت بلا مسار إلغاء: حركة الصرف تُعكس من شاشة
+    الخزينة فترد النقد ويبقى المستند نشطًا بمستحق قائم ومربوطًا بحركة
+    معكوسة، وإعادة صرفه مرفوضة («تم صرف هذه السلفة من قبل») — فلا سبيل
+    لإصلاح خطأ صرف. هنا يُعكس الصرف من مستنده نفسه: القيد وحركة الخزينة
+    والأقساط والحالة معًا.
+
+    لا تُلغى سلفة بدأ خصمها: قسط مسدد جزئيًا أو كليًا (أو مربوط بدورة
+    مرتبات) يعني أن المرتب خُصم فعلًا، فإلغاء السلفة يمحو دينًا خُصم من
+    أجر الموظف. تُسوّى في هذه الحالة بالمسار العادي (سداد/تسوية).
+    """
+    from treasury.services import reverse_treasury_transaction
+
+    from .models import EmployeeLoan, LoanInstallment
+
+    loan = EmployeeLoan.objects.select_for_update().select_related("employee").get(pk=loan.pk)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة بالفعل.")
+    if loan.status == EmployeeLoan.Status.SETTLED:
+        raise ValidationError("هذه السلفة مسددة بالكامل — لا تُلغى.")
+    if loan.disbursement_transaction_id is None:
+        raise ValidationError("هذه السلفة لم تُصرف — احذفها بدل إلغاء الصرف.")
+    deducted = LoanInstallment.objects.filter(loan=loan).exclude(
+        paid_amount=0, payroll_cycle__isnull=True, status=LoanInstallment.Status.DUE
+    )
+    if deducted.exists():
+        raise ValidationError(
+            "لا يمكن إلغاء صرف سلفة بدأ خصم أقساطها — سُوِّ السلفة بالمسار العادي (سداد/تسوية) بدل إلغاء الصرف."
+        )
+    reverse_treasury_transaction(
+        loan.disbursement_transaction,
+        created_by=actor,
+        confirm_negative_treasury=confirm_negative_treasury,
+        from_document=True,
+    )
+    LoanInstallment.objects.filter(loan=loan).delete()
+    loan.status = EmployeeLoan.Status.CANCELLED
+    loan.outstanding_balance = Decimal("0")
+    loan.save(update_fields=["status", "outstanding_balance"])
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="cancel",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"إلغاء صرف سلفة {loan.reference}",
+        details={"principal": str(loan.principal), "employee": loan.employee_id},
+    )
+    return loan
+
+
 def _posted_unpaid_loan_cycle(employee):
     """أول دورة مرتبات مرحّلة ولم تُصرف فيها خصم قسط سلفة للموظف — أو None.
 

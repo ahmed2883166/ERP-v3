@@ -1007,7 +1007,9 @@ def _assert_document_owned_transaction_reversed_from_document(txn):
 
 
 @transaction.atomic
-def reverse_treasury_transaction(txn, *, created_by=None, confirm_negative_treasury=None) -> TreasuryTransaction:
+def reverse_treasury_transaction(
+    txn, *, created_by=None, confirm_negative_treasury=None, from_document=False
+) -> TreasuryTransaction:
     """عكس حركة خزينة مرحّلة: قيد عكسي يعيد رصيد الحساب كما كان.
 
     الحركة اليدوية كانت بلا أي مسار عكس (التحويل فقط له عكس)، فخطأ في
@@ -1019,7 +1021,11 @@ def reverse_treasury_transaction(txn, *, created_by=None, confirm_negative_treas
     خطوة تالية) يترك العكس مطبَّقًا بلا أثر تدقيقي.
     """
     locked = TreasuryTransaction.objects.select_for_update(of=("self",)).select_related("journal_entry").get(pk=txn.pk)
-    _assert_document_owned_transaction_reversed_from_document(locked)
+    # from_document: المسار الوحيد المشروع لعكس حركة مستند — يمرّ من خدمة
+    # إلغاء المستند نفسها، فالمستند وحركته وقيده يُعكسون معًا في معاملة
+    # واحدة. أي مستدعٍ آخر يُمنع ويُوجَّه لشاشة المستند.
+    if not from_document:
+        _assert_document_owned_transaction_reversed_from_document(locked)
     if locked.journal_entry_id is None:
         raise ValueError("الحركة بلا قيد مرحّل — لا شيء يُعكس.")
     if locked.journal_entry.status != "POSTED":
@@ -1032,6 +1038,7 @@ def reverse_treasury_transaction(txn, *, created_by=None, confirm_negative_treas
         locked.journal_entry,
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
+        _document_reversal=from_document,
     )
     if reversal is not None:
         reversal.source_type = "treasury_reversal"

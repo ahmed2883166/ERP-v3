@@ -1498,6 +1498,7 @@ def reverse_journal(
     entry_date=None,
     confirm_negative_treasury=None,
     _asset_replacement_reversal=False,
+    _document_reversal=False,
 ) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
@@ -1548,7 +1549,9 @@ def reverse_journal(
     from treasury.services import treasury_transaction_document_screen
 
     owned_screen = treasury_transaction_document_screen(getattr(root, "treasury_transaction", None))
-    if owned_screen is not None:
+    # _document_reversal: خدمة إلغاء المستند نفسه تعكس حركته وقيده وهي
+    # تُلغي المستند في المعاملة نفسها، فلا يبقى مستند يعكس مرة ثانية.
+    if owned_screen is not None and not _document_reversal:
         raise ValueError(
             f"هذا القيد لحركة خزينة ناتجة عن مستند — اعكس المستند من {owned_screen} ليُعكس المستند وحركته وقيده معًا."
         )

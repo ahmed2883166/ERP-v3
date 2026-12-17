@@ -33,6 +33,7 @@ from .serializers import (
     PettyCashSettlementSerializer,
 )
 from .services import (
+    cancel_fund_funding,
     add_expense,
     close_fund,
     count_fund,
@@ -103,6 +104,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         "count": ("petty_cash", "post"),
         "handover": ("petty_cash", "post"),
         "close": ("petty_cash", "post"),
+        "cancel_funding": ("petty_cash", "post"),
     }
 
     def get_queryset(self):
@@ -262,6 +264,14 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             branch=branch,
         )
         return Response(PettyCashCustodianHandoverSerializer(record).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="cancel-funding")
+    def cancel_funding(self, request, pk=None):
+        """إلغاء تمويل صندوق أُنشئ بالخطأ: عكس حركة التمويل وقيدها ووسم الصندوق ملغى."""
+        fund = cancel_fund_funding(self.get_object(), created_by=request.user, branch=branch_from_request(request))
+        fund.refresh_from_db()
+        return Response(PettyCashFundSerializer(fund).data)
 
     @_service_error
     @action(detail=True, methods=["post"])

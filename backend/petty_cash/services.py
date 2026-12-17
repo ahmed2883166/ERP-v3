@@ -28,7 +28,7 @@ from accounting.services import get_or_create_account, post_journal, reverse_jou
 from core.clock import today as clock_today
 from audit.services import log_action
 from treasury.models import TreasuryTransaction
-from treasury.services import post_treasury_transaction
+from treasury.services import post_treasury_transaction, reverse_treasury_transaction
 
 from .models import (
     PETTY_CASH_ACCOUNT_CODE,
@@ -308,6 +308,43 @@ def create_fund(
         details={"approved": str(approved), "funding": str(funding)},
     )
     return fund
+
+
+@transaction.atomic
+def cancel_fund_funding(fund, *, created_by=None, branch=None) -> PettyCashFund:
+    """إلغاء تمويل صندوق أُنشئ بالخطأ: عكس حركة التمويل وقيدها ووسم الصندوق ملغى.
+
+    التمويل الأولي حركة خزينة مملوكة لمستند، فعكسها من شاشة الخزينة مرفوض
+    (يُوجَّه لشاشة المستند)، وكان الصندوق بلا مسار إلغاء: صندوق بمبلغ أو
+    حساب تمويل أو أمين خطأ لا يُصحَّح إلا بإغلاق يرد المتبقي ويسجّل فرق
+    جرد ويستهلك كود الصندوق.
+
+    لا يُلغى تمويل صندوق عمل: أي مصروف أو تسوية أو جرد أو تسليم (حتى
+    المعكوسة) يعني أن الصندوق دخل الخدمة، وتصحيحه بالمسارات القائمة.
+    """
+    locked = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=fund.pk)
+    assert_fund_in_branch(locked, branch)
+    if locked.status != PettyCashFund.Status.ACTIVE:
+        raise ValidationError("الصندوق غير نشط — لا يُلغى تمويله.")
+    if locked.funding_transaction_id is None:
+        raise ValidationError("الصندوق بلا حركة تمويل — لا شيء يُعكس.")
+    if locked.expenses.exists() or locked.settlements.exists() or locked.counts.exists() or locked.handovers.exists():
+        raise ValidationError(
+            "الصندوق عليه حركة (مصروف أو تسوية أو جرد أو تسليم) — لا يُلغى تمويله؛ صحّح بالإغلاق أو بالمسارات القائمة."
+        )
+    reverse_treasury_transaction(locked.funding_transaction, created_by=created_by, from_document=True)
+    locked.status = PettyCashFund.Status.CANCELLED
+    locked.save(update_fields=["status"])
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="cancel",
+        resource_type="petty_cash_fund",
+        object_id=locked.pk,
+        label=f"إلغاء تمويل صندوق {locked.name}",
+        details={"funding": str(locked.initial_funding_amount)},
+    )
+    return locked
 
 
 @transaction.atomic

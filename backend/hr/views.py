@@ -135,6 +135,7 @@ from .services import (
     available_liability_balance,
     calculate_payroll_cycle,
     change_employee_salary,
+    cancel_loan_disbursement,
     disburse_loan,
     end_of_service_amount,
     leave_balance,
@@ -1153,6 +1154,7 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "disburse": ("hr", "post"),
+        "cancel_disbursement": ("hr", "post"),
     }
 
     def get_queryset(self):
@@ -1191,6 +1193,13 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
             },
             status=status.HTTP_201_CREATED,
         )
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="cancel-disbursement")
+    def cancel_disbursement(self, request, pk=None):
+        """إلغاء صرف السلفة: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة."""
+        loan = cancel_loan_disbursement(self.get_object(), actor=request.user)
+        return Response({"loan": self.get_serializer(loan).data})
 
 
 def _company_country_or_none(request):

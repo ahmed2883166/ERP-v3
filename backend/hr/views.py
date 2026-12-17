@@ -167,6 +167,7 @@ _ATTENDANCE_AUDIT_FIELDS = (
     "friday_worked",
     "late_minutes",
     "notes",
+    "manual_override",
 )
 _LEAVE_AUDIT_FIELDS = ("employee", "kind", "start_date", "end_date", "days", "reason", "status")
 
@@ -879,7 +880,36 @@ class AttendanceViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
+        "release_override": ("hr", "edit"),
     }
+
+    @action(detail=True, methods=["post"], url_path="release-override")
+    def release_override(self, request, pk=None):
+        """إرجاع اليوم لمزوّج البصمات: يُلغي وسم التصحيح اليدوي (بسبب مدوَّن)."""
+        record = self.get_object()
+        reason = str(request.data.get("reason") or "").strip()
+        if not reason:
+            raise DRFValidationError({"reason": "سبب الإرجاع مطلوب."})
+        if AttendanceRecord._is_locked_by_paid_payroll(record.employee_id, record.work_date):
+            raise DRFValidationError(AttendanceRecord.POSTED_PERIOD_MESSAGE)
+        self.assert_employee_in_branch(record.employee)
+        if not record.manual_override:
+            return Response({"id": record.pk, "manual_override": False})
+        before = audit_values(record, _ATTENDANCE_AUDIT_FIELDS)
+        record.manual_override = False
+        record.save(update_fields=["manual_override"])
+        log_model_change(
+            instance=record,
+            fields=_ATTENDANCE_AUDIT_FIELDS,
+            action="update",
+            resource_type="attendance",
+            user=request.user,
+            company=record.employee.company,
+            label=_attendance_label(record),
+            before=before,
+            details={"reason": reason, "release_override": True},
+        )
+        return Response({"id": record.pk, "manual_override": False})
 
     def get_queryset(self):
         qs = super().get_queryset()

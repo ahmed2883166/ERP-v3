@@ -829,6 +829,7 @@ def unmatched_punch_codes(queryset):
     return sorted(set(queryset.filter(employee__isnull=True).values_list("device_code", flat=True)))
 
 
+@transaction.atomic
 def pair_punches(company, user=None, branch=None):
     """تجميع بصمات كل موظف/يوم في سجل حضور مع تأخير وانصراف مبكر.
 
@@ -880,12 +881,22 @@ def pair_punches(company, user=None, branch=None):
         record, _ = AttendanceRecord.objects.get_or_create(
             employee_id=employee_id, work_date=work_date, defaults={"status": AttendanceRecord.Status.PRESENT}
         )
+        # قفل الصف حتى الحفظ: تعديل يدوي متزامن إما يُقرأ وسمه هنا، أو
+        # ينتظر حتى ينتهي التجميع ثم يكتب بعده (اليد تغلب).
+        record = AttendanceRecord.objects.select_for_update().get(pk=record.pk)
+        # التصحيح اليدوي المحفوظ أولًا: سجل كتبه إنسان أو عدّله (من شاشة
+        # الحضور أو الإدارة) لا يعيد التجميع كتابته مهما كانت حالته. كان
+        # الوسم يُستنتج من نص الملاحظات فقط، فسجل أنشأته البصمة ثم صحّحه
+        # إنسان (ملاحظاته تبقى «بصمة: …») كان يُطمس، وكذلك سجل مستورد
+        # بلا مستخدم (بصمة جهاز) عُدّل يدويًا.
+        if record.manual_override:
+            continue
         # لا نطمس إجازة/عطلة يدوية؛ البصمة تحدّث الحضور فقط.
         if record.status in (AttendanceRecord.Status.LEAVE, AttendanceRecord.Status.HOLIDAY):
             continue
-        # ولا نطمس تصحيحًا يدويًا (غياب مؤكد مثلًا): السجل الذي كتبه إنسان
-        # وبلا أثر بصمة سابق لا يُعاد إلى «حاضر» باستيراد لاحق. سجلات
-        # البصمة تُوسم في ملاحظاتها بـ«بصمة:»، فأي سجل يدوي بلا وسمها يبقى.
+        # وسجل قديم (قبل وسم التصحيح اليدوي): السجل الذي كتبه إنسان وبلا
+        # أثر بصمة سابق لا يُعاد إلى «حاضر» باستيراد لاحق. سجلات البصمة
+        # تُوسم في ملاحظاتها بـ«بصمة:»، فأي سجل يدوي بلا وسمها يبقى.
         if record.entered_by_id is not None and not (record.notes or "").startswith("بصمة:"):
             continue
         record.status = AttendanceRecord.Status.PRESENT

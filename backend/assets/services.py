@@ -411,6 +411,87 @@ def acquire_asset_cash(asset: Asset, treasury_account_id, user=None) -> Asset:
 
 
 @transaction.atomic
+def cancel_asset_acquisition(asset: Asset, *, user=None, confirm_negative_treasury=None) -> None:
+    """إلغاء اقتناء نقدي لأصل: عكس حركة الخزينة وقيدها ثم حذف الأصل.
+
+    الأصل المشترى نقدًا كان بلا مسار إلغاء: حركة الشراء تُعكس من شاشة
+    الخزينة فيرد النقد ويبقى الأصل مسجلًا في السجل بقيمته، وإعادة اقتنائه
+    مرفوضة («تم تسجيل اقتناء هذا الأصل بالفعل») — أصل في الدفاتر بلا نقد
+    دفعه أحد. هنا يُلغى الاقتناء من مستنده: القيد وحركة الخزينة والأصل
+    معًا في معاملة واحدة.
+
+    لا يُلغى اقتناء أصل بدأ إهلاكه أو استُبعد أو له مكونات تحركت: الإهلاك
+    المصروف يخص فترة مالية قائمة، وإلغاء الأصل يمحو مصروفًا مرحّلًا.
+
+    الأصل لا يُحذف بل يُوسم «ملغى»: المستند رُحّل ثم عُكس، فالسجل يحتفظ به
+    للتدقيق كما في إلغاء الشيكات والالتزامات، وكل عمليات الأصل ترفض غير
+    النشط فيقف الأصل الملغى عن الإهلاك والاستبعاد وإعادة الاقتناء.
+    """
+    from accounting.models import JournalEntry
+    from treasury.services import reverse_treasury_transaction
+
+    asset = Asset.objects.select_for_update().get(pk=asset.pk)
+    if asset.acquisition_treasury_transaction_id is None:
+        raise ValueError("هذا الأصل لم يُقتنَ نقدًا من خزينة — لا اقتناء نقدي لإلغائه.")
+    if asset.status != Asset.Status.ACTIVE:
+        raise ValueError("الأصل غير نشط (مستبعد أو ملغى) — لا يُلغى اقتناؤه.")
+    # الحارس يعدّ المستندات السارية فقط: الاستبعاد المعكوس يبقى في السجل
+    # بحالة عكس، وعدّه كان يقفل الإلغاء على المستخدم للأبد بعد أن ينفّذ
+    # ما تقوله الرسالة (اعكس الاستبعاد).
+    if asset.disposals.filter(reversal_journal__isnull=True).exists():
+        raise ValueError("للأصل استبعاد مسجل — لا يُلغى اقتناؤه؛ اعكس الاستبعاد أولًا.")
+    # مكوّن مستبعد أو مستبدَل يعني أن جزءًا من الأصل خرج من الدفاتر بقيد
+    # مستقل (استبعاد مكوّن أو استبدال): عكس قيد الشراء وحده يترك قيد
+    # الاستبعاد/الاستبدال معلقًا بلا تكلفة أصل يقابلها.
+    # مكوّن استُبدل ثم عُكس استبداله يبقى «مستبعدًا» في السجل (المكوّن الجديد
+    # الملغى)، وعدّه كان يقفل الإلغاء للأبد. يُستثنى مكوّنات الاستبدالات
+    # المعكوسة وحدها؛ استبعاد مكوّن معكوس يعيد حالته نشطة.
+    cancelled_new_components = AssetReplacement.objects.filter(
+        asset=asset, status=AssetReplacement.Status.REVERSED
+    ).values("new_component_id")
+    moved_component = (
+        asset.components.exclude(status=AssetComponent.Status.ACTIVE)
+        .exclude(pk__in=cancelled_new_components)
+        .order_by("code")
+        .first()
+    )
+    if moved_component is not None:
+        raise ValueError(
+            f"المكوّن {moved_component.code} مستبعد أو مستبدَل — لا يُلغى اقتناء الأصل؛ اعكس استبعاد/استبدال المكوّن أولًا."
+        )
+    # الإهلاك الساري وحده يمنع الإلغاء: قيد العكس ينسخ source_type وsource_id
+    # من الأصل، فعدّ كل القيود (أو كل المرحّلة) كان يُبقي الأصل مرفوضًا بعد
+    # عكس الإهلاك كما تقول الرسالة. الساري = مرحّل وليس قيد عكس.
+    depreciated = JournalEntry.objects.filter(
+        company=asset.company,
+        source_type__in=("asset_depreciation", "asset_depreciation_correction"),
+        source_id=str(asset.pk),
+        status=JournalEntry.Status.POSTED,
+        reversal_of__isnull=True,
+    ).exists()
+    if depreciated:
+        raise ValueError("صُرف إهلاك على هذا الأصل — لا يُلغى اقتناؤه؛ اعكس الإهلاك أولًا.")
+    reverse_treasury_transaction(
+        asset.acquisition_treasury_transaction,
+        created_by=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+        from_document=True,
+    )
+    log_action(
+        user=user,
+        company=asset.company,
+        action="cancel",
+        resource_type="asset",
+        object_id=asset.pk,
+        branch=asset.branch,
+        label=f"{asset.code} — {asset.name_ar}",
+        details={"amount": str(asset.original_cost), "source": "cash_cancelled"},
+    )
+    asset.status = Asset.Status.CANCELLED
+    asset.save(update_fields=["status"])
+
+
+@transaction.atomic
 def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, invoice_date=None, amount, user=None):
     """اقتناء عبر فاتورة مورّد: إنشاء فاتورة أصل وترحيلها.
 

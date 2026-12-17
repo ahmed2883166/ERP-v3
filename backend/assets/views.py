@@ -91,6 +91,7 @@ from .services import (
     ASSET_ACCOUNT_ROOTS,
     acquire_asset_cash,
     acquire_asset_via_invoice,
+    cancel_asset_acquisition,
     cancel_asset_movement,
     change_asset_estimate,
     complete_asset_count,
@@ -370,6 +371,7 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         "destroy": ("assets", "delete"),
         "acquire_cash": ("assets", "post"),
         "acquire_invoice": ("assets", "post"),
+        "cancel_acquisition": ("assets", "post"),
         "dispose": ("assets", "post"),
         "dispose_component": ("assets", "post"),
         "replace_component": ("assets", "post"),
@@ -468,6 +470,19 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         account = serializer.validated_data["treasury_account"]
         _assert_treasury_branch(self, account.pk)
         asset = acquire_asset_cash(asset, account.pk, user=request.user)
+        return Response(self.get_serializer(asset).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="cancel-acquisition")
+    def cancel_acquisition(self, request, pk=None):
+        """إلغاء اقتناء نقدي: عكس حركة الخزينة وقيدها ثم حذف الأصل.
+
+        الاقتناء بالفاتورة لا يُلغى من هنا: فاتورة المورّد مستند قائم
+        يُعكس بمساره (إشعار دائن / إلغاء فاتورة).
+        """
+        asset = self.get_object()
+        cancel_asset_acquisition(asset, user=request.user)
+        asset.refresh_from_db()
         return Response(self.get_serializer(asset).data)
 
     @_service_error

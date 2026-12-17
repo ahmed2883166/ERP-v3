@@ -108,6 +108,9 @@ class Asset(models.Model):
     class Status(models.TextChoices):
         ACTIVE = "ACTIVE", "نشط"
         DISPOSED = "DISPOSED", "مستبعد"
+        # اقتناء أُلغي قبل أي إهلاك: الأصل يبقى في السجل للتدقيق (لا يُحذف)،
+        # وكل عمليات الأصل ترفض غير النشط، فالإلغاء يقفله عن الإهلاك والاستبعاد.
+        CANCELLED = "CANCELLED", "ملغى"
 
     class Method(models.TextChoices):
         STRAIGHT_LINE = "STRAIGHT_LINE", "القسط الثابت"

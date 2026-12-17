@@ -105,7 +105,15 @@ const BranchPurchasePoliciesPage = lazy(() => import("./pages/procurement/Branch
 const RFQsPage = lazy(() => import("./pages/RFQs"));
 const ServiceContractsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceContractsPage })));
 const MenuItemsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.MenuItemsPage })));
-const RestaurantOrdersPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.RestaurantOrdersPage })));
+const RestaurantOrdersPage = lazy(() =>
+  import("./pages/restaurant/RestaurantOrders").then((m) => ({ default: m.RestaurantOrdersPage })),
+);
+const RestaurantOrderNewPage = lazy(() =>
+  import("./pages/restaurant/RestaurantOrders").then((m) => ({ default: m.RestaurantOrderNewPage })),
+);
+const RestaurantOrderDetailPage = lazy(() =>
+  import("./pages/restaurant/RestaurantOrders").then((m) => ({ default: m.RestaurantOrderDetailPage })),
+);
 const ServiceOrdersPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceOrdersPage })));
 const ServiceReportsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceReportsPage })));
 const ShipmentsPage = lazy(() => import("./pages/logistics/shipments").then((m) => ({ default: m.ShipmentsPage })));
@@ -1192,6 +1200,8 @@ export default function App() {
                   <Route path="/contracting/cost-report" element={<CostReportPage />} />
                   <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
+                  <Route path="/restaurant/orders/new" element={<RestaurantOrderNewPage />} />
+                  <Route path="/restaurant/orders/:id" element={<RestaurantOrderDetailPage />} />
                   <Route path="/permissions/roles" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
                   <Route path="/permissions/roles/new" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />
                   <Route path="/permissions/roles/:id/edit" element={<RequirePerm perm="permissions:view"><RolesPage /></RequirePerm>} />

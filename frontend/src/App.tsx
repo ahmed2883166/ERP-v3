@@ -118,6 +118,18 @@ const ServiceOrdersPage = lazy(() => import("./pages/services").then((m) => ({ d
 const ServiceReportsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceReportsPage })));
 const ShipmentsPage = lazy(() => import("./pages/logistics/shipments").then((m) => ({ default: m.ShipmentsPage })));
 const CitiesPage = lazy(() => import("./pages/logistics/cities").then((m) => ({ default: m.CitiesPage })));
+const CartradeVehiclesPage = lazy(() =>
+  import("./pages/cartrade").then((m) => ({ default: m.CartradeVehiclesPage })),
+);
+const CartradeExpensesPage = lazy(() =>
+  import("./pages/cartrade").then((m) => ({ default: m.CartradeExpensesPage })),
+);
+const CartradeReservationsPage = lazy(() =>
+  import("./pages/cartrade").then((m) => ({ default: m.CartradeReservationsPage })),
+);
+const CartradeProfitabilityPage = lazy(() =>
+  import("./pages/cartrade").then((m) => ({ default: m.CartradeProfitabilityPage })),
+);
 const OwnerProfilesPage = lazy(() =>
   import("./pages/logistics/owners").then((m) => ({ default: m.OwnerProfilesPage })),
 );
@@ -1208,6 +1220,12 @@ export default function App() {
                   <Route path="/logistics/owners" element={<OwnerProfilesPage />} />
                   <Route path="/logistics/trips" element={<TripsPage />} />
                   <Route path="/logistics/trip-profitability" element={<TripProfitabilityPage />} />
+                  <Route path="/cartrade/vehicles" element={<CartradeVehiclesPage />} />
+                  <Route path="/cartrade/purchases" element={<CartradeVehiclesPage />} />
+                  <Route path="/cartrade/sales" element={<CartradeVehiclesPage />} />
+                  <Route path="/cartrade/expenses" element={<CartradeExpensesPage />} />
+                  <Route path="/cartrade/reservations" element={<CartradeReservationsPage />} />
+                  <Route path="/cartrade/profitability" element={<CartradeProfitabilityPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />
                   <Route path="/medical/patients/new" element={<PatientsPage />} />
                   <Route path="/medical/appointments" element={<AppointmentsPage />} />

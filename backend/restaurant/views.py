@@ -20,7 +20,12 @@ from core.permissions import (
 )
 
 from .models import MenuItem, RestaurantOrder
-from .services import RestaurantPostingError, post_restaurant_order, return_restaurant_order
+from .services import (
+    RestaurantPostingError,
+    cancel_paid_order,
+    post_restaurant_order,
+    return_restaurant_order,
+)
 from .serializers import MenuItemSerializer, RestaurantOrderSerializer
 
 READ = ("restaurant", "view")
@@ -32,10 +37,20 @@ EDIT = {
     "partial_update": ("restaurant", "edit"),
     "destroy": ("restaurant", "delete"),
     "returns": ("restaurant", "edit"),
+    "cancel": ("restaurant", "edit"),
 }
 
 # حقول الطلب التي تُلتقط في سجل التدقيق: ماذا كان الطلب وما صار.
-ORDER_AUDIT_FIELDS = ("table_number", "status", "subtotal", "tax_total", "total_amount", "branch_id", "notes")
+ORDER_AUDIT_FIELDS = (
+    "table_number",
+    "status",
+    "subtotal",
+    "tax_total",
+    "total_amount",
+    "branch_id",
+    "notes",
+    "cancellation_reason",
+)
 
 # مراحل الطلب بالترتيب. الحالة لا ترجع لمرحلة سابقة، والمدفوع والملغي
 # حالتان نهائيتان لا تُعدَّلان — وإلا صار المدفوع قيد الانتظار بلا أثر.
@@ -97,7 +112,9 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     بلا فرع يبقى ظاهرًا في كل الفروع حتى يُنسب (قاعدة المشروع).
     """
 
-    queryset = RestaurantOrder.objects.select_related("branch").all()
+    # الخزينة تُقرأ في السيريالايزر (اسم خزينة القبض) — select_related يمنع
+    # استعلامًا لكل طلب في القائمة.
+    queryset = RestaurantOrder.objects.select_related("branch", "treasury_transaction__treasury_account").all()
     serializer_class = RestaurantOrderSerializer
     permission_map = EDIT
 
@@ -208,6 +225,37 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 "total": str(document.total),
                 "lines": items,
                 "status": order.status,
+            },
+            document=order,
+        )
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء طلب مدفوع: عكس القبض على نفس خزينة الفرع — سبب إلزامي."""
+        order = self.get_object()
+        try:
+            order = cancel_paid_order(
+                order,
+                reason=request.data.get("reason", ""),
+                user=request.user,
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+            )
+        except RestaurantPostingError as exc:
+            raise ValidationError({"detail": str(exc)}) from exc
+        log_action(
+            user=request.user,
+            company=order.company,
+            action="cancel",
+            resource_type="restaurant_order",
+            object_id=order.pk,
+            label=f"طاولة {order.table_number}",
+            details={
+                "reason": order.cancellation_reason,
+                "total": str(order.total_amount),
+                "subtotal": str(order.subtotal),
+                "tax_total": str(order.tax_total),
+                "treasury_transaction": order.cancellation_transaction_id,
             },
             document=order,
         )

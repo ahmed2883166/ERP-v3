@@ -236,6 +236,8 @@ const RESTAURANT_ORDER_STATUS = [
   { value: "PREPARING", label: "قيد التحضير" },
   { value: "SERVED", label: "تم التقديم" },
   { value: "PAID", label: "مدفوع" },
+  { value: "PARTIALLY_RETURNED", label: "مرتجع جزئي" },
+  { value: "RETURNED", label: "مرتجع" },
   { value: "CANCELLED", label: "ملغي" },
 ];
 

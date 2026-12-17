@@ -86,6 +86,19 @@ class RestaurantOrder(models.Model):
         related_name="restaurant_order",
         verbose_name="حركة الخزينة",
     )
+    # إلغاء طلب مدفوع: عكس القبض على نفس خزينة الفرع مرة واحدة. الحركة
+    # المحفوظة هنا هي القيد الفريد الذي يمنع إلغاءً ثانيًا ولو تزامن طلبان،
+    # والسبب إلزامي لأن حركة نقد عكسية بلا سبب تجعل التدقيق أعمى.
+    cancelled_at = models.DateTimeField("تاريخ الإلغاء", null=True, blank=True)
+    cancellation_reason = models.CharField("سبب الإلغاء", max_length=500, blank=True)
+    cancellation_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="restaurant_order_cancellation",
+        verbose_name="حركة عكس القبض",
+    )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

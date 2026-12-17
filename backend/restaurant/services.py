@@ -19,7 +19,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import models, transaction
 from django.utils import timezone
 
-from accounting.services import NegativeTreasuryConfirmationRequired, get_account
+from accounting.services import NegativeTreasuryConfirmationRequired, get_account, period_open_for
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -253,3 +253,90 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
     )
     order.save(update_fields=["status"])
     return document
+
+
+@transaction.atomic
+def cancel_paid_order(order: RestaurantOrder, *, reason, user=None, confirm_negative_treasury=None) -> RestaurantOrder:
+    """إلغاء طلب مدفوع: عكس القبض على **نفس** خزينة الفرع، والحالة CANCELLED.
+
+    الإلغاء بعد الدفع كان مستحيلًا بالتصميم: PAID حالة نهائية والحذف ممنوع،
+    فالنقد والإيراد والضريبة يفضلوا معترف بهم بلا أي مسار عكس. هنا يُعكس
+    القبض بقيد واحد (مدين 4000 + مدين 2100 / دائن الخزينة) على الخزينة التي
+    دخل فيها النقد نفسها — لا خزينة أخرى ولا فرع آخر.
+
+    الحراس:
+    - سبب إلزامي: حركة نقد عكسية بلا سبب مكتوب تجعل التدقيق أعمى.
+    - PAID فقط؛ أي مرتجع (جزئي أو كامل) يرفض الإلغاء — يتعامل بالمرتجع.
+    - الفترة المحاسبية لتاريخ القبض مفتوحة (لا حد بالأيام): بعد الإقفال لا
+      عكس، كما في أي مستند داخل فترة مقفلة.
+    - إلغاء واحد فقط: الحالة CANCELLED + حركة العكس OneToOne.
+    """
+    reason = str(reason or "").strip()
+    if not reason:
+        raise RestaurantPostingError("سبب الإلغاء مطلوب — حركة نقد عكسية بلا سبب مكتوب لا تُقبل.")
+    order = RestaurantOrder.objects.select_for_update(of=("self",)).select_related("company", "branch").get(pk=order.pk)
+    if order.status == RestaurantOrder.Status.CANCELLED or order.cancellation_transaction_id:
+        raise RestaurantPostingError("الطلب ملغى بالفعل.")
+    # المرتجع أولًا: طلب عليه مرتجع حالته PARTIALLY_RETURNED/RETURNED،
+    # والرسالة لازم تسمّي السبب الحقيقي (مرتجع) لا «ليس مدفوعًا».
+    if order.returns.exists():
+        raise RestaurantPostingError(
+            "الطلب عليه مرتجع — يتعامل بالمرتجع لا بالإلغاء. أرجع باقي البنود ليصير مرتجعًا كاملًا."
+        )
+    if order.status != RestaurantOrder.Status.PAID:
+        raise RestaurantPostingError("لا يُلغى بهذا المسار إلا طلب مدفوع — غيره يُلغى بتعديل حالته.")
+    if order.treasury_transaction_id is None:
+        raise RestaurantPostingError("الطلب غير مرحّل في الخزينة — لا قبض يُعكس.")
+    receipt = order.treasury_transaction
+    if not period_open_for(order.company, receipt.transaction_date):
+        raise RestaurantPostingError(
+            f"الفترة المحاسبية لتاريخ القبض ({receipt.transaction_date}) مقفلة — لا يمكن إلغاء الطلب بعد الإقفال. "
+            "أعد فتح الفترة من صفحة السنوات المالية إن كان الإقفال غير مقصود."
+        )
+    subtotal = _money(order.subtotal or order.total_amount)
+    tax = _money(order.tax_total)
+    total = _money(subtotal + tax)
+    if total <= 0:
+        raise RestaurantPostingError("إجمالي الطلب صفر — لا قيد عكس.")
+    revenue = get_account(order.company, "4000")
+    vat = get_account(order.company, "2100")
+    counterpart_lines = []
+    if subtotal > 0:
+        counterpart_lines.append(
+            {
+                "account": revenue,
+                "debit": subtotal,
+                "credit": ZERO,
+                "description": f"إلغاء طلب مطعم — طاولة {order.table_number}",
+            }
+        )
+    if tax > 0:
+        counterpart_lines.append(
+            {
+                "account": vat,
+                "debit": tax,
+                "credit": ZERO,
+                "description": f"ضريبة إلغاء طلب مطعم — طاولة {order.table_number}",
+            }
+        )
+    try:
+        txn = post_treasury_transaction(
+            company=order.company,
+            treasury_account=receipt.treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=total,
+            transaction_date=timezone.localdate(),
+            description=f"إلغاء طلب مطعم — طاولة {order.table_number}",
+            counterpart_lines=counterpart_lines,
+            created_by=user,
+            branch=order.branch,
+            confirm_negative_treasury=confirm_negative_treasury,
+        )
+    except (ValueError, NegativeTreasuryConfirmationRequired) as exc:
+        raise RestaurantPostingError(str(exc)) from exc
+    order.status = RestaurantOrder.Status.CANCELLED
+    order.cancelled_at = timezone.now()
+    order.cancellation_reason = reason[:500]
+    order.cancellation_transaction = txn
+    order.save(update_fields=["status", "cancelled_at", "cancellation_reason", "cancellation_transaction"])
+    return order

@@ -105,8 +105,11 @@ class RestaurantDemoModuleTests(TestCase):
         self.assertIn("قبض خزينة", resp.data["accounting_note"])
 
     def test_status_change_to_paid_posts_receipt(self):
+        # الفرع إلزامي للقبض: الطلب بلا فرع لا يُقبض له (تغيير مقصود
+        # ١٦ ديسمبر — كان يقبض من خزينة أي فرع).
         order = RestaurantOrder.objects.create(
             company=self.company,
+            branch=self.branch,
             table_number="3",
             status=RestaurantOrder.Status.SERVED,
             total_amount=Decimal("120.00"),

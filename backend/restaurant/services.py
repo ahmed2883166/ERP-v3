@@ -1,33 +1,75 @@
-"""خدمات موديول المطعم — ترحيل «مدفوع» إلى المحاسبة.
+"""خدمات موديول المطعم — ترحيل الطلبات المدفوعة ومرتجعاتها.
 
-طلب الطاولة إجماليه مكتوب يدويًا بلا بنود، لكنه مبلغ حقيقي يُدفع.
-عند الانتقال إلى PAID تُنشأ حركة خزينة (قبض) على خزينة فرع الطلب:
-مدين الخزينة / دائن إيرادات المبيعات (4000). لا ضريبة على الطلب
-(لا بنود ولا أكواد ضريبية). الترحيل مرة واحدة: الحركة المحفوظة على
-الطلب تمنع التكرار.
+الطلب له بنود (صنف/كمية/سعر/نسبة ضريبة). عند الدفع يُرحَّل قبض على خزينة
+**فرع الطلب** بقيد: مدين الخزينة / دائن إيرادات المبيعات 4000 بالإجمالي
+قبل الضريبة / دائن ضريبة القيمة المضافة 2100 بضريبة البنود. الطلب بلا
+فرع لا يُقبض له: قبضه من خزينة فرع آخر يضع النقد في فرع والإيراد في فرع
+آخر، وهو ما كان يحدث حين كان الاختيار يسقط على أول خزينة نقدية في الشركة.
+
+المرتجع جزئي بالبنود: كمية من بند أو أكثر، يُعكس نصيبها وحده من نفس خزينة
+القبض (مدين 4000 + مدين 2100 / دائن الخزينة)، ويُسجَّل مستند مرتجع بحركته
+فلا يُرحَّل مرتين. الطلب القديم بلا بنود (إجماليه مكتوب يدويًا) يُرجَّع
+كاملًا مرة واحدة.
 """
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import models, transaction
 from django.utils import timezone
 
-from accounting.services import get_account
+from accounting.services import NegativeTreasuryConfirmationRequired, get_account
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
-from .models import RestaurantOrder
+from .models import RestaurantOrder, RestaurantOrderLine, RestaurantOrderReturn, RestaurantOrderReturnLine
+
+ZERO = Decimal("0")
+CENT = Decimal("0.01")
 
 
 class RestaurantPostingError(ValueError):
-    """خطأ ترحيل مفهوم للمستخدم (لا خزينة، مبلغ غير صالح…)."""
+    """خطأ ترحيل مفهوم للمستخدم (لا خزينة، مبلغ غير صالح، كمية أكبر من المتبقي…)."""
+
+
+def _money(value) -> Decimal:
+    return Decimal(str(value or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def order_totals(order) -> tuple[Decimal, Decimal]:
+    """(الإجمالي قبل الضريبة، الضريبة) من بنود الطلب.
+
+    الطلب بلا بنود (قديم) إجماليه المكتوب يُعامل كله قبل الضريبة: لا بنود
+    تحمل نسبة ضريبة، فلا تُخترع له ضريبة.
+    """
+    lines = list(order.lines.all())
+    if not lines:
+        return _money(order.total_amount), ZERO
+    subtotal = sum((line.line_subtotal for line in lines), ZERO)
+    tax = sum((line.line_tax for line in lines), ZERO)
+    return _money(subtotal), _money(tax)
+
+
+def _branch_treasury(order) -> TreasuryAccount:
+    """خزينة نقدية نشطة بعملة الشركة **لفرع الطلب** — لا بديل."""
+    if order.branch_id is None:
+        raise RestaurantPostingError("الطلب بلا فرع — لا يُقبض له. انسب الطلب لفرعه أولًا حتى يُقبض في خزينة فرعه.")
+    treasuries = TreasuryAccount.objects.filter(
+        company=order.company,
+        kind=TreasuryAccount.Kind.CASH,
+        is_active=True,
+        branch_id=order.branch_id,
+    ).filter(models.Q(currency__isnull=True) | models.Q(currency=order.company.currency))
+    treasury = treasuries.order_by("pk").first()
+    if treasury is None:
+        raise RestaurantPostingError("لا خزينة نقدية نشطة بعملة الشركة لفرع الطلب — اضبط خزينة الفرع أولًا ليُرحَّل القبض.")
+    return treasury
 
 
 @transaction.atomic
 def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
-    """يرحّل طلبًا مدفوعًا مرة واحدة إلى الخزينة والإيراد."""
+    """يرحّل طلبًا مدفوعًا مرة واحدة إلى الخزينة والإيراد والضريبة."""
     # of=("self",): الفرع قابل للفراغ (طلبات قديمة) فيصير join خارجي،
     # وPostgreSQL يرفض FOR UPDATE على الجانب الأيمن من outer join.
     order = RestaurantOrder.objects.select_for_update(of=("self",)).select_related("company", "branch").get(pk=order.pk)
@@ -35,41 +77,179 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
         return order
     if order.status != RestaurantOrder.Status.PAID:
         raise RestaurantPostingError("لا يُرحَّل إلا طلب مدفوع.")
-    amount = Decimal(str(order.total_amount or 0))
-    if amount <= 0:
+    subtotal, tax = order_totals(order)
+    total = _money(subtotal + tax)
+    if total <= 0:
         raise RestaurantPostingError("إجمالي الطلب صفر — لا قيد لطلب بلا مبلغ.")
-    # الخزينة الصالحة: نقدية، نشطة، وبعملة الشركة الأساسية (فارغة = الأساسية).
-    # اختيار أول خزينة بلا فحص كان يقع على خزينة موقوفة أو بعملة أخرى
-    # فيرفضها الترحيل الداخلي بخطأ غير ملتقط (500) بدل رسالة مفهومة.
-    treasuries = TreasuryAccount.objects.filter(
-        company=order.company,
-        kind=TreasuryAccount.Kind.CASH,
-        is_active=True,
-    ).filter(models.Q(currency__isnull=True) | models.Q(currency=order.company.currency))
-    if order.branch_id:
-        treasuries = treasuries.filter(branch_id=order.branch_id)
-    treasury = treasuries.order_by("pk").first()
-    if treasury is None:
-        raise RestaurantPostingError(
-            "لا خزينة نقدية نشطة بعملة الشركة لهذا الفرع — اضبط حساب خزينة أولًا ليُرحَّل الطلب المدفوع."
-        )
+    treasury = _branch_treasury(order)
     revenue = get_account(order.company, "4000")
+    vat = get_account(order.company, "2100")
+    counterpart_lines = [
+        {
+            "account": revenue,
+            "debit": ZERO,
+            "credit": subtotal,
+            "description": f"إيراد طلب مطعم — طاولة {order.table_number}",
+        }
+    ]
+    if tax > 0:
+        counterpart_lines.append(
+            {
+                "account": vat,
+                "debit": ZERO,
+                "credit": tax,
+                "description": f"ضريبة طلب مطعم — طاولة {order.table_number}",
+            }
+        )
     try:
         txn = post_treasury_transaction(
             company=order.company,
             treasury_account=treasury,
             kind=TreasuryTransaction.Kind.RECEIPT,
-            amount=amount,
+            amount=total,
             transaction_date=timezone.localdate(),
             description=f"طلب مطعم — طاولة {order.table_number}",
-            counterpart_account=revenue,
+            counterpart_lines=counterpart_lines,
             created_by=user,
             branch=order.branch,
         )
-    except ValueError as exc:
+    except (ValueError, NegativeTreasuryConfirmationRequired) as exc:
         # أي رفض من طبقة الخزينة (حساب موقوف، مبلغ، فرع…) يصير رسالة
         # ترحيل مفهومة تُرجع الطلب لحالته، لا خطأ 500.
         raise RestaurantPostingError(str(exc)) from exc
     order.treasury_transaction = txn
-    order.save(update_fields=["treasury_transaction"])
+    order.subtotal = subtotal
+    order.tax_total = tax
+    order.total_amount = total
+    order.save(update_fields=["treasury_transaction", "subtotal", "tax_total", "total_amount"])
     return order
+
+
+@transaction.atomic
+def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", user=None) -> RestaurantOrderReturn:
+    """مرتجع جزئي بالبنود: يعكس نصيب الكميات المرتجعة من نفس خزينة القبض.
+
+    items: [{"line": <id>, "quantity": "1.000"}]. الطلب القديم بلا بنود
+    يُرجَّع كاملًا بلا items، ومرة واحدة.
+    """
+    order = RestaurantOrder.objects.select_for_update(of=("self",)).select_related("company", "branch").get(pk=order.pk)
+    if order.status not in (RestaurantOrder.Status.PAID, RestaurantOrder.Status.PARTIALLY_RETURNED):
+        raise RestaurantPostingError("لا يُرجَّع إلا طلب مدفوع.")
+    if order.treasury_transaction_id is None:
+        raise RestaurantPostingError("الطلب غير مرحّل في الخزينة — لا قبض يُعكس.")
+    lines = list(order.lines.select_for_update().order_by("id"))
+    requested = {}
+    for item in items or []:
+        raw_line = item.get("line")
+        raw_quantity = item.get("quantity")
+        try:
+            line_id = int(raw_line)
+        except (TypeError, ValueError) as exc:
+            raise RestaurantPostingError("بند المرتجع غير صحيح.") from exc
+        try:
+            quantity = Decimal(str(raw_quantity))
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            raise RestaurantPostingError("كمية المرتجع يجب أن تكون رقمًا.") from exc
+        requested[line_id] = requested.get(line_id, ZERO) + quantity
+
+    refund_subtotal = ZERO
+    refund_tax = ZERO
+    refund_lines = []
+    if not lines:
+        if requested:
+            raise RestaurantPostingError("طلب قديم بلا بنود — يُرجَّع كاملًا بلا تحديد بنود.")
+        if order.returns.exists():
+            raise RestaurantPostingError("طلب قديم بلا بنود يُرجَّع مرة واحدة فقط.")
+        refund_subtotal = _money(order.subtotal or order.total_amount)
+        refund_tax = _money(order.tax_total)
+    else:
+        if not requested:
+            raise RestaurantPostingError("اختر البنود والكميات المرتجعة.")
+        by_id = {line.pk: line for line in lines}
+        for line_id, quantity in requested.items():
+            line = by_id.get(line_id)
+            if line is None:
+                raise RestaurantPostingError("بند المرتجع لا ينتمي لهذا الطلب.")
+            remaining = (line.quantity or ZERO) - (line.returned_quantity or ZERO)
+            if quantity <= 0:
+                raise RestaurantPostingError("كمية المرتجع يجب أن تكون أكبر من صفر.")
+            if quantity > remaining:
+                raise RestaurantPostingError(
+                    f"الكمية المرتجعة من «{line.description or line.menu_item_id}» أكبر من المتبقي ({remaining})."
+                )
+            line_subtotal = _money(quantity * (line.unit_price or ZERO))
+            line_tax = _money(line_subtotal * (line.tax_rate or ZERO) / Decimal("100"))
+            refund_subtotal = _money(refund_subtotal + line_subtotal)
+            refund_tax = _money(refund_tax + line_tax)
+            refund_lines.append((line, quantity, line_subtotal, line_tax))
+
+    total = _money(refund_subtotal + refund_tax)
+    if total <= 0:
+        raise RestaurantPostingError("المرتجع بصفر — لا قيد بلا مبلغ.")
+
+    treasury = order.treasury_transaction.treasury_account
+    revenue = get_account(order.company, "4000")
+    vat = get_account(order.company, "2100")
+    counterpart_lines = []
+    if refund_subtotal > 0:
+        counterpart_lines.append(
+            {
+                "account": revenue,
+                "debit": refund_subtotal,
+                "credit": ZERO,
+                "description": f"مرتجع طلب مطعم — طاولة {order.table_number}",
+            }
+        )
+    if refund_tax > 0:
+        counterpart_lines.append(
+            {
+                "account": vat,
+                "debit": refund_tax,
+                "credit": ZERO,
+                "description": f"ضريبة مرتجع طلب مطعم — طاولة {order.table_number}",
+            }
+        )
+    try:
+        txn = post_treasury_transaction(
+            company=order.company,
+            treasury_account=treasury,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=total,
+            transaction_date=timezone.localdate(),
+            description=f"مرتجع طلب مطعم — طاولة {order.table_number}",
+            counterpart_lines=counterpart_lines,
+            created_by=user,
+            branch=order.branch,
+        )
+    except (ValueError, NegativeTreasuryConfirmationRequired) as exc:
+        raise RestaurantPostingError(str(exc)) from exc
+
+    document = RestaurantOrderReturn.objects.create(
+        order=order,
+        return_date=timezone.localdate(),
+        subtotal=refund_subtotal,
+        tax_total=refund_tax,
+        total=total,
+        reason=reason or "",
+        treasury_transaction=txn,
+    )
+    for line, quantity, line_subtotal, line_tax in refund_lines:
+        RestaurantOrderReturnLine.objects.create(
+            return_document=document,
+            order_line=line,
+            quantity=quantity,
+            subtotal=line_subtotal,
+            tax_total=line_tax,
+        )
+        line.returned_quantity = (line.returned_quantity or ZERO) + quantity
+        line.save(update_fields=["returned_quantity"])
+
+    fully_returned = bool(lines) and all(
+        (line.quantity or ZERO) - (line.returned_quantity or ZERO) <= 0
+        for line in RestaurantOrderLine.objects.filter(order=order)
+    )
+    order.status = (
+        RestaurantOrder.Status.RETURNED if (not lines or fully_returned) else RestaurantOrder.Status.PARTIALLY_RETURNED
+    )
+    order.save(update_fields=["status"])
+    return document

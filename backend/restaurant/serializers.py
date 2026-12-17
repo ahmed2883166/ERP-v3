@@ -4,7 +4,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import MenuItem, RestaurantOrder
+from .models import MenuItem, RestaurantOrder, RestaurantOrderLine
 
 
 class MenuItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -21,16 +21,62 @@ class MenuItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         read_only_fields = ["company"]
 
 
+class RestaurantOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """بند طلب: الكمية والسعر ونسبة الضريبة، والإجمالي والضريبة محسوبان للقراءة."""
+
+    quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        min_value=Decimal("0.001"),
+        error_messages={"min_value": "كمية البند يجب أن تكون أكبر من صفر."},
+    )
+    unit_price = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "سعر الوحدة لا يكون سالبًا."},
+    )
+    tax_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        error_messages={"min_value": "نسبة الضريبة لا تكون سالبة.", "max_value": "نسبة الضريبة لا تتجاوز 100%."},
+    )
+    line_subtotal = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    line_tax = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = RestaurantOrderLine
+        fields = [
+            "id",
+            "menu_item",
+            "description",
+            "quantity",
+            "unit_price",
+            "tax_rate",
+            "returned_quantity",
+            "line_subtotal",
+            "line_tax",
+        ]
+        read_only_fields = ["returned_quantity", "line_subtotal", "line_tax"]
+
+
 class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     total_amount = serializers.DecimalField(
         max_digits=15,
         decimal_places=2,
         min_value=Decimal("0"),
+        required=False,
         error_messages={"min_value": "إجمالي الطلب لا يكون سالبًا."},
     )
-
-    # علامة صريحة في كل استجابة: هذا موديول مثال، وطلب الطاولة لا يُنشئ
-    # قيدًا محاسبيًا (الحالة PAID حالة طلب فقط، لا ترحيل لدفتر الأستاذ).
+    subtotal = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    tax_total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    lines = RestaurantOrderLineSerializer(many=True, required=False)
+    returns = serializers.SerializerMethodField()
+    # علامة صريحة في كل استجابة: الموديول مسجَّل كموديول مثال في سجل
+    # الموديولات، لكن «مدفوع» يرحّل قبضًا وقيده فعليًا (إيراد + ضريبة
+    # بنود)، والمرتجع يعكس نصيبه — والملاحظة تشرح ذلك للمستخدم.
     is_demo = serializers.SerializerMethodField()
     accounting_note = serializers.SerializerMethodField()
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
@@ -44,20 +90,74 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "branch_name",
             "table_number",
             "status",
+            "lines",
+            "subtotal",
+            "tax_total",
             "total_amount",
+            "returns",
             "notes",
             "created_at",
             "is_demo",
             "accounting_note",
         ]
-        read_only_fields = ["company", "created_at", "is_demo", "accounting_note"]
+        read_only_fields = ["company", "created_at", "is_demo", "accounting_note", "returns"]
+
+    def get_returns(self, obj):
+        return [
+            {
+                "id": document.pk,
+                "return_date": str(document.return_date),
+                "subtotal": str(document.subtotal),
+                "tax_total": str(document.tax_total),
+                "total": str(document.total),
+                "reason": document.reason,
+            }
+            for document in obj.returns.all()
+        ]
 
     def get_is_demo(self, obj):
         return True
 
     def get_accounting_note(self, obj):
         return (
-            "موديول مثال: الإجمالي مكتوب يدويًا بلا بنود. عند تحويل الطلب إلى "
-            "«مدفوع» يُنشأ قبض خزينة للفرع بقيده (مدين الخزينة / دائن إيرادات "
-            "المبيعات 4000) مرة واحدة، بلا ضريبة لأن الطلب بلا بنود."
+            "عند تحويل الطلب إلى «مدفوع» يُنشأ قبض خزينة بقيده مرة واحدة: مدين خزينة فرع الطلب / "
+            "دائن 4000 بالإجمالي قبل الضريبة / دائن 2100 بضريبة البنود. الطلب بلا فرع لا يُقبض له. "
+            "المرتجع الجزئي يعكس نصيب البنود المرتجعة من نفس الخزينة."
         )
+
+    def _replace_lines(self, order, lines):
+        if lines is None:
+            return
+        order.lines.all().delete()
+        for row in lines:
+            RestaurantOrderLine.objects.create(
+                order=order,
+                menu_item=row.get("menu_item"),
+                description=row.get("description") or "",
+                quantity=row.get("quantity") or Decimal("1"),
+                unit_price=row.get("unit_price") or Decimal("0"),
+                tax_rate=row.get("tax_rate") or Decimal("0"),
+            )
+        self._refresh_totals(order)
+
+    def _refresh_totals(self, order):
+        from .services import order_totals
+
+        subtotal, tax = order_totals(order)
+        order.subtotal = subtotal
+        order.tax_total = tax
+        order.total_amount = subtotal + tax
+        order.save(update_fields=["subtotal", "tax_total", "total_amount"])
+
+    def create(self, validated_data):
+        lines = validated_data.pop("lines", None)
+        order = super().create(validated_data)
+        if lines is not None:
+            self._replace_lines(order, lines)
+        return order
+
+    def update(self, instance, validated_data):
+        lines = validated_data.pop("lines", None)
+        order = super().update(instance, validated_data)
+        self._replace_lines(order, lines)
+        return order

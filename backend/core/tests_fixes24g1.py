@@ -17,19 +17,25 @@ from retail.models import Product
 
 
 class CompanyBoundaryFixes24g1Tests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.other = create_company_with_setup(name="شركة أخرى", currency_code="EGP", country="EG")
-        seed_default_chart(self.other)
-        self.other_branch = self.other.branches.filter(is_main=True).first()
-        self.today = datetime.date.today()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.other = create_company_with_setup(name="شركة أخرى", currency_code="EGP", country="EG")
+        seed_default_chart(cls.other)
+        cls.other_branch = cls.other.branches.filter(is_main=True).first()
+        cls.today = datetime.date.today()
         request = APIRequestFactory().get("/")
-        request.user = self.admin
-        self.context = {"request": request}
-        self.doctor = Employee.objects.create(
-            company=self.company, branch=self.branch, code="D1", full_name_ar="طبيب", hire_date=self.today
+        request.user = cls.admin
+        cls.context = {"request": request}
+        cls.doctor = Employee.objects.create(
+            company=cls.company, branch=cls.branch, code="D1", full_name_ar="طبيب", hire_date=cls.today
         )
-        self.patient = Patient.objects.create(company=self.company, name="مريضنا")
+        cls.patient = Patient.objects.create(company=cls.company, name="مريضنا")
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other.refresh_from_db()
+        self.other_branch.refresh_from_db()
 
     def test_visit_patient_other_company_refused(self):
         foreign = Patient.objects.create(company=self.other, name="مريض آخر")

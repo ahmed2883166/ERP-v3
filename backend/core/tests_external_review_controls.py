@@ -28,11 +28,14 @@ from permissions.services import assign_role, seed_default_roles
 class PreventSelfApprovalGuardTests(TestCase):
     """CR-01: إعداد فصل الأدوار لا يغيّره إلا المشرف العام، والتغيير يُسجَّل."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.url = f"/api/core/companies/{cls.company.pk}/"
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.url = f"/api/core/companies/{self.company.pk}/"
 
     def _superuser_client(self):
         root = User.objects.create_superuser(
@@ -115,11 +118,16 @@ class PreventSelfApprovalGuardTests(TestCase):
 class FiscalYearDeleteGuardTests(TestCase):
     """CR-02: حذف سنة مالية لا يمر فوق قيود مرحّلة أو فترات مقفلة."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.fy = create_fiscal_year(cls.company, 2024)
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.fy = create_fiscal_year(self.company, 2024)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.fy.refresh_from_db()
 
     def _delete(self, fy):
         return self.client.delete(f"/api/core/fiscal-years/{fy.pk}/")
@@ -194,12 +202,17 @@ class ClosedFiscalYearDeleteTests(TestCase):
 class FiscalYearDateChangeGuardTests(TestCase):
     """CR-03: تعديل حدود السنة لا يترك قيودًا مرحّلة خارج الفترات."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.fy = create_fiscal_year(cls.company, 2024)
+        cls.url = f"/api/core/fiscal-years/{cls.fy.pk}/"
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.fy = create_fiscal_year(self.company, 2024)
-        self.url = f"/api/core/fiscal-years/{self.fy.pk}/"
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.fy.refresh_from_db()
 
     def test_shrinking_year_below_posted_entry_is_refused(self):
         post_journal(
@@ -233,11 +246,14 @@ class FiscalYearDateChangeGuardTests(TestCase):
 class CompanyDeleteGuardTests(TestCase):
     """CR-04: حذف الشركة للمشرف العام وحده، ورفض مفهوم بدل 500."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.url = f"/api/core/companies/{cls.company.pk}/"
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.url = f"/api/core/companies/{self.company.pk}/"
 
     def _superuser_client(self):
         root = User.objects.create_superuser(

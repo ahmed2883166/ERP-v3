@@ -129,9 +129,10 @@ class CountryFeatureRuleTests(TestCase):
 class CompanyMenusByCountryTests(TestCase):
     """القوائم التي تصل للواجهة فعلًا (الواجهة تبنيها من /api/modules/my-menus/)."""
 
-    def setUp(self):
-        self.eg_company, self.eg_user = make_company("EG", username="eg_admin")
-        self.sa_company, self.sa_user = make_company("SA", username="sa_admin")
+    @classmethod
+    def setUpTestData(cls):
+        cls.eg_company, cls.eg_user = make_company("EG", username="eg_admin")
+        cls.sa_company, cls.sa_user = make_company("SA", username="sa_admin")
 
     def _paths(self, company):
         return {m["path"] for m in get_company_menus(company)}

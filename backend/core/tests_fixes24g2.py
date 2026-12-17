@@ -14,19 +14,24 @@ from retail.models import Product
 
 
 class Fixes24g2Tests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.supplier = Supplier.objects.create(company=self.company, name="مورد")
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورد")
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def test_unknown_field_refused(self):
         r = self.client.post("/api/core/branches/", {"name": "فرع", "bogus_field": 1}, format="json")

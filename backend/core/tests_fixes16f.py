@@ -13,21 +13,22 @@ from retail.models import Product
 
 
 class BranchAllPermissionTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.sales = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.sales = User.objects.create_user(
             username="sales1",
             password="pass12345",
             role=User.Role.SALES,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        roles = {r.code: r for r in Role.objects.filter(company=self.company)}
-        assign_role(self.sales, roles["sales"], self.company, self.branch)
-        for branch, sku in ((self.branch, "A1"), (self.branch2, "A2")):
+        roles = {r.code: r for r in Role.objects.filter(company=cls.company)}
+        assign_role(cls.sales, roles["sales"], cls.company, cls.branch)
+        for branch, sku in ((cls.branch, "A1"), (cls.branch2, "A2")):
             Product.objects.create(
-                company=self.company,
+                company=cls.company,
                 name=f"صنف {sku}",
                 sku=sku,
                 purchase_price=Decimal("50"),
@@ -36,9 +37,13 @@ class BranchAllPermissionTests(TestCase):
             )
         from retail.models import Stock
 
-        products = list(Product.objects.filter(company=self.company).order_by("sku"))
-        Stock.objects.create(company=self.company, branch=self.branch, product=products[0], quantity=Decimal("10"))
-        Stock.objects.create(company=self.company, branch=self.branch2, product=products[1], quantity=Decimal("5"))
+        products = list(Product.objects.filter(company=cls.company).order_by("sku"))
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=products[0], quantity=Decimal("10"))
+        Stock.objects.create(company=cls.company, branch=cls.branch2, product=products[1], quantity=Decimal("5"))
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.sales.refresh_from_db()
 
     def _stock_branches(self, user, header):
         client = APIClient()
@@ -79,13 +84,12 @@ class BranchAllPermissionTests(TestCase):
 
 
 class PaginationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.admin)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
         Product.objects.bulk_create(
             Product(
-                company=self.company,
+                company=cls.company,
                 name=f"صنف {i}",
                 sku=f"P{i:04d}",
                 purchase_price=Decimal("10"),
@@ -94,6 +98,10 @@ class PaginationTests(TestCase):
             )
             for i in range(105)
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
 
     def test_default_pagination_100(self):
         resp = self.client.get("/api/retail/products/", format="json")

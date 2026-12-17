@@ -13,10 +13,15 @@ from core.tests_branch_scoping import make_company
 
 
 class Fixes18ATests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.other = create_company_with_setup(name="شركة أخرى", currency_code="EGP", country="EG")
+        seed_default_chart(cls.other)
+
     def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.other = create_company_with_setup(name="شركة أخرى", currency_code="EGP", country="EG")
-        seed_default_chart(self.other)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other.refresh_from_db()
 
     def _client(self, user):
         client = APIClient()

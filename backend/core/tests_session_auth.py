@@ -58,8 +58,9 @@ class SessionSettingsTests(TestCase):
 
 
 class WebLoginTests(TestCase):
-    def setUp(self):
-        self.user = make_user()
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
 
     def test_web_login_returns_no_token_and_sets_a_session_cookie(self):
         client = APIClient()
@@ -102,8 +103,9 @@ class WebLoginTests(TestCase):
 
 
 class NonBrowserClientsKeepTheTokenTests(TestCase):
-    def setUp(self):
-        self.user = make_user()
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
 
     def test_login_without_the_web_header_returns_a_token(self):
         client = APIClient()
@@ -129,8 +131,9 @@ class NonBrowserClientsKeepTheTokenTests(TestCase):
 
 
 class RollbackSwitchTests(TestCase):
-    def setUp(self):
-        self.user = make_user()
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
 
     @override_settings(WEB_SESSION_AUTH=False)
     def test_switch_off_returns_the_old_token_behaviour_to_the_web_client(self):
@@ -158,8 +161,9 @@ class RollbackSwitchTests(TestCase):
 class CsrfTests(TestCase):
     """الطلب غير الآمن بلا شهادة CSRF يُرفض — وهذا يشمل الدخول نفسه."""
 
-    def setUp(self):
-        self.user = make_user()
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
 
     def test_login_without_the_csrf_cookie_is_refused(self):
         client = APIClient(enforce_csrf_checks=True)
@@ -188,8 +192,9 @@ class CsrfTests(TestCase):
 
 
 class PasswordChangeTests(TestCase):
-    def setUp(self):
-        self.user = make_user()
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
 
     def _change(self, client, current=OLD_PASSWORD, new=NEW_PASSWORD):
         # الواجهة تعلن نفسها في كل طلب، فتردّ بجلسة لا برمز.
@@ -245,8 +250,9 @@ class PasswordChangeTests(TestCase):
 class SessionExchangeTests(TestCase):
     """ترحيل من له رمز في المتصفح: جلسة تُفتح، والرمز يُمسح بعد إثباتها."""
 
-    def setUp(self):
-        self.user = make_user()
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
 
     def test_token_is_exchanged_for_a_working_session(self):
         token = login(APIClient(), web=False).data["token"]

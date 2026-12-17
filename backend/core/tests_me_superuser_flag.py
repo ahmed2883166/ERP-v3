@@ -14,8 +14,11 @@ from retail.tests import make_company
 
 
 class UserSuperuserFlagTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.admin = make_company()
         self.client = APIClient()
 
     def test_me_reports_the_flag_for_a_company_admin(self):

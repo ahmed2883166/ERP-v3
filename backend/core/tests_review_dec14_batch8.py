@@ -37,12 +37,15 @@ def _make_company(name):
 class CrossCompanyBranchTests(TestCase):
     """البند 11: فرع من شركة أخرى يُرفض ولو كان المستخدم صاحب كل الفروع."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = _make_company("شركة أ")
+        cls.other_company, cls.other_branch, _ = _make_company("شركة ب")
+        cls.cash = get_account(cls.company, "1000")
+
     def setUp(self):
-        self.company, self.branch, self.user = _make_company("شركة أ")
-        self.other_company, self.other_branch, _ = _make_company("شركة ب")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.cash = get_account(self.company, "1000")
 
     def test_create_with_a_branch_from_another_company_is_rejected(self):
         resp = self.client.post(
@@ -67,11 +70,14 @@ class CompanyLogoContentTests(TestCase):
         b"\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
     )
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = _make_company("شركة الشعار")
+        cls.url = f"/api/core/companies/{cls.company.pk}/logo/"
+
     def setUp(self):
-        self.company, self.branch, self.user = _make_company("شركة الشعار")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.url = f"/api/core/companies/{self.company.pk}/logo/"
 
     def test_svg_declared_as_png_is_rejected(self):
         upload = SimpleUploadedFile(

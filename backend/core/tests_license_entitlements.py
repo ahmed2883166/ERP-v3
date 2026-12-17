@@ -53,17 +53,18 @@ class LicenseEntitlementTests(TestCase):
         super().setUpClass()
         cls.private, cls.public_pem = _new_keypair()
 
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.license_path = Path(self._tmp.name) / "license" / "license.json"
-        self._patch = override_settings(
+    @classmethod
+    def setUpTestData(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.license_path = Path(cls._tmp.name) / "license" / "license.json"
+        cls._patch = override_settings(
             TESTING=False,
             LICENSE_ENFORCEMENT=True,
-            LICENSE_FILE=str(self.license_path),
+            LICENSE_FILE=str(cls.license_path),
         )
-        self._patch.enable()
-        self._pem = entitlements.PUBLIC_KEY_PEM
-        entitlements.PUBLIC_KEY_PEM = self.public_pem
+        cls._patch.enable()
+        cls._pem = entitlements.PUBLIC_KEY_PEM
+        entitlements.PUBLIC_KEY_PEM = cls.public_pem
 
     def tearDown(self):
         entitlements.PUBLIC_KEY_PEM = self._pem

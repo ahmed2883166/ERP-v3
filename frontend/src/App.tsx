@@ -126,6 +126,24 @@ const RoutePricesPage = lazy(() => import("./pages/logistics").then((m) => ({ de
 const CommissionTypesPage = lazy(() =>
   import("./pages/logistics/commissionTypes").then((m) => ({ default: m.CommissionTypesPage })),
 );
+const TradeShipmentsPage = lazy(() =>
+  import("./pages/foreigntrade").then((m) => ({ default: m.TradeShipmentsPage })),
+);
+const TradeShipmentFormPage = lazy(() =>
+  import("./pages/foreigntrade").then((m) => ({ default: m.TradeShipmentFormPage })),
+);
+const TradeShipmentDetailPage = lazy(() =>
+  import("./pages/foreigntrade").then((m) => ({ default: m.TradeShipmentDetailPage })),
+);
+const TradeLettersOfCreditPage = lazy(() =>
+  import("./pages/foreigntrade").then((m) => ({ default: m.TradeLettersOfCreditPage })),
+);
+const TradeCustomsPage = lazy(() =>
+  import("./pages/foreigntrade").then((m) => ({ default: m.TradeCustomsPage })),
+);
+const TradeProfitabilityPage = lazy(() =>
+  import("./pages/foreigntrade").then((m) => ({ default: m.TradeProfitabilityPage })),
+);
 const OwnerSettlementsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.OwnerSettlementsPage })));
 const LogisticsClaimsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.ClaimsPage })));
 const LogisticsReportsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.LogisticsReportsPage })));
@@ -1143,6 +1161,15 @@ export default function App() {
                   <Route path="/logistics/waybills/from-shipment" element={<WaybillFromShipmentPage />} />
                   <Route path="/logistics/route-prices" element={<RoutePricesPage />} />
                   <Route path="/logistics/commission-types" element={<CommissionTypesPage />} />
+                  <Route path="/foreigntrade/shipments" element={<TradeShipmentsPage />} />
+                  <Route path="/foreigntrade/shipments/new" element={<TradeShipmentFormPage />} />
+                  <Route path="/foreigntrade/shipments/:id" element={<TradeShipmentDetailPage />} />
+                  <Route path="/foreigntrade/shipments/:id/edit" element={<TradeShipmentFormPage />} />
+                  <Route path="/foreigntrade/lcs" element={<TradeLettersOfCreditPage />} />
+                  <Route path="/foreigntrade/lcs/new" element={<TradeLettersOfCreditPage />} />
+                  <Route path="/foreigntrade/lcs/:id/edit" element={<TradeLettersOfCreditPage />} />
+                  <Route path="/foreigntrade/customs" element={<TradeCustomsPage />} />
+                  <Route path="/foreigntrade/profitability" element={<TradeProfitabilityPage />} />
                   <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/owner-settlements/new" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/owner-settlements/movements" element={<OwnerSettlementsPage />} />

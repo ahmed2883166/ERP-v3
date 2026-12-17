@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# مخرجات بناء معاينة الشاشات (preview/vite.config.ts) — لا تُرفع
+preview-dist/

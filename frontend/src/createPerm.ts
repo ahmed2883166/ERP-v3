@@ -26,6 +26,8 @@ export const CREATE_MODULE_BY_SEGMENT: Readonly<Record<string, string>> = {
   permissions: "permissions",
   core: "core",
   "import-export": "import_export",
+  // نشاط «استيراد وتصدير»: موديول foreigntrade — قسمه في المسار /foreigntrade.
+  foreigntrade: "foreigntrade",
 };
 
 const CREATE_PERMISSIONS_BY_PATH: Readonly<Record<string, readonly string[]>> = {

@@ -59,6 +59,7 @@ MODULE_APPS = [
     "medical",
     "contracting",
     "restaurant",  # موديول مثال (is_demo) — إضافة نشاط جديد في خطوتين، بلا محاسبة
+    "foreigntrade",  # استيراد وتصدير — شحنات وتكلفة واقعة وجمارك واعتمادات مستندية.
 ]
 
 
@@ -111,6 +112,12 @@ ACTIVITIES = [
         "name_ar": "مقاولات",
         "name_en": "Contracting",
         "description_ar": "مشاريع وعقود ومقايسات ومستخلصات ومقاولو باطن",
+    },
+    {
+        "code": "foreigntrade",
+        "name_ar": "استيراد وتصدير",
+        "name_en": "Import & Export",
+        "description_ar": "شحنات وبوالص واعتمادات مستندية وتجميع تكلفة واقعة وجمارك وربحية الشحنة",
     },
     {
         "code": "restaurant",

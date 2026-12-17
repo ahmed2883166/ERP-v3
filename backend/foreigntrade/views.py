@@ -1,0 +1,349 @@
+"""واجهات الاستيراد والتصدير — الانتقالات والترحيل عبر services.py فقط."""
+
+import datetime
+import functools
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.filters import SearchFilter
+from rest_framework.response import Response
+
+from core.list_filters import filter_by_date_range, filter_by_status
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    branch_from_request,
+    company_from_request,
+    write_branch_from_request,
+)
+from retail.serializers import SalesInvoiceSerializer
+
+from .models import CustomsDeclaration, LetterOfCredit, Shipment, ShipmentCost, ShipmentLine
+from .serializers import (
+    CustomsDeclarationSerializer,
+    LetterOfCreditSerializer,
+    ShipmentCostSerializer,
+    ShipmentLineSerializer,
+    ShipmentSaleSerializer,
+    ShipmentSerializer,
+)
+from .services import (
+    allocate_costs,
+    arrive_shipment,
+    cancel_shipment,
+    create_invoice_from_shipment,
+    dispatch_shipment,
+    post_customs_declaration,
+    profitability_report,
+    receive_shipment,
+    shipment_profitability,
+)
+
+READ = ("foreigntrade", "view")
+CREATE = ("foreigntrade", "create")
+EDIT = ("foreigntrade", "edit")
+DELETE = ("foreigntrade", "delete")
+POST = ("foreigntrade", "post")
+REVERSE = ("foreigntrade", "reverse")
+APPROVE = ("foreigntrade", "approve")
+
+BASE_PERMISSIONS = {
+    "list": READ,
+    "retrieve": READ,
+    "create": CREATE,
+    "update": EDIT,
+    "partial_update": EDIT,
+    "destroy": DELETE,
+}
+
+
+def _trade_error(func):
+    """أخطاء الخدمة (عربية) تخرج 400 لا 500."""
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except DjangoValidationError as exc:
+            raise DRFValidationError(
+                exc.message_dict if hasattr(exc, "message_dict") else "؛ ".join(exc.messages)
+            ) from exc
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from exc
+
+    return wrapper
+
+
+def _int_param(value, field):
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise DRFValidationError({field: "قيمة غير صالحة."}) from exc
+
+
+def _parse_date(value, field):
+    if value in (None, ""):
+        return None
+    try:
+        return datetime.date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise DRFValidationError({field: "تاريخ غير صحيح."}) from exc
+
+
+def _fresh(serializer_class, obj):
+    obj.refresh_from_db()
+    if hasattr(obj, "_prefetched_objects_cache"):
+        obj._prefetched_objects_cache.clear()
+    return Response(serializer_class(obj).data)
+
+
+class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = (
+        Shipment.objects.select_related("branch", "supplier", "warehouse", "currency", "journal_entry")
+        .prefetch_related("lines__product", "costs", "sales__invoice")
+        .all()
+    )
+    serializer_class = ShipmentSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "reference", "bill_of_lading_no", "supplier__name", "origin_country", "arrival_port"]
+    permission_map = {
+        **BASE_PERMISSIONS,
+        "allocate": EDIT,
+        "dispatch": POST,
+        "arrive": POST,
+        "receive": POST,
+        "cancel": EDIT,
+        "profitability": READ,
+        "sales": READ,
+        "create_invoice": POST,
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "shipping_date")
+        for param, field in (("supplier", "supplier_id"), ("currency", "currency_id")):
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{field: _int_param(value, param)})
+        direction = self.request.query_params.get("direction")
+        if direction:
+            qs = qs.filter(direction=direction)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_destroy(self, instance):
+        if instance.received_at is not None or instance.sales.exists():
+            raise DRFValidationError("شحنة مستلمة أو صدرت منها فاتورة لا تُحذف — ألغِها بدل الحذف.")
+        if instance.status not in {Shipment.Status.DRAFT, Shipment.Status.CANCELLED}:
+            raise DRFValidationError("لا تُحذف إلا شحنة مسودة أو ملغاة.")
+        instance.delete()
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def allocate(self, request, pk=None):
+        shipment = self.get_object()
+        result = allocate_costs(shipment)
+        return Response(result)
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def dispatch(self, request, pk=None):
+        shipment = dispatch_shipment(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+        )
+        return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def arrive(self, request, pk=None):
+        shipment = arrive_shipment(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            arrival_date=_parse_date(request.data.get("arrival_date"), "arrival_date"),
+        )
+        return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def receive(self, request, pk=None):
+        shipment = self.get_object()
+        warehouse = None
+        warehouse_id = request.data.get("warehouse")
+        if warehouse_id:
+            from warehouses.models import Warehouse
+
+            warehouse = Warehouse.objects.filter(pk=warehouse_id, company=self.get_company()).first()
+            if warehouse is None:
+                raise DRFValidationError({"warehouse": "المخزن غير موجود في هذه الشركة."})
+        shipment = receive_shipment(
+            shipment.pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+            warehouse=warehouse,
+            movement_date=_parse_date(request.data.get("movement_date"), "movement_date"),
+        )
+        return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["post"])
+    @_trade_error
+    def cancel(self, request, pk=None):
+        shipment = cancel_shipment(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+        )
+        return _fresh(ShipmentSerializer, shipment)
+
+    @action(detail=True, methods=["get"])
+    def profitability(self, request, pk=None):
+        return Response(shipment_profitability(self.get_object()))
+
+    @action(detail=True, methods=["get"])
+    def sales(self, request, pk=None):
+        sales = self.get_object().sales.select_related("invoice").prefetch_related("lines__shipment_line__product")
+        return Response(ShipmentSaleSerializer(sales, many=True).data)
+
+    @action(detail=True, methods=["post"], url_path="create-invoice")
+    @_trade_error
+    def create_invoice(self, request, pk=None):
+        company = self.get_company()
+        customer = None
+        customer_id = request.data.get("customer")
+        if customer_id:
+            from partners.models import Customer
+
+            customer = Customer.objects.filter(pk=customer_id, company=company).first()
+            if customer is None:
+                raise DRFValidationError({"customer": "العميل غير موجود في هذه الشركة."})
+        invoice = create_invoice_from_shipment(
+            self.get_object().pk,
+            company=company,
+            lines=request.data.get("lines") or [],
+            actor=request.user,
+            customer=customer,
+            invoice_date=_parse_date(request.data.get("invoice_date"), "invoice_date"),
+            branch_scope=write_branch_from_request(request),
+            notes=request.data.get("notes") or "",
+        )
+        return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+
+
+class ShipmentLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = ShipmentLine.objects.select_related("product", "shipment").all()
+    serializer_class = ShipmentLineSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["product__name", "description"]
+    permission_map = {
+        **BASE_PERMISSIONS,
+    }
+    company_field = "shipment__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        shipment = self.request.query_params.get("shipment")
+        if shipment:
+            qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))
+        return qs
+
+
+class ShipmentCostViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = ShipmentCost.objects.select_related("shipment").all()
+    serializer_class = ShipmentCostSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["reference", "note"]
+    permission_map = {
+        **BASE_PERMISSIONS,
+    }
+    company_field = "shipment__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        shipment = self.request.query_params.get("shipment")
+        if shipment:
+            qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))
+        return qs
+
+
+class LetterOfCreditViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = LetterOfCredit.objects.select_related("supplier", "shipment", "currency").all()
+    serializer_class = LetterOfCreditSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "bank_name", "supplier__name"]
+    permission_map = {
+        **BASE_PERMISSIONS,
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "open_date")
+        shipment = self.request.query_params.get("shipment")
+        if shipment:
+            qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+
+
+class CustomsDeclarationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = CustomsDeclaration.objects.select_related("shipment", "journal_entry").all()
+    serializer_class = CustomsDeclarationSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["declaration_no", "customs_office", "shipment__number", "shipment__reference"]
+    permission_map = {
+        **BASE_PERMISSIONS,
+        "post_declaration": POST,
+    }
+    company_field = "shipment__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        shipment = self.request.query_params.get("shipment")
+        if shipment:
+            qs = qs.filter(shipment_id=_int_param(shipment, "shipment"))
+        return qs
+
+    def perform_destroy(self, instance):
+        if instance.status == CustomsDeclaration.Status.POSTED:
+            raise DRFValidationError("بيان مرحّل لا يُحذف — اعكس قيده أولًا.")
+        instance.delete()
+
+    @action(detail=True, methods=["post"], url_path="post")
+    @_trade_error
+    def post_declaration(self, request, pk=None):
+        declaration = post_customs_declaration(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=branch_from_request(request),
+        )
+        return _fresh(CustomsDeclarationSerializer, declaration)
+
+
+class ProfitabilityViewSet(viewsets.ViewSet):
+    """ربحية الشحنات — قراءة فقط."""
+
+    permission_map = {"list": READ}
+    filter_backends = [SearchFilter]
+
+    def list(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        ids = request.query_params.get("shipment")
+        shipment_ids = [_int_param(ids, "shipment")] if ids else None
+        return Response(profitability_report(company, shipment_ids=shipment_ids))

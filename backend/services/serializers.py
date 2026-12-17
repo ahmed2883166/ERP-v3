@@ -389,6 +389,7 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "amount",
             "hourly_rate",
             "tax_rate",
+            "bill_outside_subscription",
             "order_date",
             "scheduled_date",
             "checklist",

@@ -8,7 +8,11 @@
   الأساسي = سعر صاحب العربية − العمولة؛ الربح = العمولة.
 - مصروف على الشركة: يُضاف لفاتورة الشركة ويُمرر لصاحب العربية.
 - مصروف علينا: يُدفع لصاحب العربية وينقص الربح.
-- مصروف على صاحب العربية: خصم موثق عند التسوية فقط.
+- مصروف على صاحب العربية دفعه هو: تخفيض تكلفة الرحلة لا خصم مستحق
+  فقط — التكلفة الصافية هي ما ندفعه له فعلًا، والربح يزيد به، ويُثبت
+  ذلك عند التسليم لا عند التسوية حتى يقع في شهر الرحلة نفسه.
+- مصروف على صاحب العربية دفعناه نحن: يخرج من الخزينة على التكلفة،
+  ويُسترد من مستحقه عند التسوية فيُخفَّض به المصروف المسجل.
 لذلك: إجمالي الشركة قبل الضريبة = مستحق صاحب العربية قبل خصومات
 التسوية + الربح، بلا ازدواج.
 
@@ -182,7 +186,22 @@ def compute_waybill_amounts(waybill) -> dict:
     profit = money(profit - extras["USER"])
     owner_gross = money(base_entitlement + extras["CLIENT"] + extras["USER"])
     client_total = money(client_price + extras["CLIENT"])
-    if client_total != money(owner_gross + profit):
+    # مصروف على صاحب العربية دفعه هو بنفسه: لا يمر على خزينتنا ولا يدخل
+    # مستحقه، فيُخفَّض به ما ندفعه له فعلًا — تخفيض تكلفة الرحلة لا خصم
+    # مستحق فقط. الدفتر يفعل ذلك (دائن حساب التكلفة عند التسوية)، فحساب
+    # الربح هنا يجب أن يطابقه من لحظة التسليم لا أن يخالفه حتى التسوية.
+    owner_paid_extras = money(
+        sum(
+            (
+                money(charge.amount)
+                for charge in (waybill.extra_charges.all() if waybill.pk else [])
+                if charge.bearer == WaybillExtraCharge.Bearer.OWNER and charge.paid_by != "USER"
+            ),
+            ZERO,
+        )
+    )
+    profit = money(profit + owner_paid_extras)
+    if client_total != money(owner_gross + profit - owner_paid_extras):
         raise ValueError("حساب البوليصة غير متوازن: إجمالي الشركة لا يساوي مستحق صاحب العربية + الربح.")
     additions_subtotal = money(extras["CLIENT"] + extras["OWNER"] + extras["USER"])
     return {
@@ -193,6 +212,8 @@ def compute_waybill_amounts(waybill) -> dict:
         "base_entitlement": base_entitlement,
         "owner_gross": owner_gross,
         "client_total": client_total,
+        "owner_paid_extras": owner_paid_extras,
+        "net_owner_entitlement": money(owner_gross - owner_paid_extras),
         "extras": extras,
     }
 
@@ -346,16 +367,22 @@ def transition_waybill(
                 ZERO,
             )
             journal_lines = []
-            if amounts["owner_gross"] > 0:
+            # التكلفة الصافية: مصروف على صاحب العربية دفعه هو لم يُدفع من
+            # خزينتنا ولا يدخل مستحقه، فيُستبعد من التكلفة ومن الالتزام معًا
+            # من لحظة التسليم. قيده على الإجمالي ثم تخفيضه عند التسوية كان
+            # يؤجل تخفيض التكلفة إلى شهر لاحق ويُظهر ربح البوليصة أقل من
+            # ربح الدفتر.
+            net_entitlement = amounts["net_owner_entitlement"]
+            if net_entitlement > 0:
                 journal_lines.extend(
                     [
                         {
                             "account": cost_account,
-                            "debit": amounts["owner_gross"],
+                            "debit": net_entitlement,
                         },
                         {
                             "account": owner_payable_account,
-                            "credit": amounts["owner_gross"],
+                            "credit": net_entitlement,
                         },
                     ]
                 )
@@ -1330,8 +1357,13 @@ def create_owner_settlement(
     )
     if len(waybills) != len(ids):
         raise ValueError("إحدى البوالص غير موجودة لصاحب العربية هذا.")
+    # حسابات المستحق والتكلفة مربوطة بالشركة لا محفورة هنا.
+    owner_payable_account = linked_account(company, "owner_payable_account")
+    transport_cost_account = linked_account(company, "transport_cost_account")
     lines_data = []
     gross = withholding = owner_extras = commission = ZERO
+    posted_payable_total = ZERO
+    netted_extras = ZERO
     for waybill in waybills:
         if waybill.branch_id != (branch.pk if branch else None):
             raise ValueError("كل بوالص التسوية يجب أن تكون من نفس الفرع.")
@@ -1342,6 +1374,24 @@ def create_owner_settlement(
         withholding += money(waybill.withholding_amount)
         owner_extras += amounts["extras"]["OWNER"]
         commission += money(waybill.commission_amount)
+        # الالتزام المقيّد فعلًا في 2000 عند التسليم: بوالص ما قبل تخفيض
+        # التكلفة عند التسليم قُيّدت بالإجمالي، والجديدة بالصافي. التسوية
+        # تُقفل ما قُيّد فعلًا لا ما يُحسب نظريًا، فلا يبقى رصيد معلق
+        # في 2000 على بوالص قديمة.
+        posted_payable = amounts["net_owner_entitlement"]
+        if waybill.owner_journal_id:
+            posted_payable = money(
+                sum(
+                    (
+                        money(line.credit - line.debit)
+                        for line in waybill.owner_journal.lines.select_related("account").all()
+                        if line.account_id == owner_payable_account.pk
+                    ),
+                    ZERO,
+                )
+            )
+        posted_payable_total += posted_payable
+        netted_extras += money(amounts["owner_gross"] - posted_payable)
         lines_data.append((waybill, amounts))
     claims = _allocation_items(claim_items, OwnerClaim, company, owner)
     for claim, _amount in claims:
@@ -1423,20 +1473,22 @@ def create_owner_settlement(
         waybill.save(update_fields=["settlement", "settled_at", "status", "updated_at"])
 
     # حسابات المستحق والتكلفة مربوطة بالشركة لا محفورة هنا.
-    owner_payable_account = linked_account(company, "owner_payable_account")
-    transport_cost_account = linked_account(company, "transport_cost_account")
     journal_lines = []
-    debit_2000 = money(withholding + owner_extras + claims_total + custody_total + advances_total)
+    # الخصم من 2000 يُقفل الالتزام المقيّد عند التسليم ناقص الصافي المدفوع؛
+    # والرصيد المتبقي يُوزّع: احتجاز إلى 2320، ومصروف على صاحب العربية
+    # دفعناه نحن يُخفَّض به المصروف المسجل، والمطالبات/العهد/الدفعات
+    # المقدمة إلى حساباتها. المصروف الذي دفعه هو لم يُقيَّد في 2000 أصلًا.
+    cost_credit = money(owner_extras - netted_extras)
+    debit_2000 = money(posted_payable_total - net_paid)
     if debit_2000 > 0:
         journal_lines.append({"account": owner_payable_account, "debit": debit_2000})
         if withholding > 0:
             journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding})
-        if owner_extras > 0:
-            # مصروفات على صاحب العربية تُخصم من مستحقه: هي لم تدخل في
-            # مستحقه الإجمالي (owner_gross لا يشملها)، فيُخفَّض بها المصروف
-            # المسجل — لا إيراد وهمي في 4200 سواء دفعناها نحن أم دفعها هو.
-            # تكلفة البوليصة تساوي ما يُدفع فعلًا: الإجمالي ناقص ما يتحمله هو.
-            journal_lines.append({"account": transport_cost_account, "credit": owner_extras})
+        if cost_credit > 0:
+            # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة
+            # فعلًا، فيُسترد من مستحقه ويُخفَّض به المصروف المسجل — لا إيراد
+            # وهمي في 4200.
+            journal_lines.append({"account": transport_cost_account, "credit": cost_credit})
         # تجميع المطالبات حسب وجهتها حتى لا تتكرر سطور الحساب نفسه بلا داع.
         claim_by_destination = {}
         for claim, amount in applied["claims"]:
@@ -2602,11 +2654,20 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     # الفترة كلها (حتى مصروف رحلة خارج الفترة)، فحسابها من جدول الرحلات
     # كان يُسقط ذلك المصروف فتظهر الإجماليات أقل من مجموع العربيات
     # (فرق 1,000 في مراجعة 14/12). جدول الرحلات يبقى يعرض كل مصروفات
-    # رحلته كما هو موثّق أعلاه.
+    # رحلته كما هو موثّق أعلاه، والفرق بين الأساسين يظهر صريحًا في
+    # reconciliation بدل أن يُترك للقارئ يجمّع الجدول ويقارن بالإجمالي.
     total_revenue = money(sum((Decimal(row["revenue"]) for row in by_vehicle), ZERO))
     total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_vehicle), ZERO))
     total_distance = sum((Decimal(row["distance_km"]) for row in by_vehicle), ZERO)
     total_profit = money(total_revenue - total_expenses)
+    trip_basis_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_trip), ZERO))
+    period_expense_ids = {expense.pk for expense in period_expenses}
+    outside_period = [
+        expense
+        for expenses in all_trip_expenses.values()
+        for expense in expenses
+        if expense.pk not in period_expense_ids
+    ]
     return {
         "date_from": str(date_from) if date_from else "",
         "date_to": str(date_to) if date_to else "",
@@ -2622,6 +2683,24 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         },
         "by_trip": by_trip,
         "by_vehicle": by_vehicle,
+        # قرار محاسبي موثق (بند ٤٣، مراجعة ١٦/١٢): الأساسان يقيسان
+        # شيئين مختلفين ولا يُوحّدان — ربح الرحلة = إيرادها ناقص تكلفتها
+        # كاملة (تكلفة الأمر)، وربح الفترة = إيراد رحلات الفترة ناقص
+        # مصروفات الفترة (تكلفة الفترة). توحيدهما يُسقط تكلفة رحلة من
+        # ربحها أو يُقحم تكلفة رحلة أخرى في ربح الفترة.
+        "basis": "two-bases",
+        "basis_note": (
+            "جدول «ربحية كل رحلة» يجمع كل مصروفات الرحلة حتى ما سُجّل خارج الفترة "
+            "(تكلفة الرحلة كاملة)، و«إجمالي الفترة» و«تكلفة الكيلومتر لكل عربية» "
+            "يجمعان مصروفات الفترة وحدها (تكلفة الفترة). الرقمان يختلفان عمدًا لأنهما "
+            "يجيبان سؤالين مختلفين: هل كسبت هذه الرحلة؟ وماذا كسبت العربيات هذا الشهر؟"
+        ),
+        "reconciliation": {
+            "trip_basis_expenses": str(trip_basis_expenses),
+            "period_basis_expenses": str(total_expenses),
+            "difference": str(money(total_expenses - trip_basis_expenses)),
+            "expenses_outside_period": len(outside_period),
+        },
     }
 
 

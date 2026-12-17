@@ -1,8 +1,12 @@
 """مصروفات البوليصة على صاحب العربية: تُخفّض التكلفة، ولا تُسجَّل إيرادًا.
 
-المصروف الذي يتحمله صاحب العربية لم يدخل في مستحقه الإجمالي (owner_gross)،
-فيُخصم من مستحقه في التسوية ويُخفَّض به المصروف المسجل — لا يُقيَّد في 4200
-كإيراد وهمي يضخّم الربح (LG-03).
+المصروف الذي يتحمله صاحب العربية لم يدخل في مستحقه الإجمالي (owner_gross).
+- دفعه هو بنفسه: لا يخرج من خزينتنا، فتكلفة الرحلة هي الصافي الذي ندفعه له،
+  وتُثبت عند التسليم (قرار مراجعة ١٦/١٢، بند ٤٢) فيطابق ربح البوليصة
+  ربح الدفتر ولا يتأجل تخفيض التكلفة إلى شهر التسوية.
+- دفعناه نحن: خرج من الخزينة على التكلفة فعلًا، فيُسترد من مستحقه في
+  التسوية ويُخفَّض به المصروف المسجل (LG-04).
+في الحالتين لا يُقيَّد في 4200 كإيراد وهمي يضخّم الربح (LG-03).
 """
 
 from decimal import Decimal
@@ -28,8 +32,9 @@ class OwnerBorneExtraTests(LogisticsBase):
         # أرقام البوليصة لا تتغير: المصروف على صاحب العربية ليس جزءًا من مستحقه.
         self.assertEqual(delivered["owner_gross"], "9000.00")
         self.assertEqual(delivered["grand_total"], "10000.00")
-        self.assertEqual(delivered["profit_amount"], "1000.00")
-        self.assertEqual(self.gl("6100"), Decimal("9000.00"))
+        # دفعه هو: تكلفة الرحلة 8,700 وربحها 1,300 من التسليم — لا 1,000.
+        self.assertEqual(delivered["profit_amount"], "1300.00")
+        self.assertEqual(self.gl("6100"), Decimal("8700.00"))
         self.assertEqual(self.gl("4200"), Decimal("0.00"))
         self.assertEqual(self.gl("2120"), Decimal("0.00"))
 
@@ -68,7 +73,7 @@ class OwnerBorneExtraTests(LogisticsBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["owner_gross"], "9000.00")
         self.assertEqual(resp.data["grand_total"], "10000.00")
-        self.assertEqual(resp.data["profit_amount"], "1000.00")
+        self.assertEqual(resp.data["profit_amount"], "1300.00")
 
     def test_owner_extra_paid_by_us_still_recovers_expense_only(self):
         self.route_price(price="10000")

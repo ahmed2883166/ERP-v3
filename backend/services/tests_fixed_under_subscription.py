@@ -1,8 +1,9 @@
-"""أمر بمبلغ ثابت تحت اشتراك شهري: يظهر في التقرير ولا تتغير الفوترة (SV-02).
+"""أمر بمبلغ ثابت تحت اشتراك شهري: الاشتراك يغطيه إلا إذا كان خارج نطاقه.
 
-دورة العقد تغطي الخدمة بالاشتراك، والأمر لا يُفوتر منفردًا — فمبلغه
-الثابت يبقى خارج أي فاتورة. هل يُفوتر فوق الاشتراك؟ قرار محاسبي مفتوح،
-فالتقرير يعرض المبلغ المعلّق بوضوح ولا يغيّر التوليد.
+dورة العقد تغطي الخدمة بالاشتراك، والأمر لا يُفوتر منفردًا (قرار ١٦/١٢،
+بند ٤٤: لا فوترة مزدوجة). الأمر الذي يخرج عن نطاق العقد يُعلَّم بخانة
+«خارج نطاق الاشتراك» فيُفوتر بقيمته كالتزام أداء منفصل، والتقرير يعرض
+قيمة العمل المغطى بوضوح حتى لا يضيع عمل بلا متابعة.
 """
 
 import datetime
@@ -59,3 +60,32 @@ class FixedAmountUnderSubscriptionReportTests(ServicesBase):
         resp = self.client.get("/api/services/reports/")
         self.assertEqual(resp.data["fixed_under_subscription"], [])
         self.assertEqual(resp.data["fixed_under_subscription_total"], "0.00")
+
+
+class FixedUnderSubscriptionNoDoubleBillingTests(ServicesBase):
+    """قرار مراجعة ١٦/١٢، بند ٤٤: الاشتراك يغطي الخدمة فلا فوترة مزدوجة.
+
+    العقد الشهري هو مقابل الخدمة في الفترة، والفاتورة تُصدر مرة واحدة لقيمة
+    الاشتراك؛ إضافة مبلغ الأمر فوقها تجعل العميل يدفع مقابل الخدمة نفسها
+    مرتين. لذلك يُرفض فوترة الأمر منفردًا، ويبقى المبلغ ظاهرًا في التقرير
+    كقيمة عمل مغطى لا كمستحق على العميل.
+    """
+
+    def test_order_under_monthly_contract_is_not_invoiced_on_top(self):
+        contract = self.make_contract(
+            title="اشتراك صيانة شهري",
+            billing_mode="MONTHLY",
+            price="3000",
+            start_date=str(self.today.replace(day=1)),
+            billing_day=1,
+        )
+        self.activate_contract(contract["id"])
+        order = self.make_order(contract=contract["id"], customer=None, branch=None, amount="1500", hourly_rate="0")
+        self.run_order_to_done(order["id"], actual_hours="0")
+        resp = self.client.post(
+            "/api/services/orders/create-invoice/",
+            {"order_ids": [order["id"]]},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("اشتراك شهري", str(resp.data))

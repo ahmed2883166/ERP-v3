@@ -140,7 +140,7 @@ class LoanDisbursementTreasuryReversalTests(HrTestBase):
 
     def test_treasury_screen_reversal_is_refused_and_points_at_the_loan_screen(self):
         loan = self._disbursed_loan()
-        with self.assertRaisesMessage(ValueError, "اعكس المستند من شاشات الموارد البشرية"):
+        with self.assertRaisesMessage(ValueError, "اعكس أو ألغِ المستند من شاشات الموارد البشرية"):
             reverse_treasury_transaction(loan.disbursement_transaction, created_by=self.user)
         loan.refresh_from_db()
         self.cash.refresh_from_db()

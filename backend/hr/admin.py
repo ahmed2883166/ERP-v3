@@ -26,11 +26,21 @@ admin.site.register(Department)
 admin.site.register(JobGrade)
 admin.site.register(JobPosition)
 admin.site.register(Employee)
+
+
+@admin.register(AttendanceRecord)
+class AttendanceRecordAdmin(admin.ModelAdmin):
+    """أي تعديل من شاشة الإدارة تصحيح يدوي: يُوسم فلا يطمسه تجميع البصمات."""
+
+    def save_model(self, request, obj, form, change):
+        obj.manual_override = True
+        super().save_model(request, obj, form, change)
+
+
 admin.site.register(EmployeeContract)
 admin.site.register(EmployeeSalaryHistory)
 admin.site.register(PayrollComponent)
 admin.site.register(EmployeeComponent)
-admin.site.register(AttendanceRecord)
 admin.site.register(LeaveRequest)
 admin.site.register(EmployeeLoan)
 admin.site.register(LoanInstallment)

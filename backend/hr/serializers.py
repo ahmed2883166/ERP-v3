@@ -548,7 +548,37 @@ class AttendanceSerializer(ValidatedModelSerializer):
             "friday_worked",
             "late_minutes",
             "notes",
+            "manual_override",
         ]
+        read_only_fields = ["manual_override"]
+
+    # أي إنشاء أو تعديل من هذه الواجهة كتابة بشرية: يُوسم السجل
+    # بـ«تصحيح يدوي» فلا يطمسه تجميع البصمات لاحقًا. الحقل للقراءة فقط
+    # في الـAPI — يُضبط هنا لا من جسم الطلب، حتى لا يُلغي عميلٌ الوسم.
+    def create(self, validated_data):
+        validated_data["manual_override"] = True
+        return super().create(validated_data)
+
+    # الحقول المؤثرة على الحضور المحتسب: تغيّر أي منها وسم التصحيح اليدوي.
+    # تعديل الملاحظات وحدها لا يقفل اليوم أمام البصمات.
+    TIME_AFFECTING_FIELDS = (
+        "employee",
+        "work_date",
+        "status",
+        "worked_hours",
+        "overtime_hours",
+        "friday_worked",
+        "late_minutes",
+    )
+
+    def update(self, instance, validated_data):
+        changed = any(
+            field in validated_data and validated_data[field] != getattr(instance, field)
+            for field in self.TIME_AFFECTING_FIELDS
+        )
+        if changed:
+            validated_data["manual_override"] = True
+        return super().update(instance, validated_data)
 
     def validate(self, attrs):
         attrs = super().validate(attrs)

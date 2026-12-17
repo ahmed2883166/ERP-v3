@@ -570,6 +570,15 @@ class AttendanceRecord(models.Model):
     friday_worked = models.BooleanField("عمل يوم الجمعة", default=False)
     late_minutes = models.PositiveIntegerField("دقائق التأخير", default=0)
     notes = models.CharField("ملاحظات", max_length=300, blank=True)
+    # تصحيح يدوي محفوظ: يُضبط عند أي كتابة بشرية للسجل (شاشة الحضور أو
+    # الإدارة)، فيكفّ مزوّج البصمات عن إعادة كتابته. حقل مخزَّن بدل
+    # الاستنتاج من نص الملاحظات: سجل أنشأته البصمة وعدّله إنسان تبقى
+    # ملاحظاته «بصمة: …» ومع ذلك لا يجوز طمس تعديله.
+    manual_override = models.BooleanField(
+        "تصحيح يدوي محفوظ",
+        default=False,
+        help_text="السجل عدّله إنسان: لا يعيد مزوّج البصمات كتابته.",
+    )
     entered_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
 
     class Meta:

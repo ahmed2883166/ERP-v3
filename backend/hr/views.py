@@ -329,14 +329,25 @@ class DepartmentViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, vie
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def perform_destroy(self, instance):
+        """حذف إدارة مركزية (بلا فرع) يحتاج صلاحية كل الفروع، كتعديلها."""
+        if instance.branch_id is None:
+            assert_company_wide_hr_config(self, "حذف", "إدارة على مستوى الشركة")
+        super().perform_destroy(instance)
+
     def perform_update(self, serializer):
         """لا نقل إدارة إلى فرع آخر ولا ربطها بإدارة فرع آخر لمستخدم فرعي.
 
         الإدارة تظهر في فرعها وحده؛ نقلها يعني إخراجها من نطاق من أنشأها
         وإدخالها في هيكل فرع لا يملكه. صاحب كل الفروع ينقل كما يشاء.
+        وإدارة بلا فرع (هيكل الشركة كلها) لا تُعدَّل ولا تُعطَّل إلا بصلاحية
+        كل الفروع — نفس قاعدة الدرجات والوظائف وقواعد المرتبات.
         """
         company = self.get_company()
         if not can_view_all_branches(self.request.user, company):
+            new_branch = serializer.validated_data.get("branch", serializer.instance.branch)
+            if serializer.instance.branch_id is None or new_branch is None:
+                assert_company_wide_hr_config(self, "تعديل", "إدارة على مستوى الشركة")
             new_branch = serializer.validated_data.get("branch")
             if new_branch is not None and new_branch.pk != serializer.instance.branch_id:
                 raise PermissionDenied("نقل إدارة إلى فرع آخر يحتاج صلاحية كل الفروع.")

@@ -419,8 +419,9 @@ class DepreciationTests(AssetsTestBase):
 
     def test_run_after_replacement_prorates_new_component(self):
         # استبدال المحرك 15 فبراير بمحرك 70000/12 شهرًا: تشغيل فبراير
-        # يرحّل للهيكل شهرًا كاملًا (3333.33) وللمحرك الجديد 15–28
-        # (5833.33 × 14/28 = 2916.67) — الإجمالي 6250.00.
+        # يرحّل للهيكل شهرًا كاملًا (3333.33) وللمحرك الجديد 16–28
+        # (5833.33 × 13/28 = 2708.33) — الإجمالي 6041.66.
+        # item 5/6: replacement day is not depreciated twice
         from assets.services import replace_component
 
         asset_id = self._acquired(
@@ -446,7 +447,7 @@ class DepreciationTests(AssetsTestBase):
             user=self.user,
         )
         result = self._run(2027, 2)
-        self.assertEqual(Decimal(result["total_amount"]), Decimal("6250"))
+        self.assertEqual(Decimal(result["total_amount"]), Decimal("6041.66"))
 
     def test_schedule_projection(self):
         asset_id = self._acquired()

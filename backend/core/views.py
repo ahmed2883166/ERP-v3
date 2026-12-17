@@ -37,7 +37,9 @@ from .permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
     assert_company_wide_admin,
+    assert_owner,
     can_view_all_branches,
+    company_owner_id,
 )
 from .serializers import (
     BranchSerializer,
@@ -563,6 +565,7 @@ class CompanyViewSet(viewsets.ModelViewSet):
         "partial_update": ("core", "manage"),
         "destroy": ("core", "manage"),
         "logo": ("core", "manage"),
+        "transfer_ownership": ("core", "manage"),
     }
 
     def perform_create(self, serializer):
@@ -732,6 +735,66 @@ class CompanyViewSet(viewsets.ModelViewSet):
                         "email": str(manager_data.get("email") or "").strip(),
                     }
         return cleaned, errors
+
+    @action(detail=True, methods=["post"], url_path="transfer-ownership")
+    def transfer_ownership(self, request, pk=None):
+        """نقل ملكية الشركة إلى مدير آخر من **نفس** الشركة.
+
+        POST /api/core/companies/{id}/transfer-ownership/
+        {"user": <id المدير الجديد>, "password": "<كلمة سر المالك الحالي>"}
+
+        الملكية كانت تُكتب مرة واحدة عند إنشاء الشركة وبلا أي مسار نقل:
+        لو ساب المالك الشركة أو ضاع حسابه، لا أحد يفعّل موديولًا (الحارس
+        مالك أو مشرف عام فقط). النقل هنا: المالك الحالي (أو المشرف العام)
+        وحده، بتأكيد كلمة السر، ولمدير نشط داخل الشركة نفسها — لا نقل
+        لحساب شركة أخرى ولا بلا تأكيد، وكل نقل يُسجّل في التدقيق بمن ولمن
+        ومتى.
+        """
+        company = self.get_object()
+        assert_owner(request.user, company, action="نقل ملكية الشركة")
+        try:
+            target_id = int(request.data.get("user"))
+        except (TypeError, ValueError):
+            raise ValidationError({"user": "اختر المدير الذي ستنتقل إليه الملكية."}) from None
+        password = str(request.data.get("password") or "")
+        if not password:
+            raise ValidationError({"password": "تأكيد كلمة السر مطلوب لنقل الملكية."})
+        if not request.user.check_password(password):
+            raise ValidationError({"password": "كلمة السر غير صحيحة — لم تُنقل الملكية."})
+        target = User.objects.filter(pk=target_id).first()
+        if target is None:
+            raise ValidationError({"user": "المستخدم غير موجود."})
+        if not target.is_active:
+            raise ValidationError({"user": "لا تُنقل الملكية إلى حساب معطّل."})
+        if target.company_id != company.pk:
+            raise ValidationError({"user": "الملكية تُنقل إلى مستخدم داخل الشركة نفسها فقط."})
+        if target.role != User.Role.ADMIN:
+            raise ValidationError({"user": "الملكية تُنقل إلى مدير شركة (دور مدير)."})
+        previous_owner_id = company_owner_id(company)
+        if previous_owner_id == target.pk:
+            raise ValidationError({"user": "هذا الحساب مالك الشركة بالفعل."})
+        with transaction.atomic():
+            company.owner = target
+            company.save(update_fields=["owner"])
+            _log_admin_change(
+                request,
+                action="update",
+                resource_type="company",
+                instance=company,
+                label=company.name,
+                details={
+                    "event": "company_owner_transfer",
+                    "from_user_id": previous_owner_id,
+                    "from_username": (
+                        User.objects.filter(pk=previous_owner_id).values_list("username", flat=True).first()
+                        if previous_owner_id
+                        else None
+                    ),
+                    "to_user_id": target.pk,
+                    "to_username": target.username,
+                },
+            )
+        return Response(CompanySerializer(company, context={"request": request}).data)
 
     @action(detail=False, methods=["get"], url_path="eligible-managers")
     def eligible_managers(self, request):

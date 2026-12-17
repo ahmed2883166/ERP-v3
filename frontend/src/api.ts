@@ -2745,6 +2745,9 @@ export const hrApi = {
         `/hr/employee-loans/${id}/disburse/`,
         { treasury_account },
       ),
+    // إلغاء الصرف: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة.
+    cancelDisbursement: (id: number) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cancel_disbursement/`, {}),
   },
   taxTables: {
     list: () => apiGet<TaxTable[]>("/hr/tax-tables/"),
@@ -3541,6 +3544,9 @@ export const assetsApi = {
       `/assets/assets/${id}/acquire_invoice/`,
       body,
     ),
+    // إلغاء اقتناء نقدي: عكس حركة الخزينة وقيدها ووسم الأصل ملغى.
+    cancelAcquisition: (id: number) =>
+      apiPost<Asset>(`/assets/assets/${id}/cancel_acquisition/`, {}),
     dispose: (
       id: number,
       body: {

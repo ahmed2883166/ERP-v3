@@ -5546,15 +5546,41 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     # المتوقع (فرق وهمي)، وفاتورة أُنشئت في وردية ورُحّلت في التالية كانت
     # تُحسب في الورديتين. القبض يُقاس بـ`SalesPayment.created_at` (وقت
     # القبض نفسه)، والمرتجع بوقت ترحيل قيده، وحركات الخزينة بوقت إنشائها.
-    cash_sales = SalesPayment.objects.filter(
-        invoice__company=session.company,
-        invoice__branch=session.branch,
-        invoice__status=SalesInvoice.Status.POSTED,
-        method=SalesPayment.Method.CASH,
-        treasury_account_id=session.treasury_account_id,
-        created_at__gte=session.opened_at,
-        created_at__lte=now,
-    ).aggregate(total=models_Sum("amount"))["total"] or Decimal("0")
+    # وقت القبض = الأحدث بين وقت صف الدفعة ووقت ترحيل فاتورتها: فاتورة
+    # النقد/البنك يعيد `_sync_invoice_payments` كتابة دفعاتها عند الترحيل
+    # فتصير بصمة وقتها وقت القبض، أما المختلطة فدفعاتها تبقى كما أُنشئت في
+    # المسودة — فاتورة مختلطة كُتبت قبل الوردية ورُحّلت داخلها كانت نقديتها
+    # تسقط من المتوقع (فرق وهمي +النقدية، بند ٢/٩).
+    from accounting.models import JournalEntry as _JournalEntry
+
+    cash_payments = list(
+        SalesPayment.objects.filter(
+            invoice__company=session.company,
+            invoice__branch=session.branch,
+            invoice__status=SalesInvoice.Status.POSTED,
+            method=SalesPayment.Method.CASH,
+            treasury_account_id=session.treasury_account_id,
+            created_at__lte=now,
+        )
+    )
+    invoice_posted_at = dict(
+        _JournalEntry.objects.filter(
+            company=session.company,
+            source_type="sales_invoice",
+            source_id__in=[str(p.invoice_id) for p in cash_payments],
+        ).values_list("source_id", "created_at")
+    )
+    cash_sales = Decimal("0")
+    for payment in cash_payments:
+        received_at = payment.created_at
+        posted_at = invoice_posted_at.get(str(payment.invoice_id))
+        if posted_at is not None and (received_at is None or posted_at > received_at):
+            received_at = posted_at
+        if received_at is None:
+            # دفعة قديمة بلا وقت قبض ولا قيد فاتورة: لا تُنسَب لوردية.
+            continue
+        if session.opened_at <= received_at <= now:
+            cash_sales += payment.amount
     # المرتجع: تاريخ الترحيل (قيده) — مرتجع أُنشئ مسودةً في وردية ورُحّل في
     # التالية ينتمي للتالية، والمرتجع بلا قيد (بيانات قديمة) يُقاس بإنشائه.
     cash_returns = sum(
@@ -5565,7 +5591,8 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
                 branch=session.branch,
                 status=SalesReturn.Status.POSTED,
                 treasury_account=session.treasury_account,
-            ).filter(
+            )
+            .filter(
                 models_Q(
                     journal_entry__created_at__gte=session.opened_at,
                     journal_entry__created_at__lte=now,
@@ -5576,6 +5603,7 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
                     created_at__lte=now,
                 )
             )
+            .exclude(journal_entry__status="REVERSED")
         ),
         Decimal("0"),
     )
@@ -5587,23 +5615,35 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
 
     from treasury.models import TreasuryTransaction as _TreasuryTransaction
 
-    other_cash_receipts = _TreasuryTransaction.objects.filter(
-        company=session.company,
-        treasury_account=session.treasury_account,
-        kind=_TreasuryTransaction.Kind.RECEIPT,
-        created_at__gte=session.opened_at,
-        created_at__lte=now,
-    ).aggregate(total=_Sum("amount"))["total"] or Decimal("0")
+    # الحركة المعكوسة لا تخص الدرج: عكس الصرف يردّ النقد إلى الدرج، فاحتساب
+    # الصرف الأصلي في «المدفوع» يُنقص المتوقع بمبلغ لم يخرج أصلًا (فرق وهمي
+    # +المبلغ). العكس يُكتب قيدًا مصدره `treasury_reversal` بمعرّف الحركة.
+    reversed_txn_ids = [
+        int(value)
+        for value in _JournalEntry.objects.filter(company=session.company, source_type="treasury_reversal").values_list(
+            "source_id", flat=True
+        )
+        if str(value).isdigit()
+    ]
+    drawer_moves = (
+        _TreasuryTransaction.objects.filter(
+            company=session.company,
+            treasury_account=session.treasury_account,
+            created_at__gte=session.opened_at,
+            created_at__lte=now,
+        )
+        .exclude(journal_entry__status="REVERSED")
+        .exclude(pk__in=reversed_txn_ids)
+    )
+    other_cash_receipts = drawer_moves.filter(kind=_TreasuryTransaction.Kind.RECEIPT).aggregate(total=_Sum("amount"))[
+        "total"
+    ] or Decimal("0")
     # نقد خرج من الدرج خلال الوردية (مصروف مدفوع نقدًا، عهدة، سداد مورد):
     # كان لا يُطرح أبدًا، فالدرج يعدّ أقل من المتوقع بفرق وهمي في كل وردية
     # فيها صرف (بند ٢/٩).
-    drawer_payments = _TreasuryTransaction.objects.filter(
-        company=session.company,
-        treasury_account=session.treasury_account,
-        kind=_TreasuryTransaction.Kind.PAYMENT,
-        created_at__gte=session.opened_at,
-        created_at__lte=now,
-    ).aggregate(total=_Sum("amount"))["total"] or Decimal("0")
+    drawer_payments = drawer_moves.filter(kind=_TreasuryTransaction.Kind.PAYMENT).aggregate(total=_Sum("amount"))[
+        "total"
+    ] or Decimal("0")
     expected = session.opening_balance + cash_sales + other_cash_receipts - cash_returns - drawer_payments
     session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
     session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)

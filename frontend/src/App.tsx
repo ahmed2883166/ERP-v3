@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Link,
   Navigate,
@@ -30,6 +30,7 @@ import {
   moduleForPath,
   navSearchMatches,
   pathNeedsViewPayroll,
+  shouldShowMenusSkeleton,
 } from "./nav";
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
@@ -402,9 +403,16 @@ function Shell({ children }: { children: ReactNode }) {
     }
   });
 
+  // بند ٩٧: الهيكل العظمي للشريط الجانبي يظهر عند تغيّر الشركة فقط، لا عند
+  // كل تحديث لكائن المستخدم (كان الشريط يرجع للهيكل بلا سبب ظاهر).
+  const menusCompanyRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!companyId) return;
-    setMenusLoaded(false);
+    if (shouldShowMenusSkeleton(menusCompanyRef.current, companyId)) {
+      menusCompanyRef.current = companyId;
+      setMenusLoaded(false);
+    }
     setMenusError(null);
     apiGet<MenuItem[]>(`/modules/my-menus/?company=${companyId}`)
       .then((list) => {

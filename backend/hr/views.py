@@ -987,6 +987,10 @@ class AttendanceViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets
         )
 
     def perform_destroy(self, instance):
+        # يوم له بصمات لا يُحذف: المزوّج يعيد إنشاءه حاضرًا عند أول استيراد
+        # تالٍ، فيُمحى الحذف وكأنه لم يكن. التصحيح يكون بتغيير الحالة.
+        if instance.has_punches():
+            raise DRFValidationError(AttendanceRecord.PUNCH_DAY_VACATE_MESSAGE)
         record_id, company, label = instance.pk, instance.employee.company, _attendance_label(instance)
         try:
             instance.delete()

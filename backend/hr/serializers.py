@@ -597,6 +597,15 @@ class AttendanceSerializer(ValidatedModelSerializer):
             instance.employee_id, instance.work_date
         ):
             raise serializers.ValidationError(AttendanceRecord.POSTED_PERIOD_MESSAGE)
+        # ويوم له بصمات لا يُنقل: المزوّج يجمّع بـ(الموظف، يوم البصمة)، فنقل
+        # السجل إلى تاريخ أو موظف آخر يترك اليوم الأصلي فراغًا يعيد المزوّج
+        # ملأه «حاضر» عند أول استيراد — أي طمس التصحيح اليدوي نفسه.
+        if instance is not None:
+            moved = (employee is not None and employee.pk != instance.employee_id) or (
+                work_date is not None and work_date != instance.work_date
+            )
+            if moved and instance.has_punches():
+                raise serializers.ValidationError(AttendanceRecord.PUNCH_DAY_VACATE_MESSAGE)
         return attrs
 
 

@@ -7,25 +7,35 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0021_chartofaccount_control_role'),
-        ('core', '0028_company_require_cost_center'),
-        ('partners', '0004_customer_payment_terms_days_and_more'),
-        ('price_lists', '0003_alter_pricelistline_unique_together_and_more'),
-        ('retail', '0047_salesreturn_fx_fields'),
-        ('treasury', '0011_backfill_ledger_treasury_accounts'),
+        ("accounting", "0021_chartofaccount_control_role"),
+        ("core", "0028_company_require_cost_center"),
+        ("partners", "0004_customer_payment_terms_days_and_more"),
+        ("price_lists", "0003_alter_pricelistline_unique_together_and_more"),
+        ("retail", "0047_salesreturn_fx_fields"),
+        ("treasury", "0011_backfill_ledger_treasury_accounts"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='salesinvoice',
-            name='wht_rate',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=5, validators=[django.core.validators.MinValueValidator(Decimal('0')), django.core.validators.MaxValueValidator(Decimal('100'))], verbose_name='نسبة خصم المنبع %'),
+            model_name="salesinvoice",
+            name="wht_rate",
+            field=models.DecimalField(
+                decimal_places=2,
+                default=Decimal("0"),
+                max_digits=5,
+                validators=[
+                    django.core.validators.MinValueValidator(Decimal("0")),
+                    django.core.validators.MaxValueValidator(Decimal("100")),
+                ],
+                verbose_name="نسبة خصم المنبع %",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='salesinvoice',
-            constraint=models.CheckConstraint(condition=models.Q(('wht_rate__gte', 0), ('wht_rate__lte', 100)), name='ck_salesinvoice_wht_rate_range'),
+            model_name="salesinvoice",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("wht_rate__gte", 0), ("wht_rate__lte", 100)), name="ck_salesinvoice_wht_rate_range"
+            ),
         ),
     ]

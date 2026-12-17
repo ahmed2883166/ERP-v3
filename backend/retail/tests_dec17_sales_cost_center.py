@@ -103,9 +103,7 @@ class SalesInvoiceCostCenterTests(TestCase):
 
     def test_invoice_without_center_leaves_lines_without_center(self):
         invoice = self._invoice(cost_center=False)
-        self.assertFalse(
-            JournalLine.objects.filter(entry=invoice.journal_entry, cost_center__isnull=False).exists()
-        )
+        self.assertFalse(JournalLine.objects.filter(entry=invoice.journal_entry, cost_center__isnull=False).exists())
 
     def test_cost_center_field_is_accepted_from_api(self):
         client = APIClient()

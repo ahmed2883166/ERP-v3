@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('cost_centers', '0001_initial'),
-        ('treasury', '0011_backfill_ledger_treasury_accounts'),
+        ("cost_centers", "0001_initial"),
+        ("treasury", "0011_backfill_ledger_treasury_accounts"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='treasurytransaction',
-            name='cost_center',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='treasury_transactions', to='cost_centers.costcenter', verbose_name='مركز التكلفة'),
+            model_name="treasurytransaction",
+            name="cost_center",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="treasury_transactions",
+                to="cost_centers.costcenter",
+                verbose_name="مركز التكلفة",
+            ),
         ),
     ]

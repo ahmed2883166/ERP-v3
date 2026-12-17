@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('cost_centers', '0001_initial'),
-        ('retail', '0048_salesinvoice_wht_rate_range'),
+        ("cost_centers", "0001_initial"),
+        ("retail", "0048_salesinvoice_wht_rate_range"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='salesinvoice',
-            name='cost_center',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='sales_invoices', to='cost_centers.costcenter', verbose_name='مركز التكلفة'),
+            model_name="salesinvoice",
+            name="cost_center",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="sales_invoices",
+                to="cost_centers.costcenter",
+                verbose_name="مركز التكلفة",
+            ),
         ),
     ]

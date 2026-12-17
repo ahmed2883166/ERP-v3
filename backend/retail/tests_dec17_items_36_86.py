@@ -121,4 +121,3 @@ class DeadDiscountCapsTests(TestCase):
             context={"request": None},
         )
         self.assertTrue(serializer.is_valid(), serializer.errors)
-

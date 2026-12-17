@@ -47,9 +47,7 @@ class TreasuryCostCenterTests(TestCase):
             account=get_or_create_account(self.company, "1000"),
             current_balance=Decimal("5000"),
         )
-        self.center = CostCenter.objects.create(
-            company=self.company, code="CC1", name="مشروع أ", is_active=True
-        )
+        self.center = CostCenter.objects.create(company=self.company, code="CC1", name="مشروع أ", is_active=True)
 
     def test_expense_payment_carries_cost_center_on_its_line(self):
         expense = get_or_create_account(self.company, "6100")

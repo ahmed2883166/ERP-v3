@@ -9,10 +9,11 @@ from retail.serializers import SalesInvoiceLineSerializer
 
 
 class InvoiceLineMinValidationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company, name="صنف", sku="F22F-1", sale_price="100", purchase_price="80"
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company, name="صنف", sku="F22F-1", sale_price="100", purchase_price="80"
         )
 
     def _sales(self, **over):

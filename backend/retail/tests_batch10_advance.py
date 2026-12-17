@@ -43,54 +43,60 @@ def make_company():
 
 
 class AdvanceRecognitionInvoiceTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=Decimal("0"))
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=Decimal("0"))
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="ADV-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("100"),
-            created_by=self.user,
+            created_by=cls.user,
         )
-        self.today = datetime.date.today()
-        self.invoice = SalesInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.customer,
+        cls.today = datetime.date.today()
+        cls.invoice = SalesInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.customer,
             number="SI-ADV-1",
-            invoice_date=self.today,
+            invoice_date=cls.today,
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
         )
-        self.invoice.lines.create(
-            product=self.product, quantity=Decimal("2"), unit_price=Decimal("150"), tax_rate=Decimal("0")
+        cls.invoice.lines.create(
+            product=cls.product, quantity=Decimal("2"), unit_price=Decimal("150"), tax_rate=Decimal("0")
         )
-        self.invoice.subtotal = Decimal("300")
-        self.invoice.total = Decimal("300")
-        self.invoice.save(update_fields=["subtotal", "total"])
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.invoice.subtotal = Decimal("300")
+        cls.invoice.total = Decimal("300")
+        cls.invoice.save(update_fields=["subtotal", "total"])
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        self.advance = CustomerAdvance.objects.create(
-            company=self.company,
-            branch=self.branch,
-            treasury_account=self.cash,
-            customer=self.customer,
+        cls.advance = CustomerAdvance.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            treasury_account=cls.cash,
+            customer=cls.customer,
             number="CA-ADV-1",
-            advance_date=self.today,
+            advance_date=cls.today,
             amount=Decimal("500"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.advance.refresh_from_db()
+        self.invoice.refresh_from_db()
 
     def test_recognition_against_invoice_refused(self):
         # الربط المرجعي القديم أُبطل: لا إيراد من دفعة مقابل فاتورة.

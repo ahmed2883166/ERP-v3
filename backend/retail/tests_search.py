@@ -43,114 +43,117 @@ def make_company():
 
 
 class RetailSearchTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.qs = f"?company={self.company.pk}"
-        self.cust_a = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
-        self.cust_b = create_customer_with_opening(company=self.company, name="عميل آخر", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.qs = f"?company={cls.company.pk}"
+        cls.cust_a = create_customer_with_opening(company=cls.company, name="عميل اختبار", opening_balance=0)
+        cls.cust_b = create_customer_with_opening(company=cls.company, name="عميل آخر", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        self.prod_a = Product.objects.create(
-            company=self.company,
+        cls.prod_a = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             barcode="111",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
         )
-        self.prod_b = Product.objects.create(
-            company=self.company,
+        cls.prod_b = Product.objects.create(
+            company=cls.company,
             name="صنف ب",
             sku="B2",
             barcode="222",
             purchase_price=Decimal("60"),
             sale_price=Decimal("120"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.prod_a, quantity=Decimal("10"))
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.prod_b, quantity=Decimal("5"))
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.prod_a, quantity=Decimal("10"))
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.prod_b, quantity=Decimal("5"))
         d1 = datetime.date(2026, 1, 10)
         d2 = datetime.date(2026, 2, 15)
         d3 = datetime.date(2026, 3, 20)
-        self.inv1 = SalesInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_a,
+        cls.inv1 = SalesInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_a,
             number="INV-001",
             invoice_date=d1,
             status=SalesInvoice.Status.DRAFT,
         )
-        self.inv2 = SalesInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_b,
+        cls.inv2 = SalesInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_b,
             number="INV-002",
             invoice_date=d2,
             status=SalesInvoice.Status.POSTED,
         )
-        self.inv3 = SalesInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_a,
+        cls.inv3 = SalesInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_a,
             number="INV-003",
             invoice_date=d3,
             status=SalesInvoice.Status.POSTED,
         )
-        self.ord1 = SalesOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_a,
+        cls.ord1 = SalesOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_a,
             number="SO-001",
             order_date=d1,
             status=SalesOrder.Status.DRAFT,
         )
-        self.ord2 = SalesOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_b,
+        cls.ord2 = SalesOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_b,
             number="SO-002",
             order_date=d2,
             status=SalesOrder.Status.CONFIRMED,
         )
-        self.ret1 = SalesReturn.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_a,
+        cls.ret1 = SalesReturn.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_a,
             number="SR-001",
             return_date=d1,
             status=SalesReturn.Status.DRAFT,
         )
-        self.ret2 = SalesReturn.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_b,
+        cls.ret2 = SalesReturn.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_b,
             number="SR-002",
             return_date=d2,
             status=SalesReturn.Status.POSTED,
         )
-        self.rc1 = CustomerReceipt.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_a,
-            treasury_account=self.cash,
+        cls.rc1 = CustomerReceipt.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_a,
+            treasury_account=cls.cash,
             number="RC-001",
             receipt_date=d1,
             amount=Decimal("100"),
         )
-        self.rc2 = CustomerReceipt.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.cust_b,
-            treasury_account=self.cash,
+        cls.rc2 = CustomerReceipt.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.cust_b,
+            treasury_account=cls.cash,
             number="RC-002",
             receipt_date=d2,
             amount=Decimal("200"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _list(self, path):
         resp = self.client.get(path)

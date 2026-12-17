@@ -42,10 +42,11 @@ def make_company():
 class StandardCostGuardTests(TestCase):
     """بند ٢/٦ — شق التكلفة المعيارية."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف معياري",
             sku="STD-1",
             purchase_price=Decimal("100"),
@@ -55,14 +56,18 @@ class StandardCostGuardTests(TestCase):
             tax_rate=Decimal("0"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("100"),
             source_type="test",
             source_id="std-1",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def _patch(self, **payload):
         return ProductSerializer(self.product, data=payload, partial=True)
@@ -131,17 +136,18 @@ class PosShiftDrawerReconciliationTests(TestCase):
     لا 1,000.
     """
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="درج الكاشير",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_or_create_account(self.company, "1000"),
+            account=get_or_create_account(cls.company, "1000"),
             current_balance=Decimal("0"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="POS-1",
             purchase_price=Decimal("50"),
@@ -150,15 +156,20 @@ class PosShiftDrawerReconciliationTests(TestCase):
             tax_rate=Decimal("0"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("50"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="pos-1",
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.product.refresh_from_db()
 
     def test_invoice_created_before_shift_counts_when_paid_inside(self):
         # فاتورة مسودة أُنشئت "قبل الوردية".
@@ -251,17 +262,22 @@ class QuotationAcceptanceLockTests(TestCase):
     مرتين؛ القفل يجعل الثاني يرى ACCEPTED فيُرفض.
     """
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="QUO-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def _quotation(self, valid_until=None):
         from retail.models import SalesQuotation

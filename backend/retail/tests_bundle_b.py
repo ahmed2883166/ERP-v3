@@ -34,21 +34,20 @@ from treasury.models import TreasuryAccount
 
 
 class BundleBBase(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل اختبار", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
@@ -57,12 +56,19 @@ class BundleBBase(TestCase):
             tax_rate=Decimal("0"),
         )
         Stock.objects.create(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _stock(self):
         stock = Stock.objects.filter(branch=self.branch, product=self.product).first()
@@ -273,10 +279,11 @@ class StockCountTests(BundleBBase):
 
 
 class TrackingTests(BundleBBase):
-    def setUp(self):
-        super().setUp()
-        self.batch_product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.batch_product = Product.objects.create(
+            company=cls.company,
             name="صنف تشغيلة",
             sku="B1",
             purchase_price=Decimal("50"),
@@ -285,8 +292,8 @@ class TrackingTests(BundleBBase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.BATCH,
         )
-        self.serial_product = Product.objects.create(
-            company=self.company,
+        cls.serial_product = Product.objects.create(
+            company=cls.company,
             name="صنف سيريال",
             sku="S1",
             purchase_price=Decimal("50"),
@@ -295,6 +302,12 @@ class TrackingTests(BundleBBase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.SERIAL,
         )
+
+    def setUp(self):
+        super().setUp()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.batch_product.refresh_from_db()
+        self.serial_product.refresh_from_db()
 
     def _receive_batch(self, product, batch_number, qty, expiry):
         from retail.tracking import receive_batch

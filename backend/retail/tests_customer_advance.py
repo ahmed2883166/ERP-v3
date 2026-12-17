@@ -33,18 +33,24 @@ def gl_balance(company, code):
 
 
 class CustomerAdvanceTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل مقدم", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل مقدم", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.customer.refresh_from_db()
 
     def _advance(self, amount="5000"):
         return create_customer_advance(

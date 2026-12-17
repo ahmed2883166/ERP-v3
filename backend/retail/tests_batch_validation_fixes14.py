@@ -12,14 +12,21 @@ from retail.tracking import consume_batch, consume_batch_fifo, validate_batch_fo
 
 
 class BatchValidationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, _user = make_company()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.other_company = Company.objects.create(name="شركة أخرى", currency=cls.company.currency)
+        cls.other_company_branch = Branch.objects.create(company=cls.other_company, name="فرع الشركة الأخرى")
+        cls.product = cls._product(cls, cls.company, "صنف تشغيلة", "BV1")
+        cls.other_product = cls._product(cls, cls.company, "صنف آخر", "BV2")
+        cls.expiry = datetime.date.today() + datetime.timedelta(days=90)
+
     def setUp(self):
-        self.company, self.branch, _user = make_company()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.other_company = Company.objects.create(name="شركة أخرى", currency=self.company.currency)
-        self.other_company_branch = Branch.objects.create(company=self.other_company, name="فرع الشركة الأخرى")
-        self.product = self._product(self.company, "صنف تشغيلة", "BV1")
-        self.other_product = self._product(self.company, "صنف آخر", "BV2")
-        self.expiry = datetime.date.today() + datetime.timedelta(days=90)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other_branch.refresh_from_db()
+        self.other_company.refresh_from_db()
+        self.other_company_branch.refresh_from_db()
 
     def _product(self, company, name, sku):
         return Product.objects.create(
@@ -131,8 +138,9 @@ class BatchValidationTests(TestCase):
 class BatchShortageCostTests(TestCase):
     """STOCK-ADJ-NEW-02: عجز تشغيلة محددة بتكلفة وحدتها، لا أقدم طبقة."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
 
     def _setup(self, method, sku):
         from retail.costing import receive_stock

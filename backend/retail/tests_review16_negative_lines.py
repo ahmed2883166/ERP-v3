@@ -11,20 +11,23 @@ from retail.tests import make_company
 
 
 class NegativeSalesLineTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="NEG-S",
             purchase_price=10,
             sale_price=20,
             tax_rate=0,
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def test_negative_order_line_quantity_is_400(self):
         response = self.client.post(

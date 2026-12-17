@@ -21,36 +21,39 @@ from treasury.models import TreasuryAccount
 
 
 class RetailPayloadTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة تجزئة")
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        activate_activity(self.company, "retail")
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
-            username="retail_admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة تجزئة")
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "retail")
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
+            username="retail_admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, roles["admin"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="S1",
             purchase_price=50,
             sale_price=100,
             tax_rate=0,
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=10)
-        self.today = str(datetime.date.today())
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=10)
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _invoice(self):
         return self.client.post(
@@ -129,29 +132,32 @@ class RetailPayloadTests(TestCase):
 class PosPayloadTests(TestCase):
     """نقطة البيع وإغلاق الوردية بمسلسل."""
 
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة نقطة بيع")
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        activate_activity(self.company, "retail")
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
-            username="pos_admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة نقطة بيع")
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "retail")
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
+            username="pos_admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, roles["admin"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, cls.branch)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="درج",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        self.product = Product.objects.create(
-            company=self.company, name="صنف نقاط", sku="P1", purchase_price=10, sale_price=20, tax_rate=0
+        cls.product = Product.objects.create(
+            company=cls.company, name="صنف نقاط", sku="P1", purchase_price=10, sale_price=20, tax_rate=0
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=5)
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=5)
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _items(self, **overrides):
         row = {"product": self.product.pk, "quantity": "1"}

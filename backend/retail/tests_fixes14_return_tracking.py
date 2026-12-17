@@ -29,12 +29,13 @@ from retail.tests import make_company
 
 
 class ReturnTrackingOwnershipTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع آخر")
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.serial_product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع آخر")
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.serial_product = Product.objects.create(
+            company=cls.company,
             name="جهاز",
             sku="SER-1",
             purchase_price=Decimal("50"),
@@ -43,8 +44,8 @@ class ReturnTrackingOwnershipTests(TestCase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.SERIAL,
         )
-        self.batch_product = Product.objects.create(
-            company=self.company,
+        cls.batch_product = Product.objects.create(
+            company=cls.company,
             name="دواء",
             sku="BAT-1",
             purchase_price=Decimal("50"),
@@ -53,16 +54,23 @@ class ReturnTrackingOwnershipTests(TestCase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.BATCH,
         )
-        for product in (self.serial_product, self.batch_product):
+        for product in (cls.serial_product, cls.batch_product):
             receive_stock(
-                company=self.company,
-                branch=self.branch,
+                company=cls.company,
+                branch=cls.branch,
                 product=product,
                 quantity=Decimal("10"),
                 unit_cost=Decimal("50"),
                 source_type="test",
                 source_id=f"seed-{product.sku}",
             )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.batch_product.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.other_branch.refresh_from_db()
+        self.serial_product.refresh_from_db()
 
     def _serial_invoice(self, number, serial_number):
         serial = ProductSerial.objects.create(

@@ -20,22 +20,23 @@ from retail.services import post_sales_return
 
 
 class ReturnWithoutInvoicePermissionTests(TestCase):
-    def setUp(self):
-        self.company, self.admin = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        roles = seed_default_roles(self.company)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.admin = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        roles = seed_default_roles(cls.company)
         # دور «مشاهد» بلا أي صلاحية ترحيل أو اعتماد مبيعات.
-        self.viewer = User.objects.create_user(
+        cls.viewer = User.objects.create_user(
             username="viewer-b16",
             password="pass1234",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.viewer, roles["viewer"], self.company, self.branch)
-        self.return_doc = SalesReturn.objects.create(
-            company=self.company,
-            branch=self.branch,
+        assign_role(cls.viewer, roles["viewer"], cls.company, cls.branch)
+        cls.return_doc = SalesReturn.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             return_date=timezone.localdate(),
             status=SalesReturn.Status.DRAFT,
             subtotal=Decimal("0"),
@@ -43,8 +44,14 @@ class ReturnWithoutInvoicePermissionTests(TestCase):
             tax_total=Decimal("0"),
             total=Decimal("0"),
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.viewer)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch.refresh_from_db()
+        self.return_doc.refresh_from_db()
+        self.viewer.refresh_from_db()
 
     def test_return_without_invoice_requires_manager_approval(self):
         with self.assertRaisesMessage(ValueError, "اعتماد مدير"):

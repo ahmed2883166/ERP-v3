@@ -21,14 +21,15 @@ from warehouses.models import Warehouse
 
 
 class SerialQuantityGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.warehouse = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="SQ1", name="مخزن", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.warehouse = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="SQ1", name="مخزن", is_default=True
         )
-        self.other = Warehouse.objects.create(company=self.company, branch=self.branch, code="SQ2", name="ثانٍ")
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.other = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="SQ2", name="ثانٍ")
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="جهاز",
             sku="SQ-1",
             purchase_price=Decimal("100"),
@@ -38,21 +39,27 @@ class SerialQuantityGuardTests(TestCase):
             tracking_mode=Product.TrackingMode.SERIAL,
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("2"),
             unit_cost=Decimal("100"),
             source_type="test",
             source_id="seed-sq-1",
-            warehouse=self.warehouse,
+            warehouse=cls.warehouse,
         )
         create_serials(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             serial_numbers=["SQ-A", "SQ-B"],
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other.refresh_from_db()
+        self.product.refresh_from_db()
+        self.warehouse.refresh_from_db()
 
     def test_fractional_issue_is_rejected(self):
         with self.assertRaisesMessage(ValueError, "عدد صحيح"):
@@ -151,14 +158,15 @@ class SerialQuantityGuardTests(TestCase):
 class RestoreLayersIntoNamedWarehouseTests(TestCase):
     """restore_stock_layers(warehouse=...) يستلم في المخزن المستلم لا مخزن الصرف."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.source = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="RW1", name="مخزن الصرف", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.source = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="RW1", name="مخزن الصرف", is_default=True
         )
-        self.target = Warehouse.objects.create(company=self.company, branch=self.branch, code="RW2", name="المستلم")
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.target = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="RW2", name="المستلم")
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="خامة",
             sku="RW-1",
             purchase_price=Decimal("10"),
@@ -167,15 +175,21 @@ class RestoreLayersIntoNamedWarehouseTests(TestCase):
             cost_method="FIFO",
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("10"),
             source_type="test",
             source_id="seed-rw-1",
-            warehouse=self.source,
+            warehouse=cls.source,
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.source.refresh_from_db()
+        self.target.refresh_from_db()
 
     def test_restore_goes_to_named_warehouse(self):
         from retail.costing import consume_stock_detail, restore_stock_layers

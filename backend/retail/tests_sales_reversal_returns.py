@@ -25,11 +25,12 @@ def gl(company, code):
 
 
 class SalesReversalReturnsTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="REV-1",
             purchase_price=Decimal("50"),
@@ -38,14 +39,19 @@ class SalesReversalReturnsTests(TestCase):
             tax_rate=Decimal("0"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="rev-1",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _invoice(self, qty="10"):
         from retail.models import SalesInvoice, SalesInvoiceLine

@@ -14,16 +14,21 @@ from retail.tests import make_company
 
 
 class NrvZeroAvgTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف AVG صفر",
             sku="NRV-Z",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
             cost_method="AVG",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def test_nrv_zero_value_report_cogs_and_1200(self):
         receive_stock(

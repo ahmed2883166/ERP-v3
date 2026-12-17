@@ -38,12 +38,17 @@ def _product(company, sku):
 
 
 class StockUniqueConstraintTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.warehouse = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="UNQ", name="مخزن القيد", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.warehouse = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="UNQ", name="مخزن القيد", is_default=True
         )
-        self.product = _product(self.company, "UNQ-1")
+        cls.product = _product(cls.company, "UNQ-1")
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.warehouse.refresh_from_db()
 
     def test_one_row_per_branch_product_without_warehouse(self):
         Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("5"))
@@ -86,9 +91,10 @@ class StockUniqueConstraintTests(TestCase):
 class LegacyStockAdoptionAuditTests(TestCase):
     """تبنّي رصيد قديم بلا مخزن: حركتا خروج/دخول + حدث تدقيق."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = _product(self.company, "LEG-1")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = _product(cls.company, "LEG-1")
 
     def _legacy_row(self, quantity):
         return Stock.objects.create(
@@ -154,12 +160,13 @@ class OpeningStockPeriodCheckTests(TestCase):
     """رصيد افتتاحي بتاريخ فترة مقفولة يُرفض قبل أي حركة — ولو كانت
     التكلفة صفرًا (القيد لا يُرحّل عندها، فكان الفحص يسقط)."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = _product(self.company, "OPEN-1")
-        self.fy = create_fiscal_year(self.company, 2025)
-        self.fy.periods.filter(name__startswith="مارس").update(is_closed=True)
-        self.closed_date = datetime.date(2025, 3, 15)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = _product(cls.company, "OPEN-1")
+        cls.fy = create_fiscal_year(cls.company, 2025)
+        cls.fy.periods.filter(name__startswith="مارس").update(is_closed=True)
+        cls.closed_date = datetime.date(2025, 3, 15)
 
     def test_zero_cost_opening_in_closed_period_refused(self):
         with self.assertRaises(ValueError) as ctx:

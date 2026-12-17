@@ -29,15 +29,22 @@ def _product(company, sku, **kw):
 
 
 class TransferProductCompanyTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
-        self.other = create_company_with_setup(name="شركة أخرى")
-        self.foreign = _product(self.other, "FOREIGN")
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ", is_main=False)
+        cls.other = create_company_with_setup(name="شركة أخرى")
+        cls.foreign = _product(cls.other, "FOREIGN")
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="A", name="مخزن أ", is_default=True
         )
-        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
+        cls.wh_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="B", name="مخزن ب")
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
+        self.wh_a.refresh_from_db()
+        self.wh_b.refresh_from_db()
 
     def test_warehouse_transfer_foreign_product_refused_before_movement(self):
         transfer = WarehouseTransfer.objects.create(

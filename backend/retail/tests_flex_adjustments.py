@@ -15,38 +15,45 @@ from .tests import make_approver, make_company, submit_and_approve_invoice
 
 
 class SalesFlexAdjustmentTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.service = Product.objects.create(
-            company=self.company, name="خدمة", sku="SVC1", sale_price=Decimal("10000"), is_service=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.service = Product.objects.create(
+            company=cls.company, name="خدمة", sku="SVC1", sale_price=Decimal("10000"), is_service=True
         )
-        self.add_item = SalesInvoiceAdjustmentItem.objects.create(
-            company=self.company,
-            customer=self.customer,
+        cls.add_item = SalesInvoiceAdjustmentItem.objects.create(
+            company=cls.company,
+            customer=cls.customer,
             name="إضافة",
             kind="ADDITION",
             calc_type="FIXED",
             value=Decimal("500"),
-            account=get_account(self.company, "4200"),
+            account=get_account(cls.company, "4200"),
             tax_rate=Decimal("14"),
             apply_by_default=True,
         )
-        self.ded_item = SalesInvoiceAdjustmentItem.objects.create(
-            company=self.company,
-            customer=self.customer,
+        cls.ded_item = SalesInvoiceAdjustmentItem.objects.create(
+            company=cls.company,
+            customer=cls.customer,
             name="خصم",
             kind="DEDUCTION",
             calc_type="PERCENT",
             value=Decimal("2"),
-            account=get_account(self.company, "6100"),
+            account=get_account(cls.company, "6100"),
             tax_rate=Decimal("14"),
             apply_by_default=True,
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.add_item.refresh_from_db()
+        self.approver.refresh_from_db()
+        self.ded_item.refresh_from_db()
 
     def _create(self, adjustments="default"):
         body = {

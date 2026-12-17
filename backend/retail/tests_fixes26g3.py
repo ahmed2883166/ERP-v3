@@ -21,22 +21,29 @@ from retail.services import _refresh_order_status
 
 
 class Fixes26G3Tests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="F26G3-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.today = str(timezone.localdate())
+        cls.today = str(timezone.localdate())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _invoice(self, lines):
         resp = self.client.post(

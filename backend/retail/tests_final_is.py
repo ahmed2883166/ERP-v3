@@ -19,46 +19,56 @@ from warehouses.services import post_warehouse_transfer
 
 
 class FinalIsTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.branch_b = Branch.objects.create(company=self.company, name="فرع ب", is_main=False)
-        roles = seed_default_roles(self.company)
-        self.sales = User.objects.create_user(
-            username="sales-is", password="x", role=User.Role.SALES, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.branch_b = Branch.objects.create(company=cls.company, name="فرع ب", is_main=False)
+        roles = seed_default_roles(cls.company)
+        cls.sales = User.objects.create_user(
+            username="sales-is", password="x", role=User.Role.SALES, company=cls.company, branch=cls.branch
         )
-        assign_role(self.sales, roles["sales"], self.company, self.branch)
-        self.sales_b = User.objects.create_user(
-            username="sales-is-b", password="x", role=User.Role.SALES, company=self.company, branch=self.branch_b
+        assign_role(cls.sales, roles["sales"], cls.company, cls.branch)
+        cls.sales_b = User.objects.create_user(
+            username="sales-is-b", password="x", role=User.Role.SALES, company=cls.company, branch=cls.branch_b
         )
-        assign_role(self.sales_b, roles["sales"], self.company, self.branch_b)
-        self.approver = make_approver(self.company, self.branch)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.sales_b, roles["sales"], cls.company, cls.branch_b)
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="IS-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("14"),
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="صندوق أ",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        self.cash_b = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch_b,
+        cls.cash_b = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch_b,
             name="صندوق ب",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("20"))
-        Stock.objects.create(company=self.company, branch=self.branch_b, product=self.product, quantity=Decimal("20"))
-        PosSession.objects.create(company=self.company, branch=self.branch, treasury_account=self.cash)
-        PosSession.objects.create(company=self.company, branch=self.branch_b, treasury_account=self.cash_b)
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("20"))
+        Stock.objects.create(company=cls.company, branch=cls.branch_b, product=cls.product, quantity=Decimal("20"))
+        PosSession.objects.create(company=cls.company, branch=cls.branch, treasury_account=cls.cash)
+        PosSession.objects.create(company=cls.company, branch=cls.branch_b, treasury_account=cls.cash_b)
+
+    def setUp(self):
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.branch_b.refresh_from_db()
+        self.cash_b.refresh_from_db()
+        self.product.refresh_from_db()
+        self.sales.refresh_from_db()
+        self.sales_b.refresh_from_db()
 
     def _pos(self, user, branch=None, treasury=None, **extra):
         self.client.force_authenticate(user=user)

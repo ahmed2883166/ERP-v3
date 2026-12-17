@@ -40,18 +40,27 @@ def _gl(company, code):
 
 
 class InventoryCostReconciliationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = User.objects.create_user(
+            username="approver", password="x", company=cls.company, branch=cls.branch
+        )
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="A", name="مخزن أ", is_default=True
+        )
+        cls.wh_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="B", name="مخزن ب")
+        cls.today = datetime.date.today()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(
-            username="approver", password="x", company=self.company, branch=self.branch
-        )
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
-        )
-        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
-        self.today = datetime.date.today()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.supplier.refresh_from_db()
+        self.wh_a.refresh_from_db()
+        self.wh_b.refresh_from_db()
 
     def _product(self, method):
         return Product.objects.create(

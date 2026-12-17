@@ -35,17 +35,18 @@ def make_company():
 
 
 class StockTransferShipNumberingTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ", is_main=False)
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="A", name="مخزن أ", is_default=True
         )
-        self.wh_b = Warehouse.objects.create(
-            company=self.company, branch=self.branch2, code="B", name="مخزن ب", is_default=True
+        cls.wh_b = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch2, code="B", name="مخزن ب", is_default=True
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="A9-1",
             purchase_price=Decimal("50"),
@@ -53,15 +54,22 @@ class StockTransferShipNumberingTests(TestCase):
             cost_method="FIFO",
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
-            warehouse=self.wh_a,
-            created_by=self.user,
+            warehouse=cls.wh_a,
+            created_by=cls.user,
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
+        self.product.refresh_from_db()
+        self.wh_a.refresh_from_db()
+        self.wh_b.refresh_from_db()
 
     def _draft(self):
         transfer = StockTransfer.objects.create(

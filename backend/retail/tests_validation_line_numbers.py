@@ -18,13 +18,12 @@ from retail.tests import make_company
 
 
 class SalesInvoiceLineNumberGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = str(datetime.date.today())
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = str(datetime.date.today())
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
@@ -32,8 +31,12 @@ class SalesInvoiceLineNumberGuardTests(TestCase):
             tax_rate=Decimal("0"),
             cost_method="FIFO",
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("100"))
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("100"))
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _create(self, line=None, **extra):
         body = {

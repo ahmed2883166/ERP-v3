@@ -11,20 +11,23 @@ from retail.tests import make_company
 
 
 class Fixes25G2Tests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product_a = Product.objects.create(
+            company=cls.company, name="أ", sku="G2-A", purchase_price=Decimal("10"), sale_price=Decimal("20")
+        )
+        cls.product_b = Product.objects.create(
+            company=cls.company, name="ب", sku="G2-B", purchase_price=Decimal("10"), sale_price=Decimal("20")
+        )
+        cls.batch_b = ProductBatch.objects.create(
+            company=cls.company, branch=cls.branch, product=cls.product_b, batch_number="B-1"
+        )
+        cls.today = str(datetime.date.today())
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.product_a = Product.objects.create(
-            company=self.company, name="أ", sku="G2-A", purchase_price=Decimal("10"), sale_price=Decimal("20")
-        )
-        self.product_b = Product.objects.create(
-            company=self.company, name="ب", sku="G2-B", purchase_price=Decimal("10"), sale_price=Decimal("20")
-        )
-        self.batch_b = ProductBatch.objects.create(
-            company=self.company, branch=self.branch, product=self.product_b, batch_number="B-1"
-        )
-        self.today = str(datetime.date.today())
 
     def test_nested_line_batch_of_other_product_rejected(self):
         resp = self.client.post(

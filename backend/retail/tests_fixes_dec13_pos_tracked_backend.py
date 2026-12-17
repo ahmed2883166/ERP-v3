@@ -17,21 +17,20 @@ from treasury.models import TreasuryAccount
 
 
 class PosTrackedNoBatchesTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("1000"),
-            branch=self.branch,
+            branch=cls.branch,
         )
-        self.batch_product = Product.objects.create(
-            company=self.company,
+        cls.batch_product = Product.objects.create(
+            company=cls.company,
             name="متتبع بلا تشغيلات",
             sku="POS-B0",
             tracking_mode="BATCH",
@@ -40,10 +39,16 @@ class PosTrackedNoBatchesTests(TestCase):
             tax_rate=Decimal("0"),
         )
         PosSession.objects.create(
-            company=self.company,
-            branch=self.branch,
-            treasury_account=self.cash,
+            company=cls.company,
+            branch=cls.branch,
+            treasury_account=cls.cash,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.batch_product.refresh_from_db()
 
     def _sale(self, items):
         return self.client.post(

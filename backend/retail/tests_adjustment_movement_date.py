@@ -37,12 +37,18 @@ def _product(company, sku, tracking=None):
 
 
 class AdjustmentMovementDateTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="AD1", name="الافتراضي", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="AD1", name="الافتراضي", is_default=True
         )
-        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="AD2", name="الثاني")
+        cls.wh_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="AD2", name="الثاني")
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.wh_a.refresh_from_db()
+        self.wh_b.refresh_from_db()
 
     def _adjustment(self, product, *, system, counted, batch=None):
         adjustment = StockAdjustment.objects.create(

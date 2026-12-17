@@ -18,30 +18,36 @@ from retail.tracking import create_serials
 
 
 class TransferSerialsSourceBranchTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع وجهة", is_main=False)
-        self.branch3 = Branch.objects.create(company=self.company, name="فرع ثالث", is_main=False)
-        self.today = datetime.date.today()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع وجهة", is_main=False)
+        cls.branch3 = Branch.objects.create(company=cls.company, name="فرع ثالث", is_main=False)
+        cls.today = datetime.date.today()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="جهاز",
             sku="SER-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
             tracking_mode=Product.TrackingMode.SERIAL,
         )
-        for branch, serials in ((self.branch, ["SRC-1"]), (self.branch3, ["OTHER-1"])):
+        for branch, serials in ((cls.branch, ["SRC-1"]), (cls.branch3, ["OTHER-1"])):
             receive_stock(
-                company=self.company,
+                company=cls.company,
                 branch=branch,
-                product=self.product,
+                product=cls.product,
                 quantity=Decimal("1"),
                 unit_cost=Decimal("100"),
                 source_type="test",
                 source_id=f"recv-{serials[0]}",
             )
-            create_serials(company=self.company, branch=branch, product=self.product, serial_numbers=serials)
+            create_serials(company=cls.company, branch=branch, product=cls.product, serial_numbers=serials)
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _transfer(self, serials):
         transfer = StockTransfer.objects.create(
@@ -110,23 +116,20 @@ class DocumentDiscountAllocationTests(TestCase):
 class BatchLineAdjustmentTests(TestCase):
     """تسوية ببند تشغيلة تُرحَّل فعلًا ولو كان للمنتج أكثر من تشغيلة."""
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from core.models import User
         from permissions.services import assign_role, seed_default_roles
-        from rest_framework.test import APIClient
-
         from retail.tracking import receive_batch
 
-        self.company, self.branch, self.user = make_company()
-        roles = seed_default_roles(self.company)
-        self.approver = User.objects.create_user(
-            username="approver2", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+        cls.company, cls.branch, cls.user = make_company()
+        roles = seed_default_roles(cls.company)
+        cls.approver = User.objects.create_user(
+            username="approver2", password="x", role=User.Role.ACCOUNTANT, company=cls.company, branch=cls.branch
         )
-        assign_role(self.approver, roles["accountant"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.approver, roles["accountant"], cls.company, cls.branch)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="دواء",
             sku="ADJ-BATCH",
             purchase_price=Decimal("10"),
@@ -134,41 +137,49 @@ class BatchLineAdjustmentTests(TestCase):
             tracking_mode=Product.TrackingMode.BATCH,
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("10"),
             source_type="test",
             source_id="adj-a",
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("5"),
             unit_cost=Decimal("10"),
             source_type="test",
             source_id="adj-b",
         )
-        self.batch_a = receive_batch(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+        cls.batch_a = receive_batch(
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             batch_number="A",
             expiry_date=None,
             quantity=Decimal("10"),
             unit_cost=Decimal("10"),
         )
-        self.batch_b = receive_batch(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+        cls.batch_b = receive_batch(
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             batch_number="B",
             expiry_date=None,
             quantity=Decimal("5"),
             unit_cost=Decimal("10"),
         )
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
 
     def test_batch_line_adjustment_posts_with_multiple_batches(self):
         resp = self.client.post(
@@ -193,32 +204,35 @@ class BatchLineAdjustmentTests(TestCase):
 class InvoiceLineTaxAndDiscountGuardTests(TestCase):
     """ضريبة البند وخصمه: لا تعديل ضريبة بلا اعتماد، ولا خصم أكبر من البند."""
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from core.models import User
         from partners.services import create_customer_with_opening
         from permissions.services import assign_role, seed_default_roles
-        from rest_framework.test import APIClient
-
         from retail.models import Stock
 
-        self.company, self.branch, self.admin = make_company()
-        roles = seed_default_roles(self.company)
-        self.sales_user = User.objects.create_user(
-            username="sales-dec14", password="x", role=User.Role.SALES, company=self.company, branch=self.branch
+        cls.company, cls.branch, cls.admin = make_company()
+        roles = seed_default_roles(cls.company)
+        cls.sales_user = User.objects.create_user(
+            username="sales-dec14", password="x", role=User.Role.SALES, company=cls.company, branch=cls.branch
         )
-        assign_role(self.sales_user, roles["sales"], self.company, self.branch)
-        self.client = APIClient()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.sales_user, roles["sales"], cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="TX-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("114"),
             tax_rate=Decimal("15"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
-        self.today = str(datetime.date.today())
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("10"))
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
 
     def _post(self, line, user=None):
         self.client.force_authenticate(user=user or self.sales_user)
@@ -252,22 +266,27 @@ class InvoiceLineTaxAndDiscountGuardTests(TestCase):
 class ReturnOnDraftInvoiceTests(TestCase):
     """مرتجع على فاتورة مسودة غير مرحّلة يُرفض — لا قيد ولا نقد بلا بيع مرحّل."""
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from partners.services import create_customer_with_opening
-
         from retail.models import Stock
 
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="DRF-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("10"))
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
 
     def test_return_against_draft_invoice_refused(self):
         from retail.models import SalesInvoice, SalesInvoiceLine, SalesReturn, SalesReturnLine
@@ -313,38 +332,46 @@ class ReturnOnDraftInvoiceTests(TestCase):
 class PosSessionReceiptsTests(TestCase):
     """مطابقة الوردية: إيصال قبض نقدي على الدرج يدخل في المتوقع."""
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from accounting.services import get_account
         from partners.services import create_customer_with_opening
         from retail.models import PosSession, Stock
         from treasury.models import TreasuryAccount
 
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="POS-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("10"))
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="درج الكاشير",
             kind="CASH",
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             opening_balance=Decimal("0"),
             current_balance=Decimal("0"),
         )
-        self.session = PosSession.objects.create(
-            company=self.company,
-            branch=self.branch,
-            treasury_account=self.cash,
+        cls.session = PosSession.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            treasury_account=cls.cash,
             opening_balance=Decimal("0"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
+        self.session.refresh_from_db()
 
     def test_cash_receipt_during_shift_counted_in_expected_cash(self):
         from accounting.services import get_account
@@ -389,17 +416,21 @@ class PosSessionReceiptsTests(TestCase):
 class OpeningStockTrackingTests(TestCase):
     """الرصيد الافتتاحي لمنتج متتبع ينشئ تشغيلته/سيريالاته."""
 
-    def setUp(self):
-
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="جهاز",
             sku="OPEN-SER",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
             tracking_mode=Product.TrackingMode.SERIAL,
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def test_serial_opening_creates_serials(self):
         from retail.models import ProductSerial
@@ -463,34 +494,39 @@ class OpeningStockTrackingTests(TestCase):
 class LineDiscountLimitSettingTests(TestCase):
     """حد خصم بند البيع إعداد على الشركة لا رقم محفور في الكود."""
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from accounting.services import accounting_settings
         from core.models import User
         from partners.services import create_customer_with_opening
         from permissions.services import assign_role, seed_default_roles
-        from rest_framework.test import APIClient
-
         from retail.models import Stock
 
-        self.company, self.branch, self.admin = make_company()
-        roles = seed_default_roles(self.company)
-        self.sales_user = User.objects.create_user(
-            username="sales-limit", password="x", role=User.Role.SALES, company=self.company, branch=self.branch
+        cls.company, cls.branch, cls.admin = make_company()
+        roles = seed_default_roles(cls.company)
+        cls.sales_user = User.objects.create_user(
+            username="sales-limit", password="x", role=User.Role.SALES, company=cls.company, branch=cls.branch
         )
-        assign_role(self.sales_user, roles["sales"], self.company, self.branch)
-        self.client = APIClient()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.sales_user, roles["sales"], cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="LIM-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("50"))
-        self.settings = accounting_settings(self.company)
-        self.today = str(datetime.date.today())
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("50"))
+        cls.settings = accounting_settings(cls.company)
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.sales_user.refresh_from_db()
 
     def _post(self, discount):
         self.client.force_authenticate(user=self.sales_user)

@@ -13,28 +13,34 @@ from retail.tests import make_company
 
 
 class StockCountStateGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="CNT-1",
             purchase_price=Decimal("10"),
             sale_price=Decimal("20"),
             tax_rate=Decimal("0"),
         )
-        self.session = StockCountSession.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.session = StockCountSession.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             count_date=datetime.date.today(),
             status=StockCountSession.Status.APPROVED,
         )
-        self.line = StockCountLine.objects.create(
-            session=self.session,
-            product=self.product,
+        cls.line = StockCountLine.objects.create(
+            session=cls.session,
+            product=cls.product,
             system_quantity=Decimal("5"),
             counted_quantity=Decimal("5"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.line.refresh_from_db()
+        self.session.refresh_from_db()
 
     def test_save_count_on_approved_session_rejected(self):
         with self.assertRaises(ValueError):

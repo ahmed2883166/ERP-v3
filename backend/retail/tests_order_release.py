@@ -19,11 +19,12 @@ from retail.tests import make_company
 
 
 class OrderInvoicedQuantityReleaseTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             sku="ORD-1",
             name="صنف",
             purchase_price=Decimal("50"),
@@ -31,28 +32,33 @@ class OrderInvoicedQuantityReleaseTests(TestCase):
             tax_rate=Decimal("0"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="ord-1",
         )
-        self.order = SalesOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.customer,
+        cls.order = SalesOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.customer,
             number="SO-1",
             order_date=datetime.date.today(),
             status=SalesOrder.Status.CONFIRMED,
         )
-        self.line = SalesOrderLine.objects.create(
-            order=self.order,
-            product=self.product,
+        cls.line = SalesOrderLine.objects.create(
+            order=cls.order,
+            product=cls.product,
             quantity=Decimal("4"),
             unit_price=Decimal("100"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.line.refresh_from_db()
+        self.order.refresh_from_db()
 
     def test_reverse_releases_and_reconvert_succeeds(self):
         invoice = convert_order_to_invoice(self.order, created_by=self.user)

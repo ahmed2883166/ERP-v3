@@ -10,10 +10,11 @@ from retail.tests_bundle_b import BundleBBase
 
 
 class DeliveryNoteProductGuardTests(BundleBBase):
-    def setUp(self):
-        super().setUp()
-        self.other_product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.other_product = Product.objects.create(
+            company=cls.company,
             name="صنف ب",
             sku="B1",
             purchase_price=Decimal("70"),
@@ -22,11 +23,16 @@ class DeliveryNoteProductGuardTests(BundleBBase):
             tax_rate=Decimal("0"),
         )
         Stock.objects.create(
-            company=self.company,
-            branch=self.branch,
-            product=self.other_product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.other_product,
             quantity=Decimal("10"),
         )
+
+    def setUp(self):
+        super().setUp()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other_product.refresh_from_db()
 
     def _body(self, order, line, **line_kwargs):
         return {

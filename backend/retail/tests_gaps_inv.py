@@ -37,25 +37,31 @@ def _journal_amounts(entry):
 
 
 class NrvTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        self.fifo = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.fifo = Product.objects.create(
+            company=cls.company,
             name="صنف FIFO",
             sku="NRV-F",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        self.avg = Product.objects.create(
-            company=self.company,
+        cls.avg = Product.objects.create(
+            company=cls.company,
             name="صنف AVG",
             sku="NRV-A",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="AVG",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.avg.refresh_from_db()
+        self.fifo.refresh_from_db()
 
     def _receive(self, product, qty, cost):
         return receive_stock(
@@ -191,12 +197,13 @@ class NrvTests(TestCase):
 
 
 class TwoStepTransferTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
-        self.today = datetime.date.today()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ", is_main=False)
+        cls.today = datetime.date.today()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف تحويل",
             sku="TR-1",
             purchase_price=Decimal("50"),
@@ -204,14 +211,18 @@ class TwoStepTransferTests(TestCase):
             cost_method="FIFO",
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("20"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="tr-open",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
 
     def _transfer(self, qty="10", product=None, **line_kwargs):
         transfer = StockTransfer.objects.create(

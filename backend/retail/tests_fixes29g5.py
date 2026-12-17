@@ -25,13 +25,14 @@ from retail.tracking import receive_batch
 
 
 class BatchCountRequiresBatchTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(
-            username="approver29", password="x", company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = User.objects.create_user(
+            username="approver29", password="x", company=cls.company, branch=cls.branch
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف تشغيلة جرد",
             sku="BATCH-CNT-29",
             purchase_price=Decimal("10"),
@@ -41,23 +42,28 @@ class BatchCountRequiresBatchTests(TestCase):
             tracking_mode=Product.TrackingMode.BATCH,
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("100"),
             unit_cost=Decimal("10"),
         )
-        self.batch = receive_batch(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+        cls.batch = receive_batch(
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             batch_number="LOT-100",
             expiry_date=None,
             quantity=Decimal("100"),
             unit_cost=Decimal("10"),
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _session(self, number):
         return StockCountSession.objects.create(

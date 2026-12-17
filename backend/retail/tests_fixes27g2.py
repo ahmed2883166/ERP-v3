@@ -12,23 +12,29 @@ from retail.models import Product, ProductBatch, SalesInvoice, SalesInvoiceLine
 
 
 class Fixes27G2Tests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="F27G2-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
         )
-        self.invoice = SalesInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.customer,
+        cls.invoice = SalesInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.customer,
             number="SI-F27G2",
             invoice_date=timezone.localdate(),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.invoice.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _line(self, batch=None, quantity="1"):
         return SalesInvoiceLine.objects.create(

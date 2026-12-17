@@ -22,14 +22,13 @@ from retail.tests import make_company
 
 
 class SalesReturnCustomerAndProductGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer_a = create_customer_with_opening(company=self.company, name="عميل أ", opening_balance=0)
-        self.customer_b = create_customer_with_opening(company=self.company, name="عميل ب", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer_a = create_customer_with_opening(company=cls.company, name="عميل أ", opening_balance=0)
+        cls.customer_b = create_customer_with_opening(company=cls.company, name="عميل ب", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف مباع",
             sku="SOLD-1",
             purchase_price=Decimal("50"),
@@ -37,8 +36,8 @@ class SalesReturnCustomerAndProductGuardTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.other_product = Product.objects.create(
-            company=self.company,
+        cls.other_product = Product.objects.create(
+            company=cls.company,
             name="صنف لم يُبع",
             sku="NEVER-1",
             purchase_price=Decimal("40"),
@@ -46,10 +45,21 @@ class SalesReturnCustomerAndProductGuardTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.today = datetime.date.today()
-        self._receive(self.product, "10", "50")
-        self._receive(self.other_product, "10", "40")
-        self.invoice = self._posted_invoice()
+        cls.today = datetime.date.today()
+        cls._receive(cls, cls.product, "10", "50")
+        cls._receive(cls, cls.other_product, "10", "40")
+        cls.invoice = cls._posted_invoice(
+            cls,
+        )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer_a.refresh_from_db()
+        self.customer_b.refresh_from_db()
+        self.other_product.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _receive(self, product, quantity, unit_cost):
         receive_stock(

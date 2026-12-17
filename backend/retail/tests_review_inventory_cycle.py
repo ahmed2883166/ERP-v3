@@ -45,12 +45,13 @@ from warehouses.models import Warehouse
 
 
 class FullInventoryCycleTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف دورة",
             sku="CYCLE-1",
             purchase_price=Decimal("50"),
@@ -58,11 +59,19 @@ class FullInventoryCycleTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.today = datetime.date.today()
-        self.warehouse_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+        cls.today = datetime.date.today()
+        cls.warehouse_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="A", name="مخزن أ", is_default=True
         )
-        self.warehouse_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
+        cls.warehouse_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="B", name="مخزن ب")
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
+        self.warehouse_a.refresh_from_db()
+        self.warehouse_b.refresh_from_db()
 
     def _gl_1200(self):
         lines = effective_journal_lines(self.company).filter(account=get_account(self.company, "1200"))

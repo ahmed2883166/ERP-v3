@@ -13,11 +13,16 @@ from retail.tests import make_company
 
 
 class WarehouseTransferScenarioTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع وجهة", is_main=False)
+        cls.today = datetime.date.today()
+        cls._seq = 0
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع وجهة", is_main=False)
-        self.today = datetime.date.today()
-        self._seq = 0
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
 
     def _product(self, sku, method="FIFO", tracking=None):
         kwargs = {}

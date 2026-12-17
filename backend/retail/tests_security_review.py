@@ -34,29 +34,35 @@ def request_for(user):
 
 
 class SalesReturnLineCompanyScopeTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.other = create_company_with_setup(name="شركة أخرى")
-        self.other_branch = self.other.branches.filter(is_main=True).first()
-        self.request = request_for(self.user)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.other = create_company_with_setup(name="شركة أخرى")
+        cls.other_branch = cls.other.branches.filter(is_main=True).first()
+        cls.request = request_for(cls.user)
+        cls.own_product = Product.objects.create(company=cls.company, name="صنف الشركة", sku="OWN-1")
+        cls.other_product = Product.objects.create(company=cls.other, name="صنف أخرى", sku="OTH-1")
+        cls.other_invoice = SalesInvoice.objects.create(
+            company=cls.other, branch=cls.other_branch, number="OTH-INV-1", invoice_date=date.today()
+        )
+        cls.other_line = SalesInvoiceLine.objects.create(
+            invoice=cls.other_invoice, product=cls.other_product, quantity=1, unit_price=10
+        )
+        cls.own_invoice = SalesInvoice.objects.create(
+            company=cls.company, branch=cls.branch, number="OWN-INV-1", invoice_date=date.today()
+        )
+        cls.own_line = SalesInvoiceLine.objects.create(
+            invoice=cls.own_invoice, product=cls.own_product, quantity=1, unit_price=10
+        )
+        cls.sales_return = SalesReturn.objects.create(
+            company=cls.company, branch=cls.branch, number="RET-1", return_date=date.today()
+        )
 
-        self.own_product = Product.objects.create(company=self.company, name="صنف الشركة", sku="OWN-1")
-        self.other_product = Product.objects.create(company=self.other, name="صنف أخرى", sku="OTH-1")
-        self.other_invoice = SalesInvoice.objects.create(
-            company=self.other, branch=self.other_branch, number="OTH-INV-1", invoice_date=date.today()
-        )
-        self.other_line = SalesInvoiceLine.objects.create(
-            invoice=self.other_invoice, product=self.other_product, quantity=1, unit_price=10
-        )
-        self.own_invoice = SalesInvoice.objects.create(
-            company=self.company, branch=self.branch, number="OWN-INV-1", invoice_date=date.today()
-        )
-        self.own_line = SalesInvoiceLine.objects.create(
-            invoice=self.own_invoice, product=self.own_product, quantity=1, unit_price=10
-        )
-        self.sales_return = SalesReturn.objects.create(
-            company=self.company, branch=self.branch, number="RET-1", return_date=date.today()
-        )
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.own_line.refresh_from_db()
+        self.own_product.refresh_from_db()
+        self.sales_return.refresh_from_db()
 
     def test_create_refuses_invoice_line_from_another_company(self):
         serializer = SalesReturnLineSerializer(
@@ -103,19 +109,19 @@ class SalesReturnLineCompanyScopeTests(TestCase):
 
 
 class DeliveryNoteLineCompanyScopeTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.other = create_company_with_setup(name="شركة أخرى")
-        self.other_branch = self.other.branches.filter(is_main=True).first()
-        self.request = request_for(self.user)
-
-        self.own_product = Product.objects.create(company=self.company, name="صنف", sku="OWN-2")
-        self.other_product = Product.objects.create(company=self.other, name="صنف أخرى", sku="OTH-2")
-        self.other_order = SalesOrder.objects.create(
-            company=self.other, branch=self.other_branch, number="OTH-SO-1", order_date=date.today()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.other = create_company_with_setup(name="شركة أخرى")
+        cls.other_branch = cls.other.branches.filter(is_main=True).first()
+        cls.request = request_for(cls.user)
+        cls.own_product = Product.objects.create(company=cls.company, name="صنف", sku="OWN-2")
+        cls.other_product = Product.objects.create(company=cls.other, name="صنف أخرى", sku="OTH-2")
+        cls.other_order = SalesOrder.objects.create(
+            company=cls.other, branch=cls.other_branch, number="OTH-SO-1", order_date=date.today()
         )
-        self.other_order_line = SalesOrderLine.objects.create(
-            order=self.other_order, product=self.other_product, quantity=1, unit_price=10
+        cls.other_order_line = SalesOrderLine.objects.create(
+            order=cls.other_order, product=cls.other_product, quantity=1, unit_price=10
         )
 
     def test_create_refuses_order_line_from_another_company(self):

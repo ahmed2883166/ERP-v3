@@ -13,11 +13,12 @@ from retail.tests import make_company
 
 
 class DeliveryTotalCostTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="G4",
             purchase_price=Decimal("0.10"),
@@ -28,37 +29,43 @@ class DeliveryTotalCostTests(TestCase):
         # 999 × 0.10 + 1 × 0.13 = 100.03 على 1000 وحدة؛
         # تكلفة الوحدة المقربة 0.1000 وإعادة تكوينها تعطي 100.00.
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("999"),
             unit_cost=Decimal("0.10"),
             source_type="test",
             source_id="g4-a",
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("1"),
             unit_cost=Decimal("0.13"),
             source_type="test",
             source_id="g4-b",
         )
-        self.order = SalesOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.customer,
+        cls.order = SalesOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.customer,
             number="SO-G4",
             order_date=datetime.date.today(),
             status=SalesOrder.Status.CONFIRMED,
         )
-        self.order_line = SalesOrderLine.objects.create(
-            order=self.order,
-            product=self.product,
+        cls.order_line = SalesOrderLine.objects.create(
+            order=cls.order,
+            product=cls.product,
             quantity=Decimal("1000"),
             unit_price=Decimal("1"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.order.refresh_from_db()
+        self.order_line.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _note(self, number):
         note = DeliveryNote.objects.create(

@@ -33,13 +33,14 @@ from warehouses.models import Warehouse
 
 
 class LegacyFallbackGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.warehouse = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="LG1", name="مخزن", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.warehouse = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="LG1", name="مخزن", is_default=True
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف قديم",
             sku="LG-1",
             purchase_price=Decimal("50"),
@@ -47,6 +48,11 @@ class LegacyFallbackGuardTests(TestCase):
             tax_rate=Decimal("0"),
             cost_method="FIFO",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.warehouse.refresh_from_db()
 
     def _stock(self, quantity="10"):
         return Stock.objects.create(

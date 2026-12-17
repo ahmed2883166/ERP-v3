@@ -18,19 +18,20 @@ from treasury.models import TreasuryAccount
 
 
 class PostSalesInvoiceAtomicTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        create_fiscal_year(self.company, datetime.date.today().year)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        create_fiscal_year(cls.company, datetime.date.today().year)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
-            branch=self.branch,
+            account=get_account(cls.company, "1000"),
+            branch=cls.branch,
             current_balance=Decimal("5000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
@@ -38,27 +39,33 @@ class PostSalesInvoiceAtomicTests(TestCase):
             tax_rate=Decimal("0"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
         )
-        self.invoice = SalesInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.invoice = SalesInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             number="INV-ATOMIC-1",
             invoice_date=datetime.date.today(),
             payment_method=SalesInvoice.PaymentMethod.CASH,
-            treasury_account=self.cash,
+            treasury_account=cls.cash,
             status=SalesInvoice.Status.APPROVED,
         )
         SalesInvoiceLine.objects.create(
-            invoice=self.invoice,
-            product=self.product,
+            invoice=cls.invoice,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_price=Decimal("100"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.invoice.refresh_from_db()
+        self.product.refresh_from_db()
 
     def test_mid_posting_failure_rolls_back_everything(self):
         movements_before = StockMovement.objects.count()

@@ -111,7 +111,7 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
     permission_map = {
         **BASE_PERMISSIONS,
         "allocate": EDIT,
-        "dispatch": POST,
+        "dispatch_shipment": POST,
         "arrive": POST,
         "receive": POST,
         "cancel": EDIT,
@@ -150,9 +150,13 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         result = allocate_costs(shipment)
         return Response(result)
 
-    @action(detail=True, methods=["post"])
+    # الاسم ليس «dispatch»: هذا اسم طريقة ViewSet.dispatch في DRF، فتسمية
+    # الأكشن به كانت تُغطّيها وتمرّر WSGIRequest بدل self لكل طلب على
+    # /api/foreigntrade/shipments/ (AttributeError: 'WSGIRequest' object has
+    # no attribute 'query_params'). url_path يحفظ الرابط الظاهر كما هو.
+    @action(detail=True, methods=["post"], url_path="dispatch")
     @_trade_error
-    def dispatch(self, request, pk=None):
+    def dispatch_shipment(self, request, pk=None):
         shipment = dispatch_shipment(
             self.get_object().pk,
             company=self.get_company(),

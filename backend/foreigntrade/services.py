@@ -57,7 +57,8 @@ def _log(user, company, action, resource_type, obj, label, details=None):
 def _require_company(company, document, label: str) -> None:
     """مستند من شركة أخرى لا يُعالج ولو وصل معرّفه في جسم الطلب."""
     if document.company_id != company.pk:
-        raise ValueError(f"{label} لا يتبع الشركة النشطة.")
+        # «لا تتبع»: الملصق مؤنث في كل نداءات هذه الدالة (شحنة/فاتورة/تكلفة).
+        raise ValueError(f"{label} لا تتبع الشركة النشطة.")
 
 
 def _require_branch_scope(branch_scope, document, label: str) -> None:

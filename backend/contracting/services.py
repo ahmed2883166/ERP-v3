@@ -1213,6 +1213,13 @@ def collect_billing(
     # تحصيل بتاريخ مستقبلي يُرحَّل بقيد مؤرخ مستقبلًا فتتغير نقدية وذمة
     # فترة لم تحدث (بند ٣/٧).
     collection_date = assert_not_future(collection_date, label="تاريخ تحصيل المستخلص")
+    # التحصيل حق أنشأه المستخلص: تاريخه لا يسبق تاريخ المستخلص، وإلا ظهرت
+    # نقدية تحصيل في فترة قبل وجود المستند الذي أنشأ الحق (بند ٤١).
+    if billing.billing_date and collection_date < billing.billing_date:
+        raise ValueError(
+            f"تاريخ التحصيل ({collection_date}) يسبق تاريخ المستخلص ({billing.billing_date}) — "
+            "لا يُحصَّل مستخلص قبل تاريخه."
+        )
     outstanding = billing_outstanding(billing)
     if amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق على المستخلص ({outstanding}).")

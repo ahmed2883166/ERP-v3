@@ -42,6 +42,7 @@ from .models import (
     OwnerAdvance,
     OwnerAgreement,
     OwnerClaim,
+    OwnerClaimSettlement,
     OwnerProfile,
     OwnerSettlement,
     RoutePrice,
@@ -94,6 +95,7 @@ from .services import (
     reverse_owner_advance,
     settle_owner_claim,
     reverse_owner_claim,
+    reverse_owner_claim_settlement,
     reverse_owner_settlement,
     reverse_trip_expense,
     transition_waybill,
@@ -590,6 +592,7 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         "reject": APPROVE,
         "reverse": REVERSE,
         "settle": APPROVE,
+        "reverse_settlement": REVERSE,
     }
 
     def get_queryset(self):
@@ -628,6 +631,25 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     def reverse(self, request, pk=None):
         claim = reverse_owner_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(claim).data)
+
+    @action(detail=True, methods=["post"], url_path="reverse-settlement")
+    @_err
+    def reverse_settlement(self, request, pk=None):
+        """عكس سداد المطالبة للشركة المشحون لها — يعيد فتحها للسداد الصحيح."""
+        claim = self.get_object()
+        settlement = claim.settlements.filter(status=OwnerClaimSettlement.Status.POSTED).first()
+        if settlement is None:
+            raise DRFValidationError("المطالبة ليس لها تسوية قائمة لعكسها.")
+        settlement = reverse_owner_claim_settlement(settlement.pk, company=self.get_company(), actor=request.user)
+        return Response(
+            {
+                "id": settlement.pk,
+                "claim": claim.pk,
+                "status": settlement.status,
+                "amount": str(settlement.amount),
+                "method": settlement.method,
+            }
+        )
 
     @action(detail=True, methods=["post"])
     @_err

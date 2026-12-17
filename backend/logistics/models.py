@@ -949,8 +949,9 @@ class OwnerClaimSettlement(models.Model):
     تبقى بلا مسار إقفال: لا صرف ولا مقاصة، فتتراكم الالتزامات مفتوحة. هذا
     المستند يقفلها بطريقتين: خصم على فاتورة نقل للشركة (مدين ٢١٢٠ / دائن
     ١١٠٠)، أو صرف من الخزينة (مدين ٢١٢٠ / دائن الخزينة). القيد الفريد على
-    المطالبة يمنع الإقفال مرتين، وأي فرق بين مبلغ المطالبة والمسدَّد
-    يُرحَّل على حساب الفروقات (٤٢٠٠) لا يبقى معلّقًا.
+    التسوية القائمة يمنع الإقفال مرتين، وعكس التسوية يوسمها REVERSED
+    فيُعاد السداد من جديد، وأي فرق بين المخصوم والمسدَّد يُرحَّل على حساب
+    الفروقات (٤٢٠٠) لا يبقى معلّقًا.
     """
 
     class Method(models.TextChoices):
@@ -966,8 +967,20 @@ class OwnerClaimSettlement(models.Model):
         verbose_name="الفرع",
         related_name="owner_claim_settlements",
     )
-    claim = models.OneToOneField(
-        OwnerClaim, on_delete=models.PROTECT, verbose_name="المطالبة", related_name="settlement"
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    claim = models.ForeignKey(OwnerClaim, on_delete=models.PROTECT, verbose_name="المطالبة", related_name="settlements")
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reversed_owner_claim_settlements",
     )
     owner = models.ForeignKey(
         "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="claim_settlements"
@@ -1007,6 +1020,14 @@ class OwnerClaimSettlement(models.Model):
         blank=True,
         related_name="owner_claim_settlements",
     )
+    # قيد فرق الشطب (٤٢٠٠) منفصل عن قيد التسوية، ويُربط هنا ليُعكس معها.
+    write_off_journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="owner_claim_settlement_write_offs",
+    )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1024,6 +1045,13 @@ class OwnerClaimSettlement(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_owner_claim_settlement_amount_positive"),
             models.CheckConstraint(condition=Q(write_off__gte=0), name="ck_owner_claim_settlement_write_off_gte_zero"),
+            # تسوية قائمة واحدة لكل مطالبة: العكس يوسم القديمة REVERSED
+            # فيُسمح بتسوية جديدة صحيحة، ولا يُقفل الإقفال مرتين.
+            models.UniqueConstraint(
+                fields=("claim",),
+                condition=Q(status="POSTED"),
+                name="uq_owner_claim_settlement_posted",
+            ),
         ]
 
     def __str__(self):

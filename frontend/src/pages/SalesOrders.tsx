@@ -220,6 +220,11 @@ export default function SalesOrdersPage() {
               priceLabel="سعر الوحدة"
               saleMode
               showDiscount
+              priceList={priceList}
+              partner={
+                customer ? { id: customer, kind: "customer" } : undefined
+              }
+              onDate={orderDate}
             />
             <ErrorBox message={formError} />
             <div className="form-actions">

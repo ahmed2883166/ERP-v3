@@ -149,6 +149,8 @@ export default function PriceListsPage() {
   };
 
   const deleteLine = async (listId: number, lineId: number) => {
+    // حذف بند سعر يغيّر سعر كل فاتورة لاحقة بلا أثر مرئي — يُؤكَّد.
+    if (!window.confirm("حذف بند السعر من القائمة؟ سيؤثر على أسعار الفواتير التالية.")) return;
     try {
       await apiDelete(`/price_lists/price-lists/${listId}/lines/${lineId}/`);
       await reload();

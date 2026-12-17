@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { apiPost } from "../api";
 import { useAuth } from "../auth";
 import MfaEnrollment, { type MfaEnableResult } from "../components/MfaEnrollment";
@@ -14,6 +14,7 @@ type Step =
 export default function LoginPage() {
   const { login, completeMfa, loginWithToken } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [step, setStep] = useState<Step>({ kind: "credentials" });
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -40,6 +41,17 @@ export default function LoginPage() {
     }
   };
 
+  // الرابط العميق كان يضيع بعد الدخول (دائمًا "/"): نرجع لما طلبه المستخدم.
+  const target = (() => {
+    const from = (location.state as
+      | { from?: { pathname?: string; search?: string } }
+      | null)?.from;
+    if (from?.pathname && from.pathname !== "/login") {
+      return `${from.pathname}${from.search ?? ""}`;
+    }
+    return "/";
+  })();
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -55,7 +67,7 @@ export default function LoginPage() {
         setStep({ kind: "enroll", enrollmentToken: outcome.enrollmentToken });
         return;
       }
-      navigate("/", { replace: true });
+      navigate(target, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر تسجيل الدخول");
     } finally {
@@ -70,7 +82,7 @@ export default function LoginPage() {
     setBusy(true);
     try {
       await completeMfa(step.challengeToken, code.trim(), useRecovery ? "recovery" : "totp");
-      navigate("/", { replace: true });
+      navigate(target, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر التحقق من الكود");
     } finally {
@@ -82,7 +94,7 @@ export default function LoginPage() {
     // التسجيل عبر صفحة الدخول يرجع اعتمادًا جاهزًا: رمزًا في وضع الرمز،
     // أو جلسة كوكي فقط (بلا رمز) في الوضع الافتراضي.
     if (result.user) loginWithToken(result.token, result.user);
-    navigate("/", { replace: true });
+    navigate(target, { replace: true });
   };
 
   const header = () => {

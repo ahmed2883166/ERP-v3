@@ -157,6 +157,9 @@ export default function SupplierPaymentsPage() {
   };
 
   useEffect(() => {
+    // تخصيصات الفواتير تخص المورد المختار: تغييره يمسحها، وإلا بقيت
+    // تخصيصات فواتير المورد السابق مخفية عن العين ومُرسلة مع الدفعة.
+    setAllocations({});
     if (!supplier || !companyId) {
       setOutstanding(null);
       setOutstandingError(null);
@@ -194,7 +197,9 @@ export default function SupplierPaymentsPage() {
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(amountNum > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
     if (exceeds) return setFormError(`المبلغ أكبر من المستحق على المورد (${fmtMoney(outstanding ?? 0)}).`);
-    if (hasAllocations && amountNum !== allocatedTotal) {
+    // مقارنة كسرية بتسامح: 0.10 + 0.20 لا تساوي 0.30 بالحرف في الفاصلة
+    // العائمة، فكانت دفعة صحيحة تُرفض.
+    if (hasAllocations && Math.abs(amountNum - allocatedTotal) > 0.005) {
       return setFormError(
         `مبلغ الدفعة (${amountNum}) يجب أن يساوي مجموع التخصيصات (${allocatedTotal}).`,
       );

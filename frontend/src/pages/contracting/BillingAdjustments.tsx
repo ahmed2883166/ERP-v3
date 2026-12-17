@@ -43,7 +43,15 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (editingId !== null ? !canEdit : !canCreate) return;
-    const payload = { ...form, customer: Number(form.customer), account: Number(form.account), sort_order: Number(form.sort_order || 0) };
+    const payload = {
+      ...form,
+      customer: Number(form.customer),
+      account: Number(form.account),
+      sort_order: Number(form.sort_order || 0),
+      // الممسوح "" كان يرفضه الخادم في حقول Decimal.
+      value: form.value === "" ? 0 : Number(form.value),
+      tax_rate: form.tax_rate === "" ? 0 : Number(form.tax_rate),
+    };
     void run(async () => {
       if (editingId) await apiPatch(`/contracting/invoice-adjustment-items/${editingId}/`, payload);
       else await apiPost("/contracting/invoice-adjustment-items/", payload);

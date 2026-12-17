@@ -179,6 +179,9 @@ export function AdjustmentItemsCard({
       [ownerField]: Number(owner),
       account: Number(form.account),
       sort_order: Number(form.sort_order || 0),
+      // الحقل الممسوح يصل "" فيرفضه الخادم (Decimal) بدل اعتباره صفرًا.
+      value: form.value === "" ? 0 : Number(form.value),
+      tax_rate: form.tax_rate === "" ? 0 : Number(form.tax_rate),
     };
     void run(async () => {
       if (editingId) await apiPatch(`${endpoint}${editingId}/`, payload);

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Partner, type PaymentTerm } from "../api";
+import { ApiFieldError, apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Partner, type PaymentTerm } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
@@ -178,7 +178,35 @@ function PartnerSection({
       if (editingId) {
         await apiPut<Partner>(`${endpoint}${editingId}/?company=${companyId}`, payload);
       } else {
-        await apiPost<Partner>(endpoint, payload);
+        try {
+          await apiPost<Partner>(endpoint, payload);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "";
+          // الخادم يرفض الاسم المكرر ويطلب confirm_duplicate_name صريحًا؛
+          // الشاشة كانت لا ترسله أبدًا فيستحيل إنشاء شريك ثانٍ بنفس الاسم.
+          // المطابقة على مسار الحقل (errors.name) لا على نص حر: أي خطأ تحقق
+          // آخر بنفس العبارة كان سيعيد الإرسال بتأكيد لم يقصده المستخدم.
+          const fieldErrors =
+            err instanceof ApiFieldError ? err.fields.name : undefined;
+          const nameText = Array.isArray(fieldErrors)
+            ? fieldErrors.map(String).join(" ")
+            : String(fieldErrors ?? "");
+          if (
+            !/confirm_duplicate_name/.test(nameText) &&
+            !/بنفس الاسم بالفعل/.test(nameText)
+          )
+            throw err;
+          if (
+            !window.confirm(
+              `${message}\n\nهل هذا شريك مختلف فعلًا وله نفس الاسم؟ سيُحفظ كسجل منفصل.`,
+            )
+          )
+            return;
+          await apiPost<Partner>(endpoint, {
+            ...payload,
+            confirm_duplicate_name: true,
+          });
+        }
       }
       resetForm();
       list.setData(await apiGet<Partner[]>(listUrl()));

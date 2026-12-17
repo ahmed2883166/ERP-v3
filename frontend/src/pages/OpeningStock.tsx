@@ -62,6 +62,9 @@ export default function OpeningStockPage() {
     serial_numbers: "",
   });
   const [opError, setOpError] = useState<string | null>(null);
+  // حارس إرسال: ضغطتان سريعتان كانتا تُنشئان رصيدين وقيدين (كل واحدة
+  // بتأكيدها). الزر يتعطّل أثناء الإرسال ويُصفَّر النموذج بعد النجاح.
+  const [savingOpening, setSavingOpening] = useState(false);
   // المنتج المختار يحدد أثر التتبع المطلوب: تشغيلة أو سيريالات. الخادم يرفض
   // رصيدًا افتتاحيًا لمنتج متتبع بلا أثره (يبقى الرصيد عالقًا لا يُباع).
   const selectedProduct = (products.data ?? []).find((p) => String(p.id) === opForm.product);
@@ -74,6 +77,7 @@ export default function OpeningStockPage() {
   };
 
   const submitOpening = async () => {
+    if (savingOpening) return;
     setOpError(null);
     const qty = Number(opForm.quantity);
     const cost = Number(opForm.unit_cost);
@@ -99,6 +103,7 @@ export default function OpeningStockPage() {
       )
     )
       return;
+    setSavingOpening(true);
     try {
       await apiPost("/retail/opening-stock/", {
         branch: Number(opForm.branch),
@@ -113,8 +118,21 @@ export default function OpeningStockPage() {
         serial_numbers: serials,
       });
       await reload();
+      // تصفير النموذج بعد النجاح: بقاء الكمية كان يسمح بإرسالها مرة ثانية.
+      setOpForm((prev) => ({
+        ...prev,
+        product: "",
+        quantity: "",
+        unit_cost: "",
+        notes: "",
+        batch_number: "",
+        expiry_date: "",
+        serial_numbers: "",
+      }));
     } catch (e) {
       setOpError(e instanceof Error ? e.message : "تعذر إنشاء الرصيد الافتتاحي");
+    } finally {
+      setSavingOpening(false);
     }
   };
 
@@ -253,8 +271,13 @@ export default function OpeningStockPage() {
                 />
               </label>
             </div>
-            <Button variant="primary" type="button" onClick={submitOpening}>
-              إنشاء الرصيد الافتتاحي
+            <Button
+              variant="primary"
+              type="button"
+              disabled={savingOpening}
+              onClick={submitOpening}
+            >
+              {savingOpening ? "جارٍ الحفظ…" : "إنشاء الرصيد الافتتاحي"}
             </Button>
           </>
         )}

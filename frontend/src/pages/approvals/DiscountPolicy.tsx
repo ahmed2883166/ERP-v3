@@ -35,6 +35,17 @@ const FIELDS: {
   { key: "payment_max_discount_amount", label: "حد مبلغ خصم الدفعة", kind: "amount" },
 ];
 
+// (١٧ ديسمبر ٢٠٢٦) الخادم يطبّق حدود فاتورة البيع وحدها: فاتورة الشراء وأمر
+// الشراء ودفعة المورد ليس لها حقل خصم في الموديل أصلًا، فأي حد فيها كان
+// يعطي إحساسًا بحماية غير موجودة. تُعرض حدود البيع فقط، وتُعاد القيم الأخرى
+// كما هي بلا تغيير حتى لا نمسّ عقد الخادم.
+const VISIBLE_FIELDS = FIELDS.filter((f) =>
+  String(f.key).startsWith("sales_"),
+);
+const HIDDEN_FIELDS = FIELDS.filter(
+  (f) => !String(f.key).startsWith("sales_"),
+);
+
 export function DiscountPolicyPage() {
   const { user } = useAuth();
   const { hasPerm, hasCompanyPerm } = usePermissions();
@@ -86,9 +97,13 @@ export function DiscountPolicyPage() {
         company: companyId,
         is_active: isActive,
       };
-      for (const f of FIELDS) {
+      for (const f of VISIBLE_FIELDS) {
         const raw = form[f.key];
         body[f.key] = raw === "" || raw == null ? null : raw;
+      }
+      // الحقول المخفية تُعاد بقيمها الحالية كما هي (بلا عرض ولا تغيير).
+      for (const f of HIDDEN_FIELDS) {
+        body[f.key] = policy.data?.[f.key] ?? null;
       }
       await apiPut<DiscountPolicy>("/approvals/policy/", body);
       setSaved(true);
@@ -103,7 +118,7 @@ export function DiscountPolicyPage() {
     <div>
       <PageHeader
         title="سياسة اعتماد الخصومات"
-        subtitle="حد نسبة وحد مبلغ لكل نوع مستند. تجاوز أي حد يتطلب طلب اعتماد مالي معتمدًا قبل الترحيل. فارغ = بلا حد على هذا البعد، وبلا سياسة أصلًا = بلا حظر"
+        subtitle="حد نسبة وحد مبلغ لخصم فاتورة البيع. تجاوز أي حد يتطلب طلب اعتماد مالي معتمدًا قبل الترحيل. فارغ = بلا حد على هذا البعد، وبلا سياسة أصلًا = بلا حظر"
       />
       <Card title="حدود الخصم المسموح بها">
         {policy.loading ? (
@@ -113,7 +128,7 @@ export function DiscountPolicyPage() {
         ) : (
           <form onSubmit={submit}>
             <div className="form-grid">
-              {FIELDS.map((f) => (
+              {VISIBLE_FIELDS.map((f) => (
                 <label key={f.key} className="field">
                   <span>{f.label}</span>
                   <input

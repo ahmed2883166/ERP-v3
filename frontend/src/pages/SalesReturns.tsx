@@ -21,6 +21,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
   emptyPricedLine,
+  formatQty,
   PricedLinesEditor,
   today,
   useDocAction,
@@ -93,6 +94,28 @@ export default function SalesReturnsPage() {
   };
   const actions = useDocAction("/retail/returns", reload);
 
+  // (١٧ ديسمبر ٢٠٢٦) الحل الجذري يحتاج `returned_quantity` على سطر الفاتورة
+  // من الباك إند؛ هنا نحسبها من المرتجعات المرحّلة المحمّلة في الشاشة، وقد
+  // ينقص الحساب مرتجعًا قديمًا خارج نطاق الفلتر الحالي.
+  // الكمية المرتجعة فعلًا لكل سطر فاتورة، من المرتجعات المرحّلة المحمّلة.
+  // تعبئة البند بكامل كمية الفاتورة كانت تكرّر المرتجع نفسه فيُرفض الخادم
+  // أو يمرّ مرتجع أكبر من المتاح.
+  const returnedByInvoiceLine = (invoiceId: string): Map<number, number> => {
+    const map = new Map<number, number>();
+    for (const r of returns.data ?? []) {
+      if (String(r.sales_invoice ?? "") !== invoiceId) continue;
+      if (r.status && r.status !== "POSTED") continue;
+      for (const l of r.lines ?? []) {
+        if (!l.invoice_line) continue;
+        map.set(
+          l.invoice_line,
+          (map.get(l.invoice_line) ?? 0) + Number(l.quantity),
+        );
+      }
+    }
+    return map;
+  };
+
   const pickInvoice = (invoiceId: string) => {
     setSalesInvoice(invoiceId);
     if (!invoiceId) return;
@@ -102,16 +125,23 @@ export default function SalesReturnsPage() {
     // فرع المرتجع = فرع الفاتورة الأصلية (الباك-إند يرفض غيره أصلًا)،
     // فيُختار تلقائيًا بدل ما المستخدم يختاره كل مرة.
     if (inv.branch) setBranch(String(inv.branch));
+    const returned = returnedByInvoiceLine(invoiceId);
     setLines(
-      (inv.lines ?? []).map((l) => ({
-        product: String(l.product),
-        quantity: l.quantity,
-        unit_price: Number(l.unit_price),
-        tax_rate: Number(l.tax_rate),
-        discount_amount: Number(l.discount_amount ?? 0),
-        link: l.id ?? null,
-        linkLabel: l.product_name ?? "",
-      })),
+      (inv.lines ?? [])
+        .map((l) => ({
+          l,
+          remaining: Number(l.quantity) - (returned.get(l.id ?? -1) ?? 0),
+        }))
+        .filter(({ remaining }) => remaining > 0)
+        .map(({ l, remaining }) => ({
+          product: String(l.product),
+          quantity: remaining,
+          unit_price: Number(l.unit_price),
+          tax_rate: Number(l.tax_rate),
+          discount_amount: Number(l.discount_amount ?? 0),
+          link: l.id ?? null,
+          linkLabel: `${l.product_name ?? ""} — متبقي ${formatQty(remaining)} من ${formatQty(Number(l.quantity))}`,
+        })),
     );
   };
 
@@ -199,11 +229,14 @@ export default function SalesReturnsPage() {
                   onChange={(e) => pickInvoice(e.target.value)}
                 >
                   <option value="">— بدون فاتورة —</option>
-                  {(invoices.data ?? []).map((inv) => (
-                    <option key={inv.id} value={String(inv.id)}>
-                      {inv.number ?? inv.id} — {inv.customer_name ?? ""}
-                    </option>
-                  ))}
+                  {(invoices.data ?? [])
+                    // مسودة أو معكوسة لا يُرتجَع منها شيء.
+                    .filter((inv) => inv.status === "POSTED")
+                    .map((inv) => (
+                      <option key={inv.id} value={String(inv.id)}>
+                        {inv.number ?? inv.id} — {inv.customer_name ?? ""}
+                      </option>
+                    ))}
                 </select>
               </label>
               <label className="field">

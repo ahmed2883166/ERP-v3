@@ -152,10 +152,20 @@ export default function RecruitmentPage() {
                   <td>{REQUEST_STATUS[r.status] ?? r.status}</td>
                   <td>
                     <button type="button" className="btn btn-sm" onClick={() => { setSelectedRequest(r.id); setSelectedCandidate(null); }}>المرشحون</button>{" "}
-                    {r.status === "draft" && canApprove && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/approve/`, {}))}>اعتماد</button>}{" "}
+                    {r.status === "draft" && canApprove && (
+                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+                        if (!window.confirm(`اعتماد طلب التوظيف «${r.title}»؟`)) return;
+                        void run(() => apiPost(`/hr/recruitment-requests/${r.id}/approve/`, {}));
+                      }}>اعتماد</button>
+                    )}{" "}
                     {r.status === "approved" && canEdit && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/open/`, {}))}>فتح للترشيح</button>}{" "}
-                    {(r.status === "draft" || r.status === "approved" || r.status === "open") && canCreate && (
-                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/cancel/`, {}))}>إلغاء</button>
+                    {(r.status === "draft" || r.status === "approved" || r.status === "open") && canEdit && (
+                      // الخادم يشترط hr:edit للإلغاء: بوابة canCreate كانت
+                      // تُظهر الزر لمن لا يملكها (403) وتخفيه عمن يملكها.
+                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+                        if (!window.confirm(`إلغاء طلب التوظيف «${r.title}»؟`)) return;
+                        void run(() => apiPost(`/hr/recruitment-requests/${r.id}/cancel/`, {}));
+                      }}>إلغاء</button>
                     )}
                   </td>
                 </tr>
@@ -184,8 +194,12 @@ export default function RecruitmentPage() {
                     <td>{c.full_name}</td><td>{c.phone || "—"}</td><td>{CANDIDATE_STATUS[c.status] ?? c.status}</td>
                     <td>
                       <button type="button" className="btn btn-sm" onClick={() => setSelectedCandidate(c.id)}>المقابلات والعروض</button>{" "}
-                      {c.status !== "hired" && c.status !== "rejected" && canCreate && (
-                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-candidates/${c.id}/reject/`, {}))}>رفض</button>
+                      {c.status !== "hired" && c.status !== "rejected" && canEdit && (
+                        // بوابة الخادم هنا hr:edit لا hr:create.
+                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+                          if (!window.confirm(`رفض المرشح ${c.full_name}؟`)) return;
+                          void run(() => apiPost(`/hr/recruitment-candidates/${c.id}/reject/`, {}));
+                        }}>رفض</button>
                       )}
                     </td>
                   </tr>

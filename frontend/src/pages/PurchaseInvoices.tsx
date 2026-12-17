@@ -29,6 +29,7 @@ import {
   emptyPricedLine,
   PriceListSelect,
   PricedLinesEditor,
+  formatQty,
   today,
   useDocAction,
   useLookups,
@@ -191,6 +192,16 @@ export default function PurchaseInvoicesPage() {
     }
   };
 
+  // نسبة ضريبة بند أمر الشراء — إذن الاستلام لا يحملها، وتصفيرها كان
+  // ينشئ فاتورة بضريبة أقل من الأمر.
+  const poLineTax = (poLineId: number): number => {
+    for (const po of orders.data ?? []) {
+      const hit = (po.lines ?? []).find((l) => l.id === poLineId);
+      if (hit) return Number(hit.tax_rate ?? 0);
+    }
+    return 0;
+  };
+
   const pickOrder = (orderId: string) => {
     setPurchaseOrder(orderId);
     setGoodsReceipt("");
@@ -199,17 +210,26 @@ export default function PurchaseInvoicesPage() {
     const po = (orders.data ?? []).find((o) => String(o.id) === orderId);
     if (!po) return;
     setSupplier(String(po.supplier ?? ""));
-    setBranch("");
+    // فرع الفاتورة = فرع أمر الشراء (تفريغه كان يترك الفاتورة على فرع
+    // المستخدم، وقد يختلف عن فرع الأمر).
+    setBranch(po.branch ? String(po.branch) : "");
     setLines(
-      (po.lines ?? []).map((l) => ({
-        product: String(l.product),
-        quantity: l.quantity,
-        unit_price: Number(l.unit_cost),
-        tax_rate: Number(l.tax_rate),
-        discount_amount: 0,
-        link: l.id ?? null,
-        linkLabel: `مستلم ${l.received_quantity ?? 0} من ${l.quantity}`,
-      })),
+      (po.lines ?? [])
+        .map((l) => ({
+          l,
+          remaining: Number(l.quantity) - Number(l.received_quantity ?? 0),
+        }))
+        // ما استُلم بالكامل لا يُفوتَر ثانية: كان يُعبّأ بالكمية الكاملة.
+        .filter(({ remaining }) => remaining > 0)
+        .map(({ l, remaining }) => ({
+          product: String(l.product),
+          quantity: remaining,
+          unit_price: Number(l.unit_cost),
+          tax_rate: Number(l.tax_rate),
+          discount_amount: 0,
+          link: l.id ?? null,
+          linkLabel: `متبقي ${formatQty(remaining)} من ${formatQty(Number(l.quantity))}`,
+        })),
     );
   };
 
@@ -234,7 +254,8 @@ export default function PurchaseInvoicesPage() {
           product: String(l.product),
           quantity: Number(l.uninvoiced_quantity),
           unit_price: Number(l.unit_cost),
-          tax_rate: 0,
+          // ضريبة الإذن صفر لأن الإذن لا يحمل نسبة: تُؤخذ من بند أمر الشراء.
+          tax_rate: poLineTax(Number(l.purchase_order_line)),
           discount_amount: 0,
           link: l.id,
           linkLabel: `مستلم ${l.received_quantity}، مفوتر ${l.invoiced_quantity}`,
@@ -466,6 +487,11 @@ export default function PurchaseInvoicesPage() {
               priceLabel="تكلفة الوحدة"
               saleMode={false}
               tracking
+              priceList={priceList}
+              partner={
+                supplier ? { id: supplier, kind: "supplier" } : undefined
+              }
+              onDate={invoiceDate}
             />
             <ErrorBox message={formError} />
             <div className="form-actions">

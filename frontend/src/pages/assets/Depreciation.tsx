@@ -157,7 +157,13 @@ export default function DepreciationPage() {
         <>
       <Card title="أقساط الإهلاك المرحّلة">
         <div style={{ marginBottom: "0.75rem" }}>
-          <Link className="btn btn-primary" to="/assets/depreciation/run">+ تشغيل إهلاك شهر</Link>
+          {/* الخادم يشترط assets:post للتشغيل: الرابط كان يظهر للجميع
+              فيصل من لا يملكها لصفحة فارغة بلا تفسير. */}
+          {canPost && (
+            <Link className="btn btn-primary" to="/assets/depreciation/run">
+              + تشغيل إهلاك شهر
+            </Link>
+          )}
         </div>
         {depreciations.loading ? (
           <Loading />

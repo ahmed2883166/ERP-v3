@@ -273,6 +273,8 @@ export default function InvoicesPage() {
         priceList,
         customer ? { id: customer, kind: "customer" } : undefined,
         quantity,
+        // تاريخ الفاتورة: فاتورة بتاريخ سابق تأخذ قائمة/شريحة تاريخها.
+        invoiceDate,
       );
     } catch {
       return null;
@@ -302,41 +304,36 @@ export default function InvoicesPage() {
   // تغيير العميل أو قائمة الأسعار يغيّر السعر المحلول: تُحلّ البنود غير
   // المعدّلة يدويًا من جديد، ويبقى ما كتبه المستخدم بيده كما هو.
   useEffect(() => {
-    const ids = Array.from(
-      new Set(
-        lines.filter((l) => l.product && !l.price_manual).map((l) => l.product),
-      ),
-    );
-    if (ids.length === 0) return;
+    const targets = lines
+      .map((l, i) => ({ l, i }))
+      .filter(({ l }) => l.product && !l.price_manual);
+    if (targets.length === 0) return;
     let cancelled = false;
     void (async () => {
-      // الشريحة تخص (منتج، كمية): تُحلّ لكل سطر بكميته لا مرة للمنتج.
-      const prices = new Map<string, number>();
-      const quantityOf = new Map<string, number>();
-      for (const l of lines) {
-        if (l.product && !l.price_manual) quantityOf.set(l.product, l.quantity);
-      }
-      await Promise.all(
-        ids.map(async (id) => {
-          const resolved = await resolveLinePrice(id, quantityOf.get(id));
-          prices.set(id, resolved ?? catalogPrice(id));
-        }),
+      // الشريحة تخص (منتج، كمية): تُحلّ لكل سطر بكميته. خريطة واحدة لكل
+      // منتج كانت تعطي سطرين لنفس المنتج سعر شريحة آخر سطر معًا.
+      const prices = await Promise.all(
+        targets.map(async ({ l, i }) => ({
+          i,
+          price: (await resolveLinePrice(l.product, l.quantity)) ??
+            catalogPrice(l.product),
+        })),
       );
       if (cancelled) return;
+      const byIndex = new Map(prices.map((x) => [x.i, x.price]));
       setLines((prev) =>
-        prev.map((l) =>
-          !l.price_manual && l.product && prices.has(l.product)
-            ? { ...l, price: prices.get(l.product) as number }
-            : l,
-        ),
+        prev.map((l, idx) => {
+          const price = byIndex.get(idx);
+          return price != null ? { ...l, price } : l;
+        }),
       );
     })();
     return () => {
       cancelled = true;
     };
-    // يُعاد الحلّ عند تغيير العميل/قائمة الأسعار فقط — لا عند كل تعديل سطر.
+    // يُعاد الحلّ عند تغيير العميل/قائمة الأسعار/التاريخ فقط — لا كل سطر.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customer, priceList]);
+  }, [customer, priceList, invoiceDate]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

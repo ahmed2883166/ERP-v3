@@ -127,6 +127,8 @@ export default function TreasuryPage() {
   const [fxDesc, setFxDesc] = useState("");
   const [fxCounterpart, setFxCounterpart] = useState("");
   const [fxError, setFxError] = useState<string | null>(null);
+  // مستند قيد الترحيل/العكس: يمنع الضغط المزدوج الذي يُنشئ مستندين.
+  const [fxBusyId, setFxBusyId] = useState<number | null>(null);
   const [savingFx, setSavingFx] = useState(false);
   const [fxPreview, setFxPreview] = useState<FxPreview | null>(null);
   const [previewingFx, setPreviewingFx] = useState(false);
@@ -461,24 +463,39 @@ export default function TreasuryPage() {
   };
 
   const postFxDoc = async (id: number) => {
+    if (fxBusyId != null) return;
+    if (
+      !window.confirm(
+        "ترحيل مستند فروق العملة؟ سيُنشأ قيد محاسبي، ولا يُردّ إلا بقيد عكسي.",
+      )
+    )
+      return;
     setFxError(null);
+    setFxBusyId(id);
     try {
       await apiPost<FxDoc>(`/treasury/fx-transactions/${id}/post/`, {});
       await refreshFx();
       await refreshAccounts();
     } catch (err) {
       setFxError(err instanceof Error ? err.message : "تعذّر الترحيل");
+    } finally {
+      setFxBusyId(null);
     }
   };
 
   const reverseFxDoc = async (id: number) => {
+    if (fxBusyId != null) return;
+    if (!window.confirm("عكس مستند فروق العملة؟ سيُنشأ قيد عكسي.")) return;
     setFxError(null);
+    setFxBusyId(id);
     try {
       await apiPost<FxDoc>(`/treasury/fx-transactions/${id}/reverse/`, {});
       await refreshFx();
       await refreshAccounts();
     } catch (err) {
       setFxError(err instanceof Error ? err.message : "تعذّر العكس");
+    } finally {
+      setFxBusyId(null);
     }
   };
 
@@ -496,6 +513,13 @@ export default function TreasuryPage() {
   };
 
   const postUnrealizedFx = async () => {
+    if (postingUnrealized) return;
+    if (
+      !window.confirm(
+        `ترحيل فروق العملة غير المحققة بتاريخ ${unrealizedDate}؟ سيُنشأ قيد تسوية، ولا يُردّ إلا بقيد عكسي.`,
+      )
+    )
+      return;
     setUnrealizedError(null);
     setPostingUnrealized(true);
     try {
@@ -1065,12 +1089,22 @@ export default function TreasuryPage() {
                         <td>{d.status_display}</td>
                         <td className="nowrap">
                           {canPostTx && d.status === "DRAFT" && (
-                            <Button variant="primary" type="button" onClick={() => postFxDoc(d.id)}>
+                            <Button
+                              variant="primary"
+                              type="button"
+                              disabled={fxBusyId === d.id}
+                              onClick={() => postFxDoc(d.id)}
+                            >
                               ترحيل
                             </Button>
                           )}
                           {canReverse && d.status === "POSTED" && (
-                            <Button variant="danger" type="button" onClick={() => reverseFxDoc(d.id)}>
+                            <Button
+                              variant="danger"
+                              type="button"
+                              disabled={fxBusyId === d.id}
+                              onClick={() => reverseFxDoc(d.id)}
+                            >
                               عكس
                             </Button>
                           )}

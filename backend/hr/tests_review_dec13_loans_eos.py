@@ -122,7 +122,9 @@ class EosDriftTests(_Base):
         self.assertEqual(Decimal(resp.data["loan_deduction"]), Decimal("0"))
 
         loan = self._loan(employee)
-        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        disburse_loan(
+            loan, self.cash, actor=self.user, confirm_negative_treasury=True, disbursement_date=loan.issue_date
+        )
 
         resp = self.client.post(f"/api/hr/eos-settlements/{settlement_id}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -141,7 +143,9 @@ class LoanInstallmentDoubleCycleTests(_Base):
         employee = self._employee()
         self._fund("500000")
         loan = self._loan(employee, principal="3000", count=3, amount="1000")
-        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        disburse_loan(
+            loan, self.cash, actor=self.user, confirm_negative_treasury=True, disbursement_date=loan.issue_date
+        )
 
         jan = self._run_cycle_to(self._cycle(period=JAN_2027, payment="2027-02-05"), "calculated")
         feb = self._run_cycle_to(self._cycle(period=FEB_2027, payment="2027-03-05"), "calculated")
@@ -170,7 +174,9 @@ class LoanInstallmentDoubleCycleTests(_Base):
         employee = self._employee()
         self._fund("500000")
         loan = self._loan(employee, principal="3000", count=3, amount="1000")
-        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        disburse_loan(
+            loan, self.cash, actor=self.user, confirm_negative_treasury=True, disbursement_date=loan.issue_date
+        )
 
         self._run_cycle_to(self._cycle(period=JAN_2027, payment="2027-02-05"), "posted")
         self._run_cycle_to(self._cycle(period=FEB_2027, payment="2027-03-05"), "posted")

@@ -67,7 +67,7 @@ class LoanDisburseConcurrencyTests(TransactionTestCase):
         def worker():
             try:
                 loan = EmployeeLoan.objects.get(pk=self.loan.pk)
-                txn, _ = disburse_loan(loan, self.cash, actor=self.user)
+                txn, _ = disburse_loan(loan, self.cash, actor=self.user, disbursement_date=loan.issue_date)
                 results.append(("ok", txn.pk))
             except Exception as exc:  # noqa: BLE001 - نتيجة الاختبار
                 results.append(("err", str(exc)))

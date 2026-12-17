@@ -457,7 +457,7 @@ class HrBranchScopeTests(TestCase):
         self.assertIsNone(loan.disbursement_transaction)
         resp = self.client.post(
             f"/api/hr/employee-loans/{loan.pk}/disburse/",
-            {"treasury_account": own_cash.pk},
+            {"treasury_account": own_cash.pk, "disbursement_date": str(loan.issue_date)},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)

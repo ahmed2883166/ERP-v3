@@ -241,7 +241,14 @@ class DisbursedLoanLockTests(HrTestBase):
     def test_principal_and_account_locked_after_disbursement(self):
         employee = self._employee()
         loan = self._loan(employee)
-        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        # تاريخ الصرف = تاريخ الإصدار (الافتراضي القديم): لا صرف قبل الإصدار.
+        disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            confirm_negative_treasury=True,
+            disbursement_date=loan.issue_date,
+        )
         other_account = ChartOfAccount.objects.create(
             company=self.company, code="1155", name_ar="سلف موظفين — حساب مخصص", kind="asset"
         )

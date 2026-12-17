@@ -577,3 +577,17 @@ export function isMenuVisible(
   if (m.module) return hasPerm(`${m.module}:view`);
   return true;
 }
+
+/**
+ * بند ٩٧ (الباقي): هيكل تحميل الشريط الجانبي كان يظهر من جديد عند كل تغيّر
+ * في كائن المستخدم، لأن أثر جلب القوائم يبدأ بـ`setMenusLoaded(false)`
+ * ويعتمد على `user`. الهيكل مطلوب فقط عند تغيّر الشركة (قوائمها مختلفة)،
+ * أما تحديث القوائم لنفس الشركة فيجري في الخلفية بلا وميض.
+ */
+export function shouldShowMenusSkeleton(
+  previousCompanyId: number | null,
+  companyId: number | null,
+): boolean {
+  if (companyId === null) return false;
+  return previousCompanyId !== companyId;
+}

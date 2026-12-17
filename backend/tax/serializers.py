@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import TaxCode, VatReturn, WithholdingTaxRate
+from .models import TaxCode, VatReturn, VatReturnPayment, WithholdingTaxRate
 
 
 class TaxCodeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -76,8 +76,39 @@ class WithholdingTaxRateSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         read_only_fields = ["company", "created_at"]
 
 
+class VatReturnPaymentSerializer(serializers.ModelSerializer):
+    treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    entry_number = serializers.CharField(source="treasury_transaction.journal_entry.number", read_only=True)
+    reversal_number = serializers.CharField(source="reversal_entry.number", read_only=True)
+
+    class Meta:
+        model = VatReturnPayment
+        fields = [
+            "id",
+            "vat_return",
+            "amount",
+            "payment_date",
+            "treasury_account",
+            "treasury_name",
+            "treasury_transaction",
+            "entry_number",
+            "reversal_entry",
+            "reversal_number",
+            "cancelled_at",
+            "cancelled_by",
+            "cancel_reason",
+            "note",
+            "created_by",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
 class VatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     settlement_number = serializers.CharField(source="settlement_entry.number", read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    payment_status = serializers.CharField(read_only=True)
+    payments = VatReturnPaymentSerializer(many=True, read_only=True)
 
     class Meta:
         model = VatReturn
@@ -95,6 +126,11 @@ class VatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "adjustment",
             "adjustment_reason",
             "net_payable",
+            "paid_amount",
+            "remaining_amount",
+            "payment_status",
+            "payments",
+            "settled_at",
             "settlement_entry",
             "settlement_number",
             "offset_reason",
@@ -116,6 +152,8 @@ class VatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "output_tax",
             "input_tax",
             "net_payable",
+            "paid_amount",
+            "settled_at",
             "settlement_entry",
             "offset_reason",
             "offset_settled_at",

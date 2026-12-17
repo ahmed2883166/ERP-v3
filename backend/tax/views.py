@@ -24,14 +24,16 @@ from core.permissions import (
 from reports.exporting import export_response
 from treasury.models import TreasuryAccount
 
-from .models import TaxCode, VatReturn, WithholdingTaxRate
+from .models import TaxCode, VatReturn, VatReturnPayment, WithholdingTaxRate
 from .serializers import (
     TaxCodeSerializer,
     VatReturnSerializer,
     WithholdingTaxRateSerializer,
 )
 from .services import (
+    cancel_vat_payment,
     create_vat_return,
+    pay_vat_return,
     refresh_vat_return,
     seed_tax_codes,
     seed_wht_rates,
@@ -235,7 +237,11 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         "adjustment_reason",
         "net_payable",
     )
-    queryset = VatReturn.objects.select_related("settlement_entry", "filed_record").all()
+    queryset = (
+        VatReturn.objects.select_related("settlement_entry", "filed_record")
+        .prefetch_related("payments__treasury_account", "payments__treasury_transaction__journal_entry")
+        .all()
+    )
 
     def initial(self, request, *args, **kwargs):
         """قراءة الإقرار أيضًا على مستوى الشركة كلها، لا دور فرع.
@@ -262,6 +268,8 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         "refresh": MANAGE,
         "submit": MANAGE,
         "settle": MANAGE,
+        "pay": MANAGE,
+        "cancel_payment": MANAGE,
         "offset": MANAGE,
     }
 
@@ -422,6 +430,61 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["post"])
+    def pay(self, request, pk=None):
+        """سداد جزئي (أو كامل) لإقرار مقدَّم:
+        {amount, treasury_account, payment_date, note}.
+
+        الدفعة تُنسب لهذا الإقرار وحده؛ الزيادة على المتبقي مرفوضة،
+        والإقفال المالي لا يقع قبل تمام السداد.
+        """
+        self._assert_company_wide_settings("سداد إقرار القيمة المضافة")
+        instance = self.get_object()
+        raw_date = request.data.get("payment_date") or request.data.get("settlement_date")
+        try:
+            payment_date = datetime.date.fromisoformat(str(raw_date))
+        except (TypeError, ValueError):
+            return Response({"detail": "تاريخ السداد غير صحيح (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=instance.company)
+        except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_treasury_in_branch(account, branch_from_request(request))
+        try:
+            pay_vat_return(
+                instance,
+                amount=request.data.get("amount"),
+                treasury_account=account,
+                payment_date=payment_date,
+                user=request.user,
+                confirm_negative_treasury=(
+                    True if str(request.data.get("confirm_negative_treasury")).strip().lower() in _TRUE_FLAGS else None
+                ),
+                note=request.data.get("note", ""),
+            )
+        except (ValueError, ValidationError) as exc:
+            detail = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
+            return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
+        instance.refresh_from_db()
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["post"], url_path="cancel-payment")
+    def cancel_payment(self, request, pk=None):
+        """إلغاء دفعة سداد: {payment_id, reason} — عكس قيدها وإرجاع المتبقي."""
+        self._assert_company_wide_settings("إلغاء دفعة إقرار القيمة المضافة")
+        instance = self.get_object()
+        try:
+            payment = instance.payments.get(pk=request.data.get("payment_id"))
+        except (VatReturnPayment.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "الدفعة غير موجودة على هذا الإقرار."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            cancel_vat_payment(payment, reason=request.data.get("reason"), user=request.user)
+        except (ValueError, ValidationError) as exc:
+            detail = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
+            return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
+        instance.refresh_from_db()
         return Response(self.get_serializer(instance).data)
 
     @action(detail=True, methods=["post"])

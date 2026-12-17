@@ -229,6 +229,13 @@ class VatReturn(models.Model):
         related_name="submitted_vat_returns",
     )
     submitted_at = models.DateTimeField("وقت التقديم", null=True, blank=True)
+    # المسدَّد فعليًا على الإقرار: مجموع دفعاته الحيّة (غير الملغاة).
+    # مخزَّن لا محسوب في كل قراءة لأن الحالة («مسدد جزئيًا/مسدد»)
+    # تُقرأ في القوائم والتقارير كثيرًا، ويُعاد حسابه من الدفعات عند
+    # كل سداد أو إلغاء سداد فلا ينفصل عن مصدره.
+    paid_amount = models.DecimalField("المسدَّد", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # لحظة تمام السداد (المتبقي صفر) — بها يُقفل الإقرار ماليًا.
+    settled_at = models.DateTimeField("وقت تمام السداد", null=True, blank=True)
     # A2: لقطة تفصيلة الأكواد لحظة التقديم (الكود/النسبة/المبلغ/
     # الفئة/قابلية الاسترداد) — قراءة الإقرار المقدَّم منها لا من
     # بطاقة الكود الحالية، فلا يتغير بأثر رجعي عند تعديل الكود.
@@ -243,3 +250,109 @@ class VatReturn(models.Model):
 
     def __str__(self):
         return f"إقرار {self.period_key} — {self.company.name} ({self.get_status_display()})"
+
+    @property
+    def remaining_amount(self) -> Decimal:
+        """المتبقي غير المسدَّد من الإقرار (صفر إن لم يبقَ أو كان رصيدًا دائنًا)."""
+        remaining = (self.net_payable or Decimal("0")) - (self.paid_amount or Decimal("0"))
+        return remaining if remaining > 0 else Decimal("0")
+
+    @property
+    def payment_status(self) -> str:
+        """حالة السداد: بلا مستحق / غير مسدد / مسدد جزئيًا / مسدد بالكامل."""
+        if self.status == self.Status.DRAFT:
+            return "DRAFT"
+        if self.status == self.Status.OFFSET:
+            return "OFFSET"
+        net = self.net_payable or Decimal("0")
+        if net <= 0:
+            return "NONE"
+        paid = self.paid_amount or Decimal("0")
+        if paid <= 0:
+            return "UNPAID"
+        if paid < net:
+            return "PARTIAL"
+        return "PAID"
+
+
+class VatReturnPayment(models.Model):
+    """دفعة على إقرار قيمة مضافة — جزئية أو كاملة.
+
+    الدفعة تُنسب للإقرار الذي دُفعت عنه صراحةً، لا لأقدم رصيد مستحق
+    (FIFO): المصلحة تقيّد السداد على الإقرار بصيغة فترته، ونسبُ دفعة
+    دُفعت عن شهر إلى شهر آخر يترك الشهر المقصود «غير مسدد» في الدفاتر
+    ويُخفي مستحقًا قائمًا عليه. والزيادة على المتبقي مرفوضة لا تُرحّل
+    رصيدًا لشهر آخر بلا قرار صريح من المحاسب.
+
+    الإلغاء لا يحذف الصف: يُعكس قيده ويُوسم ملغى بالسبب ومَن ألغاه،
+    فيبقى أثر الدفعة في السجل والتدقيق.
+    """
+
+    vat_return = models.ForeignKey(
+        VatReturn,
+        on_delete=models.PROTECT,
+        verbose_name="الإقرار",
+        related_name="payments",
+    )
+    amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
+    payment_date = models.DateField("تاريخ السداد الفعلي")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="vat_payments",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="vat_payment",
+    )
+    reversal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد إلغاء الدفعة",
+        related_name="vat_payment_reversal",
+    )
+    cancelled_at = models.DateTimeField("وقت الإلغاء", null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="ألغاها",
+        related_name="cancelled_vat_payments",
+    )
+    cancel_reason = models.CharField("سبب الإلغاء", max_length=300, blank=True)
+    note = models.CharField("ملاحظة", max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="vat_payments_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة إقرار قيمة مضافة"
+        verbose_name_plural = "دفعات إقرارات القيمة المضافة"
+        ordering = ["payment_date", "pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="ck_vat_payment_amount_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"دفعة {self.amount} — إقرار {self.vat_return.period_key}"
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.cancelled_at is not None

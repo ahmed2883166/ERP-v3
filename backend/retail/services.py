@@ -1490,11 +1490,23 @@ def sales_invoice_payment_for(context, invoice):
     cache = context.setdefault("_sales_payment_map", {})
     key = invoice.customer_id
     if key not in cache:
-        # كل فواتير العميل لا الفاتورة المطلوبة وحدها: الخريطة
-        # تعيد المطلوب فقط، فبناء بفاتورة واحدة يجعل كل فاتورة
-        # تالية لنفس العميل ترجع أصفارًا من الذاكرة.
-        siblings = list(SalesInvoice.objects.filter(company_id=invoice.company_id, customer_id=key))
-        cache[key] = sales_invoice_payment_map(invoice.company, siblings or [invoice])
+        # خريطة محمّلة مسبقًا لعملاء الصفحة (قائمة الفواتير) — نفس
+        # الحساب بلا استعلامات لكل عميل، انظر _payment_map_prefetch.
+        prefetched = context.get("_sales_payment_prefetch")
+        if prefetched is not None and key not in prefetched.get("customers", {}):
+            prefetched = None
+        if prefetched is not None:
+            # فواتير العميل المرحّلة محمّلة مسبقًا: تُمرَّر كطلب بلا
+            # استعلام، لأن الخريطة تعيد المطلوب فقط — وبناءها بفاتورة
+            # واحدة يجعل بقية فواتير العميل ترجع أصفارًا من الذاكرة.
+            requested = list(prefetched["posted"].get(key, []))
+            if all(inv.pk != invoice.pk for inv in requested):
+                requested.append(invoice)
+            cache[key] = sales_invoice_payment_map(invoice.company, requested, prefetched=prefetched)
+        else:
+            # كل فواتير العميل لا الفاتورة المطلوبة وحدها (نفس السبب).
+            siblings = list(SalesInvoice.objects.filter(company_id=invoice.company_id, customer_id=key))
+            cache[key] = sales_invoice_payment_map(invoice.company, siblings or [invoice])
     return cache[key].get(
         invoice.pk,
         {

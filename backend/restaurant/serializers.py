@@ -80,6 +80,8 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     is_demo = serializers.SerializerMethodField()
     accounting_note = serializers.SerializerMethodField()
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
+    # اسم خزينة القبض: الشاشة تعرض «الخزينة اللي قبضت» من نفس الطلب.
+    treasury_account_name = serializers.SerializerMethodField()
 
     class Meta:
         model = RestaurantOrder
@@ -95,12 +97,24 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "tax_total",
             "total_amount",
             "returns",
+            "cancelled_at",
+            "cancellation_reason",
+            "treasury_account_name",
             "notes",
             "created_at",
             "is_demo",
             "accounting_note",
         ]
-        read_only_fields = ["company", "created_at", "is_demo", "accounting_note", "returns"]
+        read_only_fields = [
+            "company",
+            "created_at",
+            "is_demo",
+            "accounting_note",
+            "returns",
+            "cancelled_at",
+            "cancellation_reason",
+            "treasury_account_name",
+        ]
 
     def get_returns(self, obj):
         return [
@@ -114,6 +128,12 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             }
             for document in obj.returns.all()
         ]
+
+    def get_treasury_account_name(self, obj):
+        transaction = obj.treasury_transaction
+        if transaction is None:
+            return None
+        return transaction.treasury_account.name
 
     def get_is_demo(self, obj):
         return True

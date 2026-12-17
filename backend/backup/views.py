@@ -21,8 +21,10 @@ from pathlib import Path
 
 from django.db import transaction
 from django.http import FileResponse
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from rest_framework import status, viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -33,8 +35,8 @@ from permissions.permissions import ModulePermission
 from permissions.services import permission_is_company_wide
 
 from . import services
-from .models import BackupRun, BackupSchedule
-from .serializers import BackupRunSerializer, BackupScheduleSerializer
+from .models import BackupRun, BackupSchedule, CompanyBackup
+from .serializers import BackupRunSerializer, BackupScheduleSerializer, CompanyBackupSerializer
 from .services import BackupError, backup_dir, is_test_database
 
 # اسم ملف نسخة محفوظة: معرّف الشركة (c<id>) اختياري لأن الملفات القديمة
@@ -575,3 +577,144 @@ class BackupRunViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         "list": ("backup", "view"),
         "retrieve": ("backup", "view"),
     }
+
+
+# ---------------------------------------------------- نسخ الشركة الواحدة
+
+
+class CompanyBackupViewSet(viewsets.GenericViewSet):
+    """نسخ شركة واحدة: إنشاء/عرض/تنزيل/استرجاع — على مستوى الشركة كلها.
+
+    نسخة الشركة تحتوي بيانات شركة واحدة فقط (بخلاف النسخة الكاملة التي
+    تكون للمشرف العام). الصلاحية: backup:manage من دور عام غير مقيّد
+    بفرع، لأن العملية تتجاوز الفرع، ولكل إجراء سجل تدقيق.
+    """
+
+    permission_classes = [IsAuthenticated, ModulePermission, SystemBackupAdmin]
+    required_permission = ("backup", "manage")
+    serializer_class = CompanyBackupSerializer
+    system_admin_denied_message = services.system_admin_message("نسخة الشركة واسترجاعها")
+
+    def get_company(self):
+        return company_from_request(self.request)
+
+    def get_queryset(self):
+        company = self.get_company()
+        if company is None:
+            return CompanyBackup.objects.none()
+        return CompanyBackup.objects.filter(company=company).select_related("created_by")
+
+    def list(self, request):
+        serializer = self.get_serializer(self.get_queryset(), many=True)
+        return Response({"results": serializer.data})
+
+    def create(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة مرتبطة بحسابك."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            record, _path = services.create_company_backup(company, actor=request.user)
+        except services.BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(record).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get"])
+    def download(self, request, pk=None):
+        record = self.get_object()
+        try:
+            path = services.company_backup_file(record)
+        except services.BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        response = FileResponse(open(path, "rb"), as_attachment=True, filename=record.filename)
+        log_action(
+            user=request.user,
+            company=record.company,
+            action="تنزيل نسخة شركة",
+            resource_type="backup",
+            object_id=record.pk,
+            label=record.filename,
+            details={"size": record.size_bytes},
+        )
+        return response
+
+    @action(detail=True, methods=["post"])
+    def restore(self, request, pk=None):
+        """استرجاع نسخة محفوظة إلى شركة جديدة — الافتراضي الآمن."""
+        record = self.get_object()
+        try:
+            path = services.company_backup_file(record)
+        except services.BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        return _run_company_restore(request, path, record=record)
+
+
+def _run_company_restore(request, path, *, record=None):
+    """تنفيذ الاسترجاع من واجهة API — شركة جديدة فقط.
+
+    الاستبدال ممنوع هنا نهائيًا: حارس الصلاحية يتحقق من شركة الطلب،
+    والهدف يُقرأ من الطلب، فلو قُبل هدف لاستطاع مدير شركة استبدال
+    بيانات شركة أخرى. الاستبدال يبقى في سطر الأوامر وحده (منفّذه يملك
+    وصول السيرفر أصلًا). ولا يُقبل استرجاع نسخة شركة أخرى إلا لمشرف
+    عام: النسخة تحمل معرّف شركتها في ترويستها.
+    """
+    from . import company_restore
+
+    if request.data.get("replace") or (request.data.get("target") not in (None, "", "new")):
+        return Response(
+            {
+                "detail": "الاستبدال غير متاح من الواجهة. الاسترجاع من هنا يُنشئ شركة جديدة دائمًا؛ "
+                "استبدال شركة قائمة يُنفَّذ من سطر الأوامر (restore_company --replace)."
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    company = company_from_request(request)
+    try:
+        package = company_restore.BackupPackage(path)
+    except company_restore.CompanyBackupError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        source_company_id = (package.manifest.get("company") or {}).get("id")
+        if not getattr(request.user, "is_superuser", False) and source_company_id != getattr(company, "pk", None):
+            return Response(
+                {"detail": "هذه النسخة لا تخص شركتك — استرجاع نسخة شركة أخرى مقصور على المشرف العام."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        report = company_restore.restore_company(path, target="new", actor=request.user)
+    except company_restore.CompanyBackupError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    finally:
+        package.close()
+    if record is not None:
+        record.restored_at = timezone.now()
+        record.save(update_fields=["restored_at"])
+    return Response(report, status=status.HTTP_201_CREATED)
+
+
+class CompanyRestoreUploadView(_SystemBackupBase):
+    """استرجاع نسخة مرفوعة من الجهاز إلى شركة جديدة — للمشرف العام وحده.
+
+    الملف المرفوع من خارج السيرفر لا يثبت مصدره: بصمة SHA-256 تثبت سلامة
+    المحتوى لا هوية من أنشأه، ومعرّف الشركة داخل الترويسة يمكن تزييفه.
+    لذلك رفع نسخة من برّه مقصور على مالك التنصيب (superuser)؛ مدير
+    الشركة يسترجع من النسخ المحفوظة على السيرفر (سجل CompanyBackup
+    المقيّد بشركته)، وهي إثبات مصدر حقيقي.
+    """
+
+    permission_classes = [IsAuthenticated, ModulePermission, SystemBackupAdmin, SystemSuperuserOnly]
+    system_admin_denied_message = services.system_admin_message("استرجاع نسخة شركة")
+
+    def post(self, request):
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response({"detail": "ارفع ملف النسخة (ZIP)."}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > services.MAX_UPLOAD_BYTES:
+            return Response({"detail": "حجم الملف أكبر من الحد المسموح."}, status=status.HTTP_400_BAD_REQUEST)
+        folder = Path(tempfile.mkdtemp(prefix="company-restore-"))
+        path = folder / "upload.zip"
+        try:
+            with open(path, "wb") as handle:
+                for chunk in upload.chunks():
+                    handle.write(chunk)
+            return _run_company_restore(request, path)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)

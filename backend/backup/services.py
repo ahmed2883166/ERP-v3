@@ -1580,3 +1580,69 @@ def confirm_reset(user, token, password, confirmation):
     }
     summary["company_name"] = req.company_name
     return summary
+
+
+# ---------------------------------------------------- نسخ الشركات المفردة
+
+
+def company_backup_root(company):
+    """مجلد نسخ شركة واحدة — خارج مجلد البرنامج، تحت مجلد النسخ المعروف."""
+    root = Path(backup_dir()) / "companies" / f"c{company.pk}"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def create_company_backup(company, *, actor=None, prefix="erp-v3-company"):
+    """تصدير شركة وحفظ الملف في مجلدها، مع صف فهرس في CompanyBackup.
+
+    الملف يُكتب في مجلد الشركة وحدها، والفهرس يحمل بصمته وحجمه وعدد
+    صفوفه. أي فشل أثناء التصدير يُسجَّل صفًّا فاشلًا (بلا ملف) حتى يراه
+    مالك النسخة في الشاشة، ثم يُرفع الخطأ للمستدعي.
+    """
+    from . import company_export
+    from .models import CompanyBackup
+
+    stamp = timezone.localtime().strftime("%Y%m%d_%H%M%S")
+    folder = company_backup_root(company)
+    path = folder / f"{prefix}-c{company.pk}-{stamp}.zip"
+    try:
+        manifest = company_export.export_company(company, path)
+    except Exception as exc:
+        CompanyBackup.objects.create(
+            company=company,
+            filename=path.name,
+            status=CompanyBackup.STATUS_FAILED,
+            error=str(exc)[:2000],
+            created_by=actor if getattr(actor, "pk", None) else None,
+        )
+        raise
+    record = CompanyBackup.objects.create(
+        company=company,
+        filename=path.name,
+        size_bytes=path.stat().st_size,
+        sha256=company_export.sha256_file(path),
+        rows_count=manifest["counts"]["rows"],
+        files_count=manifest["counts"]["files"],
+        created_by=actor if getattr(actor, "pk", None) else None,
+    )
+    log_action(
+        user=actor if getattr(actor, "pk", None) else None,
+        company=company,
+        action=ACTION_DOWNLOAD,
+        resource_type="backup",
+        object_id=record.pk,
+        label=f"نسخة شركة: {record.filename}",
+        details={"rows": record.rows_count, "files": record.files_count, "size": record.size_bytes},
+    )
+    return record, path
+
+
+def company_backup_file(record):
+    """مسار ملف النسخة المحفوظ لصف فهرس (بلا الخروج عن مجلد الشركة)."""
+    folder = company_backup_root(record.company)
+    path = (folder / record.filename).resolve()
+    if folder.resolve() not in path.parents:
+        raise BackupError("مسار ملف النسخة خارج مجلد الشركة.")
+    if not path.exists():
+        raise BackupError("ملف النسخة غير موجود على الخادم (رُبما حُذف من القرص).")
+    return path

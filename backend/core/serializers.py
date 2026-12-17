@@ -751,6 +751,17 @@ class FiscalYearSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         from .permissions import company_from_request
 
         instance = self.instance or FiscalYear()
+        if "name" in attrs:
+            company = self._company()
+            duplicate = (
+                FiscalYear.objects.filter(company=company, name=attrs["name"]) if company else FiscalYear.objects.none()
+            )
+            if self.instance is not None:
+                duplicate = duplicate.exclude(pk=self.instance.pk)
+            if duplicate.exists():
+                raise serializers.ValidationError(
+                    {"name": "يوجد سنة مالية بنفس الاسم في هذه الشركة — اختر اسمًا مختلفًا."}
+                )
         for field in ("name", "start_date", "end_date"):
             if field in attrs:
                 setattr(instance, field, attrs[field])

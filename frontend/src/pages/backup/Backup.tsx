@@ -18,6 +18,7 @@ import {
   type ResetSummary,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { Link } from "react-router-dom";
 import { readBackupHealth } from "./health";
 import { usePermissions } from "../../permissions";
 import {
@@ -319,7 +320,12 @@ export default function BackupPage() {
   if (!canView) {
     return (
       <div>
-        <PageHeader
+        <div className="mb-3">
+        <Link className="btn btn-outline-primary" to="/backup/company">
+          نسخة احتياطية لكل شركة على حدة
+        </Link>
+      </div>
+      <PageHeader
           title="النسخ الاحتياطي والتصفير"
           subtitle="نسخة كاملة من قاعدة البيانات، واستعادتها، وتصفير البرنامج"
         />

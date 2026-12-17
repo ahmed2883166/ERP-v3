@@ -196,6 +196,7 @@ export const MODULE_LABELS: Record<string, string> = {
   accruals: "المصروفات المستحقة والمقدمة",
   cost_centers: "مراكز التكلفة",
   import_export: "استيراد وتصدير Excel",
+  foreigntrade: "الاستيراد والتصدير",
   assets: "الأصول الثابتة",
   partners: "الشركاء",
   retail: "المبيعات والمخزون",
@@ -301,6 +302,13 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/reports/stock",
             "/reports/stock-ledger",
           ].includes(m.path),
+      },
+      {
+        // نشاط الاستيراد والتصدير كان بلا تعريف مجموعة، فبنوده الأربعة
+        // (الشحنات/الاعتمادات/الجمارك/الربحية) تسقط في قسم «أخرى» اليتيم.
+        key: "foreigntrade",
+        label: "الاستيراد والتصدير",
+        test: (m) => m.module === "foreigntrade",
       },
     ],
   },

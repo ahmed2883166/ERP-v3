@@ -67,6 +67,16 @@ class Project(models.Model):
     start_date = models.DateField("تاريخ البداية", null=True, blank=True)
     end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
     budget = models.DecimalField("الميزانية", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # مركز تكلفة المشروع (بند ٨٧): مصدر الوراثة لمستندات المصروف على
+    # المشروع عندما لا يختار المستخدم مركزًا. اختياري.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="contracting_projects",
+    )
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.PLANNING)
 
     class Meta:

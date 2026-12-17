@@ -701,6 +701,8 @@ export interface Company {
   country?: string;
   prevent_self_approval?: boolean;
   sales_invoice_approval_required?: boolean;
+  // بند ٨٧: إلزام مركز التكلفة على مستندات المصروف (إعداد شركة، مطفّي افتراضيًا).
+  require_cost_center_on_expense?: boolean;
 }
 
 export interface Activity {

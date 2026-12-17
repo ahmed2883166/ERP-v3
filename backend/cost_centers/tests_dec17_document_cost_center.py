@@ -3,9 +3,9 @@
 الناقص كان أن المستندات التشغيلية لا تحمل مركز تكلفة، فالمصروف يُقيَّد على
 حساب تحليلي (6xxx) بلا مركز ويخرج من تقرير المصروفات حسب المركز.
 
-القاعدة المعتمدة (قرار المالك): الحقل اختياري، ويصبح مطلوبًا إذا كانت
-الشركة تعمل بمراكز تكلفة نشطة وكان الحساب تحليليًا. من لا يستخدم المراكز
-لا يتغير عليه شيء.
+القاعدة المعتمدة (مراجعة #229): الحقل اختياري، والإلزام إعداد شركة
+`require_cost_center_on_expense` مطفّي افتراضيًا — لا إجبار لمجرد وجود مراكز
+نشطة. عند تفعيله يُطلب المركز على مستندات المصروف مع وراثة مركز المشروع.
 """
 
 import datetime
@@ -15,7 +15,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from contracting.models import DirectExpense
+from contracting.models import DirectExpense, Project
 from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
@@ -25,6 +25,7 @@ from cost_centers.services import (
     assert_expense_cost_center,
     cost_centers_in_use,
     is_analytical_expense_account,
+    require_cost_center,
 )
 from hr.models import Employee
 from modules.services import activate_activity, activate_core_modules
@@ -54,33 +55,49 @@ def make_company(activity="contracting"):
 
 
 class CostCenterRuleTests(TestCase):
-    """القاعدة نفسها، بلا مستندات."""
+    """القاعدة نفسها، بلا مستندات (مراجعة #229)."""
 
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
         self.expense = get_account(self.company, "6300")
         self.asset = get_account(self.company, "1000")
 
-    def test_company_without_centers_does_not_require_one(self):
-        self.assertFalse(cost_centers_in_use(self.company))
+    def test_setting_is_off_by_default(self):
+        self.assertFalse(require_cost_center(self.company))
         assert_expense_cost_center(self.company, self.expense, None)  # لا يرفع
 
-    def test_company_with_active_center_requires_one_on_analytical_account(self):
+    def test_active_centers_alone_do_not_require_a_center(self):
         CostCenter.objects.create(company=self.company, code="CC1", name="موقع أ")
         self.assertTrue(cost_centers_in_use(self.company))
+        self.assertFalse(require_cost_center(self.company))
+        assert_expense_cost_center(self.company, self.expense, None)  # لا يرفع
+
+    def test_setting_on_requires_center_on_analytical_account(self):
+        self.company.require_cost_center_on_expense = True
+        self.company.save(update_fields=["require_cost_center_on_expense"])
         with self.assertRaises(ValueError) as ctx:
             assert_expense_cost_center(self.company, self.expense, None)
         self.assertIn("مركز التكلفة مطلوب", str(ctx.exception))
 
-    def test_inactive_centers_do_not_trigger_the_requirement(self):
-        CostCenter.objects.create(company=self.company, code="CC1", name="موقع أ", is_active=False)
-        self.assertFalse(cost_centers_in_use(self.company))
-        assert_expense_cost_center(self.company, self.expense, None)
-
-    def test_non_analytical_account_is_never_required(self):
-        CostCenter.objects.create(company=self.company, code="CC1", name="موقع أ")
+    def test_setting_on_does_not_require_center_on_asset_account(self):
+        self.company.require_cost_center_on_expense = True
+        self.company.save(update_fields=["require_cost_center_on_expense"])
         self.assertFalse(is_analytical_expense_account(self.asset))
         assert_expense_cost_center(self.company, self.asset, None)
+
+    def test_inactive_center_rejected_early_with_clear_message(self):
+        center = CostCenter.objects.create(company=self.company, code="CC1", name="موقع أ", is_active=False)
+        with self.assertRaises(ValueError) as ctx:
+            assert_expense_cost_center(self.company, self.expense, center)
+        message = str(ctx.exception)
+        self.assertIn("معطّل", message)
+        self.assertIn("مركزًا نشطًا", message)
+
+    def test_center_on_non_expense_account_rejected_early(self):
+        center = CostCenter.objects.create(company=self.company, code="CC1", name="موقع أ")
+        with self.assertRaises(ValueError) as ctx:
+            assert_expense_cost_center(self.company, self.asset, center)
+        self.assertIn("6xxx", str(ctx.exception))
 
     def test_center_from_another_company_rejected(self):
         other_company, *_ = make_company()
@@ -129,7 +146,9 @@ class DirectExpenseCostCenterTests(TestCase):
         body.update(extra)
         return self.client.post("/api/contracting/direct-expenses/", body, format="json")
 
-    def test_required_when_company_uses_cost_centers(self):
+    def test_required_when_company_setting_is_on(self):
+        self.company.require_cost_center_on_expense = True
+        self.company.save(update_fields=["require_cost_center_on_expense"])
         CostCenter.objects.create(company=self.company, code="CC1", name="موقع أ")
         resp = self._post()
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -145,10 +164,36 @@ class DirectExpenseCostCenterTests(TestCase):
         self.assertIsNotNone(line, "سطر 6300 غير موجود")
         self.assertEqual(line.cost_center_id, center.pk)
 
-    def test_not_required_without_active_centers(self):
+    def test_not_required_when_setting_is_off(self):
+        # مراكز نشطة موجودة، لكن الإلزام مطفّي: المصروف يمر بلا مركز
+        # (مراجعة #229 — لا إجبار لمجرد وجود مراكز).
+        CostCenter.objects.create(company=self.company, code="CC1", name="موقع أ")
         resp = self._post()
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertIsNone(resp.data["cost_center"])
+
+    def test_inherits_project_cost_center_when_setting_is_on(self):
+        self.company.require_cost_center_on_expense = True
+        self.company.save(update_fields=["require_cost_center_on_expense"])
+        center = CostCenter.objects.create(company=self.company, code="CC1", name="موقع أ")
+        Project.objects.filter(pk=self.project_id).update(cost_center=center)
+        resp = self._post()  # بلا مركز في الطلب — يُورَّث من المشروع
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["cost_center"], center.pk)
+
+    def test_rejected_request_does_not_create_the_expense_account(self):
+        # الملاحظة ٣ في مراجعة #229: الطلب المرفوض كان يُنشئ 6300 كأثر جانبي.
+        self.company.require_cost_center_on_expense = True
+        self.company.save(update_fields=["require_cost_center_on_expense"])
+        from accounting.models import ChartOfAccount
+
+        ChartOfAccount.objects.filter(company=self.company, code="6300").delete()
+        resp = self._post()
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(
+            ChartOfAccount.objects.filter(company=self.company, code="6300").exists(),
+            "طلب مرفوض أنشأ حساب 6300 في الدليل",
+        )
 
     def test_center_from_another_company_rejected(self):
         other_company, *_ = make_company()
@@ -212,9 +257,11 @@ class PettyCashCostCenterTests(TestCase):
         params.update(extra)
         return add_expense(self.fund, **params)
 
-    def test_required_when_company_uses_cost_centers(self):
+    def test_required_when_company_setting_is_on(self):
         from django.core.exceptions import ValidationError
 
+        self.company.require_cost_center_on_expense = True
+        self.company.save(update_fields=["require_cost_center_on_expense"])
         CostCenter.objects.create(company=self.company, code="CC1", name="إداري")
         with self.assertRaises(ValidationError) as ctx:
             self._expense()
@@ -228,6 +275,40 @@ class PettyCashCostCenterTests(TestCase):
         self.assertIsNotNone(line)
         self.assertEqual(line.cost_center_id, center.pk)
 
-    def test_not_required_without_centers(self):
+    def test_not_required_when_setting_is_off(self):
+        CostCenter.objects.create(company=self.company, code="CC1", name="إداري")
         expense = self._expense()
         self.assertIsNone(expense.cost_center_id)
+
+
+class CompanySettingApiTests(TestCase):
+    """إعداد الشركة معروض في الـAPI ويُقرأ ويُعدَّل (مراجعة #229)."""
+
+    def setUp(self):
+        self.company, self.branch, self.user, self.roles = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def test_setting_is_readable_and_writable(self):
+        url = f"/api/core/companies/{self.company.pk}/"
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertFalse(resp.data["require_cost_center_on_expense"])
+
+        resp = self.client.patch(url, {"require_cost_center_on_expense": True}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.company.refresh_from_db()
+        self.assertTrue(self.company.require_cost_center_on_expense)
+        self.assertTrue(resp.data["require_cost_center_on_expense"])
+
+    def test_setting_can_be_switched_back_off(self):
+        self.company.require_cost_center_on_expense = True
+        self.company.save(update_fields=["require_cost_center_on_expense"])
+        resp = self.client.patch(
+            f"/api/core/companies/{self.company.pk}/",
+            {"require_cost_center_on_expense": False},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.company.refresh_from_db()
+        self.assertFalse(self.company.require_cost_center_on_expense)

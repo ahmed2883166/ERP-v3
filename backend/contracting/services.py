@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
+from accounting.models import ChartOfAccount
 from accounting.services import (
     _check_period_open,
     get_or_create_account,
@@ -1960,11 +1961,19 @@ def create_direct_expense(
         posted_q=Q(status=DirectExpense.Status.POSTED),
         label="مصروف مباشر",
     )
+    # مركز التكلفة يُحلّ ويُفحص قبل أي إنشاء بيانات: طلب مرفوض كان
+    # يُنشئ حساب 6300 في الدليل كأثر جانبي (مراجعة #229، الملاحظة ٣).
+    # والوراثة: مركز المشروع إن لم يختر المستخدم مركزًا.
+    if cost_center is None:
+        cost_center = getattr(project, "cost_center", None)
+    existing_account = ChartOfAccount.objects.filter(company=company, code="6300").first()
+    assert_expense_cost_center(
+        company,
+        existing_account if existing_account is not None else "6300",
+        cost_center,
+        label="المصروف المباشر",
+    )
     expense_account = get_or_create_account(company, "6300")
-    try:
-        assert_expense_cost_center(company, expense_account, cost_center, label="المصروف المباشر")
-    except ValueError as exc:
-        raise ValueError(str(exc)) from None
     # مركز التكلفة يُحفظ على سطر المصروف نفسه في القيد (6300) — عليه
     # يقرأ التقرير التحليلي. يُمرَّر كسطر مقابل صريح لأن الحركة بسطر
     # مقابل واحد لا تحمل مركزًا.

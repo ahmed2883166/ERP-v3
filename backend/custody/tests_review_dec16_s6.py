@@ -105,10 +105,8 @@ class CustodySettlementCostCenterTests(TestCase):
         self.assertEqual(tagged[0].debit, Decimal("400.00"))
 
     def test_settlement_without_cost_center_posts_normally(self):
-        # قاعدة بند ٨٧ (المرحلة ١): المركز صار مطلوبًا إذا كانت الشركة تعمل
-        # بمراكز نشطة والحساب تحليلي. فهذا السيناريو صار يعني «شركة لا تعمل
-        # بمراكز» — نُعطّل المركز بدل تغيير التوقّع. الحارس نفسه لم يُخفَّف.
-        CostCenter.objects.filter(pk=self.cost_center.pk).update(is_active=False)
+        # الإلزام إعداد شركة (مطفّي افتراضيًا) — فالمركز النشط وحده لا يمنع
+        # تسوية بلا مركز. الاختبار الأصلي كما هو (مراجعة #229).
         resp = self._settle()
         self.assertEqual(resp.status_code, 201, resp.content)
         settlement = self.custody.settlements.first()

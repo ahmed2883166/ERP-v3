@@ -353,6 +353,25 @@ export default function CompaniesPage() {
       setSaving(false);
     }
   };
+  // بند ٨٧: إلزام مركز التكلفة إعداد شركة. مطفّي افتراضيًا، ولا يمنع حفظ أي
+  // مستند ما دام موقوفًا.
+  const toggleRequireCostCenter = async (require: boolean) => {
+    if (!current || !canEditCompany) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await apiPatch(`/core/companies/${current.id}/`, { require_cost_center_on_expense: require });
+      companies.setData(
+        (companies.data ?? []).map((c) =>
+          c.id === current.id ? { ...c, require_cost_center_on_expense: require } : c,
+        ),
+      );
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "تعذر حفظ الإعداد.");
+    } finally {
+      setSaving(false);
+    }
+  };
   const canManageAllBranches = hasPerm("core:branch_all");
   const canCreateBranch = canManageAllBranches && hasPerm("core:create");
   const canEditBranch = canManageAllBranches && hasPerm("core:edit");
@@ -516,6 +535,20 @@ export default function CompaniesPage() {
                     {current.sales_invoice_approval_required === true
                       ? "مفعّل: الفاتورة تمشي مسودة ← إرسال للاعتماد ← اعتماد ← ترحيل."
                       : "موقوف (الافتراضي): مسودة ← ترحيل مباشرة — بدون خطوة اعتماد."}
+                  </p>
+                  <label style={{ marginTop: "0.75rem" }}>
+                    <input
+                      type="checkbox"
+                      checked={current.require_cost_center_on_expense === true}
+                      disabled={saving}
+                      onChange={(e) => void toggleRequireCostCenter(e.target.checked)}
+                    />{" "}
+                    إلزام مركز التكلفة على مستندات المصروف
+                  </label>
+                  <p className="muted">
+                    {current.require_cost_center_on_expense === true
+                      ? "مفعّل: مستندات المصروف (المصروف المباشر، النثريات، تسوية العهد) ترفض الحفظ بلا مركز تكلفة، ويُورَّث مركز المشروع إن لم يُختر مركز."
+                      : "موقوف (الافتراضي): مركز التكلفة اختياري ولا يمنع الحفظ — وجود مراكز نشطة وحده لا يُلزم بشيء."}
                   </p>
                   {saveError ? <ErrorBox message={saveError} /> : null}
                 </>

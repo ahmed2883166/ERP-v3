@@ -316,6 +316,7 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "prevent_self_approval",
             "sales_invoice_approval_required",
             "default_cost_method",
+            "require_cost_center_on_expense",
             "insurance_wage_policy",
             "insurance_review_month",
             "logo",

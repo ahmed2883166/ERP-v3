@@ -37,8 +37,13 @@ class FcPurchaseReturnTests(TestCase):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
         self.today = datetime.date.today()
-        self.next_day = self.today + datetime.timedelta(days=1)
-        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("40"))
+        # الدفعة/المرتجع لا يكونان بتاريخ مستقبلي (حارس core.posting_dates)،
+        # فالفاتورة تُؤرخ قبل يومين وسعر الصرف اللاحق في اليوم نفسه.
+        self.invoice_day = self.today - datetime.timedelta(days=2)
+        self.next_day = self.today
+        ExchangeRate.objects.create(
+            company=self.company, currency=self.usd, rate_date=self.invoice_day, rate=Decimal("40")
+        )
         ExchangeRate.objects.create(
             company=self.company, currency=self.usd, rate_date=self.next_day, rate=Decimal("42")
         )
@@ -66,7 +71,7 @@ class FcPurchaseReturnTests(TestCase):
             branch=self.branch,
             supplier=self.supplier,
             number="P-FX-RET",
-            invoice_date=self.today,
+            invoice_date=self.invoice_day,
             currency=self.usd,
             exchange_rate=Decimal("40"),
         )

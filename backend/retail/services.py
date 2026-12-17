@@ -28,6 +28,7 @@ from audit.services import log_action, log_model_change
 from core.models import Branch
 from core.permissions import assert_document_branch
 from core.numbering import assign_number, assert_not_before_last_numbered, display_number
+from core.posting_dates import assert_not_future
 from core.services import assert_not_self_approval, next_number
 from core.validation import MAX_LINE_TAX_RATE
 
@@ -4126,6 +4127,9 @@ def create_customer_receipt(
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # إيصال تحصيل بتاريخ مستقبل: نقد وذمة في فترة لم تحدث (حارس موحد
+    # في core.posting_dates — نفس حارس التحصيلات في الأنشطة).
+    receipt_date = assert_not_future(receipt_date or timezone.localdate(), label="تاريخ إيصال التحصيل")
     # فرع الإيصال يجب أن يتبع الشركة نفسها — خزينة مشتركة بلا فرع
     # لا تحجب فرعًا من شركة أخرى، فالفحص صريح هنا لا عبر الخزينة.
     if branch is not None and branch.company_id != company.pk:

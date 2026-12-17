@@ -20,6 +20,7 @@ from accounting.services import (
 )
 from audit.services import log_action, log_model_change
 from core.numbering import assign_number, assert_not_before_last_numbered, display_number
+from core.posting_dates import assert_not_future
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
 from retail.tracking import serial_units
@@ -2811,6 +2812,9 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
     )
     if payment.status == SupplierPayment.Status.POSTED:
         raise ValueError("دفعة المورّد مرحّلة بالفعل.")
+    # الصرف الفعلي لا يكون بتاريخ مستقبلي: هنا تُحرَّك الخزينة ويُرحَّل
+    # القيد (المسودة تُنشأ بتاريخ لاحق ثم تُرحَّل في يومها).
+    assert_not_future(payment.payment_date, label="تاريخ دفعة المورّد")
     if payment.status == SupplierPayment.Status.REVERSED:
         raise ValueError("دفعة المورّد معكوسة — لا تُرحَّل.")
     # الرقم يُمنح عند الترحيل لا عند الإنشاء.

@@ -34,7 +34,11 @@ interface BudgetRow {
   has_budget: boolean;
   budgeted: string;
   actual: string;
-  variance: string;
+  /**
+   * null = المقارنة ملغاة (تقرير فرع: الموازنة على مستوى الشركة)، فتُعرض
+   * «—» ولا تُحسب صفرًا ولا تجاوزًا.
+   */
+  variance: string | null;
   variance_pct: string | null;
   /** الفعلي أكبر من المخطط حرفيًا (للإيراد: فوق المستهدف، وليس سيئًا). */
   overrun: boolean;
@@ -53,6 +57,13 @@ interface BudgetReport {
   up_to_month: number | null;
   date_from: string;
   date_to: string;
+  /** نطاق التقرير: company أو branch (والموازنة company دائمًا). */
+  scope?: string;
+  budget_scope?: string;
+  /** هل الانحراف قابل للمقارنة أصلًا؟ false لتقرير الفرع. */
+  comparable?: boolean;
+  /** شرح عربي يوضح سبب إلغاء المقارنة — يُعرض كما هو من الخادم. */
+  scope_note?: string | null;
   rows: BudgetRow[];
   totals: Record<string, BudgetSectionTotals>;
 }
@@ -75,6 +86,9 @@ function isZeroSection(t: BudgetSectionTotals | undefined): boolean {
 
 function statusLabel(row: BudgetRow): string {
   if (!row.has_budget) return "بلا موازنة";
+  // انحراف ملغى (null): لا «ضمن المخطط» ولا «تجاوز» — الحالة غير قابلة
+  // للمقارنة، والحالة تأتي من الخادم لا تُحسب هنا.
+  if (row.variance == null) return "—";
   if (!row.unfavorable) return "ضمن المخطط";
   return row.kind === "revenue" ? "دون المستهدف" : "تجاوز";
 }
@@ -494,6 +508,11 @@ export function BudgetsPage() {
                   ? ` — حتى الشهر ${report.data.up_to_month}`
                   : ""}
               </p>
+              {report.data.scope_note ? (
+                <div className="alert alert-info" role="note">
+                  {report.data.scope_note}
+                </div>
+              ) : null}
               <div className="table-wrap">
                 <table className="table">
                   <thead>
@@ -514,7 +533,10 @@ export function BudgetsPage() {
                         </td>
                         <td className="num">{fmtMoney(r.budgeted)}</td>
                         <td className="num">{fmtMoney(r.actual)}</td>
-                        <td className="num">{fmtMoney(r.variance)}</td>
+                        <td className="num">
+                          {/* null = مقارنة ملغاة: «—» لا 0.00 */}
+                          {r.variance == null ? "—" : fmtMoney(r.variance)}
+                        </td>
                         <td className="num">
                           {r.variance_pct === null ? "—" : `${r.variance_pct}%`}
                         </td>
@@ -537,7 +559,9 @@ export function BudgetsPage() {
                             <strong>{fmtMoney(t?.actual ?? "0")}</strong>
                           </td>
                           <td className="num">
-                            <strong>{fmtMoney(t?.variance ?? "0")}</strong>
+                            <strong>
+                              {t?.variance == null ? "—" : fmtMoney(t.variance)}
+                            </strong>
                           </td>
                           <td className="num">—</td>
                           <td>—</td>

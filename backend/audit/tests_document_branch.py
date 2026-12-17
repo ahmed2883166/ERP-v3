@@ -37,18 +37,25 @@ from contracting.tests import make_company
 class DocumentBranchTests(TestCase):
     """قراءة فرع المستند من حقله المباشر أو مساره المعلن."""
 
-    def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.project = Project.objects.create(
-            company=self.company,
-            branch=self.branch2,
-            client=self.customer,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.project = Project.objects.create(
+            company=cls.company,
+            branch=cls.branch2,
+            client=cls.customer,
             name="برج",
             budget=Decimal("1000"),
             status=Project.Status.ACTIVE,
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.project.refresh_from_db()
 
     def test_project_derived_document_takes_project_branch(self):
         contract = Contract.objects.create(

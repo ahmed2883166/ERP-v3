@@ -40,12 +40,13 @@ class ZeroCoverageModulesAreGuardedTests(TestCase):
 
 
 class StorageLocationViewAuditTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.warehouse = Warehouse.objects.create(company=cls.company, branch=cls.branch, name="مخزن رئيسي", code="WH1")
+
     def setUp(self):
-        self.company, self.user = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.warehouse = Warehouse.objects.create(
-            company=self.company, branch=self.branch, name="مخزن رئيسي", code="WH1"
-        )
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

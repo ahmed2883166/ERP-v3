@@ -38,19 +38,26 @@ def make_company():
 
 
 class ReverseInvoiceWithLandedCostTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.freight = create_supplier_with_opening(company=self.company, name="شركة شحن", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.freight = create_supplier_with_opening(company=cls.company, name="شركة شحن", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="A5-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
             cost_method="AVG",
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.freight.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _gl(self, code):
         lines = effective_journal_lines(self.company).filter(account=get_account(self.company, code))

@@ -81,9 +81,10 @@ class WaybillInvoiceDraftFrozenTests(LogisticsBase):
 class FutureDatedLogisticsDocumentsTests(TripExpenseBase):
     """٣/٧: عهدة/دفعة مقدمة/تسوية/صرف تأمين بتاريخ مستقبلي كانت تُرحَّل بقيد مؤرخ مستقبلًا."""
 
-    def setUp(self):
-        super().setUp()
-        self.future = self.today + datetime.timedelta(days=30)
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.future = cls.today + datetime.timedelta(days=30)
 
     def test_owner_advance_future_date_refused(self):
         with self.assertRaisesMessage(ValueError, "في المستقبل"):

@@ -12,13 +12,12 @@ from retail.models import Product
 
 
 class DuplicateInvoiceLinesTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد التكرار", opening_balance=0)
-        self.batched = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد التكرار", opening_balance=0)
+        cls.batched = Product.objects.create(
+            company=cls.company,
             name="صنف متتبع",
             sku="BATCH-1",
             purchase_price=Decimal("50"),
@@ -26,15 +25,22 @@ class DuplicateInvoiceLinesTests(TestCase):
             cost_method="FIFO",
             tracking_mode=Product.TrackingMode.BATCH,
         )
-        self.plain = Product.objects.create(
-            company=self.company,
+        cls.plain = Product.objects.create(
+            company=cls.company,
             name="صنف عادي",
             sku="PLAIN-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("80"),
             cost_method="FIFO",
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.batched.refresh_from_db()
+        self.plain.refresh_from_db()
 
     def _invoice(self, lines):
         return self.client.post(

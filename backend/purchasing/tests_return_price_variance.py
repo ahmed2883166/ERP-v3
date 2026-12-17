@@ -19,14 +19,20 @@ from retail.models import Product, Stock
 
 
 class PurchaseReturnPriceVarianceTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد فرق سعر", opening_balance=0)
+        cls.today = datetime.date.today()
+        cls._seq = 0
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد فرق سعر", opening_balance=0)
-        self.today = datetime.date.today()
-        self._seq = 0
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _gl(self, code):
         agg = (

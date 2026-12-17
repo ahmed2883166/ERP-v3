@@ -36,27 +36,30 @@ def make_company():
 
 
 class PurchaseOrderTierPriceTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="A12-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
         )
-        self.price_list = PriceList.objects.create(
-            company=self.company, name="شراء", kind=PriceList.Kind.PURCHASE, is_default=True
+        cls.price_list = PriceList.objects.create(
+            company=cls.company, name="شراء", kind=PriceList.Kind.PURCHASE, is_default=True
         )
         PriceListLine.objects.create(
-            price_list=self.price_list, product=self.product, price=Decimal("100"), min_quantity=Decimal("1")
+            price_list=cls.price_list, product=cls.product, price=Decimal("100"), min_quantity=Decimal("1")
         )
         PriceListLine.objects.create(
-            price_list=self.price_list, product=self.product, price=Decimal("90"), min_quantity=Decimal("10")
+            price_list=cls.price_list, product=cls.product, price=Decimal("90"), min_quantity=Decimal("10")
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _order(self):
         resp = self.client.post(

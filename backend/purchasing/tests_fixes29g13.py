@@ -14,19 +14,24 @@ from reports.services import ap_aging
 
 
 class ReversedReturnJournalTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورد", opening_balance=0)
-        self.today = timezone.localdate()
-        self.invoice = PurchaseInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.supplier,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورد", opening_balance=0)
+        cls.today = timezone.localdate()
+        cls.invoice = PurchaseInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.supplier,
             number="PI-G13",
-            invoice_date=self.today,
+            invoice_date=cls.today,
             total=Decimal("10000"),
             status=PurchaseInvoice.Status.POSTED,
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.supplier.refresh_from_db()
 
     def _return(self, number, total, journal_status, linked=True):
         journal = JournalEntry.objects.create(

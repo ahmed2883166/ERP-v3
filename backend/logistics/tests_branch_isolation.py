@@ -579,22 +579,26 @@ class LogisticsBranchIsolationTests(LogisticsBase):
 class LogisticsOtherCompanyTests(LogisticsBase):
     """مستخدم شركة أخرى: لا قوائم ولا تفاصيل ولا إنشاء على مستندات هذه الشركة."""
 
-    def setUp(self):
-        super().setUp()
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
         other = create_company_with_setup(name="شركة نقل أخرى")
         seed_default_chart(other)
         activate_core_modules(other)
         activate_activity(other, "logistics")
         roles = seed_default_roles(other)
         branch = other.branches.filter(is_main=True).first()
-        self.other_admin = User.objects.create_user(
+        cls.other_admin = User.objects.create_user(
             username="other_company_admin",
             password="pass1234",
             role=User.Role.ADMIN,
             company=other,
             branch=branch,
         )
-        assign_role(self.other_admin, roles["admin"], other, branch)
+        assign_role(cls.other_admin, roles["admin"], other, branch)
+
+    def setUp(self):
+        super().setUp()
         self.other_client = APIClient()
         self.other_client.force_authenticate(user=self.other_admin)
 

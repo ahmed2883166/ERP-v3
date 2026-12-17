@@ -30,13 +30,18 @@ from tax.services import seed_tax_codes
 
 
 class BatchCostTaxAdjustmentTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        create_fiscal_year(cls.company, cls.today.year)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        codes = {c.code: c for c in seed_tax_codes(cls.company)}
+        cls.code_sched = codes["VAT-5-SCHEDULE"]  # غير قابلة للاسترداد
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        create_fiscal_year(self.company, self.today.year)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        codes = {c.code: c for c in seed_tax_codes(self.company)}
-        self.code_sched = codes["VAT-5-SCHEDULE"]  # غير قابلة للاسترداد
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.supplier.refresh_from_db()
 
     def _scenario(self, sku, method):
         product = Product.objects.create(

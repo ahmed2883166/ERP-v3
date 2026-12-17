@@ -15,15 +15,18 @@ from retail.models import Product
 
 
 class Fixes25G8Tests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company, name="صنف", sku="G8-1", purchase_price=Decimal("50"), sale_price=Decimal("100")
+        )
+        cls.today = str(datetime.date.today())
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company, name="صنف", sku="G8-1", purchase_price=Decimal("50"), sale_price=Decimal("100")
-        )
-        self.today = str(datetime.date.today())
 
     def test_failed_line_replacement_keeps_old_lines(self):
         resp = self.client.post(

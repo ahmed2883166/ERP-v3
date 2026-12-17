@@ -26,30 +26,39 @@ from treasury.models import TreasuryAccount
 
 
 class RfqTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = str(datetime.date.today())
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = str(datetime.date.today())
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.product2 = Product.objects.create(
-            company=self.company,
+        cls.product2 = Product.objects.create(
+            company=cls.company,
             name="صنف ب",
             sku="B1",
             purchase_price=Decimal("30"),
             sale_price=Decimal("60"),
             tax_rate=Decimal("0"),
         )
-        self.s1 = Supplier.objects.create(company=self.company, name="مورد 1")
-        self.s2 = Supplier.objects.create(company=self.company, name="مورد 2")
-        self.s3 = Supplier.objects.create(company=self.company, name="مورد 3")
+        cls.s1 = Supplier.objects.create(company=cls.company, name="مورد 1")
+        cls.s2 = Supplier.objects.create(company=cls.company, name="مورد 2")
+        cls.s3 = Supplier.objects.create(company=cls.company, name="مورد 3")
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.product2.refresh_from_db()
+        self.s1.refresh_from_db()
+        self.s2.refresh_from_db()
+        self.s3.refresh_from_db()
 
     def _rfq_with_quotes(self):
         rfq = SupplierRFQ.objects.create(
@@ -145,27 +154,33 @@ class RfqTests(TestCase):
 
 
 class SupplierAllocationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = str(datetime.date.today())
-        self.supplier = Supplier.objects.create(company=self.company, name="مورد اختبار")
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = str(datetime.date.today())
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورد اختبار")
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _post_purchase_invoice(self, qty="2"):
         body = {
@@ -220,14 +235,13 @@ class SupplierAllocationTests(TestCase):
 
 
 class PurchaseTrackingTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = str(datetime.date.today())
-        self.supplier = Supplier.objects.create(company=self.company, name="مورد اختبار")
-        self.batch_product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = str(datetime.date.today())
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورد اختبار")
+        cls.batch_product = Product.objects.create(
+            company=cls.company,
             name="صنف تشغيلة",
             sku="B1",
             purchase_price=Decimal("50"),
@@ -235,8 +249,8 @@ class PurchaseTrackingTests(TestCase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.BATCH,
         )
-        self.serial_product = Product.objects.create(
-            company=self.company,
+        cls.serial_product = Product.objects.create(
+            company=cls.company,
             name="صنف سيريال",
             sku="S1",
             purchase_price=Decimal("50"),
@@ -244,6 +258,12 @@ class PurchaseTrackingTests(TestCase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.SERIAL,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.serial_product.refresh_from_db()
 
     def _post_invoice(self, lines):
         body = {

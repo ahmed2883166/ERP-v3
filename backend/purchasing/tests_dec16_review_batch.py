@@ -36,12 +36,13 @@ from treasury.models import TreasuryAccount
 
 
 class _PurchaseBase(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.today = datetime.date.today()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.today = datetime.date.today()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="PR-B1",
             purchase_price=Decimal("100"),
@@ -49,6 +50,11 @@ class _PurchaseBase(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _gl(self, code):
         agg = (
@@ -165,16 +171,22 @@ class IndependentPurchaseReturnApprovalTests(_PurchaseBase):
 class ReverseInvoiceWithPaymentAllocationTests(_PurchaseBase):
     """البند ٢: عكس فاتورة عليها دفعة مخصصة مرفوض."""
 
-    def setUp(self):
-        super().setUp()
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="خزينة",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("20000"),
         )
+
+    def setUp(self):
+        super().setUp()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
 
     def _pay(self, invoice, amount="1000"):
         """دفعة مرحّلة بتخصيص مخزَّن — الحالة التي يفشل عكس الفاتورة عليها."""

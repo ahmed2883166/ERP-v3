@@ -47,73 +47,81 @@ def request_for(user):
 class PurchaseDocumentLineScopeTests(TestCase):
     """سطور المستندات: مرجع من شركة أخرى يُرفض عند الإنشاء وعند التعديل."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.other = create_company_with_setup(name="شركة أخرى")
-        self.other_branch = self.other.branches.filter(is_main=True).first()
-        self.request = request_for(self.user)
-
-        self.own_product = Product.objects.create(company=self.company, name="صنف", sku="OWN-P1")
-        self.other_product = Product.objects.create(company=self.other, name="صنف أخرى", sku="OTH-P1")
-        self.own_supplier = Supplier.objects.create(company=self.company, name="مورد")
-        self.other_supplier = Supplier.objects.create(company=self.other, name="مورد آخر")
-
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.other = create_company_with_setup(name="شركة أخرى")
+        cls.other_branch = cls.other.branches.filter(is_main=True).first()
+        cls.request = request_for(cls.user)
+        cls.own_product = Product.objects.create(company=cls.company, name="صنف", sku="OWN-P1")
+        cls.other_product = Product.objects.create(company=cls.other, name="صنف أخرى", sku="OTH-P1")
+        cls.own_supplier = Supplier.objects.create(company=cls.company, name="مورد")
+        cls.other_supplier = Supplier.objects.create(company=cls.other, name="مورد آخر")
         # أمر شراء في الشركة الأخرى + بنده
-        self.other_order = PurchaseOrder.objects.create(
-            company=self.other,
-            branch=self.other_branch,
-            supplier=self.other_supplier,
+        cls.other_order = PurchaseOrder.objects.create(
+            company=cls.other,
+            branch=cls.other_branch,
+            supplier=cls.other_supplier,
             number="OTH-PO-1",
             order_date=date.today(),
         )
-        self.other_order_line = PurchaseOrderLine.objects.create(
-            order=self.other_order, product=self.other_product, quantity=Decimal("1"), unit_cost=Decimal("10")
+        cls.other_order_line = PurchaseOrderLine.objects.create(
+            order=cls.other_order, product=cls.other_product, quantity=Decimal("1"), unit_cost=Decimal("10")
         )
         # أمر شراء في شركتنا + بنده
-        self.own_order = PurchaseOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.own_supplier,
+        cls.own_order = PurchaseOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.own_supplier,
             number="OWN-PO-1",
             order_date=date.today(),
         )
-        self.own_order_line = PurchaseOrderLine.objects.create(
-            order=self.own_order, product=self.own_product, quantity=Decimal("1"), unit_cost=Decimal("10")
+        cls.own_order_line = PurchaseOrderLine.objects.create(
+            order=cls.own_order, product=cls.own_product, quantity=Decimal("1"), unit_cost=Decimal("10")
         )
         # فاتورة شراء في الشركة الأخرى + بندها
-        self.other_invoice = PurchaseInvoice.objects.create(
-            company=self.other,
-            branch=self.other_branch,
-            supplier=self.other_supplier,
+        cls.other_invoice = PurchaseInvoice.objects.create(
+            company=cls.other,
+            branch=cls.other_branch,
+            supplier=cls.other_supplier,
             number="OTH-PI-1",
             invoice_date=date.today(),
         )
-        self.other_invoice_line = PurchaseInvoiceLine.objects.create(
-            invoice=self.other_invoice, product=self.other_product, quantity=Decimal("1"), unit_cost=Decimal("10")
+        cls.other_invoice_line = PurchaseInvoiceLine.objects.create(
+            invoice=cls.other_invoice, product=cls.other_product, quantity=Decimal("1"), unit_cost=Decimal("10")
         )
-        self.own_invoice = PurchaseInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.own_supplier,
+        cls.own_invoice = PurchaseInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.own_supplier,
             number="OWN-PI-1",
             invoice_date=date.today(),
         )
-        self.own_invoice_line = PurchaseInvoiceLine.objects.create(
-            invoice=self.own_invoice, product=self.own_product, quantity=Decimal("1"), unit_cost=Decimal("10")
+        cls.own_invoice_line = PurchaseInvoiceLine.objects.create(
+            invoice=cls.own_invoice, product=cls.own_product, quantity=Decimal("1"), unit_cost=Decimal("10")
         )
         # طلب عرض سعر في الشركة الأخرى + بنده + عرض مورد وبنده
-        self.other_rfq = SupplierRFQ.objects.create(
-            company=self.other,
-            branch=self.other_branch,
+        cls.other_rfq = SupplierRFQ.objects.create(
+            company=cls.other,
+            branch=cls.other_branch,
             number="OTH-RFQ-1",
             title="طلب",
             rfq_date=date.today(),
         )
-        self.other_rfq_line = SupplierRFQLine.objects.create(rfq=self.other_rfq, product=self.other_product, quantity=1)
-        self.other_quote = SupplierQuote.objects.create(rfq=self.other_rfq, supplier=self.other_supplier)
-        self.other_quote_line = SupplierQuoteLine.objects.create(
-            quote=self.other_quote, rfq_line=self.other_rfq_line, unit_price=Decimal("10")
+        cls.other_rfq_line = SupplierRFQLine.objects.create(rfq=cls.other_rfq, product=cls.other_product, quantity=1)
+        cls.other_quote = SupplierQuote.objects.create(rfq=cls.other_rfq, supplier=cls.other_supplier)
+        cls.other_quote_line = SupplierQuoteLine.objects.create(
+            quote=cls.other_quote, rfq_line=cls.other_rfq_line, unit_price=Decimal("10")
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.own_invoice.refresh_from_db()
+        self.own_invoice_line.refresh_from_db()
+        self.own_order.refresh_from_db()
+        self.own_order_line.refresh_from_db()
+        self.own_product.refresh_from_db()
+        self.own_supplier.refresh_from_db()
 
     def test_purchase_invoice_line_create_refuses_foreign_order_line(self):
         serializer = PurchaseInvoiceLineSerializer(
@@ -241,19 +249,24 @@ class SupplierOutstandingCompanyScopeTests(TestCase):
     purchasing:view يقرأ رصيد مورّد شركة أخرى بتمرير رقمها.
     """
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from core.models import User
         from permissions.services import seed_default_roles
 
-        self.company, self.branch, self.user = make_company()
-        self.other = create_company_with_setup(name="شركة أخرى")
-        self.own_supplier = Supplier.objects.create(company=self.company, name="مورّد")
-        self.other_supplier = Supplier.objects.create(company=self.other, name="مورد آخر")
-        roles = seed_default_roles(self.company)
-        self.superuser = User.objects.create_superuser(username="root-scope", password="x")
+        cls.company, cls.branch, cls.user = make_company()
+        cls.other = create_company_with_setup(name="شركة أخرى")
+        cls.own_supplier = Supplier.objects.create(company=cls.company, name="مورّد")
+        cls.other_supplier = Supplier.objects.create(company=cls.other, name="مورد آخر")
+        roles = seed_default_roles(cls.company)
+        cls.superuser = User.objects.create_superuser(username="root-scope", password="x")
+        cls.roles = roles
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.roles = roles
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.superuser.refresh_from_db()
 
     def test_other_company_supplier_is_unreachable_through_company_param(self):
         resp = self.client.get(

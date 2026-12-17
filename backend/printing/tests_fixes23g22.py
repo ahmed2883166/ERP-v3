@@ -9,11 +9,14 @@ from printing.tests import make_company
 
 
 class SetAllAtomicTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.url = f"/api/printing/print-templates/set-all/?company={cls.company.pk}"
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.url = f"/api/printing/print-templates/set-all/?company={self.company.pk}"
 
     def test_partial_failure_rolls_back_all(self):
         resp = self.client.post(

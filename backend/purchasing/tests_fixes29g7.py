@@ -19,12 +19,18 @@ from retail.models import Product, Stock
 
 
 class PurchaseReturnInvoiceLineCapTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier1 = create_supplier_with_opening(company=cls.company, name="مورّد أول", opening_balance=0)
+        cls.supplier2 = create_supplier_with_opening(company=cls.company, name="مورّد ثانٍ", opening_balance=0)
+        cls.today = datetime.date.today()
+        cls._seq = 0
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier1 = create_supplier_with_opening(company=self.company, name="مورّد أول", opening_balance=0)
-        self.supplier2 = create_supplier_with_opening(company=self.company, name="مورّد ثانٍ", opening_balance=0)
-        self.today = datetime.date.today()
-        self._seq = 0
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.supplier1.refresh_from_db()
+        self.supplier2.refresh_from_db()
 
     def _product(self, sku, method):
         return Product.objects.create(

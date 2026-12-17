@@ -28,11 +28,14 @@ def make_company():
 
 
 class PrintingTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.qs = f"?company={cls.company.pk}"
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.qs = f"?company={self.company.pk}"
 
     def test_three_templates_exist(self):
         self.assertEqual(len(TEMPLATES), 3)

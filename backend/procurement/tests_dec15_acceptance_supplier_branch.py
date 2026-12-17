@@ -19,27 +19,37 @@ from retail.models import Product
 
 
 class ServiceAcceptanceSupplierBranchTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد الأمر", opening_balance=0)
-        self.other_supplier = create_supplier_with_opening(company=self.company, name="مورّد آخر", opening_balance=0)
-        self.other_branch = self.company.branches.exclude(pk=self.branch.pk).first()
-        if self.other_branch is None:
-            self.other_branch = self.company.branches.create(name="فرع آخر", is_main=False)
-        self.product = Product.objects.create(
-            company=self.company, name="خدمة صيانة", sku="SB-1", purchase_price=Decimal("100"), is_service=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد الأمر", opening_balance=0)
+        cls.other_supplier = create_supplier_with_opening(company=cls.company, name="مورّد آخر", opening_balance=0)
+        cls.other_branch = cls.company.branches.exclude(pk=cls.branch.pk).first()
+        if cls.other_branch is None:
+            cls.other_branch = cls.company.branches.create(name="فرع آخر", is_main=False)
+        cls.product = Product.objects.create(
+            company=cls.company, name="خدمة صيانة", sku="SB-1", purchase_price=Decimal("100"), is_service=True
         )
-        self.today = datetime.date.today()
-        self.order = PurchaseOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.supplier,
-            order_date=self.today,
+        cls.today = datetime.date.today()
+        cls.order = PurchaseOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.supplier,
+            order_date=cls.today,
             status=PurchaseOrder.Status.APPROVED,
         )
-        self.pol = self.order.lines.create(product=self.product, quantity=Decimal("10"), unit_cost=Decimal("100"))
+        cls.pol = cls.order.lines.create(product=cls.product, quantity=Decimal("10"), unit_cost=Decimal("100"))
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.order.refresh_from_db()
+        self.other_branch.refresh_from_db()
+        self.other_supplier.refresh_from_db()
+        self.pol.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _acceptance(self, supplier=None, branch=None, order=None):
         acc = PurchaseServiceAcceptance.objects.create(

@@ -30,16 +30,22 @@ def rows(resp):
 
 
 class AuditBranchScopeTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.accountant_role = Role.objects.get(company=self.company, code="accountant")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.accountant_role = Role.objects.get(company=cls.company, code="accountant")
         # محاسب فرع أول: يملك audit:view بلا صلاحية «كل الفروع».
-        self.accountant = self._user("acc-audit", self.branch)
+        cls.accountant = cls._user(cls, "acc-audit", cls.branch)
+
+    def setUp(self):
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
         self.client = APIClient()
         self.client.force_authenticate(user=self.accountant)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.accountant_role.refresh_from_db()
+        self.branch2.refresh_from_db()
 
     def _user(self, username, branch):
         user = User.objects.create_user(

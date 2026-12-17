@@ -32,42 +32,48 @@ def rows(resp):
 
 
 class BackupAuditMaskTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        seed_default_roles(self.company)
-        self.auditor_role = Role.objects.create(company=self.company, code="audit_only", name_ar="تدقيق فقط")
-        _grant(self.auditor_role, [("core", "view"), ("audit", "view")])
-        self.auditor = User.objects.create_user(
-            username="audit-viewer", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        seed_default_roles(cls.company)
+        cls.auditor_role = Role.objects.create(company=cls.company, code="audit_only", name_ar="تدقيق فقط")
+        _grant(cls.auditor_role, [("core", "view"), ("audit", "view")])
+        cls.auditor = User.objects.create_user(
+            username="audit-viewer", password="x", role=User.Role.ACCOUNTANT, company=cls.company, branch=cls.branch
         )
-        assign_role(self.auditor, self.auditor_role, self.company, self.branch)
+        assign_role(cls.auditor, cls.auditor_role, cls.company, cls.branch)
         # مدقّق على مستوى الشركة (إسناد بلا فرع) وليس مدير نسخ: يرى الحدث
         # (ليس مقيّدًا بفرع) لكن بحقول مخفية.
-        self.wide_role = Role.objects.create(company=self.company, code="audit_wide", name_ar="تدقيق كل الفروع")
-        _grant(self.wide_role, [("core", "view"), ("core", "branch_all"), ("audit", "view")])
-        self.company_auditor = User.objects.create_user(
-            username="audit-wide", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+        cls.wide_role = Role.objects.create(company=cls.company, code="audit_wide", name_ar="تدقيق كل الفروع")
+        _grant(cls.wide_role, [("core", "view"), ("core", "branch_all"), ("audit", "view")])
+        cls.company_auditor = User.objects.create_user(
+            username="audit-wide", password="x", role=User.Role.ACCOUNTANT, company=cls.company, branch=cls.branch
         )
-        assign_role(self.company_auditor, self.wide_role, self.company, self.branch)
-        self.backup_event = log_action(
-            user=self.admin,
-            company=self.company,
+        assign_role(cls.company_auditor, cls.wide_role, cls.company, cls.branch)
+        cls.backup_event = log_action(
+            user=cls.admin,
+            company=cls.company,
             action="backup",
             resource_type="backup",
             label=FILENAME,
             details={"size": 10, "secondary": SECONDARY},
-            branch=self.branch,
+            branch=cls.branch,
         )
-        self.other_event = log_action(
-            user=self.admin,
-            company=self.company,
+        cls.other_event = log_action(
+            user=cls.admin,
+            company=cls.company,
             action="update",
             resource_type="customer",
             label="عميل اختبار",
             details={"note": "ظاهر"},
-            branch=self.branch,
+            branch=cls.branch,
         )
+
+    def setUp(self):
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.auditor.refresh_from_db()
+        self.company_auditor.refresh_from_db()
 
     def _rows(self, user):
         self.client.force_authenticate(user=user)

@@ -50,42 +50,49 @@ def make_company():
 
 
 class ProcurementBaseTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        roles = seed_default_roles(self.company)
-        self.approver = User.objects.create_user(
-            username="approver", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        roles = seed_default_roles(cls.company)
+        cls.approver = User.objects.create_user(
+            username="approver", password="x", role=User.Role.ACCOUNTANT, company=cls.company, branch=cls.branch
         )
-        assign_role(self.approver, roles["accountant"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل اختبار", opening_balance=Decimal("1000")
+        assign_role(cls.approver, roles["accountant"], cls.company, cls.branch)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد اختبار", opening_balance=0)
+        cls.customer = create_customer_with_opening(
+            company=cls.company, name="عميل اختبار", opening_balance=Decimal("1000")
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
             name="البنك",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
+            account=get_account(cls.company, "1010"),
             current_balance=Decimal("50000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.bank.refresh_from_db()
+        self.cash.refresh_from_db()
 
     # -- مساعدات ------------------------------------------------------
     def _create_order(self, qty="10", product=None):
@@ -395,12 +402,13 @@ class LandedCostTests(ProcurementBaseTests):
 
 
 class RefundTests(ProcurementBaseTests):
-    def setUp(self):
-        super().setUp()
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
         # مورّد دفعنا له 500 مقدمًا (رصيد افتتاحي مدين): الاسترداد النقدي
         # منه لا يكون إلا بما دفعناه فعلًا وبقي رصيده مدينًا (A3).
-        self.supplier.opening_balance = Decimal("-500")
-        self.supplier.save(update_fields=["opening_balance"])
+        cls.supplier.opening_balance = Decimal("-500")
+        cls.supplier.save(update_fields=["opening_balance"])
 
     def _make_receipt(self, amount="400"):
         return create_customer_receipt(

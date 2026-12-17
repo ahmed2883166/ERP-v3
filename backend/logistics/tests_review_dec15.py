@@ -118,26 +118,30 @@ class NonNumericAmountTests(LogisticsBase):
 class InsuranceReleaseBranchScopeTests(LogisticsBase):
     """صرف التأمين بفرع آخر من جسم الطلب — نفس قاعدة التسوية."""
 
-    def setUp(self):
-        super().setUp()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.treasury2 = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch2,
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.treasury2 = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch2,
             name="صندوق الفرع الثاني",
             kind="CASH",
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             opening_balance=Decimal("50000"),
             current_balance=Decimal("50000"),
         )
-        self.limited = User.objects.create_user(
+        cls.limited = User.objects.create_user(
             username="limited_insurance",
             password="pass1234",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.limited, self.roles["accountant"], self.company, self.branch)
+        assign_role(cls.limited, cls.roles["accountant"], cls.company, cls.branch)
+
+    def setUp(self):
+        super().setUp()
         self.client = APIClient()
         self.client.force_authenticate(user=self.limited)
 

@@ -34,13 +34,16 @@ def rows(resp):
 
 
 class CompanyWideAuditEventsTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.accountant_role = Role.objects.get(company=self.company, code="accountant")
-        self.accountant = User.objects.create_user(
-            username="acc-cw", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.accountant_role = Role.objects.get(company=cls.company, code="accountant")
+        cls.accountant = User.objects.create_user(
+            username="acc-cw", password="x", role=User.Role.ACCOUNTANT, company=cls.company, branch=cls.branch
         )
-        assign_role(self.accountant, self.accountant_role, self.company, self.branch)
+        assign_role(cls.accountant, cls.accountant_role, cls.company, cls.branch)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.accountant)
         self.admin_client = APIClient()

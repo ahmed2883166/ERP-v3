@@ -27,33 +27,39 @@ from retail.models import Product
 
 
 class AwardRfqLockTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.supplier = Supplier.objects.create(company=self.company, name="مورد 1")
-        self.rfq = SupplierRFQ.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورد 1")
+        cls.rfq = SupplierRFQ.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             number="RFQ-LOCK",
             title="طلب اختبار",
             rfq_date=timezone.localdate(),
             status=SupplierRFQ.Status.QUOTED,
         )
-        self.rfq_line = SupplierRFQLine.objects.create(rfq=self.rfq, product=self.product, quantity=Decimal("10"))
-        self.quote = SupplierQuote.objects.create(
-            rfq=self.rfq,
-            supplier=self.supplier,
+        cls.rfq_line = SupplierRFQLine.objects.create(rfq=cls.rfq, product=cls.product, quantity=Decimal("10"))
+        cls.quote = SupplierQuote.objects.create(
+            rfq=cls.rfq,
+            supplier=cls.supplier,
             status=SupplierQuote.Status.SENT,
             delivery_days=3,
         )
-        SupplierQuoteLine.objects.create(quote=self.quote, rfq_line=self.rfq_line, unit_price=Decimal("40"))
+        SupplierQuoteLine.objects.create(quote=cls.quote, rfq_line=cls.rfq_line, unit_price=Decimal("40"))
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.rfq.refresh_from_db()
+        self.rfq_line.refresh_from_db()
 
     def test_award_with_stale_rfq_object_is_refused(self):
         # كائن قُرئ قبل الترسية (حالته QUOTED) — يمثّل طلبًا متزامنًا

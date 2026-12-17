@@ -33,31 +33,37 @@ def gl(company, code):
 
 
 class FcPurchaseReturnTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
-        self.next_day = self.today + datetime.timedelta(days=1)
-        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("40"))
-        ExchangeRate.objects.create(
-            company=self.company, currency=self.usd, rate_date=self.next_day, rate=Decimal("42")
-        )
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.usd = get_or_create_currency("USD")
+        cls.today = datetime.date.today()
+        cls.next_day = cls.today + datetime.timedelta(days=1)
+        ExchangeRate.objects.create(company=cls.company, currency=cls.usd, rate_date=cls.today, rate=Decimal("40"))
+        ExchangeRate.objects.create(company=cls.company, currency=cls.usd, rate_date=cls.next_day, rate=Decimal("42"))
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("100000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="FX-RET-1",
             purchase_price=Decimal("40"),
             sale_price=Decimal("60"),
             cost_method="FIFO",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
+        self.usd.refresh_from_db()
 
     def _invoice_200_usd(self):
         """فاتورة شراء 200 وحدة × 1$ @40 = 8000."""

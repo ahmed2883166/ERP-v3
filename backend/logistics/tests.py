@@ -21,86 +21,95 @@ from accounting.services import accounting_settings, get_account
 
 
 class LogisticsBase(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة وساطة نقل")
-        seed_default_chart(self.company)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة وساطة نقل")
+        seed_default_chart(cls.company)
         # ربط حسابات استحقاق الإيراد والتكلفة (إعدادات المحاسبة) — التسليم
         # يرفض العملية بلا ربط. إعداد فقط، ولا تغيير في أي تأكيد.
-        settings_row = accounting_settings(self.company)
-        settings_row.unbilled_revenue_account = get_account(self.company, "4010")
-        settings_row.unbilled_receivable_account = get_account(self.company, "1230")
-        settings_row.transport_cost_account = get_account(self.company, "6100")
-        settings_row.owner_payable_account = get_account(self.company, "2000")
-        settings_row.accrued_expense_account = get_account(self.company, "2120")
+        settings_row = accounting_settings(cls.company)
+        settings_row.unbilled_revenue_account = get_account(cls.company, "4010")
+        settings_row.unbilled_receivable_account = get_account(cls.company, "1230")
+        settings_row.transport_cost_account = get_account(cls.company, "6100")
+        settings_row.owner_payable_account = get_account(cls.company, "2000")
+        settings_row.accrued_expense_account = get_account(cls.company, "2120")
         settings_row.save()
-        activate_core_modules(self.company)
-        activate_activity(self.company, "logistics")
-        self.roles = seed_default_roles(self.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "logistics")
+        cls.roles = seed_default_roles(cls.company)
         # دور المحاسب الافتراضي لم يعد يمنح صلاحيات النقل (تقليم 0013) — تُمنح
         # هنا مرة واحدة لإعداد الموديول، حتى يُختبر منطق النقل لا غياب الصلاحية.
         for permission in Permission.objects.filter(module__code="logistics"):
-            RolePermission.objects.get_or_create(role=self.roles["accountant"], permission=permission)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.admin = User.objects.create_user(
-            username="admin", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=self.branch
+            RolePermission.objects.get_or_create(role=cls.roles["accountant"], permission=permission)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.admin = User.objects.create_user(
+            username="admin", password="pass1234", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.admin, self.roles["admin"], self.company, self.branch)
-        self.accountant = User.objects.create_user(
+        assign_role(cls.admin, cls.roles["admin"], cls.company, cls.branch)
+        cls.accountant = User.objects.create_user(
             username="accountant",
             password="pass1234",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.accountant, self.roles["accountant"], self.company, self.branch)
-        self.viewer = User.objects.create_user(
-            username="viewer", password="pass1234", role=User.Role.VIEWER, company=self.company, branch=self.branch
+        assign_role(cls.accountant, cls.roles["accountant"], cls.company, cls.branch)
+        cls.viewer = User.objects.create_user(
+            username="viewer", password="pass1234", role=User.Role.VIEWER, company=cls.company, branch=cls.branch
         )
-        assign_role(self.viewer, self.roles["viewer"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.admin)
-        self.today = datetime.date.today()
-        self.shipper = Customer.objects.create(company=self.company, name="شركة الشحن الأولى")
-        self.shipper2 = Customer.objects.create(company=self.company, name="شركة الشحن الثانية")
-        self.owner = Supplier.objects.create(company=self.company, name="صاحب عربية أ")
-        self.owner2 = Supplier.objects.create(company=self.company, name="صاحب عربية ب")
-        self.delegate = Employee.objects.create(
-            company=self.company,
+        assign_role(cls.viewer, cls.roles["viewer"], cls.company, cls.branch)
+        cls.client = APIClient()
+        cls.client.force_authenticate(user=cls.admin)
+        cls.today = datetime.date.today()
+        cls.shipper = Customer.objects.create(company=cls.company, name="شركة الشحن الأولى")
+        cls.shipper2 = Customer.objects.create(company=cls.company, name="شركة الشحن الثانية")
+        cls.owner = Supplier.objects.create(company=cls.company, name="صاحب عربية أ")
+        cls.owner2 = Supplier.objects.create(company=cls.company, name="صاحب عربية ب")
+        cls.delegate = Employee.objects.create(
+            company=cls.company,
             code="DEL-1",
             full_name_ar="مندوب الشركة الأولى",
-            branch=self.branch,
-            hire_date=self.today,
+            branch=cls.branch,
+            hire_date=cls.today,
             status="active",
         )
-        self.treasury = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.treasury = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="الصندوق",
             kind="CASH",
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             opening_balance=Decimal("100000"),
             current_balance=Decimal("100000"),
         )
-        resp = self.client.post(
+        resp = cls.client.post(
             "/api/logistics/shipper-profiles/",
-            {"customer": self.shipper.pk, "delegate": self.delegate.pk},
+            {"customer": cls.shipper.pk, "delegate": cls.delegate.pk},
             format="json",
         )
-        self.assertEqual(resp.status_code, 201, resp.content)
-        resp = self.client.post(
+        if resp.status_code != 201:  # حارس إعداد (لا توكيد اختبار): الفشل هنا يوقف الكلاس
+            raise AssertionError(f"إعداد الشعار فشل: {resp.status_code} {resp.content}")
+        resp = cls.client.post(
             "/api/logistics/vehicles/",
-            {"owner": self.owner.pk, "branch": self.branch.pk, "plate_number": "أ ب ج 123", "vehicle_type": "تريلا"},
+            {"owner": cls.owner.pk, "branch": cls.branch.pk, "plate_number": "أ ب ج 123", "vehicle_type": "تريلا"},
             format="json",
         )
-        self.assertEqual(resp.status_code, 201, resp.content)
-        self.vehicle = resp.data
-        resp = self.client.post(
+        if resp.status_code != 201:  # حارس إعداد (لا توكيد اختبار): الفشل هنا يوقف الكلاس
+            raise AssertionError(f"إعداد الشعار فشل: {resp.status_code} {resp.content}")
+        cls.vehicle = resp.data
+        resp = cls.client.post(
             "/api/logistics/drivers/",
-            {"owner": self.owner.pk, "vehicle": self.vehicle["id"], "branch": self.branch.pk, "name": "سائق أ"},
+            {"owner": cls.owner.pk, "vehicle": cls.vehicle["id"], "branch": cls.branch.pk, "name": "سائق أ"},
             format="json",
         )
-        self.assertEqual(resp.status_code, 201, resp.content)
-        self.driver = resp.data
+        if resp.status_code != 201:  # حارس إعداد (لا توكيد اختبار): الفشل هنا يوقف الكلاس
+            raise AssertionError(f"إعداد الشعار فشل: {resp.status_code} {resp.content}")
+        cls.driver = resp.data
+
+    def setUp(self):
+        # عميل نظيف لكل اختبار؛ عميل الإعداد على الكلاس بيلزمه setUpTestData فقط.
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
 
     def route_price(self, shipper=None, price="10000", origin="القاهرة", destination="الإسكندرية"):
         resp = self.client.post(

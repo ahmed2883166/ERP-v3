@@ -21,27 +21,33 @@ from treasury.models import TreasuryAccount
 
 
 class SupplierPaymentAutoAllocationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورد", opening_balance=0)
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورد", opening_balance=0)
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="بنك",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
+            account=get_account(cls.company, "1010"),
             current_balance=Decimal("100000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="PA-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
             tax_rate=Decimal("0"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.bank.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _posted_invoice(self, quantity=1, cost="100"):
         resp = self.client.post(

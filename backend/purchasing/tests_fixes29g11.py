@@ -13,31 +13,38 @@ from retail.models import Product, Stock
 
 
 class PurchaseInvoiceOrderLineLinkTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(
+            company=cls.company,
             name="مورّد اختبار",
             opening_balance=0,
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        self.other_product = Product.objects.create(
-            company=self.company,
+        cls.other_product = Product.objects.create(
+            company=cls.company,
             name="صنف ب",
             sku="B1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        self.today = datetime.date.today()
-        self._invoice_number = 0
+        cls.today = datetime.date.today()
+        cls._invoice_number = 0
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other_product.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _order(self, quantity="10", product=None):
         order = PurchaseOrder.objects.create(

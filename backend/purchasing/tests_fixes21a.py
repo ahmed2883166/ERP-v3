@@ -17,27 +17,33 @@ from treasury.models import TreasuryAccount
 
 
 class SupplierAdvanceBranchIsolationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.cash = self._cash(self.branch, "صندوق الرئيسي")
-        self.cash2 = self._cash(self.branch2, "صندوق الثاني")
-        self.today = datetime.date.today()
-        self.own = self._advance(self.branch, self.cash, "1000")
-        self.other = self._advance(self.branch2, self.cash2, "2000")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.cash = cls._cash(cls, cls.branch, "صندوق الرئيسي")
+        cls.cash2 = cls._cash(cls, cls.branch2, "صندوق الثاني")
+        cls.today = datetime.date.today()
+        cls.own = cls._advance(cls, cls.branch, cls.cash, "1000")
+        cls.other = cls._advance(cls, cls.branch2, cls.cash2, "2000")
         # مستخدم محدود بفرعه (محاسب بلا صلاحية كل الفروع).
-        roles = seed_default_roles(self.company)
-        self.limited = User.objects.create_user(
+        roles = seed_default_roles(cls.company)
+        cls.limited = User.objects.create_user(
             username="branch_acc",
             password="x",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.limited, roles["accountant"], self.company, self.branch)
+        assign_role(cls.limited, roles["accountant"], cls.company, cls.branch)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.limited)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _cash(self, branch, name):
         return TreasuryAccount.objects.create(

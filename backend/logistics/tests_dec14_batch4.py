@@ -56,34 +56,40 @@ class DeliveredWaybillSnapshotTests(LogisticsBase):
 
 
 class TripBranchMoveTests(LogisticsBase):
-    def setUp(self):
-        super().setUp()
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
         from accounting.services import accounting_settings
 
-        settings_row = accounting_settings(self.company)
-        settings_row.trip_expense_account = get_account(self.company, "6100")
+        settings_row = accounting_settings(cls.company)
+        settings_row.trip_expense_account = get_account(cls.company, "6100")
         settings_row.save(update_fields=["trip_expense_account", "updated_at"])
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
-        self.trip = Trip.objects.create(
-            company=self.company,
-            branch=self.branch,
-            vehicle_id=self.vehicle["id"],
-            driver_id=self.driver["id"],
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ", is_main=False)
+        cls.trip = Trip.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            vehicle_id=cls.vehicle["id"],
+            driver_id=cls.driver["id"],
             origin="القاهرة",
             destination="الإسكندرية",
-            trip_date=self.today,
+            trip_date=cls.today,
             status=Trip.Status.COMPLETED,
             revenue=Decimal("10000"),
         )
-        self.cash2 = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.cash2 = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="صندوق 2",
             kind="CASH",
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             opening_balance=Decimal("50000"),
             current_balance=Decimal("50000"),
         )
+
+    def setUp(self):
+        super().setUp()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.trip.refresh_from_db()
 
     def _expense(self):
         resp = self.client.post(

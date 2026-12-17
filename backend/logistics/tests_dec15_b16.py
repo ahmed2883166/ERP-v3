@@ -24,15 +24,20 @@ from permissions.services import seed_default_roles
 
 
 class OwnerAgreementPeriodTests(TestCase):
-    def setUp(self):
-        self.company, self.user = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
         # نشاط النقل يُفعّل موديول اللوجستيات، وبذره للصلاحيات يمنح دور
         # المدير صلاحية الشاشة (وإلا رُفض الطلب 403 قبل أي تحقق).
-        activate_activity(self.company, "logistics")
-        seed_default_roles(self.company)
-        self.owner = Supplier.objects.create(company=self.company, name="صاحب عربية اختبار")
+        activate_activity(cls.company, "logistics")
+        seed_default_roles(cls.company)
+        cls.owner = Supplier.objects.create(company=cls.company, name="صاحب عربية اختبار")
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.owner.refresh_from_db()
 
     def _create(self, start, end, rate="5"):
         return self.client.post(

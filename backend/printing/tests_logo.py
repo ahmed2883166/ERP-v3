@@ -37,13 +37,16 @@ def make_company():
 
 
 class CompanyLogoPrintTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.company.tax_number = "512-345-678"
+        cls.company.phone = "040-333-2211"
+        cls.company.email = "info@example.com"
+        cls.company.address = "طنطا"
+        cls.company.save()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.company.tax_number = "512-345-678"
-        self.company.phone = "040-333-2211"
-        self.company.email = "info@example.com"
-        self.company.address = "طنطا"
-        self.company.save()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

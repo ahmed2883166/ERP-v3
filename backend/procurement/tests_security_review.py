@@ -27,35 +27,34 @@ def request_for(user):
 
 
 class ProcurementLineScopeTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.other = create_company_with_setup(name="شركة أخرى")
-        self.other_branch = self.other.branches.filter(is_main=True).first()
-        self.request = request_for(self.user)
-
-        self.own_product = Product.objects.create(company=self.company, name="صنف", sku="OWN-LC1")
-        self.other_product = Product.objects.create(company=self.other, name="صنف أخرى", sku="OTH-LC1")
-        self.other_supplier = Supplier.objects.create(company=self.other, name="مورد آخر")
-
-        self.other_order = PurchaseOrder.objects.create(
-            company=self.other,
-            branch=self.other_branch,
-            supplier=self.other_supplier,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.other = create_company_with_setup(name="شركة أخرى")
+        cls.other_branch = cls.other.branches.filter(is_main=True).first()
+        cls.request = request_for(cls.user)
+        cls.own_product = Product.objects.create(company=cls.company, name="صنف", sku="OWN-LC1")
+        cls.other_product = Product.objects.create(company=cls.other, name="صنف أخرى", sku="OTH-LC1")
+        cls.other_supplier = Supplier.objects.create(company=cls.other, name="مورد آخر")
+        cls.other_order = PurchaseOrder.objects.create(
+            company=cls.other,
+            branch=cls.other_branch,
+            supplier=cls.other_supplier,
             number="OTH-PO-9",
             order_date=date.today(),
         )
-        self.other_order_line = PurchaseOrderLine.objects.create(
-            order=self.other_order, product=self.other_product, quantity=Decimal("1"), unit_cost=Decimal("10")
+        cls.other_order_line = PurchaseOrderLine.objects.create(
+            order=cls.other_order, product=cls.other_product, quantity=Decimal("1"), unit_cost=Decimal("10")
         )
-        self.other_invoice = PurchaseInvoice.objects.create(
-            company=self.other,
-            branch=self.other_branch,
-            supplier=self.other_supplier,
+        cls.other_invoice = PurchaseInvoice.objects.create(
+            company=cls.other,
+            branch=cls.other_branch,
+            supplier=cls.other_supplier,
             number="OTH-PI-9",
             invoice_date=date.today(),
         )
-        self.other_invoice_line = PurchaseInvoiceLine.objects.create(
-            invoice=self.other_invoice, product=self.other_product, quantity=Decimal("1"), unit_cost=Decimal("10")
+        cls.other_invoice_line = PurchaseInvoiceLine.objects.create(
+            invoice=cls.other_invoice, product=cls.other_product, quantity=Decimal("1"), unit_cost=Decimal("10")
         )
 
     def test_landed_cost_allocation_refuses_foreign_invoice_line(self):

@@ -2648,6 +2648,70 @@ def depreciation_schedule(asset: Asset, as_of=None):
     }
 
 
+def _unit_sums(qs, field):
+    """مجموع حقل لكل وحدة (أصل، مكوّن) — استعلام واحد بدل استعلام لكل أصل."""
+    rows = qs.values("asset_id", "component_id").annotate(total=Sum(field))
+    return {(row["asset_id"], row["component_id"]): (row["total"] or ZERO) for row in rows}
+
+
+def _register_value_maps(company, day, month_end):
+    """خرائط مجاميع الإهلاك والاضمحلال وعكوسه لكل وحدة، وحالة الاستبعاد.
+
+    تقرير السجل كان يقرأ `accumulated_depreciation` و`net_book_value`
+    لكل أصل، وكل واحد منهما يستعلم ثلاثة مجاميع (إهلاك/اضمحلال/عكسه)
+    لكل وحدة في الأصل — أربعة استعلامات للأصل الواحد وأكثر من ٩,٠٠٠
+    استعلام لـ٢,٠٠٠ أصل. هنا تُجمَّع مرة واحدة لكل الشركة، والحساب
+    نفسه بالحرف (نفس الحدود: اليوم، ونهاية الشهر الجاري للقيمة الدفترية).
+    """
+    from .models import AssetAdjustment, AssetDepreciation, AssetDisposal, AssetImpairmentReversal
+
+    dep = AssetDepreciation.objects.filter(asset__company=company, journal_entry__status="POSTED")
+    imp = AssetAdjustment.objects.filter(asset__company=company, kind=AssetAdjustment.Kind.IMPAIRMENT)
+    rev = AssetImpairmentReversal.objects.filter(asset__company=company, status=AssetImpairmentReversal.Status.POSTED)
+    return {
+        "dep": _unit_sums(dep, "amount"),
+        "dep_asof": _unit_sums(dep.filter(period_date__lte=month_end), "amount"),
+        "imp": _unit_sums(imp, "amount"),
+        "imp_asof": _unit_sums(imp.filter(event_date__lte=month_end), "amount"),
+        "rev": _unit_sums(rev, "reversal_amount"),
+        "rev_asof": _unit_sums(rev.filter(event_date__lte=month_end), "reversal_amount"),
+        "disposed": set(
+            AssetDisposal.objects.filter(
+                asset__company=company, disposal_date__lte=day, reversal_journal__isnull=True
+            ).values_list("asset_id", flat=True)
+        ),
+    }
+
+
+def _accumulated_from_maps(asset, maps, suffix):
+    """مجمع الإهلاك من الخرائط المجمّعة — نفس accumulated_depreciation/
+    accumulated_as_of بالحرف: الأساسي إن وُجد + المكونات النشطة، والمستبعد
+    تُجمع كل وحداته للتاريخ."""
+    from .models import AssetComponent
+
+    def unit_sum(component):
+        key = (asset.pk, component.pk if component is not None else None)
+        return (
+            maps["dep" + suffix].get(key, ZERO)
+            + maps["imp" + suffix].get(key, ZERO)
+            - maps["rev" + suffix].get(key, ZERO)
+        )
+
+    components = list(asset.components.all())
+    if asset.status == Asset.Status.DISPOSED:
+        total = unit_sum(None)
+        for component in components:
+            total += unit_sum(component)
+        return total
+    total = ZERO
+    if asset.base_cost > 0:
+        total += unit_sum(None)
+    for component in components:
+        if component.status == AssetComponent.Status.ACTIVE:
+            total += unit_sum(component)
+    return total
+
+
 def register_report(company, branch=None):
     """تقرير السجل: كل أصل بتكلفته ومجمعه وقيمته الدفترية + الإجماليات.
 
@@ -2665,11 +2729,20 @@ def register_report(company, branch=None):
     if branch is not None:
         # تقرير السجل لفرع واحد لمستخدم محدود بفرع — لا تكاليف غيره.
         assets = assets.filter(branch=branch)
+    # مجاميع الإهلاك والاضمحلال وعكوسه لكل وحدة مرة واحدة — بدل أربعة
+    # استعلامات لكل أصل (انظر _register_value_maps). نفس الأرقام بالحرف.
+    day = clock_today()
+    month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
+    value_maps = _register_value_maps(company, day, month_end)
     for asset in assets:
-        accumulated = asset.accumulated_depreciation
+        accumulated = _accumulated_from_maps(asset, value_maps, "")
         # المستبعد قيمته الدفترية صفر (أُقفل في الدفتر) — لا تكلفته
         # الأصلية، خاصة أصلًا مكوّنًا بالكامل استُبعدت كل مكوناته.
-        nbv = asset.net_book_value
+        nbv = (
+            ZERO
+            if asset.pk in value_maps["disposed"]
+            else asset.original_cost - _accumulated_from_maps(asset, value_maps, "_asof")
+        )
         rows.append(
             {
                 "id": asset.id,

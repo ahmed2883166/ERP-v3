@@ -209,6 +209,16 @@ export default function InvoicesPage() {
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
     [companyId],
   );
+  // بند ٧/٤: الخادم يرفض الفرع لغير حامل core:branch_all (يبقى على فرعه)،
+  // فالقائمة لا تعرض فرعًا ممنوعًا يُرفض عند الحفظ.
+  const branchAll = hasPerm("core:branch_all");
+  const allowedBranches = useMemo(() => {
+    const list = branches.data ?? [];
+    if (branchAll) return list;
+    const own = user?.branch;
+    if (own == null) return list;
+    return list.filter((b) => String(b.id) === String(own));
+  }, [branches.data, branchAll, user?.branch]);
   const treasury = useLoad<TreasuryAccount[]>(
     () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
     [companyId],
@@ -641,7 +651,7 @@ export default function InvoicesPage() {
                   onChange={(e) => setBranch(e.target.value)}
                 >
                   <option value="">— اختر الفرع —</option>
-                  {(branches.data ?? []).map((b) => (
+                  {allowedBranches.map((b) => (
                     <option key={b.id} value={String(b.id)}>
                       {b.name}
                     </option>
@@ -782,6 +792,13 @@ export default function InvoicesPage() {
                     </option>
                   ))}
                 </select>
+                {treasury.data && treasury.data.length === 0 && (
+                  <small className="muted">
+                    لا يوجد حساب خزينة أو بنك لهذه الشركة بعد، فقائمة النقدي
+                    فارغة ولا يمكن ترحيل الفاتورة بلا حساب.{" "}
+                    <Link to="/treasury/accounts/new">أنشئ حساب خزينة أولًا</Link>.
+                  </small>
+                )}
               </label>
             </div>
 
@@ -954,7 +971,19 @@ export default function InvoicesPage() {
         </Card>
       )}
 
-      {isNew && (
+      {isNew && !canCreate && (
+        <Card title="لا يمكن إنشاء فاتورة">
+          <p className="muted" style={{ marginBottom: "0.75rem" }}>
+            صلاحيتك الحالية تسمح بعرض الفواتير فقط (retail:view)، ولا تسمح
+            بإنشاء فاتورة بيع. اطلب من مدير الشركة صلاحية إنشاء المبيعات
+            (retail:create) إن كنت تحتاجها.
+          </p>
+          <Link className="btn btn-primary" to="/retail/invoices">
+            العودة إلى قائمة الفواتير
+          </Link>
+        </Card>
+      )}
+      {isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Button variant="outline-secondary" type="button" aria-expanded={showAdjustments} onClick={() => setShowAdjustments((v) => !v)}
           >

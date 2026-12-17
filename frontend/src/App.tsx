@@ -194,6 +194,14 @@ const PayrollComponentsPage = lazy(() =>
 const PayrollComponentFormPage = lazy(() =>
   import("./pages/hr").then((m) => ({ default: m.PayrollComponentFormPage })),
 );
+// بند ٧/١: شاشات كانت مبنية بلا مسار — تُفتح بالرابط فلا يجدها المستخدم.
+const ComponentAssignPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.ComponentAssignPage })),
+);
+const InsurancePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.InsurancePage })));
+const TaxSettingsPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.TaxSettingsPage })),
+);
 const PayslipsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayslipsPage })));
 const RulesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RulesPage })));
 const SettlementsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SettlementsPage })));
@@ -1124,6 +1132,12 @@ export default function App() {
                     path="/hr/payroll-components/:id/edit"
                     element={<PayrollComponentFormPage mode="edit" />}
                   />
+                  <Route
+                    path="/hr/payroll-components/assign"
+                    element={<ComponentAssignPage />}
+                  />
+                  <Route path="/hr/insurance" element={<InsurancePage />} />
+                  <Route path="/hr/tax-settings" element={<TaxSettingsPage />} />
                   <Route path="/hr/payslips" element={<PayslipsPage />} />
                   <Route path="/hr/rules" element={<RulesPage />} />
                   <Route path="/hr/rules/new" element={<RulesPage />} />

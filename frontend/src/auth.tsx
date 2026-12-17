@@ -13,7 +13,9 @@ import {
   apiPost,
   apiPostNoBody,
   ensureCsrfCookie,
+  getActiveBranch,
   getToken,
+  setActiveBranch,
   type AuthResponse,
   type User,
 } from "./api";
@@ -125,6 +127,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       localStorage.setItem(SESSION_HINT, "1");
       storeUser(res.user);
+      // الفرع النشط يُحسم مع بدء الجلسة: بدونه يبدأ PermissionsProvider
+      // بنداء /permissions/me/ على «بلا فرع»، ثم يعيده App بعد حسم الفرع
+      // من قائمة الفروع — طلبان لكل دخول (بند ٧/٨).
+      if (!getActiveBranch() && res.user?.branch != null) {
+        setActiveBranch(String(res.user.branch));
+      }
       setAuthed(true);
       setLoading(false);
     },

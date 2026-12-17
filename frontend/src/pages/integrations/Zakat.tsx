@@ -1,6 +1,7 @@
 // ضريبة الزكاة السعودية: وعاء من مكوّنات الميزانية قابلة للتعديل،
 // اعتماد بقيد استحقاق ثم سداد من الخزينة. للشركات السعودية فقط.
 import { useState, type FormEvent } from "react";
+import { useBusyGuard } from "../../hooks/useBusyGuard";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
@@ -44,19 +45,24 @@ export function ZakatPage() {
   const [values, setValues] = useState<Record<string, string>>({ period_start: "", period_end: "" });
   const [treasury, setTreasury] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // بند ٦٦: ضغطتان كانتا تُنشئان إقرارين.
+  const { busy, guard } = useBusyGuard();
   const [refreshKey, setRefreshKey] = useState(0);
 
   const returns = useLoad<ZakatReturn[]>(async () => apiGet<ZakatReturn[]>(`/integrations/zakat-returns/?company=${companyId}`), [companyId, refreshKey]);
   const accounts = useLoad<TreasuryAccount[]>(async () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`), [companyId]);
 
   const act = async (fn: () => Promise<unknown>) => {
-    setError(null);
-    try {
-      await fn();
-      setRefreshKey((k) => k + 1);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّر التنفيذ");
-    }
+    // بند ٦٦: حارس انشغال — ضغطتان كانتا تُنشئان إقرارين.
+    await guard(async () => {
+      setError(null);
+      try {
+        await fn();
+        setRefreshKey((k) => k + 1);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "تعذّر التنفيذ");
+      }
+    });
   };
 
   // مكوّنات الإقرار أرقام Decimal في الخادم: القيمة الممسوحة ("") كانت
@@ -125,7 +131,9 @@ export function ZakatPage() {
                 </div>
               ))}
             </div>
-            <button className="btn btn-primary mt-3" type="submit">إنشاء الإقرار</button>
+            <button className="btn btn-primary mt-3" type="submit" disabled={busy}>
+              {busy ? "جارٍ الإنشاء…" : "إنشاء الإقرار"}
+            </button>
             <Button variant="outline-secondary" className="mt-3 ms-2" type="button" disabled={!values.period_end} onClick={fromBooks}>
               ملء المكوّنات من الدفاتر
             </Button>

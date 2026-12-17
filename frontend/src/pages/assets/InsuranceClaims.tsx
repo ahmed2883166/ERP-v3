@@ -1,6 +1,7 @@
 // مطالبات تأمين الأصول: حادث/تلف ← مطالبة (بلا قيد) ← اعتماد شركة
 // التأمين يثبت الاستحقاق ← تحصيل جزئي/كامل للخزينة بلا إيراد ثانٍ.
 import { useState, type FormEvent } from "react";
+import { useBusyGuard } from "../../hooks/useBusyGuard";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -32,6 +33,8 @@ export default function InsuranceClaimsPage() {
 
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // بند ٦٦: ضغطتان على «تسجيل المطالبة» كانتا تُنشئان مطالبتين.
+  const { busy, guard } = useBusyGuard();
   const [assetId, setAssetId] = useState("");
   const [incidentDate, setIncidentDate] = useState(today());
   const [incidentType, setIncidentType] = useState("DAMAGE");
@@ -66,17 +69,19 @@ export default function InsuranceClaimsPage() {
   };
 
   const run = async (fn: () => Promise<unknown>, msg: string) => {
-    setError(null);
-    setSuccess(null);
-    try {
-      await fn();
-      setSuccess(msg);
-      await reload();
-      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
-      navigate("/assets/insurance-claims");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّرت العملية");
-    }
+    await guard(async () => {
+      setError(null);
+      setSuccess(null);
+      try {
+        await fn();
+        setSuccess(msg);
+        await reload();
+        // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+        navigate("/assets/insurance-claims");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "تعذّرت العملية");
+      }
+    });
   };
 
   const create = (e: FormEvent) => {
@@ -154,7 +159,9 @@ export default function InsuranceClaimsPage() {
               <input type="checkbox" checked={postDamage} onChange={(e) => setPostDamage(e.target.checked)} />{" "}
               ترحيل خسارة التلف الآن (انخفاض قيمة يخفض القيمة الدفترية)
             </label>
-            <button type="submit" className="btn btn-primary">تسجيل المطالبة</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? "جارٍ التسجيل…" : "تسجيل المطالبة"}
+            </button>
           </form>
         </Card>
       )}

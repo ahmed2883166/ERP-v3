@@ -2881,8 +2881,10 @@ def fx_reclass_review(company, date_from, date_to, branch=None):
 
 def cash_flow(company, date_from, date_to, branch=None):
     """قائمة التدفقات النقدية — الطريقة المباشرة من القيود الفعّالة:
-    كل سطر على حساب نقدي (1000/1010/1020 + المربوطة بخزينة) يُوزَّع
-    على أقسام التدفقات بنسبة مبالغ الحسابات المقابلة في القيد نفسه:
+    كل سطر على حساب نقدي (1000/1010/1020 + المربوطة بخزينة) يُصنَّف
+    بقسمه من سطور المقابل في القيد نفسه: مبلغ كل مقابل واتجاهه هما
+    التدفق، لا وزن إجمالي يُوزَّع على صافي سطور النقد — فالقيد المختلط
+    (نقدية + إيراد + مصروف + أصل) ينفصل إلى تدفقاته الحقيقية.
     - مقابل أصول ثابتة (1400/1410 أو حساب مخصص تابع لهما) → استثمارية.
       متحصلات بيع أصل (قيد asset_disposal أو مقابل ربح/خسارة
       استبعاد 4210/6401) استثمارية بقيمتها النقدية الفعلية كاملة.
@@ -2954,48 +2956,55 @@ def cash_flow(company, date_from, date_to, branch=None):
                 elif net < 0:
                     transfers["outflows"] += -net
             continue
-        weights = {key: Decimal("0") for key in sections}
-        if lines[0].entry.source_type == "asset_disposal":
+        entry_net = sum((Decimal(line.debit) - Decimal(line.credit) for line in lines), ZERO)
+        flows = {key: {"inflows": ZERO, "outflows": ZERO} for key in sections}
+
+        def _add_flow(section, amount):
+            if amount > 0:
+                flows[section]["inflows"] += amount
+            elif amount < 0:
+                flows[section]["outflows"] += -amount
+
+        if lines[0].entry.source_type == "asset_disposal" or any(
+            cp["account__code"] in DISPOSAL_GAIN_LOSS_CODES for cp in cps
+        ):
             # متحصلات بيع أصل: النقدية الفعلية كلها استثمارية، لا
             # تُوزَّع بنسبة تكلفة الأصل ومجمع إهلاكه وربح/خسارة
             # الاستبعاد (حسابات مخصصة قد لا تكون 4210/6401).
-            weights["investing"] = Decimal("1")
+            _add_flow("investing", entry_net)
             cps = []
+        # التصنيف من سطر المقابل نفسه: مبلغه واتجاهه هما التدفق (بعد
+        # عكس أثره على النقدية). الوزن الإجمالي لكل قسم ثم توزيعه على
+        # صافي سطور النقد كان يخلط قيدًا مختلطًا (نقدية + إيراد +
+        # مصروف + أصل) فيعطي قسمًا نصيبًا من تدفق لا يخصه، وقد يقلب
+        # إشارة القسم.
         for cp in cps:
-            amount = abs(Decimal(cp["debit"]) - Decimal(cp["credit"]))
-            # سطر تسوية رصيد قائم: يُوزَّع بأصل الرصيد لا بحساب السداد
+            amount = -(Decimal(cp["debit"]) - Decimal(cp["credit"]))
+            # سطر تسوية رصيد قائم: يُصنَّف بأصل الرصيد لا بحساب السداد
             # (سداد ثمن أصل آجل استثماري ولو كان المقابل 2000).
             origin_weights = origin.get((entry_id, cp["account__code"]))
-            if origin_weights:
-                origin_total = sum(origin_weights.values(), Decimal("0"))
-                for section, weight in origin_weights.items():
-                    weights[section] += amount * weight / origin_total if origin_total > 0 else Decimal("0")
+            origin_total = sum(origin_weights.values(), Decimal("0")) if origin_weights else Decimal("0")
+            if origin_total > 0:
+                remaining = amount
+                origin_sections = list(origin_weights)
+                for idx, section in enumerate(origin_sections):
+                    share = (
+                        (amount * origin_weights[section] / origin_total).quantize(CENT, rounding=ROUND_HALF_UP)
+                        if idx < len(origin_sections) - 1
+                        else remaining
+                    )
+                    _add_flow(section, share)
+                    remaining -= share
             else:
-                weights[section_of.get(cp["account__code"], "operating")] += amount
-        total_weight = sum(weights.values(), Decimal("0"))
-        if total_weight <= 0:
-            continue
-        for line in lines:
-            net = Decimal(line.debit) - Decimal(line.credit)
-            if net == 0:
-                continue
-            # توزيع صافي السطر النقدي بنسبة المقابلات، مع تقريب
-            # للقرش وإسناد باقي التقريب لأكبر قسم حتى يبقى المجموع
-            # مساويًا للصافي تمامًا (فيبقى أول + صافي = آخر).
-            shares = {}
-            for key, weight in weights.items():
-                shares[key] = (
-                    (net * weight / total_weight).quantize(CENT, rounding=ROUND_HALF_UP) if weight > 0 else Decimal("0")
-                )
-            remainder = net - sum(shares.values(), Decimal("0"))
-            if remainder:
-                biggest = max(weights, key=lambda k: weights[k])
-                shares[biggest] += remainder
-            for key, share in shares.items():
-                if share > 0:
-                    sections[key]["inflows"] += share
-                elif share < 0:
-                    sections[key]["outflows"] += -share
+                _add_flow(section_of.get(cp["account__code"], "operating"), amount)
+        # مقابل خارج نطاق الفرع أو بلا مبلغ: الباقي تشغيلي حتى يبقى
+        # «افتتاحي + صافي = ختامي» صحيحًا في تقرير الفرع.
+        residual = entry_net - sum((vals["inflows"] - vals["outflows"] for vals in flows.values()), ZERO)
+        if residual != 0:
+            _add_flow("operating", residual)
+        for key, vals in flows.items():
+            sections[key]["inflows"] += vals["inflows"]
+            sections[key]["outflows"] += vals["outflows"]
 
     transfers_net = (transfers["inflows"] - transfers["outflows"]).quantize(CENT, rounding=ROUND_HALF_UP)
     out = {}
@@ -3129,10 +3138,10 @@ def _ratio_components(company, date_from, date_to, branch=None):
     # هرمي من نوع الحساب وسلسلة أبيه.
     from accounting.models import ChartOfAccount as _CoA
 
-    _parents = {
-        a["code"]: a["parent__code"] for a in _CoA.objects.filter(company=company).values("code", "parent__code")
-    }
-    _kinds = {a["code"]: a["kind"] for a in _CoA.objects.filter(company=company).values("code", "kind")}
+    _accounts = list(_CoA.objects.filter(company=company).values("code", "parent__code", "kind", "name_ar"))
+    _parents = {a["code"]: a["parent__code"] for a in _accounts}
+    _kinds = {a["code"]: a["kind"] for a in _accounts}
+    _names = {a["code"]: a["name_ar"] for a in _accounts}
 
     def _is_current_asset(code):
         if _kinds.get(code) != "asset":
@@ -3143,6 +3152,26 @@ def _ratio_components(company, date_from, date_to, branch=None):
                 return False
             node = _parents.get(node)
         return True
+
+    def _is_non_current_liability(code):
+        """خصم غير متداول: التزام طويل الأجل — حساب التزام اسمه «قرض» أو
+        تابع لحساب قرض (بنفس تصنيف التدفقات التمويلية). كل خصم آخر
+        متداول، فالنسبة الجارية تبقى معناها: ما يُستحق خلال سنة.
+
+        التصنيف بالاسم **مؤقت (١٧ ديسمبر ٢٠٢٦)**: دليل الحسابات
+        (ChartOfAccount) لا يحمل حقل تصنيف (متداول/غير متداول) ولا نوع
+        التزام، ولا يُصنَّف بكود الحساب لأن الترقيم يختلف من شركة لأخرى.
+        حين يُضاف حقل تصنيف للحساب يُقرأ منه هنا بدل الاسم."""
+        if _kinds.get(code) != "liability":
+            return False
+        node, seen = code, set()
+        while node and node not in seen:
+            name = _names.get(node) or ""
+            if "قرض" in name or "قروض" in name:
+                return True
+            seen.add(node)
+            node = _parents.get(node)
+        return False
 
     def _root_and_descendants(roots, balances):
         """مجموع أرصدة جذور وحساباتها التابعة في أي عمق (مثل 1101 تحت
@@ -3171,8 +3200,14 @@ def _ratio_components(company, date_from, date_to, branch=None):
         # الخصوم المتداولة بحسب النوع لا بقائمة أكواد ثابتة: أي حساب خصوم
         # مخصص (فرعي مثل 2001 أو جذر جديد مثل 2400) يدخل، فيتفق المكوّن
         # مع خصوم الميزانية المحسوبة بالنوع نفسه.
-        current_liabilities = sum(
-            (balances.get(code, ZERO) for code in balances if _kinds.get(code) == "liability"), ZERO
+        # الخصم غير المتداول (القرض طويل الأجل) يُفصل: هو الذي يخفض
+        # النسبة الجارية والسريعة بلا حق، ويخلط نسبة المديونية بالمتداول.
+        non_current_liabilities = sum(
+            (balances.get(code, ZERO) for code in balances if _is_non_current_liability(code)), ZERO
+        )
+        current_liabilities = (
+            sum((balances.get(code, ZERO) for code in balances if _kinds.get(code) == "liability"), ZERO)
+            - non_current_liabilities
         )
         # صافي الأصول الثابتة: 1400/1410 + أي حساب مخصص تابع لهما، حتى لا
         # يسقط حساب ثابت مخصص من إجمالي الأصول في النسب المالية.
@@ -3187,8 +3222,9 @@ def _ratio_components(company, date_from, date_to, branch=None):
             "current_assets": current_assets,
             "inventory": inventory,
             "current_liabilities": current_liabilities,
+            "non_current_liabilities": non_current_liabilities,
             "total_assets": total_assets,
-            "total_liabilities": current_liabilities,
+            "total_liabilities": current_liabilities + non_current_liabilities,
             "total_equity": (equity_kind + revenue_kind - expense_kind).quantize(CENT, rounding=ROUND_HALF_UP),
             "receivables": _root_and_descendants({"1100", "1120"}, balances),
             "payables": _root_and_descendants({"2000"}, balances),

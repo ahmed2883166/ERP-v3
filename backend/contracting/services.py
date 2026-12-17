@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
+from accounting.models import ChartOfAccount
 from accounting.services import (
     _check_period_open,
     get_or_create_account,
@@ -79,6 +80,7 @@ from .models import (
     SubcontractorPayment,
     SubcontractorRetentionRelease,
 )
+from cost_centers.services import assert_expense_cost_center
 
 CENT = Decimal("0.01")
 BILLING_FINAL_STATUSES = (
@@ -1929,9 +1931,15 @@ def create_direct_expense(
     notes="",
     user=None,
     branch_scope=None,
+    cost_center=None,
 ) -> DirectExpense:
     """مصروف مباشر على مشروع: صرف خزينة مقابل تكاليف المشاريع (6300) —
-    مرفوض عند عدم كفاية الرصيد."""
+    مرفوض عند عدم كفاية الرصيد.
+
+    مركز التكلفة (بند ٨٧) اختياري، ويصبح مطلوبًا إذا كانت الشركة تعمل
+    بمراكز نشطة: 6300 حساب مصروف تحليلي، فبدون مركز يخرج المصروف من
+    تقرير المصروفات حسب المركز بلا أثر ظاهر.
+    """
     amount = _money(amount)
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
@@ -1953,6 +1961,22 @@ def create_direct_expense(
         posted_q=Q(status=DirectExpense.Status.POSTED),
         label="مصروف مباشر",
     )
+    # مركز التكلفة يُحلّ ويُفحص قبل أي إنشاء بيانات: طلب مرفوض كان
+    # يُنشئ حساب 6300 في الدليل كأثر جانبي (مراجعة #229، الملاحظة ٣).
+    # والوراثة: مركز المشروع إن لم يختر المستخدم مركزًا.
+    if cost_center is None:
+        cost_center = getattr(project, "cost_center", None)
+    existing_account = ChartOfAccount.objects.filter(company=company, code="6300").first()
+    assert_expense_cost_center(
+        company,
+        existing_account if existing_account is not None else "6300",
+        cost_center,
+        label="المصروف المباشر",
+    )
+    expense_account = get_or_create_account(company, "6300")
+    # مركز التكلفة يُحفظ على سطر المصروف نفسه في القيد (6300) — عليه
+    # يقرأ التقرير التحليلي. يُمرَّر كسطر مقابل صريح لأن الحركة بسطر
+    # مقابل واحد لا تحمل مركزًا.
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -1960,7 +1984,14 @@ def create_direct_expense(
         amount=amount,
         transaction_date=expense_date,
         description=f"مصروف مباشر — مشروع {project.name}: {description}",
-        counterpart_account=get_or_create_account(company, "6300"),
+        counterpart_lines=[
+            {
+                "account": expense_account,
+                "debit": amount,
+                "credit": Decimal("0"),
+                **({"cost_center": cost_center} if cost_center is not None else {}),
+            }
+        ],
         created_by=user,
         # فرع المصروف نفسه: حركة خزينة بلا فرع تُخرج المصروف من تقارير فرعه.
         branch=branch,
@@ -1976,6 +2007,7 @@ def create_direct_expense(
         amount=amount,
         expense_date=expense_date,
         notes=notes,
+        cost_center=cost_center,
         created_by=user,
     )
     return expense

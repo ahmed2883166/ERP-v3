@@ -105,6 +105,8 @@ class CustodySettlementCostCenterTests(TestCase):
         self.assertEqual(tagged[0].debit, Decimal("400.00"))
 
     def test_settlement_without_cost_center_posts_normally(self):
+        # الإلزام إعداد شركة (مطفّي افتراضيًا) — فالمركز النشط وحده لا يمنع
+        # تسوية بلا مركز. الاختبار الأصلي كما هو (مراجعة #229).
         resp = self._settle()
         self.assertEqual(resp.status_code, 201, resp.content)
         settlement = self.custody.settlements.first()

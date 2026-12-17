@@ -19,6 +19,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from accounting.models import JournalEntry
+from cost_centers.services import assert_expense_cost_center
 from accounting.services import (
     get_or_create_account,
     post_journal,
@@ -250,6 +251,11 @@ def settle_custody(
         cost_center = raw.get("cost_center")
         if cost_center is not None and getattr(cost_center, "company_id", None) != locked.company_id:
             raise ValidationError("مركز التكلفة من شركة أخرى — اختر مركزًا من شركة العهدة.")
+        # بند ٨٧: مطلوب إذا كانت الشركة تعمل بمراكز نشطة والحساب تحليلي.
+        try:
+            assert_expense_cost_center(locked.company, account, cost_center, label="سطر مصروف العهدة")
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from None
         parsed_lines.append((account, amount, receipt_ref, cost_center))
         total_expenses += amount
 

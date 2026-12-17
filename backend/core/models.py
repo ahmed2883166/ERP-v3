@@ -72,6 +72,9 @@ class Company(models.Model):
         related_name="owned_companies",
     )
     # طريقة تقييم المخزون الافتراضية (جرد مستمر) — يمكن تجاوزها لكل منتج.
+    # بند ٨٧ (مراجعة #229): إلزام مركز التكلفة على مستندات المصروف إعداد
+    # شركة، مطفّي افتراضيًا — لا إجبار لمجرد وجود مراكز نشطة.
+    require_cost_center_on_expense = models.BooleanField("إلزام مركز التكلفة على مستندات المصروف", default=False)
     default_cost_method = models.CharField(
         "طريقة تقييم المخزون الافتراضية",
         max_length=8,

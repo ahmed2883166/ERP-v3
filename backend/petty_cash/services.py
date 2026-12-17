@@ -24,6 +24,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounting.models import JournalEntry
+from cost_centers.services import assert_expense_cost_center
 from accounting.services import get_or_create_account, post_journal, reverse_journal
 from core.clock import today as clock_today
 from audit.services import log_action
@@ -378,6 +379,12 @@ def add_expense(
     if locked.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("لا يمكن الصرف من صندوق مغلق.")
     _validate_expense_account(locked.company, expense_account)
+    # بند ٨٧: مركز التكلفة اختياري، ومطلوب إذا كانت الشركة تعمل بمراكز
+    # نشطة وكان حساب المصروف تحليليًا (6xxx).
+    try:
+        assert_expense_cost_center(locked.company, expense_account, cost_center, label="مصروف صندوق النثريات")
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
     amount = _money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ المصروف يجب أن يكون أكبر من صفر.")

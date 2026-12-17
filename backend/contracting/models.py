@@ -67,6 +67,16 @@ class Project(models.Model):
     start_date = models.DateField("تاريخ البداية", null=True, blank=True)
     end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
     budget = models.DecimalField("الميزانية", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # مركز تكلفة المشروع (بند ٨٧): مصدر الوراثة لمستندات المصروف على
+    # المشروع عندما لا يختار المستخدم مركزًا. اختياري.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="contracting_projects",
+    )
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.PLANNING)
 
     class Meta:
@@ -1022,6 +1032,17 @@ class DirectExpense(NumberedDocumentMixin, models.Model):
         blank=True,
         verbose_name="حركة العكس",
         related_name="direct_expense_reversals",
+    )
+    # مركز التكلفة (بند ٨٧): المصروف المباشر يُقيَّد على 6300 وهو حساب
+    # مصروف تحليلي، فمركزه يُحفظ على سطر القيد ويظهر في تقرير المصروفات
+    # حسب المركز. اختياري، ويصبح مطلوبًا إذا كانت الشركة تعمل بمراكز نشطة.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="direct_expenses",
     )
     description = models.CharField("البيان", max_length=500)
     amount = models.DecimalField("المبلغ", **MONEY)

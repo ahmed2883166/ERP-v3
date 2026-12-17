@@ -1008,6 +1008,7 @@ class DirectExpenseSerializer(
             "treasury_account",
             "treasury_transaction",
             "reversal_transaction",
+            "cost_center",
             "description",
             "amount",
             "expense_date",

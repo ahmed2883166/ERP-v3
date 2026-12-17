@@ -6,7 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -640,7 +640,23 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     # خصم المنبع الذي يخصمه العميل منا (فاتورة آجلة فقط): نسبة على
     # الصافي قبل الضريبة؛ يخفّض المستحق على العميل (1100) ويُثبت
     # مدينة على 1140 «ضريبة خصم منبع مدينة».
-    wht_rate = models.DecimalField("نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # مركز التكلفة (بند ٨٧): يُسند على سطري الإيراد (4xxx) وتكلفة
+    # المبيعات (5xxx) في قيد الفاتورة، فيُقاس الهامش لكل مركز.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="sales_invoices",
+    )
+    wht_rate = models.DecimalField(
+        "نسبة خصم المنبع %",
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("0"),
+        validators=[MinValueValidator(Decimal("0")), MaxValueValidator(Decimal("100"))],
+    )
     wht_amount = models.DecimalField("خصم المنبع", **MONEY, default=Decimal("0"))
     wht_amount_fc = models.DecimalField("خصم المنبع (عملة أجنبية)", **MONEY, default=Decimal("0"))
     # قائمة الأسعار المطبقة على الفاتورة (اختياري — تُورَّث من العميل أو
@@ -688,6 +704,13 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uq_retail_salesinvoice_company_number",
+            ),
+            # نسبة خصم المنبع 0–100: كانت بلا سقف، فنسبة 250% على فاتورة
+            # بوليصة (خصم منبع قابل للضبط قبل الترحيل) تقلب الصافي سالبًا
+            # وتُرحّل قيدًا بمبلغ غير معنى (بند ٣٦).
+            models.CheckConstraint(
+                condition=models.Q(wht_rate__gte=0) & models.Q(wht_rate__lte=100),
+                name="ck_salesinvoice_wht_rate_range",
             ),
         ]
         ordering = ["-invoice_date", "-id"]

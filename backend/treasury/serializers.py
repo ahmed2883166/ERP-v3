@@ -103,6 +103,7 @@ class TreasuryTransactionSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "description",
             "counterpart_account",
             "counterpart_name",
+            "cost_center",
             "journal_entry",
             "created_at",
         ]

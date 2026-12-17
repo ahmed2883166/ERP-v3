@@ -766,6 +766,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             "discount_total_fc",
             "tax_total_fc",
             "total_fc",
+            "cost_center",
             "wht_rate",
             "wht_amount",
             "wht_amount_fc",
@@ -909,6 +910,10 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             "payment_method", getattr(self.instance, "payment_method", SalesInvoice.PaymentMethod.CASH)
         )
         wht_rate = attrs.get("wht_rate", getattr(self.instance, "wht_rate", Decimal("0")))
+        # سقف النسبة: خصم منبع 250% يقلب الصافي سالبًا (بند ٣٦ — البوليصة
+        # تُبقي النسبة قابلة للضبط قبل الترحيل، لكن داخل المدى المعقول).
+        if wht_rate is not None and (Decimal(str(wht_rate or "0")) < 0 or Decimal(str(wht_rate or "0")) > 100):
+            raise serializers.ValidationError({"wht_rate": "نسبة خصم المنبع بين 0 و 100."})
         if payment_method != SalesInvoice.PaymentMethod.CREDIT and Decimal(str(wht_rate or "0")) > 0:
             raise serializers.ValidationError(
                 {"wht_rate": "خصم المنبع للفاتورة الآجلة فقط — لا يُحسب في فاتورة نقدي/بنك/مختلط."}

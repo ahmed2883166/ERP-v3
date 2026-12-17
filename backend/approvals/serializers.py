@@ -44,6 +44,25 @@ class DiscountApprovalPolicySerializer(CompanyScopedRelatedFieldsMixin, serializ
             value = attrs.get(field)
             if value is not None and value < 0:
                 raise serializers.ValidationError({field: "حد المبلغ لا يمكن أن يكون سالبًا."})
+        # حدود فاتورة/أمر الشراء ودفعة المورّد كانت «ميتة»: المستندات دي
+        # مالهاش حقل خصم في النظام، فالمقياس يرجع صفرًا دايمًا والحد ما
+        # بيحظرش حاجة (بند ٨٦). نرفض ضبط حد إيجابي عليها بدل ما نسلّم
+        # المستخدم مفتاحًا بلا أثر؛ صفر أو فراغ = بلا حد.
+        dead_caps = {
+            "purchase_max_discount_pct": "فاتورة الشراء",
+            "purchase_max_discount_amount": "فاتورة الشراء",
+            "order_max_discount_pct": "أمر الشراء",
+            "order_max_discount_amount": "أمر الشراء",
+            "payment_max_discount_pct": "دفعة المورّد",
+            "payment_max_discount_amount": "دفعة المورّد",
+        }
+        dead_errors = {}
+        for field, label in dead_caps.items():
+            value = attrs.get(field)
+            if value is not None and value > 0:
+                dead_errors[field] = f"{label} بلا حقل خصم في النظام — حد الخصم عليها لن يعمل أبدًا؛ اتركه صفرًا."
+        if dead_errors:
+            raise serializers.ValidationError(dead_errors)
         return attrs
 
 

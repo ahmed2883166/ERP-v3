@@ -2052,15 +2052,17 @@ def post_sales_invoice(
         }
     for group in revenue_groups.values():
         base, fc = group["base"], group["fc"]
-        journal_lines.append(
-            {
-                "account": group["account"],
-                "debit": -base if base < 0 else Decimal("0"),
-                "credit": base if base > 0 else Decimal("0"),
-                "debit_fc": -fc if fc < 0 else Decimal("0"),
-                "credit_fc": fc if fc > 0 else Decimal("0"),
-            }
-        )
+        revenue_line = {
+            "account": group["account"],
+            "debit": -base if base < 0 else Decimal("0"),
+            "credit": base if base > 0 else Decimal("0"),
+            "debit_fc": -fc if fc < 0 else Decimal("0"),
+            "credit_fc": fc if fc > 0 else Decimal("0"),
+        }
+        # مركز التكلفة على سطر الإيراد: هامش لكل مركز (إيراد − تكلفة).
+        if invoice.cost_center_id:
+            revenue_line["cost_center"] = invoice.cost_center
+        journal_lines.append(revenue_line)
     for adj in transport_adjustments:
         if adj.amount <= 0:
             continue
@@ -2101,7 +2103,12 @@ def post_sales_invoice(
         # تكلفة المبيعات ومخزون كل صنف بحساباته المحلولة: منتج > فئة >
         # 5000/1200. الجزء المسلَّم مسبقًا يبقى من 1210 «بضاعة مسلَّمة
         # لم تُفوتر» لأنها حالة تسليم لا حساب صنف.
-        journal_lines.extend(resolver.lines(cogs_entries, field="cogs_account", side="debit"))
+        cogs_lines = resolver.lines(cogs_entries, field="cogs_account", side="debit")
+        if invoice.cost_center_id:
+            # تكلفة المبيعات (5xxx) جنب الإيراد: الهامش لكل مركز.
+            for cogs_line in cogs_lines:
+                cogs_line["cost_center"] = invoice.cost_center
+        journal_lines.extend(cogs_lines)
         journal_lines.extend(resolver.lines(consumed_entries, field="inventory_account", side="credit"))
         if delivered_cogs_total > 0:
             journal_lines.append(

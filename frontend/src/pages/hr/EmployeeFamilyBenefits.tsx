@@ -157,7 +157,7 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
                 <TableEmpty colSpan={3} text="لا توجد بيانات بعد." />
               )}
             {(events.data ?? []).map((ev) => (
-              <tr key={ev.id}><td className="nowrap">{fmtDateDMY(ev.event_date)}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td className="num">{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
+              <tr key={ev.id}><td className="num nowrap">{fmtDateDMY(ev.event_date)}</td><td>{INSURANCE_ACTIONS[ev.action] ?? ev.action}</td><td className="num">{fmtMoney(ev.insurance_wage_snapshot)}</td></tr>
             ))}
           </tbody>
         </table></div>

@@ -547,6 +547,7 @@ export function VatReturnPage() {
           ]}
           onClose={() => setShowPrint(false)}
         >
+          <div className="table-wrap">
           <table className="table dense">
             <thead>
               <tr>
@@ -586,6 +587,7 @@ export function VatReturnPage() {
               </tr>
             </tbody>
           </table>
+          </div>
         </PrintPreview>
       )}
     </div>

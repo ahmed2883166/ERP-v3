@@ -398,6 +398,7 @@ export default function CashCommitmentsPage() {
           </form>
 
           <h4 style={{ marginTop: "1rem" }}>الدفعات</h4>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -426,6 +427,7 @@ export default function CashCommitmentsPage() {
               ))}
             </tbody>
           </table>
+          </div>
           {selected.payments.length === 0 && <p className="muted">لا دفعات بعد.</p>}
         </Card>
       )}
@@ -450,6 +452,7 @@ export default function CashCommitmentsPage() {
               {fmtMoney(plan.overdue_before_year_base)}{" "}
               ({plan.overdue_count} التزام)
             </p>
+            <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
@@ -479,6 +482,7 @@ export default function CashCommitmentsPage() {
                 </tr>
               </tbody>
             </table>
+            </div>
           </>
         ) : (
           <p className="muted">تعذر تحميل التخطيط.</p>

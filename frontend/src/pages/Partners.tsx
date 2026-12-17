@@ -391,6 +391,7 @@ function PartnerSection({
           {/* عمود الإجراءات مثبت وحده (sticky-actions-solo): الجار هنا «الخصم»
               لا «حالة الحد»، وتثبيت عمود أقل أهمية ممنوع، وترتيب الأعمدة لا
               يتغير. الصنف يُضاف فقط حين يوجد عمود إجراءات. */}
+          <div className="table-wrap">
           <table className={`table${canEdit || canDelete ? " sticky-actions-solo table-dense" : ""}`}>
             <thead>
               <tr>
@@ -453,6 +454,7 @@ function PartnerSection({
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
     </Card>

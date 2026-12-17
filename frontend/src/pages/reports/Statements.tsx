@@ -94,6 +94,7 @@ export function ComparisonTable({
           تلقائيًا عند توفرها.
         </p>
       )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
@@ -116,6 +117,7 @@ export function ComparisonTable({
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

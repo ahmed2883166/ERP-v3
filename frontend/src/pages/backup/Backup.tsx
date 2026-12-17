@@ -415,6 +415,7 @@ export default function BackupPage() {
             {isSystemAdmin && st && st.auto_backups.length > 0 ? (
               <>
                 <h4>النسخ التلقائية المحفوظة</h4>
+                <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
@@ -442,6 +443,7 @@ export default function BackupPage() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </>
             ) : null}
           </Card>
@@ -581,6 +583,7 @@ export default function BackupPage() {
               </form>
             ) : null}
             {(schedules.data ?? []).length > 0 && (
+              <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
@@ -630,11 +633,13 @@ export default function BackupPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
             <h4>سجل التشغيل</h4>
             {(runs.data ?? []).length === 0 ? (
               <p className="muted">لم يُنفَّذ أي تشغيل مجدول بعد.</p>
             ) : (
+              <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
@@ -664,6 +669,7 @@ export default function BackupPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </Card>
 

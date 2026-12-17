@@ -336,6 +336,7 @@ export default function PhysicalCountsPage() {
               )}
             </div>
             {expandedId === inv.id && (
+              <div className="table-wrap">
               <table className="table" style={{ marginTop: 12 }}>
                 <thead>
                   <tr>
@@ -494,6 +495,7 @@ export default function PhysicalCountsPage() {
                   })}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
         ))}

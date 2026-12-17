@@ -186,7 +186,7 @@ export function InvoiceFxRevaluationPanel({
               {rows.map((r) => (
                 <tr key={r.id}>
                   <td>{r.invoice_kind === "SALES" ? "بيع" : "شراء"} {r.invoice_number}</td>
-                  <td className="nowrap">{fmtDateDMY(r.as_of_date)}</td><td className="num">{fmtMoney(r.difference)}</td>
+                  <td className="num nowrap">{fmtDateDMY(r.as_of_date)}</td><td className="num">{fmtMoney(r.difference)}</td>
                   <td className="num">{fmtMoney(r.cumulative_difference)}</td><td>{r.journal_number ?? "—"}</td>
                   <td>{r.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
                   <td>

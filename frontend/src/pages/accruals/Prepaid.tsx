@@ -428,6 +428,7 @@ export default function PrepaidPage() {
 
       {scheduleTarget && schedule && (
         <Card title={`جدول استهلاك «${scheduleTarget.description}» — المتبقي ${fmtMoney(scheduleTarget.remaining_balance)}`}>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -459,6 +460,7 @@ export default function PrepaidPage() {
               })}
             </tbody>
           </table>
+          </div>
         </Card>
       )}
         </>

@@ -1248,6 +1248,7 @@ export default function InvoicesPage() {
                                       سبب الرفض: {inv.rejection_reason}
                                     </p>
                                   )}
+                                <div className="table-wrap">
                                 <table className="table">
                                   <thead>
                                     <tr>
@@ -1277,6 +1278,7 @@ export default function InvoicesPage() {
                                     ))}
                                   </tbody>
                                 </table>
+                                </div>
                                 {inv.status === "PENDING_APPROVAL" &&
                                   canApprove && (
                                     <div
@@ -1302,6 +1304,7 @@ export default function InvoicesPage() {
                                     </div>
                                   )}
                                 {Number(inv.returned_amount ?? 0) > 0 && (
+                                  <div className="table-wrap">
                                   <table className="table table--compact" style={{ maxWidth: "22rem" }}>
                                     <tbody>
                                       <tr>
@@ -1332,6 +1335,7 @@ export default function InvoicesPage() {
                                       )}
                                     </tbody>
                                   </table>
+                                  </div>
                                 )}
                                 <DocumentChatter
                                   endpoint={`/retail/invoices/${inv.id}/history/`}

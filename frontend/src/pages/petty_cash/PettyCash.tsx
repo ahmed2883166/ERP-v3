@@ -563,6 +563,7 @@ export default function PettyCashPage() {
           )}
 
           <h4 style={{ marginTop: "1rem" }}>المصروفات</h4>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -593,9 +594,11 @@ export default function PettyCashPage() {
               ))}
             </tbody>
           </table>
+          </div>
           {selected.expenses.length === 0 && <p className="muted">لا مصروفات بعد.</p>}
 
           <h4 style={{ marginTop: "1rem" }}>التسويات (إعادة التعبئة)</h4>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -622,9 +625,11 @@ export default function PettyCashPage() {
               ))}
             </tbody>
           </table>
+          </div>
           {selected.settlements.length === 0 && <p className="muted">لا تسويات بعد.</p>}
 
           <h4 style={{ marginTop: "1rem" }}>الجرد والتسليم</h4>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -656,6 +661,7 @@ export default function PettyCashPage() {
               ))}
             </tbody>
           </table>
+          </div>
           {selected.counts.length === 0 && selected.handovers.length === 0 && (
             <p className="muted">لا جرد ولا تسليم بعد.</p>
           )}

@@ -1118,7 +1118,7 @@ export default function TreasuryPage() {
                         <td>{d.kind_display}</td>
                         <td className="nowrap">{d.amount_fc} {d.currency_code}</td>
                         <td className="nowrap">{d.exchange_rate}</td>
-                        <td className="nowrap">{fmtMoney(d.base_amount)}</td>
+                        <td className="num nowrap">{fmtMoney(d.base_amount)}</td>
                         <td>{d.status_display}</td>
                         <td className="nowrap">
                           {canPostTx && d.status === "DRAFT" && (
@@ -1196,10 +1196,10 @@ export default function TreasuryPage() {
                             <td>{r.treasury_account}</td>
                             <td>{r.currency}</td>
                             <td className="nowrap">{r.fc_balance}</td>
-                            <td className="nowrap">{fmtMoney(r.book_value)}</td>
+                            <td className="num nowrap">{fmtMoney(r.book_value)}</td>
                             <td className="nowrap">{r.rate}</td>
-                            <td className="nowrap">{fmtMoney(r.revalued)}</td>
-                            <td className="nowrap">{fmtMoney(r.difference)}</td>
+                            <td className="num nowrap">{fmtMoney(r.revalued)}</td>
+                            <td className="num nowrap">{fmtMoney(r.difference)}</td>
                             <td className="nowrap">
                               {Number(r.unrevalued_base ?? 0) !== 0 ? fmtMoney(r.unrevalued_base) : "—"}
                             </td>

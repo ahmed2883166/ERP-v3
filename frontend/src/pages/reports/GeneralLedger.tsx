@@ -63,6 +63,7 @@ interface GeneralLedgerData {
 
 function LedgerTable({ lines }: { lines: LedgerLine[] }) {
   return (
+    <div className="table-wrap">
     <table className="table ledger-table">
       <thead>
         <tr>
@@ -92,6 +93,7 @@ function LedgerTable({ lines }: { lines: LedgerLine[] }) {
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 

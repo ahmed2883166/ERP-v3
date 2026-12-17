@@ -648,7 +648,9 @@ export function ServiceContractsPage() {
           <EmptyState title="لا توجد عقود خدمات بعد." />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            {/* عمود الإجراءات مثبّت: الجدول ١٠ أعمدة فيخرج عن الشاشة عند 1366،
+                وكانت أزرار الصف تختفي خارج الحافة اليسرى. */}
+            <table className="table sticky-actions">
               <thead>
                 <tr>
                   <th>العقد</th><th>العميل</th><th>الفرع</th><th>الفوترة</th><th>السعر</th>
@@ -1232,7 +1234,8 @@ export function ServiceOrdersPage() {
           <EmptyState title="لا توجد أوامر شغل بعد." />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            {/* نفس السبب: ١٠ أعمدة — تثبيت عمود الإجراءات يبقي أزرار الصف ظاهرة. */}
+            <table className="table sticky-actions">
               <thead>
                 <tr>
                   <th>فوترة</th><th>أمر الشغل</th><th>العميل / العقد</th><th>الفني</th><th>التاريخ</th>

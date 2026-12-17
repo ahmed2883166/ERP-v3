@@ -11,7 +11,7 @@ function moneyRow(label: string, value: number | string | undefined, strong = fa
   return (
     <tr>
       <th>{label}</th>
-      <td>{strong ? <strong>{fmtMoney(value)}</strong> : fmtMoney(value)}</td>
+      <td className="num">{strong ? <strong>{fmtMoney(value)}</strong> : fmtMoney(value)}</td>
     </tr>
   );
 }

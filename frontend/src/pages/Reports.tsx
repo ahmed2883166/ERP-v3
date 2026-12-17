@@ -102,7 +102,8 @@ function PeriodFilters({
   setCompareYear?: (v: string) => void;
 }) {
   return (
-    <div className="form-grid-inline">
+    <>
+      <div className="form-grid-inline">
       <label className="field">
         <span>من</span>
         <DateInput value={dateFrom} onChange={setDateFrom} />
@@ -124,12 +125,15 @@ function PeriodFilters({
           />
         </label>
       )}
-      <div className="form-actions">
-        <Button variant="primary" type="button" onClick={onApply}>
-          عرض
-        </Button>
-      </div>
     </div>
+    {/* زر الإجراء في صف مستقل تحت الفلاتر — نفس موضع «عرض» في ميزان المراجعة
+        وباقي الشاشات. كان جوّه صف الفلاتر فيقف على الطرف الآخر من الشاشة. */}
+    <div className="form-actions">
+      <Button variant="primary" type="button" onClick={onApply}>
+        عرض
+      </Button>
+    </div>
+    </>
   );
 }
 
@@ -474,15 +478,15 @@ export function EquityStatementPage() {
                     <td className="num">{fmtMoney(c.opening)}</td>
                     {movementCells(c.movements)}
                     <td className="num">{fmtMoney(c.movement_total)}</td>
-                    <td><strong>{fmtMoney(c.closing)}</strong></td>
+                    <td className="num"><strong>{fmtMoney(c.closing)}</strong></td>
                   </tr>
                 ))}
                 <tr>
                   <td><strong>الإجمالي</strong></td>
-                  <td><strong>{fmtMoney(rep.data.totals.opening)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(rep.data.totals.opening)}</strong></td>
                   {movementCells(rep.data.totals.movements)}
-                  <td><strong>{fmtMoney(rep.data.totals.movement_total)}</strong></td>
-                  <td><strong>{fmtMoney(rep.data.totals.closing)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(rep.data.totals.movement_total)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(rep.data.totals.closing)}</strong></td>
                 </tr>
               </tbody>
             </table>
@@ -602,6 +606,7 @@ export function ArAgingPage() {
         ]}
         onClose={() => setShowPrint(false)}
       >
+        <div className="table-wrap">
         <table>
           <thead>
             <tr>
@@ -618,11 +623,12 @@ export function ArAgingPage() {
                 <td className="num">{fmtMoney(c["61_90"])}</td>
                 <td className="num">{fmtMoney(c.over_90)}</td>
                 <td className="num">{fmtMoney(c.overdue ?? 0)}</td>
-                <td><strong>{fmtMoney(c.total)}</strong></td>
+                <td className="num"><strong>{fmtMoney(c.total)}</strong></td>
               </tr>
             ))}
           </tbody>
         </table>
+        </div>
       </PrintPreview>
     )}
     </>
@@ -856,6 +862,7 @@ export function ApAgingPage() {
         ]}
         onClose={() => setShowPrint(false)}
       >
+        <div className="table-wrap">
         <table>
           <thead>
             <tr>
@@ -872,11 +879,12 @@ export function ApAgingPage() {
                 <td className="num">{fmtMoney(s["61_90"])}</td>
                 <td className="num">{fmtMoney(s.over_90)}</td>
                 <td className="num">{fmtMoney(s.overdue ?? 0)}</td>
-                <td><strong>{fmtMoney(s.total)}</strong></td>
+                <td className="num"><strong>{fmtMoney(s.total)}</strong></td>
               </tr>
             ))}
           </tbody>
         </table>
+        </div>
       </PrintPreview>
     )}
     </>

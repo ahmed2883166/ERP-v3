@@ -410,6 +410,7 @@ export default function ChequesPage() {
           ) : (clearInvoices.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد فواتير مفتوحة لهذا الشريك — سيُسجَّل التحصيل بلا تخصيص." />
           ) : (
+            <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
@@ -459,6 +460,7 @@ export default function ChequesPage() {
                 })}
               </tbody>
             </table>
+            </div>
           )}
           <p>
             مجموع التخصيصات:{" "}

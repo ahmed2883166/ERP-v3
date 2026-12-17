@@ -486,6 +486,7 @@ export default function CustodyPage() {
             </div>
           </form>
           {settleTarget.settlements.length > 0 && (
+            <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
@@ -518,6 +519,7 @@ export default function CustodyPage() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </Card>
       )}

@@ -398,6 +398,7 @@ export default function AccrualsPage() {
             </Button>
           </form>
           {payTarget.payments.length > 0 && (
+            <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
@@ -424,6 +425,7 @@ export default function AccrualsPage() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </Card>
       )}

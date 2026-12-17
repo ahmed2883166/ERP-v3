@@ -304,7 +304,7 @@ export default function RecruitmentPage() {
               <tbody>
                 {(offers.data ?? []).map((o) => (
                   <tr key={o.id}>
-                    <td className="nowrap">{fmtMoney(o.salary)}</td><td>{fmtDateDMY(o.start_date)}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
+                    <td className="num nowrap">{fmtMoney(o.salary)}</td><td>{fmtDateDMY(o.start_date)}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
                     <td>
                       {o.status === "sent" && canApprove && (
                         <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("قبول العرض سيُنشئ ملف موظف للمرشح. متابعة؟")) void run(() => apiPost(`/hr/recruitment-offers/${o.id}/accept/`, {})); }}>

@@ -416,6 +416,12 @@ describe("٥/١٢ — إنشاء مورّد باسم مكرر", () => {
     fireEvent.click(screen.getByRole("button", { name: "إضافة" }));
 
     await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    // الإرسال الأول لا يؤكّد شيئًا (المفتاح غير موجود في الحمولة)، وإعادة
+    // الإرسال بعد موافقة المستخدم ترسله true.
+    // ما يُرسل فعليًا هو JSON: المفتاح undefined لا يصل للخادم في الحفظ الأول.
+    expect(JSON.stringify(post.mock.calls[0][1])).not.toContain(
+      "confirm_duplicate_name",
+    );
     expect(post.mock.calls[1][1]).toMatchObject({ confirm_duplicate_name: true });
   });
 });
@@ -586,5 +592,67 @@ describe("٥/١٥ — رابط «تشغيل إهلاك شهر»", () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText(/تشغيل إهلاك شهر/)).toBeTruthy();
+  });
+});
+
+// ---------- عقد شاشة الشريك: قائمة الأسعار ----------
+describe("Partners — قائمة أسعار الشريك", () => {
+  it("العميل يعرض ويُرسل قوائم البيع فقط", async () => {
+    get.mockImplementation((path: string) => {
+      if (path.startsWith("/price_lists/price-lists/"))
+        return Promise.resolve([
+          { id: 31, name: "قائمة بيع الجملة", is_default: true, target_display: null },
+        ] as never);
+      if (path.startsWith("/partners/customers")) return Promise.resolve([] as never);
+      return Promise.resolve([] as never);
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/partners"]}>
+        <PartnersPage />
+      </MemoryRouter>,
+    );
+    const select = await screen.findByLabelText(/قائمة أسعار البيع/);
+    expect(await screen.findByRole("option", { name: /قائمة بيع الجملة/ })).toBeTruthy();
+    fireEvent.change(select, { target: { value: "31" } });
+    fireEvent.change(screen.getByLabelText(/الاسم/), {
+      target: { value: "عميل جديد" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "إضافة" }));
+
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    // النوع مطلوب من الخادم: قائمة بيع للعميل.
+    const listCall = get.mock.calls.find(([path]) =>
+      String(path).startsWith("/price_lists/price-lists/"),
+    );
+    expect(String(listCall?.[0])).toContain("kind=SALE");
+    expect(post.mock.calls[0][1]).toMatchObject({ price_list: 31 });
+  });
+
+  it("المورد يطلب قوائم الشراء", async () => {
+    get.mockImplementation((path: string) => {
+      if (path.startsWith("/price_lists/price-lists/"))
+        return Promise.resolve([
+          { id: 41, name: "قائمة شراء الموردين", is_default: false, target_display: null },
+        ] as never);
+      return Promise.resolve([] as never);
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/partners"]}>
+        <PartnersPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: "موردون" }));
+    expect(await screen.findByLabelText(/قائمة أسعار الشراء/)).toBeTruthy();
+    // شاشة العملاء تطلب SALE أولًا، وشاشة الموردين تطلب PURCHASE.
+    const paths = get.mock.calls.map(([path]) => String(path));
+    expect(
+      paths.some(
+        (p) =>
+          p.startsWith("/price_lists/price-lists/") &&
+          p.includes("kind=PURCHASE"),
+      ),
+    ).toBe(true);
   });
 });

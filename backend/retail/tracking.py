@@ -196,14 +196,14 @@ def consume_batch(batch, quantity, *, product=None, branch=None, company=None):
     return locked
 
 
-def consume_batch_fifo(*, company, branch, product, quantity):
+def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False):
     """خصم كمية من تشغيلات المنتج بأقدم صلاحية أولًا (لمرتجع شراء/
     تحويل بلا تشغيلة محددة) — يعيد [(batch, qty)] المستهلكة.
 
-    الصلاحية لا تُستبعد هنا: مرتجع المورد والتحويل الداخلي ليسا بيعًا،
+    الصلاحية لا تُستبعد افتراضيًا: مرتجع المورد والتحويل الداخلي ليسا بيعًا،
     ولازم يقدروا يخرجوا بضاعة منتهية من المخزن (رد للمورد أو نقل بين
-    مخزنين). منع البيع من المنتهي مكانه مسار البيع/التسليم
-    (validate_batch_for_sale)، لا مسار الإخراج.
+    مخزنين). ``skip_expired=True`` لمسارات الصرف/البيع (صرف دواء من روشتة،
+    صرف مواد لمشروع) فلا تُصرف منتهية أبدًا.
     """
     quantity = Decimal(str(quantity))
     remaining = quantity
@@ -220,6 +220,8 @@ def consume_batch_fifo(*, company, branch, product, quantity):
     )
     # فحص الكفاية قبل أي خصم: الرفض لا يغيّر رصيد أي تشغيلة
     # حتى لو استُدعي خارج معاملة ذرية.
+    if skip_expired:
+        batches = [b for b in batches if not b.is_expired]
     available = sum((b.quantity for b in batches), Decimal("0"))
     if available < quantity:
         raise ValueError(f"رصيد تشغيلات {product.name} غير كافٍ (المطلوب {quantity}، المتاح {available}).")
@@ -394,7 +396,9 @@ def consume_tracked_stock(*, company, branch, product, quantity):
         raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
     mode = getattr(product, "tracking_mode", None)
     if mode == Product.TrackingMode.BATCH:
-        consume_batch_fifo(company=company, branch=branch, product=product, quantity=quantity)
+        # صرف داخلي (دواء من روشتة، مواد لمشروع) ليس نقلًا ولا ردًّا للمورد:
+        # لا يُصرف من تشغيلة منتهية.
+        consume_batch_fifo(company=company, branch=branch, product=product, quantity=quantity, skip_expired=True)
         return []
     if mode == Product.TrackingMode.SERIAL:
         if quantity != quantity.to_integral_value():

@@ -15,28 +15,28 @@ from permissions.services import assign_role, seed_default_roles
 
 
 class InsuranceWageReviewTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة تأمين")
-        activate_core_modules(self.company)
+    @classmethod
+    def setUpTestData(cls):
         from accounting.services import seed_default_chart
 
-        seed_default_chart(self.company)
-        roles = seed_default_roles(self.company)
-        branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
+        cls.company = create_company_with_setup(name="شركة تأمين")
+        activate_core_modules(cls.company)
+
+        seed_default_chart(cls.company)
+        roles = seed_default_roles(cls.company)
+        branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
             username="hr",
             password="pass1234",
             role=User.Role.ADMIN,
-            company=self.company,
+            company=cls.company,
             branch=branch,
         )
-        assign_role(self.user, roles["admin"], self.company, branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        seed_default_ruleset(self.company)
-        seed_default_components(self.company)
-        self.employee = Employee.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, branch)
+        seed_default_ruleset(cls.company)
+        seed_default_components(cls.company)
+        cls.employee = Employee.objects.create(
+            company=cls.company,
             code="E1",
             full_name_ar="موظف تجربة",
             branch=branch,
@@ -44,8 +44,12 @@ class InsuranceWageReviewTests(TestCase):
             basic_salary=Decimal("15000"),
             insurance_wage=Decimal("15000"),
             is_insured=True,
-            currency=self.company.currency,
+            currency=cls.company.currency,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _raise_salary(self, new_salary, effective_date):
         resp = self.client.post(
@@ -178,29 +182,32 @@ class InsuranceWageReviewTests(TestCase):
 class DeductionComponentAccountGuardTests(TestCase):
     """بند استقطاع مربوط بحساب مستحقات المرتبات: تحذير ومنع بلا تأكيد."""
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from accounting.services import get_account, seed_default_chart
         from hr.services import seed_default_components, seed_default_ruleset
 
-        self.company = create_company_with_setup(name="شركة خصم")
-        activate_core_modules(self.company)
-        seed_default_chart(self.company)
-        roles = seed_default_roles(self.company)
-        branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
+        cls.company = create_company_with_setup(name="شركة خصم")
+        activate_core_modules(cls.company)
+        seed_default_chart(cls.company)
+        roles = seed_default_roles(cls.company)
+        branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
             username="hr2",
             password="pass1234",
             role=User.Role.ADMIN,
-            company=self.company,
+            company=cls.company,
             branch=branch,
         )
-        assign_role(self.user, roles["admin"], self.company, branch)
+        assign_role(cls.user, roles["admin"], cls.company, branch)
+        seed_default_ruleset(cls.company)
+        seed_default_components(cls.company)
+        cls.advance = get_account(cls.company, "1150")
+        cls.payable = get_account(cls.company, "2200")
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        seed_default_ruleset(self.company)
-        seed_default_components(self.company)
-        self.advance = get_account(self.company, "1150")
-        self.payable = get_account(self.company, "2200")
 
     def _create(self, payable, confirm=False):
         body = {

@@ -23,33 +23,36 @@ from treasury.models import TreasuryAccount
 
 
 class ChequePayloadTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة شيكات")
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
-            username="cheques_admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة شيكات")
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
+            username="cheques_admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, roles["admin"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = Customer.objects.create(company=self.company, name="عميل شيكات")
-        self.supplier = Supplier.objects.create(company=self.company, name="مورّد شيكات")
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, cls.branch)
+        cls.customer = Customer.objects.create(company=cls.company, name="عميل شيكات")
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورّد شيكات")
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
             name="البنك",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
+            account=get_account(cls.company, "1010"),
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _payload(self, **overrides):
         body = {

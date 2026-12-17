@@ -37,15 +37,18 @@ def make_employee(company, branch, code, contract_type="permanent", basic_salary
 
 
 class SalaryIncreaseContractTypeTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+        cls.hr = make_user(cls.company, cls.branch, "hr_raise_type", "hr", cls.roles)
+        cls.permanent = make_employee(cls.company, cls.branch, "E-PERM", "permanent", "10000")
+        cls.fixed = make_employee(cls.company, cls.branch, "E-FIX", "fixed", "8000")
+        cls.temporary = make_employee(cls.company, cls.branch, "E-TMP", "temporary", "6000")
+        cls.part_time = make_employee(cls.company, cls.branch, "E-PART", "part_time", "4000")
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
-        self.hr = make_user(self.company, self.branch, "hr_raise_type", "hr", self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.hr)
-        self.permanent = make_employee(self.company, self.branch, "E-PERM", "permanent", "10000")
-        self.fixed = make_employee(self.company, self.branch, "E-FIX", "fixed", "8000")
-        self.temporary = make_employee(self.company, self.branch, "E-TMP", "temporary", "6000")
-        self.part_time = make_employee(self.company, self.branch, "E-PART", "part_time", "4000")
 
     def _body(self, **extra):
         body = {
@@ -230,8 +233,11 @@ class SalaryIncreaseContractTypeTests(TestCase):
 class SaudiCompanyContractTypeTests(TestCase):
     """أنواع العقود مصرية: شركة سعودية بلا تعريف لا ترى الفلتر ولا تقبله."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company(country="SA", currency="SAR")
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company(country="SA", currency="SAR")
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 

@@ -22,30 +22,31 @@ from tax.services import withholding_tax_report
 
 
 class CustomerWhtBaseAdjustmentsTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name=unique_company_name())
-        seed_default_chart(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
-            username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        self.adjustment_item = SalesInvoiceAdjustmentItem.objects.create(
-            company=self.company,
-            customer=self.customer,
+        cls.adjustment_item = SalesInvoiceAdjustmentItem.objects.create(
+            company=cls.company,
+            customer=cls.customer,
             name="نقل",
             kind=SalesInvoiceAdjustmentItem.Kind.ADDITION,
             calc_type=SalesInvoiceAdjustmentItem.CalcType.FIXED,
             value=Decimal("5000"),
-            account=get_account(self.company, "4100"),
+            account=get_account(cls.company, "4100"),
         )
 
     def test_report_base_includes_flexible_addition(self):

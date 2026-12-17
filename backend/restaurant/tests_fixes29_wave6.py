@@ -69,8 +69,11 @@ class MenuItemCompanyWideWriteTests(TestCase):
 
 
 class NegativeMoneyTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = _setup()
+
     def setUp(self):
-        self.company, self.branch, self.admin = _setup()
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 

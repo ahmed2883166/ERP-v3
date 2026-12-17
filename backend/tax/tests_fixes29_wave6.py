@@ -13,12 +13,13 @@ from tax.services import withholding_tax_report
 
 
 class WithholdingReportBranchScopeTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.supplier_a = create_supplier_with_opening(company=self.company, name="مورّد أول", opening_balance=0)
-        self.supplier_b = create_supplier_with_opening(company=self.company, name="مورّد ثانٍ", opening_balance=0)
-        self.day = datetime.date(2025, 3, 1)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.supplier_a = create_supplier_with_opening(company=cls.company, name="مورّد أول", opening_balance=0)
+        cls.supplier_b = create_supplier_with_opening(company=cls.company, name="مورّد ثانٍ", opening_balance=0)
+        cls.day = datetime.date(2025, 3, 1)
 
     def _invoice(self, branch, supplier, number):
         return PurchaseInvoice.objects.create(

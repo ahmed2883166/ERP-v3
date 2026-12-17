@@ -51,12 +51,15 @@ def last_full_month():
 class EgyptTaxScreensTests(TestCase):
     """شركة مصر: الإقرار وخصم المنبع يعملان."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company("EG")
+        cls.month_start, cls.month_end = last_full_month()
+        create_fiscal_year(cls.company, cls.month_start.year)
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company("EG")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.month_start, self.month_end = last_full_month()
-        create_fiscal_year(self.company, self.month_start.year)
 
     def test_vat_return_can_be_created(self):
         resp = self.client.post(
@@ -78,11 +81,14 @@ class EgyptTaxScreensTests(TestCase):
 class SaudiTaxScreensTests(TestCase):
     """شركة سعودية: الإقرار وخصم المنبع مرفوضان على السيرفر (بندان مصريان)."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company("SA")
+        cls.month_start, cls.month_end = last_full_month()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company("SA")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.month_start, self.month_end = last_full_month()
 
     def test_vat_return_list_is_empty_not_an_error(self):
         # القوائم لا تفشل بسبب بلد الشركة: 200 بقائمة فاضية.

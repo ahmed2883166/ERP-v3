@@ -34,8 +34,11 @@ def employee_body(company, branch, **extra):
 class EgyptEmployeeCountryFieldsTests(TestCase):
     """شركة مصر: الجنسية السعودية ونظام GOSI مرفوضان على السيرفر."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company(country="EG", currency="EGP")
+
     def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company(country="EG", currency="EGP")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
@@ -87,8 +90,11 @@ class EgyptEmployeeCountryFieldsTests(TestCase):
 class SaudiEmployeeCountryFieldsTests(TestCase):
     """شركة السعودية: البند يظهر ويُحفظ عاديًا."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company(country="SA", currency="SAR")
+
     def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company(country="SA", currency="SAR")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

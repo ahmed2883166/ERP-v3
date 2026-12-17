@@ -13,19 +13,22 @@ from retail.tests import make_company
 
 
 class DuplicatePriceListLineTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="PL-1",
             purchase_price=Decimal("10"),
             sale_price=Decimal("20"),
             tax_rate=Decimal("0"),
         )
-        self.price_list = PriceList.objects.create(company=self.company, name="بيع 2026", kind="SALE")
+        cls.price_list = PriceList.objects.create(company=cls.company, name="بيع 2026", kind="SALE")
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def test_duplicate_line_is_400_not_500(self):
         body = {"product": self.product.pk, "price": "20", "min_quantity": "1"}

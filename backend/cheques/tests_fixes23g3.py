@@ -24,10 +24,11 @@ from treasury.models import TreasuryAccount
 
 
 class Fixes23g3LockTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        self.customer = Customer.objects.create(company=self.company, name="عميل", opening_balance=Decimal("0"))
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.customer = Customer.objects.create(company=cls.company, name="عميل", opening_balance=Decimal("0"))
 
     def _cheque(self, number):
         return create_cheque(

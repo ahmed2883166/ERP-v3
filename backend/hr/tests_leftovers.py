@@ -51,8 +51,9 @@ def make_employee(company, branch, code="E001", hire="2021-01-01", salary="10000
 
 
 class EncryptionTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
 
     def test_national_id_round_trip(self):
         emp = make_employee(self.company, self.branch, national_id="29901011234567", bank_account="EG123456789")
@@ -96,9 +97,10 @@ class EncryptionTests(TestCase):
 
 
 class LeaveBalanceTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.employee = make_employee(self.company, self.branch)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.employee = make_employee(cls.company, cls.branch)
 
     def test_default_policy_entitlements(self):
         policy = leave_policy_for(self.company)
@@ -137,8 +139,9 @@ class LeaveBalanceTests(TestCase):
 
 class EndOfServiceTests(TestCase):
     # صيغة نصف/شهر كامل هي قاعدة السعودية (م84)؛ مصر في tests_eos_country.
-    def setUp(self):
-        self.company, self.branch, self.user = make_company(country="SA")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company(country="SA")
 
     def test_resignation_less_than_two_years_is_zero(self):
         emp = make_employee(self.company, self.branch, hire="2025-06-01")
@@ -196,11 +199,14 @@ class GosiTests(TestCase):
 
 
 class BonusDisciplinaryTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.employee = make_employee(cls.company, cls.branch)
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.employee = make_employee(self.company, self.branch)
 
     def test_create_bonus_via_api(self):
         resp = self.client.post(

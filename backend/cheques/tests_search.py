@@ -15,61 +15,64 @@ from treasury.models import TreasuryAccount
 
 
 class ChequeSearchTests(TestCase):
-    def setUp(self):
-        self.company, self.user = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.qs = f"?company={self.company.pk}"
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.qs = f"?company={cls.company.pk}"
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
             name="بنك الاختبار",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
+            account=get_account(cls.company, "1010"),
             opening_balance=Decimal("10000"),
             current_balance=Decimal("10000"),
         )
-        self.customer = Customer.objects.create(company=self.company, name="عميل أ", opening_balance=Decimal("5000"))
-        self.supplier = Supplier.objects.create(company=self.company, name="مورّد ب", opening_balance=Decimal("0"))
-        self.today = datetime.date.today()
-        self.ch1 = create_cheque(
-            company=self.company,
+        cls.customer = Customer.objects.create(company=cls.company, name="عميل أ", opening_balance=Decimal("5000"))
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورّد ب", opening_balance=Decimal("0"))
+        cls.today = datetime.date.today()
+        cls.ch1 = create_cheque(
+            company=cls.company,
             kind=Cheque.Kind.RECEIVED,
             cheque_number="CH-101",
             bank_name="بنك مصر",
             amount=Decimal("1000"),
-            issue_date=self.today,
-            due_date=self.today + datetime.timedelta(days=10),
-            customer=self.customer,
-            treasury_account=self.bank,
-            created_by=self.user,
+            issue_date=cls.today,
+            due_date=cls.today + datetime.timedelta(days=10),
+            customer=cls.customer,
+            treasury_account=cls.bank,
+            created_by=cls.user,
         )
-        self.ch2 = create_cheque(
-            company=self.company,
+        cls.ch2 = create_cheque(
+            company=cls.company,
             kind=Cheque.Kind.ISSUED,
             cheque_number="CH-202",
             bank_name="البنك الأهلي",
             amount=Decimal("2000"),
-            issue_date=self.today,
-            due_date=self.today + datetime.timedelta(days=40),
-            supplier=self.supplier,
-            treasury_account=self.bank,
-            created_by=self.user,
+            issue_date=cls.today,
+            due_date=cls.today + datetime.timedelta(days=40),
+            supplier=cls.supplier,
+            treasury_account=cls.bank,
+            created_by=cls.user,
         )
-        self.ch3 = create_cheque(
-            company=self.company,
+        cls.ch3 = create_cheque(
+            company=cls.company,
             kind=Cheque.Kind.RECEIVED,
             cheque_number="CH-303",
             bank_name="بنك مصر",
             amount=Decimal("3000"),
-            issue_date=self.today,
-            due_date=self.today + datetime.timedelta(days=70),
-            customer=self.customer,
-            treasury_account=self.bank,
-            created_by=self.user,
+            issue_date=cls.today,
+            due_date=cls.today + datetime.timedelta(days=70),
+            customer=cls.customer,
+            treasury_account=cls.bank,
+            created_by=cls.user,
         )
         # حالة مختلفة لاختبار فلتر الحالة (تجهيز بيانات فقط).
-        Cheque.objects.filter(pk=self.ch3.pk).update(status=Cheque.Status.CLEARED)
+        Cheque.objects.filter(pk=cls.ch3.pk).update(status=Cheque.Status.CLEARED)
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _list(self, path):
         resp = self.client.get(path)

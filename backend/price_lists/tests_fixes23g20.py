@@ -16,25 +16,26 @@ from retail.tests import make_company
 
 
 class ParentListValidityTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.sale_default = PriceList.objects.create(
-            company=self.company,
+        cls.sale_default = PriceList.objects.create(
+            company=cls.company,
             name="بيع افتراضية",
             kind=PriceList.Kind.SALE,
             is_default=True,
         )
         PriceListLine.objects.create(
-            price_list=self.sale_default,
-            product=self.product,
+            price_list=cls.sale_default,
+            product=cls.product,
             price=Decimal("90"),
         )
 

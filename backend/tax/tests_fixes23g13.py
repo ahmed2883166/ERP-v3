@@ -19,22 +19,25 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 
 
 class VatSettlementDateTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = datetime.date.today()
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
-            branch=self.branch,
+            account=get_account(cls.company, "1000"),
+            branch=cls.branch,
             current_balance=Decimal("100000"),
         )
-        self.year = self.today.year
-        self.jan_end = datetime.date(self.year, 1, 31)
-        self.feb_20 = datetime.date(self.year, 2, 20)
+        cls.year = cls.today.year
+        cls.jan_end = datetime.date(cls.year, 1, 31)
+        cls.feb_20 = datetime.date(cls.year, 2, 20)
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _submitted_january(self, net="1400"):
         vat = VatReturn.objects.create(
@@ -140,9 +143,12 @@ class VatSettlementDateTests(TestCase):
 
 
 class VatReturnUpdateLockTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

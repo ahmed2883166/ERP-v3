@@ -648,9 +648,17 @@ class SalesInvoiceAdjustmentViewSet(CompanyScopedMixin, BranchScopedMixin, views
 class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     history_resource_type = "sales_invoice"
     queryset = (
-        SalesInvoice.objects.select_related("customer", "branch", "journal_entry")
-        .prefetch_related("lines__product", "payments")
-        .select_related("einvoice_record")
+        SalesInvoice.objects.select_related(
+            "customer",
+            "branch",
+            "journal_entry",
+            "einvoice_record",
+            "company",
+            "approved_by",
+            "created_by",
+            "price_list",
+        )
+        .prefetch_related("lines__product", "lines__serials__serial", "payments", "adjustments")
         .all()
     )
     serializer_class = SalesInvoiceSerializer

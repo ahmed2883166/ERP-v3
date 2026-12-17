@@ -2026,6 +2026,33 @@ def _returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
     return total
 
 
+def _returns_net_of_wht_detail(returns_qs):
+    """مجموع المرتجعات المرحّلة وخصم المنبع المرتجع منها، لكل فاتورة + مورّدها.
+
+    قيد المرتجع يخصم من 2000 صافي المرتجع بعد خصم المنبع (المرتجع يعكس
+    نصيب الخصم أيضًا). فطرح إجمالي المرتجع من المستحق الفرعي كان يترك
+    فرقًا بقدر خصم المنبع المرتجع: الدفتر 565 والمستحق 560.
+
+    يُرجع (المجاميع لكل فاتورة، خصم المنبع لكل فاتورة، مورّد كل فاتورة) —
+    الخريطة الأخيرة تسمح بتجميع نتائج استعلام واحد على مستوى الشركة
+    بحسب المورّد في `_purchase_carrying_prefetch`.
+    """
+    totals = {}
+    wht = {}
+    supplier_of = {}
+    for row in returns_qs.values(
+        "purchase_invoice_id", "subtotal", "total", "purchase_invoice__wht_rate", "supplier_id"
+    ):
+        invoice_id = row["purchase_invoice_id"]
+        supplier_of[invoice_id] = row["supplier_id"]
+        totals[invoice_id] = totals.get(invoice_id, Decimal("0")) + (row["total"] or Decimal("0"))
+        rate = row["purchase_invoice__wht_rate"] or Decimal("0")
+        if rate > 0:
+            share = ((row["subtotal"] or Decimal("0")) * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+            wht[invoice_id] = wht.get(invoice_id, Decimal("0")) + share
+    return totals, wht, supplier_of
+
+
 def _returns_net_of_wht(returns_qs):
     """مجموع المرتجعات المرحّلة وخصم المنبع المرتجع منها، لكل فاتورة.
 
@@ -2033,15 +2060,7 @@ def _returns_net_of_wht(returns_qs):
     نصيب الخصم أيضًا). فطرح إجمالي المرتجع من المستحق الفرعي كان يترك
     فرقًا بقدر خصم المنبع المرتجع: الدفتر 565 والمستحق 560.
     """
-    totals = {}
-    wht = {}
-    for row in returns_qs.values("purchase_invoice_id", "subtotal", "total", "purchase_invoice__wht_rate"):
-        invoice_id = row["purchase_invoice_id"]
-        totals[invoice_id] = totals.get(invoice_id, Decimal("0")) + (row["total"] or Decimal("0"))
-        rate = row["purchase_invoice__wht_rate"] or Decimal("0")
-        if rate > 0:
-            share = ((row["subtotal"] or Decimal("0")) * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
-            wht[invoice_id] = wht.get(invoice_id, Decimal("0")) + share
+    totals, wht, _supplier_of = _returns_net_of_wht_detail(returns_qs)
     return totals, wht
 
 
@@ -2057,7 +2076,7 @@ def _invoice_active_as_of_q(model, as_of_date):
     )
 
 
-def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None):
+def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None, prefetched=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
     فاتورة أجنبية أُعيد تقييمها: المستحق الأصلي + الفرق التراكمي
@@ -2065,10 +2084,28 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     السداد لا يبقى في المتبقي. {invoice_id: (owed_carrying, remaining_carrying)}.
     as_of_date اختياري: فواتير ومرتجعات ومدفوعات وإعادة تقييم حتى
     ذلك التاريخ فقط (لتقارير الأعمار حتى تاريخ).
+    prefetched اختياري: بيانات `_purchase_carrying_prefetch` لكل
+    المورّدين — نفس الحساب بلا استعلام لكل مورّد (تقرير الأعمار).
     """
-    from currency.services import _cumulative_invoice_difference
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
+
+    from procurement.models import LandedCostDocument
+
+    if prefetched is not None:
+        return _carrying_from_parts(
+            company,
+            supplier,
+            posted=prefetched["posted"].get(supplier.pk, []),
+            returns=prefetched["returns"].get(supplier.pk, {}),
+            returns_wht=prefetched["returns_wht"].get(supplier.pk, {}),
+            stored=prefetched["stored"],
+            pool=prefetched["pool"].get(supplier.pk, Decimal("0")),
+            landed=prefetched["landed"].get(supplier.pk, []),
+            as_of_date=as_of_date,
+            branch=branch,
+            opening_balance=opening_balance,
+        )
 
     posted = list(
         PurchaseInvoice.objects.filter(
@@ -2200,7 +2237,220 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
         ((pay.settled_base if pay.settled_base is not None else pay.amount) for pay in pool_qs),
         Decimal("0"),
     )
-    # opening_balance: قيمة تاريخية من تقرير الأعمار (مرآة العملاء).
+    # PP-01: التكاليف الإضافية المرحّلة دائنة على 2000 لمستحقها
+    # (قد يكون ناقلًا غير مورّد الفاتورة) فهي ذمة قائمة كالفاتورة:
+    # تدخل المستحق والأعمار، ويستهلكها فائض تجمع الدفعات بعد
+    # الفواتير FIFO بتاريخ المستند. المعكوسة/غير الفعّالة القيد
+    # مستبعدة، فعكس المستند يزيلها من الذمة كما يزيلها من الدفتر.
+    landed_qs = LandedCostDocument.objects.filter(
+        company=company,
+        supplier=supplier,
+        status=LandedCostDocument.Status.POSTED,
+        **({"branch": branch} if branch is not None else {}),
+    ).filter(effective_linked_journal_q("journal_entry"))
+    if as_of_date is not None:
+        landed_qs = landed_qs.filter(document_date__lte=as_of_date)
+    landed = list(landed_qs.order_by("document_date", "id"))
+    return _carrying_from_parts(
+        company,
+        supplier,
+        posted=posted,
+        returns=returns,
+        returns_wht=returns_wht,
+        stored=stored,
+        pool=pool,
+        landed=landed,
+        as_of_date=as_of_date,
+        branch=branch,
+        opening_balance=opening_balance,
+    )
+
+
+def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
+    """بيانات مساعد القيمة الدفترية لكل مورّدي الشركة — استعلامات مجمّعة.
+
+    تقرير الأعمار كان ينادي `_invoice_carrying_remaining` لكل مورّد (~٦
+    استعلامات لكل واحد: فواتير، مرتجعات، مدفوعات، تخصيصات، مقدمات،
+    تكاليف إضافية)؛ هنا تُحمَّل نفس البيانات مرة واحدة لكل المورّدين
+    وتُمرَّر عبر `prefetched`، والحساب نفسه لا يتغيّر — نفس
+    `_carrying_from_parts` يعمل على الشرائح المحمّلة (مرآة
+    `retail.services._carrying_prefetch` لجانب العملاء).
+    """
+    from collections import defaultdict
+
+    from django.db.models import F, Sum
+    from django.db.models.functions import Coalesce
+
+    from procurement.models import LandedCostDocument
+
+    posted = defaultdict(list)
+    posted_qs = (
+        PurchaseInvoice.objects.filter(company=company, **({"branch": branch} if branch is not None else {}))
+        .filter(_invoice_active_as_of_q(PurchaseInvoice, as_of_date))
+        .distinct()
+        .order_by("invoice_date", "id")
+    )
+    if as_of_date is not None:
+        posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
+    for invoice in posted_qs:
+        posted[invoice.supplier_id].append(invoice)
+
+    returns_qs = PurchaseReturn.objects.filter(
+        company=company,
+        purchase_invoice__isnull=False,
+        **({"branch": branch} if branch is not None else {}),
+    )
+    if as_of_date is None:
+        returns_qs = returns_qs.filter(status=PurchaseReturn.Status.POSTED).filter(
+            effective_linked_journal_q("journal_entry")
+        )
+    else:
+        candidates = list(
+            returns_qs.filter(status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED))
+            .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+            .filter(return_date__lte=as_of_date)
+            .select_related("journal_entry")
+        )
+        return_flips = journal_reversal_flips([ret.journal_entry_id for ret in candidates])
+        returns_qs = PurchaseReturn.objects.filter(
+            pk__in=[
+                ret.pk
+                for ret in candidates
+                if entry_active_as_of(
+                    ret.journal_entry_id,
+                    return_flips,
+                    as_of_date,
+                    entry_status=ret.journal_entry.status if ret.journal_entry_id else None,
+                )
+            ]
+        )
+    totals, wht, supplier_of = _returns_net_of_wht_detail(returns_qs)
+    returns = defaultdict(dict)
+    returns_wht = defaultdict(dict)
+    for invoice_id, amount in totals.items():
+        returns[supplier_of.get(invoice_id)][invoice_id] = amount
+    for invoice_id, amount in wht.items():
+        returns_wht[supplier_of.get(invoice_id)][invoice_id] = amount
+
+    # مدفوعات فعّالة حتى التاريخ — نفس قاعدة `_invoice_carrying_remaining`.
+    payment_qs = SupplierPayment.objects.filter(company=company, **({"branch": branch} if branch is not None else {}))
+    if as_of_date is None:
+        active_payment_ids = set(
+            payment_qs.filter(status=SupplierPayment.Status.POSTED)
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .values_list("pk", flat=True)
+        )
+    else:
+        candidates = list(
+            payment_qs.filter(status__in=(SupplierPayment.Status.POSTED, SupplierPayment.Status.REVERSED))
+            .filter(
+                Q(treasury_transaction__isnull=True)
+                | Q(treasury_transaction__journal_entry__isnull=True)
+                | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
+            .select_related("treasury_transaction__journal_entry")
+        )
+        payment_flips = journal_reversal_flips(
+            [p.treasury_transaction.journal_entry_id if p.treasury_transaction_id else None for p in candidates]
+        )
+        active_payment_ids = {
+            p.pk
+            for p in candidates
+            if p.payment_date <= as_of_date
+            and entry_active_as_of(
+                p.treasury_transaction.journal_entry_id if p.treasury_transaction_id else None,
+                payment_flips,
+                as_of_date,
+                entry_status=(
+                    p.treasury_transaction.journal_entry.status
+                    if p.treasury_transaction_id and p.treasury_transaction.journal_entry_id
+                    else None
+                ),
+            )
+        }
+    # التخصيصات ومقدمات المورّدين مفتاحها رقم الفاتورة، وهو فريد على
+    # مستوى الشركة، فتُجمَّع مرة واحدة بلا تصفية بالمورّد.
+    stored = defaultdict(Decimal)
+    stored_qs = PaymentAllocation.objects.filter(
+        payment_id__in=active_payment_ids,
+        invoice__company=company,
+        **({"payment__branch": branch} if branch is not None else {}),
+    )
+    for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))):
+        stored[row["invoice_id"]] += row["total"] or Decimal("0")
+    consumption_qs = SupplierAdvanceConsumption.objects.filter(
+        effective_linked_journal_q("journal_entry"),
+        invoice__company=company,
+        reversed=False,
+        **({"advance__branch": branch} if branch is not None else {}),
+    )
+    if as_of_date is not None:
+        consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
+    for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
+        "invoice_id", "total"
+    ):
+        stored[row["invoice_id"]] += row["total"] or Decimal("0")
+
+    allocated_qs = PaymentAllocation.objects.filter(
+        payment__company=company, **({"payment__branch": branch} if branch is not None else {})
+    )
+    if as_of_date is not None:
+        allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
+    allocated_ids = set(allocated_qs.values_list("payment_id", flat=True))
+    pool = defaultdict(Decimal)
+    pool_qs = (
+        SupplierPayment.objects.filter(company=company, pk__in=active_payment_ids)
+        .exclude(pk__in=allocated_ids)
+        .select_related("treasury_transaction__journal_entry")
+    )
+    for pay in pool_qs:
+        pool[pay.supplier_id] += pay.settled_base if pay.settled_base is not None else pay.amount
+
+    landed = defaultdict(list)
+    landed_qs = LandedCostDocument.objects.filter(
+        company=company,
+        status=LandedCostDocument.Status.POSTED,
+        **({"branch": branch} if branch is not None else {}),
+    ).filter(effective_linked_journal_q("journal_entry"))
+    if as_of_date is not None:
+        landed_qs = landed_qs.filter(document_date__lte=as_of_date)
+    for doc in landed_qs.order_by("document_date", "id"):
+        landed[doc.supplier_id].append(doc)
+
+    return {
+        "posted": posted,
+        "returns": returns,
+        "returns_wht": returns_wht,
+        "stored": stored,
+        "pool": pool,
+        "landed": landed,
+    }
+
+
+def _carrying_from_parts(
+    company,
+    supplier,
+    *,
+    posted,
+    returns,
+    returns_wht,
+    stored,
+    pool,
+    landed,
+    as_of_date=None,
+    branch=None,
+    opening_balance=None,
+):
+    """حساب المتبقي بالقيمة الدفترية من شرائح محمّلة — بلا أي استعلام.
+
+    نفس منطق `_invoice_carrying_remaining` بالحرف؛ يفصله ليعمل على
+    بيانات مورّد واحد (المسار القديم) أو على شرائح مُحمّلة مسبقًا لكل
+    المورّدين (`_purchase_carrying_prefetch`). الاستعلامان الوحيدان
+    الممكنان هنا هما فروق إعادة تقييم الفواتير الأجنبية، ولا يُنفَّذان
+    إلا لفاتورة أجنبية.
+    """
+    from currency.services import _cumulative_invoice_difference
+
     opening = opening_balance if opening_balance is not None else (supplier.opening_balance or Decimal("0"))
     # الرصيد الافتتاحي بلا فرع: لا يُستهلك في نطاق فرع واحد.
     opening_consumed = min(opening, pool) if branch is None and opening > 0 and pool > 0 else Decimal("0")
@@ -2255,18 +2505,8 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     # تدخل المستحق والأعمار، ويستهلكها فائض تجمع الدفعات بعد
     # الفواتير FIFO بتاريخ المستند. المعكوسة/غير الفعّالة القيد
     # مستبعدة، فعكس المستند يزيلها من الذمة كما يزيلها من الدفتر.
-    from procurement.models import LandedCostDocument
-
-    landed_qs = LandedCostDocument.objects.filter(
-        company=company,
-        supplier=supplier,
-        status=LandedCostDocument.Status.POSTED,
-        **({"branch": branch} if branch is not None else {}),
-    ).filter(effective_linked_journal_q("journal_entry"))
-    if as_of_date is not None:
-        landed_qs = landed_qs.filter(document_date__lte=as_of_date)
     landed_remaining = []
-    for doc in landed_qs.order_by("document_date", "id"):
+    for doc in landed:
         remaining = doc.total_amount or Decimal("0")
         if remaining > 0 and pool > 0:
             take = min(remaining, pool)
@@ -2282,8 +2522,8 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
                 }
             )
     result["_landed_remaining"] = landed_remaining
-    # المستهلك من المقدم يُسجَّل سالبًا: المستحق = الافتتاحي −
-    # المستهلك + المتبقي، فيعود المقدم المستهلك إلى الصافي.
+    # المستهلك من المقدم يُسجَّل سالبًا: المستحق = الافتتاحي − المستهلك + المتبقي،
+    # فيعود المقدم المستهلك إلى الصافي.
     opening_consumed -= advance_initial - advance
     result["_opening_consumed"] = opening_consumed
     return result
@@ -2344,7 +2584,324 @@ PAYMENT_STATUS_REVERSED = "reversed"
 PAYMENT_STATUS_RETURNED = "returned"
 
 
-def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None):
+def _purchase_payment_map_parts(company, supplier_id, as_of_date=None, branch=None, prefetched=None):
+    """شرائح خريطة سداد فواتير الشراء لمورّد واحد — بلا استعلامات إن حُمّلت.
+
+    `purchase_invoice_payment_map` تعيد بناء نفس الشرائح لكل مورّد
+    (~٧ استعلامات لكل واحد)؛ تقرير الأعمار يناديها بكل فواتير الشركة،
+    فتُحمَّل الشرائح مرة واحدة عبر `_purchase_payment_map_prefetch`
+    وتُقرأ من هنا بلا استعلام — والحساب نفسه لا يتغيّر.
+    """
+    if prefetched is not None:
+        return {
+            "posted": prefetched["posted"].get(supplier_id, []),
+            "returns": prefetched["returns"].get(supplier_id, {}),
+            "returns_wht": prefetched["returns_wht"].get(supplier_id, {}),
+            "pool": prefetched["pool"].get(supplier_id, Decimal("0")),
+            "stored": prefetched["stored"].get(supplier_id, {}),
+            "explicit": prefetched["explicit"].get(supplier_id, {}),
+            "opening": prefetched["opening"].get(supplier_id, Decimal("0")),
+            "carrying": prefetched["carrying"].get(supplier_id, {}),
+            "pool_returns": prefetched["pool_returns"].get(supplier_id, Decimal("0")),
+            "allocated": {},
+        }
+
+    from django.db.models import Sum
+
+    posted_qs = PurchaseInvoice.objects.filter(
+        company=company,
+        supplier_id=supplier_id,
+        status=PurchaseInvoice.Status.POSTED,
+    ).order_by("invoice_date", "id")
+    if as_of_date is not None:
+        posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
+    if branch is not None:
+        posted_qs = posted_qs.filter(branch=branch)
+    posted = list(posted_qs)
+    # مرتجعات مرحّلة مربوطة بفاتورة تخفّض المستحق عليها.
+    returns_qs = PurchaseReturn.objects.filter(
+        company=company,
+        supplier_id=supplier_id,
+        status=PurchaseReturn.Status.POSTED,
+        purchase_invoice__isnull=False,
+    ).filter(effective_linked_journal_q("journal_entry"))
+    if as_of_date is not None:
+        returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+    if branch is not None:
+        returns_qs = returns_qs.filter(branch=branch)
+    returns, returns_wht = _returns_net_of_wht(returns_qs)
+    # مجمع مدفوعات المورّد (بلا ربط بفاتورة) — يُخصَّص FIFO.
+    # المدفوعات تستهلك أولًا الرصيد الافتتاحي (أقدم دين)، مثل جانب
+    # العملاء تمامًا — بعد إصلاح supplier_outstanding ليشمله.
+    # الدفعات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
+    # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
+    allocated_qs = PaymentAllocation.objects.filter(
+        payment__company=company,
+        payment__supplier_id=supplier_id,
+    )
+    if as_of_date is not None:
+        allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
+    if branch is not None:
+        allocated_qs = allocated_qs.filter(payment__branch=branch)
+    allocated_payment_ids = set(allocated_qs.values_list("payment_id", flat=True))
+    pool_qs = (
+        SupplierPayment.objects.filter(
+            company=company,
+            supplier_id=supplier_id,
+            status=SupplierPayment.Status.POSTED,
+        )
+        .exclude(pk__in=allocated_payment_ids)
+        .select_related("treasury_transaction__journal_entry")
+    )
+    if as_of_date is not None:
+        pool_qs = pool_qs.filter(payment_date__lte=as_of_date)
+    if branch is not None:
+        pool_qs = pool_qs.filter(branch=branch)
+    pool = sum(
+        (
+            (p.settled_base if p.settled_base is not None else p.amount)
+            for p in pool_qs
+            if treasury_journal_is_effective(p.treasury_transaction)
+        ),
+        Decimal("0"),
+    )
+    # التخصيصات المخزَّنة على فواتير محددة.
+    from django.db.models import F
+    from django.db.models.functions import Coalesce
+
+    stored_qs = PaymentAllocation.objects.filter(
+        payment__status=SupplierPayment.Status.POSTED,
+        invoice__supplier_id=supplier_id,
+        invoice__company=company,
+    ).filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
+    if as_of_date is not None:
+        stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
+    if branch is not None:
+        stored_qs = stored_qs.filter(invoice__branch=branch)
+    stored = {
+        row["invoice_id"]: row["total"] or Decimal("0")
+        for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+    }
+    # التسويات الصريحة على فاتورة بعينها (تخصيصات مخزَّنة +
+    # استهلاك دفعات مقدمة) — منها يُحسب الفائض إن خفّض مرتجع
+    # لاحق المستحق تحت المسدد. مجمع FIFO مسقَّف بالمستحق فلا فائض منه.
+    explicit = dict(stored)
+    consumption_qs = SupplierAdvanceConsumption.objects.filter(
+        effective_linked_journal_q("journal_entry"),
+        invoice__supplier_id=supplier_id,
+        invoice__company=company,
+        reversed=False,
+    )
+    if as_of_date is not None:
+        consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
+    if branch is not None:
+        consumption_qs = consumption_qs.filter(invoice__branch=branch)
+    for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
+        "invoice_id", "total"
+    ):
+        explicit[row["invoice_id"]] = explicit.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
+    opening = Decimal("0")
+    supplier = Supplier.objects.filter(company=company, pk=supplier_id).first()
+    if supplier is not None:
+        opening = (supplier.opening_balance or Decimal("0")) if branch is None else Decimal("0")
+    if opening > 0 and pool > 0:
+        pool -= min(opening, pool)
+    elif opening < 0:
+        # مقدم افتتاحي مدين يغطي أقدم الفواتير (SUP-02).
+        pool += -opening
+    allocated = {}
+    for inv in posted:
+        owed = (
+            inv.total
+            - (inv.wht_amount or Decimal("0"))
+            - returns.get(inv.pk, Decimal("0"))
+            + returns_wht.get(inv.pk, Decimal("0"))
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
+        paid_stored = stored.get(inv.pk, Decimal("0"))
+        take = Decimal("0")
+        if owed > paid_stored and pool > 0:
+            take = min(owed - paid_stored, pool)
+            pool -= take
+        allocated[inv.pk] = (owed, paid_stored + take)
+    # المتبقي بالقيمة الدفترية (بعد إعادة التقييم) لا بالأصلي:
+    # فاتورة أجنبية أُعيد تقييمها يظهر متبقيها مساويًا لرصيد 2000.
+    carrying = _invoice_carrying_remaining(company, supplier, as_of_date=as_of_date, branch=branch)
+    # مرتجعات مرحّلة بلا فاتورة مربوطة: مجمع يُخصم FIFO من
+    # متبقي فواتير المورّد — قيدها خفّض 2000، فبدون خصمها
+    # هنا يبقى مجموع المتبقي أكبر من رصيد 2000.
+    unlinked_qs = PurchaseReturn.objects.filter(
+        company=company,
+        supplier_id=supplier_id,
+        status=PurchaseReturn.Status.POSTED,
+        purchase_invoice__isnull=True,
+    ).filter(effective_linked_journal_q("journal_entry"))
+    if as_of_date is not None:
+        unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
+    if branch is not None:
+        unlinked_qs = unlinked_qs.filter(branch=branch)
+    pool_returns = unlinked_qs.aggregate(total=Sum("total"))["total"] or Decimal("0")
+
+    return {
+        "posted": posted,
+        "returns": returns,
+        "returns_wht": returns_wht,
+        "pool": pool,
+        "stored": stored,
+        "explicit": explicit,
+        "opening": opening,
+        "carrying": carrying,
+        "pool_returns": pool_returns,
+        "allocated": allocated,
+    }
+
+
+def _purchase_payment_map_prefetch(company, supplier_ids, as_of_date=None, branch=None):
+    """شرائح خريطة سداد فواتير الشراء لكل المورّدين — استعلامات مجمّعة.
+
+    مرآة `retail.services._payment_map_prefetch`: نفس شرائح
+    `_purchase_payment_map_parts` لكن باستعلام واحد لكل نوع بدل استعلام
+    لكل مورّد. الحساب نفسه يعمل بعدها في `purchase_invoice_payment_map`
+    بلا أي تغيير.
+    """
+    from collections import defaultdict
+
+    from django.db.models import F, Sum
+    from django.db.models.functions import Coalesce
+
+    from partners.models import Supplier
+
+    supplier_ids = [sid for sid in supplier_ids if sid is not None]
+    posted = defaultdict(list)
+    posted_qs = PurchaseInvoice.objects.filter(
+        company=company, supplier_id__in=supplier_ids, status=PurchaseInvoice.Status.POSTED
+    ).order_by("invoice_date", "id")
+    if as_of_date is not None:
+        posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
+    if branch is not None:
+        posted_qs = posted_qs.filter(branch=branch)
+    for invoice in posted_qs:
+        posted[invoice.supplier_id].append(invoice)
+
+    returns_qs = (
+        PurchaseReturn.objects.filter(
+            company=company,
+            supplier_id__in=supplier_ids,
+            status=PurchaseReturn.Status.POSTED,
+            purchase_invoice__isnull=False,
+        )
+        .filter(effective_linked_journal_q("journal_entry"))
+        .select_related("purchase_invoice")
+    )
+    if as_of_date is not None:
+        returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+    if branch is not None:
+        returns_qs = returns_qs.filter(branch=branch)
+    totals, wht, supplier_of = _returns_net_of_wht_detail(returns_qs)
+    returns = defaultdict(dict)
+    returns_wht = defaultdict(dict)
+    for invoice_id, amount in totals.items():
+        returns[supplier_of.get(invoice_id)][invoice_id] = amount
+    for invoice_id, amount in wht.items():
+        returns_wht[supplier_of.get(invoice_id)][invoice_id] = amount
+
+    # التخصيصات المخزَّنة على فواتير محددة.
+    stored = defaultdict(dict)
+    stored_qs = (
+        PaymentAllocation.objects.filter(
+            payment__status=SupplierPayment.Status.POSTED,
+            invoice__company=company,
+            invoice__supplier_id__in=supplier_ids,
+        )
+        .filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
+        .values("invoice__supplier_id", "invoice_id")
+        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+    )
+    if as_of_date is not None:
+        stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
+    if branch is not None:
+        stored_qs = stored_qs.filter(invoice__branch=branch)
+    for row in stored_qs:
+        stored[row["invoice__supplier_id"]][row["invoice_id"]] = row["total"] or Decimal("0")
+
+    # التسويات الصريحة = التخصيصات المخزَّنة + استهلاك الدفعات المقدمة.
+    explicit = defaultdict(dict)
+    for supplier_id, rows in stored.items():
+        explicit[supplier_id] = dict(rows)
+    consumption_qs = (
+        SupplierAdvanceConsumption.objects.filter(
+            effective_linked_journal_q("journal_entry"),
+            invoice__company=company,
+            invoice__supplier_id__in=supplier_ids,
+            reversed=False,
+        )
+        .values("invoice__supplier_id", "invoice_id")
+        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+    )
+    if as_of_date is not None:
+        consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
+    if branch is not None:
+        consumption_qs = consumption_qs.filter(invoice__branch=branch)
+    for row in consumption_qs:
+        per_supplier = explicit[row["invoice__supplier_id"]]
+        per_supplier[row["invoice_id"]] = per_supplier.get(row["invoice_id"], Decimal("0")) + (
+            row["total"] or Decimal("0")
+        )
+
+    # مجمع المدفوعات غير المخصَّصة والقيمة الدفترية يأتيان من تحميل
+    # الأعمار نفسه (نفس التعريف) — بلا استعلام إضافي.
+    carrying_prefetch = _purchase_carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
+    suppliers = {sup.pk: sup for sup in Supplier.objects.filter(company=company, pk__in=supplier_ids)}
+    opening = {}
+    carrying = {}
+    for supplier_id, sup in suppliers.items():
+        opening[supplier_id] = (sup.opening_balance or Decimal("0")) if branch is None else Decimal("0")
+        carrying[supplier_id] = _carrying_from_parts(
+            company,
+            sup,
+            posted=carrying_prefetch["posted"].get(supplier_id, []),
+            returns=carrying_prefetch["returns"].get(supplier_id, {}),
+            returns_wht=carrying_prefetch["returns_wht"].get(supplier_id, {}),
+            stored=carrying_prefetch["stored"],
+            pool=carrying_prefetch["pool"].get(supplier_id, Decimal("0")),
+            landed=carrying_prefetch["landed"].get(supplier_id, []),
+            as_of_date=as_of_date,
+            branch=branch,
+        )
+
+    # مرتجعات مرحّلة بلا فاتورة مربوطة — مجمع لكل مورّد.
+    pool_returns = defaultdict(Decimal)
+    unlinked_qs = (
+        PurchaseReturn.objects.filter(
+            company=company,
+            supplier_id__in=supplier_ids,
+            status=PurchaseReturn.Status.POSTED,
+            purchase_invoice__isnull=True,
+        )
+        .filter(effective_linked_journal_q("journal_entry"))
+        .values("supplier_id")
+        .annotate(total=Sum("total"))
+    )
+    if as_of_date is not None:
+        unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
+    if branch is not None:
+        unlinked_qs = unlinked_qs.filter(branch=branch)
+    for row in unlinked_qs:
+        pool_returns[row["supplier_id"]] += row["total"] or Decimal("0")
+
+    return {
+        "posted": posted,
+        "returns": returns,
+        "returns_wht": returns_wht,
+        "pool": carrying_prefetch["pool"],
+        "stored": stored,
+        "explicit": explicit,
+        "opening": opening,
+        "carrying": carrying,
+        "pool_returns": pool_returns,
+    }
+
+
+def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None, prefetched=None):
     """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount, excess_amount}}.
 
     تُحسب لكل مورّد مرة واحدة: كل فواتيره المرحّلة (لاكتمال التخصيص
@@ -2353,8 +2910,6 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
     وإعادة تقييم حتى ذلك التاريخ فقط، فلا تتسرب تسويات لاحقة إلى
     معاينة تاريخية (إعادة تقييم عملة مثلًا). None = السلوك الحالي.
     """
-    from django.db.models import Sum
-
     invoices = list(invoices)
     result = {}
     if not invoices:
@@ -2363,138 +2918,16 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
     for inv in invoices:
         by_supplier.setdefault(inv.supplier_id, []).append(inv)
     for supplier_id, requested in by_supplier.items():
-        posted_qs = PurchaseInvoice.objects.filter(
-            company=company,
-            supplier_id=supplier_id,
-            status=PurchaseInvoice.Status.POSTED,
-        ).order_by("invoice_date", "id")
-        if as_of_date is not None:
-            posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
-        if branch is not None:
-            posted_qs = posted_qs.filter(branch=branch)
-        posted = list(posted_qs)
-        # مرتجعات مرحّلة مربوطة بفاتورة تخفّض المستحق عليها.
-        returns_qs = PurchaseReturn.objects.filter(
-            company=company,
-            supplier_id=supplier_id,
-            status=PurchaseReturn.Status.POSTED,
-            purchase_invoice__isnull=False,
-        ).filter(effective_linked_journal_q("journal_entry"))
-        if as_of_date is not None:
-            returns_qs = returns_qs.filter(return_date__lte=as_of_date)
-        if branch is not None:
-            returns_qs = returns_qs.filter(branch=branch)
-        returns, returns_wht = _returns_net_of_wht(returns_qs)
-        # مجمع مدفوعات المورّد (بلا ربط بفاتورة) — يُخصَّص FIFO.
-        # المدفوعات تستهلك أولًا الرصيد الافتتاحي (أقدم دين)، مثل جانب
-        # العملاء تمامًا — بعد إصلاح supplier_outstanding ليشمله.
-        # الدفعات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
-        # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
-        allocated_qs = PaymentAllocation.objects.filter(
-            payment__company=company,
-            payment__supplier_id=supplier_id,
+        parts = _purchase_payment_map_parts(
+            company, supplier_id, as_of_date=as_of_date, branch=branch, prefetched=prefetched
         )
-        if as_of_date is not None:
-            allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
-        if branch is not None:
-            allocated_qs = allocated_qs.filter(payment__branch=branch)
-        allocated_payment_ids = set(allocated_qs.values_list("payment_id", flat=True))
-        pool_qs = (
-            SupplierPayment.objects.filter(
-                company=company,
-                supplier_id=supplier_id,
-                status=SupplierPayment.Status.POSTED,
-            )
-            .exclude(pk__in=allocated_payment_ids)
-            .select_related("treasury_transaction__journal_entry")
-        )
-        if as_of_date is not None:
-            pool_qs = pool_qs.filter(payment_date__lte=as_of_date)
-        if branch is not None:
-            pool_qs = pool_qs.filter(branch=branch)
-        pool = sum(
-            (
-                (p.settled_base if p.settled_base is not None else p.amount)
-                for p in pool_qs
-                if treasury_journal_is_effective(p.treasury_transaction)
-            ),
-            Decimal("0"),
-        )
-        # التخصيصات المخزَّنة على فواتير محددة.
-        from django.db.models import F
-        from django.db.models.functions import Coalesce
-
-        stored_qs = PaymentAllocation.objects.filter(
-            payment__status=SupplierPayment.Status.POSTED,
-            invoice__supplier_id=supplier_id,
-            invoice__company=company,
-        ).filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
-        if as_of_date is not None:
-            stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
-        if branch is not None:
-            stored_qs = stored_qs.filter(invoice__branch=branch)
-        stored = {
-            row["invoice_id"]: row["total"] or Decimal("0")
-            for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
-        }
-        # التسويات الصريحة على فاتورة بعينها (تخصيصات مخزَّنة +
-        # استهلاك دفعات مقدمة) — منها يُحسب الفائض إن خفّض مرتجع
-        # لاحق المستحق تحت المسدد. مجمع FIFO مسقَّف بالمستحق فلا فائض منه.
-        explicit = dict(stored)
-        consumption_qs = SupplierAdvanceConsumption.objects.filter(
-            effective_linked_journal_q("journal_entry"),
-            invoice__supplier_id=supplier_id,
-            invoice__company=company,
-            reversed=False,
-        )
-        if as_of_date is not None:
-            consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
-        if branch is not None:
-            consumption_qs = consumption_qs.filter(invoice__branch=branch)
-        for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
-            "invoice_id", "total"
-        ):
-            explicit[row["invoice_id"]] = explicit.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
-        opening = Decimal("0")
-        supplier = Supplier.objects.filter(company=company, pk=supplier_id).first()
-        if supplier is not None:
-            opening = (supplier.opening_balance or Decimal("0")) if branch is None else Decimal("0")
-        if opening > 0 and pool > 0:
-            pool -= min(opening, pool)
-        elif opening < 0:
-            # مقدم افتتاحي مدين يغطي أقدم الفواتير (SUP-02).
-            pool += -opening
-        allocated = {}
-        for inv in posted:
-            owed = (
-                inv.total
-                - (inv.wht_amount or Decimal("0"))
-                - returns.get(inv.pk, Decimal("0"))
-                + returns_wht.get(inv.pk, Decimal("0"))
-            ).quantize(CENT, rounding=ROUND_HALF_UP)
-            paid_stored = stored.get(inv.pk, Decimal("0"))
-            take = Decimal("0")
-            if owed > paid_stored and pool > 0:
-                take = min(owed - paid_stored, pool)
-                pool -= take
-            allocated[inv.pk] = (owed, paid_stored + take)
-        # المتبقي بالقيمة الدفترية (بعد إعادة التقييم) لا بالأصلي:
-        # فاتورة أجنبية أُعيد تقييمها يظهر متبقيها مساويًا لرصيد 2000.
-        carrying = _invoice_carrying_remaining(company, supplier, as_of_date=as_of_date, branch=branch)
-        # مرتجعات مرحّلة بلا فاتورة مربوطة: مجمع يُخصم FIFO من
-        # متبقي فواتير المورّد — قيدها خفّض 2000، فبدون خصمها
-        # هنا يبقى مجموع المتبقي أكبر من رصيد 2000.
-        unlinked_qs = PurchaseReturn.objects.filter(
-            company=company,
-            supplier_id=supplier_id,
-            status=PurchaseReturn.Status.POSTED,
-            purchase_invoice__isnull=True,
-        ).filter(effective_linked_journal_q("journal_entry"))
-        if as_of_date is not None:
-            unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
-        if branch is not None:
-            unlinked_qs = unlinked_qs.filter(branch=branch)
-        pool_returns = unlinked_qs.aggregate(total=Sum("total"))["total"] or Decimal("0")
+        posted = parts["posted"]
+        returns = parts["returns"]
+        returns_wht = parts["returns_wht"]
+        explicit = parts["explicit"]
+        carrying = parts["carrying"]
+        pool_returns = parts["pool_returns"]
+        allocated = parts["allocated"]
         for inv in posted:
             owed_carrying, remaining_carrying = carrying.get(inv.pk, (Decimal("0"), Decimal("0"), Decimal("0")))[:2]
             if remaining_carrying > 0 and pool_returns > 0:

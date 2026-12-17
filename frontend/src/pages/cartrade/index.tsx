@@ -340,14 +340,16 @@ export function CartradeVehiclesPage() {
             onChange={(v) => setForm({ ...form, sale_price_asked: v })}
           />
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={busy}
-          onClick={() => void createVehicle()}
-        >
-          إضافة العربية
-        </button>
+        <div className="form-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => void createVehicle()}
+          >
+            إضافة العربية
+          </button>
+        </div>
       </Card>
 
       <Card title="قائمة السيارات">
@@ -620,14 +622,16 @@ export function CartradeExpensesPage() {
             onChange={(v) => setForm({ ...form, description: v })}
           />
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={busy}
-          onClick={() => void addExpense()}
-        >
-          إضافة المصروف
-        </button>
+        <div className="form-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => void addExpense()}
+          >
+            إضافة المصروف
+          </button>
+        </div>
       </Card>
 
       <Card title="المصاريف">
@@ -821,14 +825,16 @@ export function CartradeProfitabilityPage() {
           <DateField label="من" value={from} onChange={setFrom} />
           <DateField label="إلى" value={to} onChange={setTo} />
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={loading}
-          onClick={() => void load()}
-        >
-          تحديث
-        </button>
+        <div className="form-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={loading}
+            onClick={() => void load()}
+          >
+            تحديث
+          </button>
+        </div>
       </Card>
       <Card title="النتيجة">
         {loading ? (

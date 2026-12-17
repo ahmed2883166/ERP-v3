@@ -775,7 +775,13 @@ class HrPayrollScenarioTests(ActivityScenarioBase):
             datetime.date(YEAR, 1, 31),
             datetime.date(YEAR, 2, 5),
         )
-        self.post_ok(ctx, f"/api/hr/payroll-cycles/{january}/pay/", {"treasury_account": ctx.cash.pk})
+        # تاريخ الصرف صريح: الصرف يُؤرَّخ بتاريخ الصرف الفعلي لا بتاريخ الدورة،
+        # وبدون تمريره كان القيد يقع اليوم فيخرج عن فترة السيناريو.
+        self.post_ok(
+            ctx,
+            f"/api/hr/payroll-cycles/{january}/pay/",
+            {"treasury_account": ctx.cash.pk, "payment_date": str(datetime.date(YEAR, 2, 5))},
+        )
 
         posted_cycle(
             datetime.date(YEAR, 2, 1),

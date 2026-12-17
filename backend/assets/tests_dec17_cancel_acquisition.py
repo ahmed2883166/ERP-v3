@@ -11,14 +11,16 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from accounting.services import effective_journal_lines, get_account, seed_default_chart
+from accounting.services import effective_journal_lines, get_account, reverse_journal, seed_default_chart
 from accounting.models import JournalEntry
-from assets.models import Asset, AssetCategory
+from assets.models import Asset, AssetCategory, AssetComponent
 from assets.services import (
     acquire_asset_cash,
     cancel_asset_acquisition,
+    dispose_asset,
     next_asset_code,
     resolve_asset_accounts,
+    reverse_disposal,
     run_monthly_depreciation,
     seed_asset_categories,
 )
@@ -122,6 +124,80 @@ class CancelAssetAcquisitionTests(TestCase):
         with self.assertRaisesMessage(ValueError, "غير نشط"):
             cancel_asset_acquisition(asset, user=self.user)
 
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("500000.00"))
+
+    def test_cancel_is_refused_when_a_component_moved(self):
+        asset = self._acquired_asset()
+        component = AssetComponent.objects.create(
+            asset=asset,
+            code=f"{asset.code}-1",
+            name_ar="مكوّن",
+            original_cost=Decimal("20000"),
+            useful_life_months=60,
+            status=AssetComponent.Status.REPLACED,
+        )
+
+        with self.assertRaisesMessage(ValueError, "مستبعد أو مستبدَل"):
+            cancel_asset_acquisition(asset, user=self.user)
+
+        self.assertTrue(AssetComponent.objects.filter(pk=component.pk).exists())
+        asset.refresh_from_db()
+        self.assertEqual(asset.status, Asset.Status.ACTIVE)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("380000.00"))
+
+    def test_cancel_is_allowed_after_the_depreciation_was_reversed(self):
+        """رسالة الرفض تقول «اعكس الإهلاك أولًا» — فبعد العكس لازم يبقى ممكنًا.
+
+        قيد عكس الإهلاك ينسخ source_type/source_id من الأصل، فعدّ كل قيود
+        الإهلاك كان يترك الأصل مرفوضًا للأبد.
+        """
+        asset = self._acquired_asset()
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        entry = JournalEntry.objects.get(
+            company=self.company,
+            source_type="asset_depreciation",
+            source_id=str(asset.pk),
+            reversal_of__isnull=True,
+        )
+        reverse_journal(entry, created_by=self.user)
+
+        cancel_asset_acquisition(asset, user=self.user)
+
+        asset.refresh_from_db()
+        self.assertEqual(asset.status, Asset.Status.CANCELLED)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("500000.00"))
+
+    def test_cancel_is_allowed_after_the_disposal_was_reversed(self):
+        """استبعاد معكوس يبقى في السجل بحالة عكس — ما يقفلش الإلغاء للأبد.
+
+        الاستبعاد في يوم الاقتناء نفسه فلا يُستحق قسط إهلاك جزئي؛ عكس
+        الاستبعاد يترك القسط المستحق (لو وُجد) قائمًا عن حق.
+        """
+        asset = self._acquired_asset()
+        disposal = dispose_asset(asset, datetime.date(2026, 2, 1), proceeds=Decimal("0"), user=self.user)
+        reverse_disposal(disposal, user=self.user)
+
+        # الاستبعاد المعكوس ما بقاش حاجزًا: الحارس اللي بيقف هو الإهلاك
+        # الجزئي المستحق حتى تاريخ الاستبعاد، لا «للأصل استبعاد مسجل».
+        with self.assertRaisesMessage(ValueError, "صُرف إهلاك"):
+            cancel_asset_acquisition(asset, user=self.user)
+
+        for entry in JournalEntry.objects.filter(
+            company=self.company,
+            source_type="asset_depreciation",
+            source_id=str(asset.pk),
+            status=JournalEntry.Status.POSTED,
+            reversal_of__isnull=True,
+        ):
+            reverse_journal(entry, created_by=self.user)
+
+        cancel_asset_acquisition(asset, user=self.user)
+
+        asset.refresh_from_db()
+        self.assertEqual(asset.status, Asset.Status.CANCELLED)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("500000.00"))
 

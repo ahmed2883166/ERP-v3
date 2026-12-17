@@ -150,7 +150,13 @@ class PettyCashFund(models.Model):
 
     @property
     def current_balance(self) -> Decimal:
-        """رصيد الصندوق = تمويل − مصروفات + إعادة تعبئة + فروقات جرد."""
+        """رصيد الصندوق = تمويل − مصروفات + إعادة تعبئة + فروقات جرد.
+
+        الصندوق الملغى رصيده صفر: تمويله عُكس ولم يدخل الخدمة أصلًا. بلا
+        هذا كانت الشاشة تعرض صندوقًا ملغى ومعه نقد لم يعد في الخزينة.
+        """
+        if self.status == PettyCashFund.Status.CANCELLED:
+            return Decimal("0")
         return self.funded_total - self.spent_total + self.adjustments_total
 
     def balance_as_of(self, as_of_date) -> Decimal:
@@ -160,6 +166,10 @@ class PettyCashFund(models.Model):
         يقارن بمصروف 15 يناير فينشأ فرق وهمي."""
         if isinstance(as_of_date, str):
             as_of_date = datetime.date.fromisoformat(as_of_date)
+        # الصندوق الملغى لم يدخل الخدمة: رصيده صفر في أي تاريخ، وتمويله
+        # ظاهر في السجل كحركة معكوسة لا كرصيد صندوق.
+        if self.status == PettyCashFund.Status.CANCELLED:
+            return Decimal("0")
         funding_date = None
         if self.funding_transaction_id is not None:
             funding_date = self.funding_transaction.transaction_date

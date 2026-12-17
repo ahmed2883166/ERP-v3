@@ -328,7 +328,16 @@ def cancel_fund_funding(fund, *, created_by=None, branch=None) -> PettyCashFund:
         raise ValidationError("الصندوق غير نشط — لا يُلغى تمويله.")
     if locked.funding_transaction_id is None:
         raise ValidationError("الصندوق بلا حركة تمويل — لا شيء يُعكس.")
-    if locked.expenses.exists() or locked.settlements.exists() or locked.counts.exists() or locked.handovers.exists():
+    # الحركات السارية وحدها تمنع الإلغاء: مصروف أو تسوية معكوسة يبقى في
+    # السجل بحالة REVERSED، وعدّه كان يمنع إلغاء صندوق أُنشئ بالخطأ بعد أن
+    # ينفّذ المستخدم ما تقوله الرسالة (اعكس المصروف/التسوية). الجرد والتسليم
+    # بلا مسار عكس، فوجودهما يعني أن الصندوق عمل فعلًا.
+    if (
+        locked.expenses.exclude(status=PettyCashExpense.Status.REVERSED).exists()
+        or locked.settlements.exclude(status=PettyCashSettlement.Status.REVERSED).exists()
+        or locked.counts.exists()
+        or locked.handovers.exists()
+    ):
         raise ValidationError(
             "الصندوق عليه حركة (مصروف أو تسوية أو جرد أو تسليم) — لا يُلغى تمويله؛ صحّح بالإغلاق أو بالمسارات القائمة."
         )

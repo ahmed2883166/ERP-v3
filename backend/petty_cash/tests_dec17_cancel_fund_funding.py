@@ -19,7 +19,7 @@ from treasury.models import TreasuryAccount
 from treasury.services import post_treasury_transaction
 
 from petty_cash.models import PettyCashFund
-from petty_cash.services import add_expense, cancel_fund_funding, create_fund
+from petty_cash.services import add_expense, cancel_fund_funding, create_fund, reverse_expense
 
 
 class CancelFundFundingTests(TestCase):
@@ -74,6 +74,23 @@ class CancelFundFundingTests(TestCase):
         self.assertEqual(self.cash.current_balance, Decimal("10000.00"))
         self.fund.refresh_from_db()
         self.assertEqual(self.fund.status, PettyCashFund.Status.CANCELLED)
+        # صندوق ملغى برصيد صفر: النقد رجع للخزينة والتمويل معكوس.
+        self.assertEqual(self.fund.current_balance, Decimal("0"))
+        self.assertEqual(self.fund.balance_as_of(self.today), Decimal("0"))
+
+    def test_cancelled_fund_balance_is_zero_everywhere(self):
+        """قائمة الصناديق بتجميع واحد — الرصيد المعروض لازم يكون صفرًا كذلك."""
+        cancel_fund_funding(self.fund, created_by=self.admin)
+        client = APIClient()
+        client.force_authenticate(user=self.admin)
+
+        resp = client.get("/api/petty_cash/funds/")
+
+        self.assertEqual(resp.status_code, 200, resp.content)
+        rows = resp.json()
+        rows = rows.get("results", rows) if isinstance(rows, dict) else rows
+        row = next(r for r in rows if r["id"] == self.fund.pk)
+        self.assertEqual(Decimal(row["current_balance"]), Decimal("0"))
 
     def test_cancel_is_refused_once_the_fund_has_an_expense(self):
         add_expense(
@@ -93,6 +110,26 @@ class CancelFundFundingTests(TestCase):
         self.assertEqual(self.cash.current_balance, Decimal("9000.00"))
         self.fund.refresh_from_db()
         self.assertEqual(self.fund.status, PettyCashFund.Status.ACTIVE)
+
+    def test_cancel_is_allowed_after_the_expense_was_reversed(self):
+        """مصروف معكوس يبقى في السجل — ما يقفلش إلغاء صندوق أُنشئ بالخطأ."""
+        expense = add_expense(
+            self.fund,
+            expense_date=self.today,
+            amount=Decimal("100"),
+            expense_account=get_account(self.company, "6100"),
+            receipt_ref="R-1",
+            description="مصروف",
+            created_by=self.admin,
+        )
+        reverse_expense(expense.pk, actor=self.admin)
+
+        cancel_fund_funding(self.fund, created_by=self.admin)
+
+        self.fund.refresh_from_db()
+        self.assertEqual(self.fund.status, PettyCashFund.Status.CANCELLED)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("10000.00"))
 
     def test_endpoint_cancels_the_funding(self):
         client = APIClient()

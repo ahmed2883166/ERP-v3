@@ -758,6 +758,9 @@ class LoanInstallment(models.Model):
         DUE = "due", "مستحق"
         PARTIAL = "partial", "مسدد جزئيًا"
         PAID = "paid", "مسدد"
+        # إلغاء صرف السلفة يوسم أقساطها ملغاة بدل مسحها: خطة السداد تبقى
+        # في السجل للتدقيق، وكل استعلامات الخصم تقرأ DUE/PARTIAL وحدها.
+        CANCELLED = "cancelled", "ملغى"
 
     loan = models.ForeignKey(EmployeeLoan, on_delete=models.PROTECT, related_name="installments")
     due_date = models.DateField("تاريخ الاستحقاق")

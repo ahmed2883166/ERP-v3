@@ -8,7 +8,8 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from audit.services import log_action
+from audit.mixins import AuditLogMixin
+from audit.services import audit_values, log_action
 from core.api_guards import CountryFeatureViewMixin
 from core.permissions import (
     BranchScopedMixin,
@@ -223,6 +224,17 @@ class DeviceTokenViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVi
         )
         payload = DeviceTokenSerializer(device).data
         payload["token"] = raw
+        # توكن جهاز يفتح مسار بصمات الشركة: إنشاؤه وإلغاؤه حدث تدقيق (16 ديسمبر، ٦/٩).
+        log_action(
+            user=request.user,
+            company=company,
+            action="create",
+            resource_type="device_token",
+            object_id=device.pk,
+            label=device.label,
+            details={"branch": device.branch_id},
+            branch=device.branch,
+        )
         return Response(payload, status=status.HTTP_201_CREATED)
 
     def destroy(self, request, *args, **kwargs):
@@ -233,6 +245,16 @@ class DeviceTokenViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVi
             assert_company_wide_admin(request.user, device.company, action="إلغاء توكن جهاز على مستوى الشركة")
         device.active = False
         device.save(update_fields=["active"])
+        log_action(
+            user=request.user,
+            company=device.company,
+            action="deactivate",
+            resource_type="device_token",
+            object_id=device.pk,
+            label=device.label,
+            details={"branch": device.branch_id},
+            branch=device.branch,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -241,6 +263,10 @@ def _company_or_400(request):
     if company is None:
         return None, Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
     return company, None
+
+
+# حقول الربط غير السرية التي تُسجَّل في التدقيق — الأسرار لا تُكتب في السجل.
+INTEGRATION_AUDIT_FIELDS = ("authority", "environment", "enabled", "auto_submit", "client_id", "tax_number")
 
 
 class IntegrationSettingsView(APIView):
@@ -265,8 +291,24 @@ class IntegrationSettingsView(APIView):
         serializer = IntegrationSettingsSerializer(
             get_settings(company), data=request.data, partial=True, context={"company": company, "request": request}
         )
+        before = audit_values(serializer.instance, INTEGRATION_AUDIT_FIELDS)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        settings_obj = serializer.save()
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="integration_settings",
+            object_id=settings_obj.pk,
+            label="إعدادات الربط",
+            details={
+                "changes": [
+                    {"key": key, "old": before.get(key), "new": value}
+                    for key, value in audit_values(settings_obj, INTEGRATION_AUDIT_FIELDS).items()
+                    if before.get(key) != value
+                ]
+            },
+        )
         return Response(serializer.data)
 
 
@@ -450,7 +492,9 @@ class EInvoiceSubmissionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         return Response(EInvoiceSubmissionSerializer(submission).data)
 
 
-class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class ZakatReturnViewSet(
+    AuditLogMixin, CountryFeatureViewMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
     """إقرارات الزكاة — بند خليجي: شركة مصر تُرفض على السيرفر (400) لا تُخفى واجهتها فقط.
 
     الإقرار للشركة كلها بلا فرع: إنشاؤه أو اعتماده أو سداده من مستخدم فرعي
@@ -459,6 +503,9 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyWideWriteMixin, Company
     """
 
     country_feature = "zakat"
+    # إقرار زكاة التزام مالي: إنشاؤه/تعديله/حذفه حدث تدقيق (16 ديسمبر، ٦/٩).
+    audit_resource_type = "zakat_return"
+    audit_fields = ("period_start", "period_end", "base", "rate", "amount", "status")
     queryset = ZakatReturn.objects.all()
     serializer_class = ZakatReturnSerializer
     settings_action = "تعديل إقرار زكاة"
@@ -492,6 +539,7 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyWideWriteMixin, Company
         obj = serializer.save(company=company, created_by=self.request.user)
         compute_zakat(obj)
         obj.save(update_fields=["base", "amount"])
+        self.log_audit("create", obj)
 
     def perform_destroy(self, instance):
         from rest_framework.exceptions import ValidationError
@@ -501,6 +549,7 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyWideWriteMixin, Company
         # مرتبطان به، وحذفه يتركهما بلا مستند يفسّرهما.
         if instance.status != ZakatReturn.Status.DRAFT:
             raise ValidationError("لا يمكن حذف إقرار معتمد أو مسدد — اعكسه أولًا.")
+        self.log_audit("delete", instance)
         instance.delete()
 
     def perform_update(self, serializer):
@@ -509,9 +558,11 @@ class ZakatReturnViewSet(CountryFeatureViewMixin, CompanyWideWriteMixin, Company
             from rest_framework.exceptions import ValidationError
 
             raise ValidationError("لا يمكن تعديل إقرار معتمد أو مسدد.")
+        before = audit_values(serializer.instance, self.audit_fields)
         obj = serializer.save()
         compute_zakat(obj)
         obj.save(update_fields=["base", "amount"])
+        self.log_audit("update", obj, before=before)
 
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
@@ -600,7 +651,16 @@ class AttendanceSettingsView(APIView):
         assert_company_wide_admin(request.user, company, action="تعديل إعدادات الحضور")
         serializer = AttendanceSettingsSerializer(get_attendance_settings(company), data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        settings_obj = serializer.save()
+        # إعداد الحضور يطبّقه كل فرع على حساب موظفيه: تغييره حدث تدقيق (16 ديسمبر، ٦/٩).
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="attendance_settings",
+            object_id=settings_obj.pk,
+            label="إعدادات الحضور",
+        )
         return Response(serializer.data)
 
 

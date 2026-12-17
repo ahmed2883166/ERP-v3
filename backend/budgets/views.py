@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounting.services import get_account
+from audit.mixins import AuditLogMixin
 from core.models import FiscalYear
 from reports.exporting import export_response
 from core.permissions import (
@@ -29,10 +30,13 @@ MANAGE = ("budgets", "manage")
 CLOSED_YEAR_DETAIL = "السنة المالية مقفلة — أعد فتحها أولًا لتعديل موازنتها."
 
 
-class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class BudgetLineViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """سطور الموازنة إعداد للشركة كلها (بلا حقل فرع) — الكتابة بصلاحية كل الفروع."""
 
     settings_action = "تعديل الموازنات"
+    # الموازنة رقم معلن يُقارن به الصرف الفعلي: تغييرها بلا أثر يفتح باب التلاعب (16 ديسمبر، ٦/٩).
+    audit_resource_type = "budget_line"
+    audit_fields = ("fiscal_year", "account", "month", "amount")
     queryset = BudgetLine.objects.select_related("account", "fiscal_year").all()
     serializer_class = BudgetLineSerializer
     permission_map = {
@@ -47,7 +51,8 @@ class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mode
 
     def perform_create(self, serializer):
         self.assert_company_wide_write("تعديل الموازنات")
-        serializer.save(company=self.get_company())
+        line = serializer.save(company=self.get_company())
+        self.log_audit("create", line)
 
     def get_queryset(self):
         """سطور سنة مالية واحدة: `?fiscal_year=` إلزامي في القائمة.

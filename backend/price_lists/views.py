@@ -8,6 +8,7 @@ from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from audit.mixins import AuditLogMixin
 from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
 from partners.models import Customer, Supplier
 from retail.models import Product
@@ -23,10 +24,14 @@ from .services import price_list_usage, resolve_price
 READ = ("price_lists", "view")
 
 
-class PriceListViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class PriceListViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """قوائم الأسعار تعمل لكل الفروع (بلا حقل فرع) — الكتابة بصلاحية كل الفروع."""
 
     settings_action = "تعديل قوائم الأسعار"
+    # السعر المعلن للعميل: كل تغيير على القائمة أو سطورها حدث تدقيق (16 ديسمبر، ٦/٩).
+    audit_resource_type = "price_list"
+    audit_fields = ("name", "kind", "is_default", "valid_from", "valid_to")
+    audit_label_field = "name"
     queryset = PriceList.objects.prefetch_related("lines__product").all()
     serializer_class = PriceListSerializer
     filter_backends = [SearchFilter]

@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from audit.mixins import AuditLogMixin
 from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
 from permissions.services import user_has_permission_in_request
 
@@ -63,7 +64,7 @@ def _confirmed(value):
     return True if value else None
 
 
-class PaymentTermViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class PaymentTermViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """شروط السداد مرجع واحد للشركة كلها بلا فرع.
 
     الشرط الافتراضي يُطبَّق على استحقاق فواتير كل الشركاء، فإضافة شرط أو
@@ -74,6 +75,10 @@ class PaymentTermViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mod
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = PaymentTerm.objects.all()
     serializer_class = PaymentTermSerializer
+    # شرط السداد يحكم استحقاق فواتير كل الشركاء: تغييره حدث تدقيق (16 ديسمبر، ٦/٩).
+    audit_resource_type = "payment_term"
+    audit_fields = ("name", "days", "is_default")
+    audit_label_field = "name"
     settings_action = "تعديل شروط السداد"
     permission_map = {
         "list": ("partners", "view"),
@@ -113,7 +118,19 @@ class PaymentTermViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mod
         return super().destroy(request, *args, **kwargs)
 
 
-class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    # تعديل حد ائتمان/خصم/شرط سداد/رقم ضريبي يغيّر تعاملًا ماليًا: حدث تدقيق (16 ديسمبر، ٦/٩).
+    audit_resource_type = "customer"
+    audit_fields = (
+        "name",
+        "credit_limit",
+        "discount_percent",
+        "discount_fixed",
+        "payment_term",
+        "tax_number",
+        "is_active",
+    )
+    audit_label_field = "name"
     queryset = Customer.objects.select_related("company")
     serializer_class = CustomerSerializer
     filter_backends = [SearchFilter]
@@ -182,7 +199,19 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(CustomerSerializer(customer).data, status=status.HTTP_201_CREATED)
 
 
-class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    # تعديل حد ائتمان/خصم/شرط سداد/رقم ضريبي يغيّر تعاملًا ماليًا: حدث تدقيق (16 ديسمبر، ٦/٩).
+    audit_resource_type = "supplier"
+    audit_fields = (
+        "name",
+        "credit_limit",
+        "discount_percent",
+        "discount_fixed",
+        "payment_term",
+        "tax_number",
+        "is_active",
+    )
+    audit_label_field = "name"
     queryset = Supplier.objects.select_related("company")
     serializer_class = SupplierSerializer
     filter_backends = [SearchFilter]

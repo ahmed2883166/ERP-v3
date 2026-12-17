@@ -5,16 +5,21 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from accounting.models import JournalLine
+from audit.mixins import AuditLogMixin
 from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
 
 from .models import CostCenter
 from .serializers import CostCenterSerializer
 
 
-class CostCenterViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class CostCenterViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """مراكز التكلفة بُعد تحليلي للشركة كلها (بلا حقل فرع) — الكتابة بصلاحية كل الفروع."""
 
     settings_action = "تعديل مراكز التكلفة"
+    # بُعد تحليلي يغيّر تقارير المصروفات: كل تغيير عليه حدث تدقيق (16 ديسمبر، ٦/٩).
+    audit_resource_type = "cost_center"
+    audit_fields = ("code", "name", "is_active")
+    audit_label_field = "name"
     queryset = CostCenter.objects.select_related("company")
     serializer_class = CostCenterSerializer
     filter_backends = [SearchFilter]

@@ -16,6 +16,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
 
+from audit.services import log_action
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
 from permissions.services import user_has_permission_in_request
 
@@ -245,11 +246,33 @@ class AttachmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             size=upload.size,
             uploaded_by=request.user,
         )
+        # رفع مرفق مالي/إداري حدث يجب إثباته: من رفع ومتى وعلى أي مستند (16 ديسمبر، ٦/٩).
+        log_action(
+            user=request.user,
+            company=company,
+            action="create",
+            resource_type="attachment",
+            object_id=attachment.pk,
+            label=attachment.original_name,
+            details={"document": f"{app_label}.{model_name}", "document_id": object_id},
+            branch=attachment.branch,
+        )
         return Response(self.get_serializer(attachment).data, status=status.HTTP_201_CREATED)
 
     def destroy(self, request, *args, **kwargs):
         attachment = self.get_object()
         self._assert_document_write(attachment)
+        # الحذف يزيل الدليل نفسه: الحدث يُكتب قبل الحذف لأن الصف يختفي بعده.
+        log_action(
+            user=request.user,
+            company=attachment.company,
+            action="delete",
+            resource_type="attachment",
+            object_id=attachment.pk,
+            label=attachment.original_name,
+            details={"document": f"{attachment.content_type.app_label}.{attachment.content_type.model}"},
+            branch=attachment.branch,
+        )
         return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=["get"])

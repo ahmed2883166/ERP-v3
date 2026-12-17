@@ -11,6 +11,8 @@ from rest_framework.views import APIView
 
 from django.core.cache import cache
 
+from audit.mixins import AuditLogMixin
+from audit.services import audit_values
 from core.cache_utils import (
     ALERTS_TTL,
     alerts_cache_key,
@@ -75,7 +77,7 @@ class AlertsView(APIView):
         return Response(data)
 
 
-class TaxFilingSettingViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class TaxFilingSettingViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """إعداد التقويم الضريبي: صف واحد لكل شركة، بلا فرع.
 
     تغييره من مستخدم فرعي يغيّر مواعيد إقرارات الشركة كلها، فلا تكفيه
@@ -85,6 +87,9 @@ class TaxFilingSettingViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewset
 
     queryset = TaxFilingSetting.objects.all()
     serializer_class = TaxFilingSettingSerializer
+    # تغيير التقويم يغيّر مواعيد كل إقرارات الشركة: حدث تدقيق إلزامي (16 ديسمبر، ٦/٩).
+    audit_resource_type = "tax_filing_setting"
+    audit_fields = ("frequency", "due_day", "enabled")
     settings_action = "تعديل التقويم الضريبي"
     permission_map = {
         "list": READ,
@@ -100,12 +105,15 @@ class TaxFilingSettingViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewset
 
     def perform_create(self, serializer):
         self.assert_company_wide_write("إنشاء تقويم ضريبي")
-        serializer.save(company=self.get_company())
+        setting = serializer.save(company=self.get_company())
+        self.log_audit("create", setting)
 
     def perform_update(self, serializer):
         """تعديل الإعداد يغيّر الفترات المستحقة، فلا تبقى نسخة قديمة مخزّنة."""
         self.assert_company_wide_write("تعديل التقويم الضريبي")
+        before = audit_values(serializer.instance, self.audit_fields)
         setting = serializer.save()
+        self.log_audit("update", setting, before=before)
         cache.delete(tax_periods_cache_key(setting.company_id))
 
     def perform_destroy(self, instance):
@@ -124,10 +132,12 @@ class TaxFilingSettingViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewset
         from .models import TaxFilingSetting
 
         self.assert_company_wide_write("حفظ التقويم الضريبي")
-        setting, _ = TaxFilingSetting.objects.get_or_create(company=company)
+        setting, created = TaxFilingSetting.objects.get_or_create(company=company)
+        before = None if created else audit_values(setting, self.audit_fields)
         serializer = self.get_serializer(setting, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        setting = serializer.save()
+        self.log_audit("create" if created else "update", setting, before=before)
         # تغيّر التقويم فيبطل حساب الفترات المخزّن.
         cache.delete(tax_periods_cache_key(company.pk))
         return Response(serializer.data)

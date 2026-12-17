@@ -6,12 +6,13 @@
 مؤرخة الإصدار، دورات مرتبات ونتائجها وترحيلها وصرفها وتسوياتها.
 """
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 from core.country_features import is_feature_available
 from core.fields import EncryptedCharField
@@ -590,6 +591,32 @@ class AttendanceRecord(models.Model):
         "لا يمكن إضافة أو تعديل أو حذف الحضور داخل فترة مرتبات مرحّلة أو مصروفة — "
         "اعكس ترحيل دورة المرتبات (أو صرفها) أولًا ثم أعد المحاولة."
     )
+
+    PUNCH_DAY_VACATE_MESSAGE = (
+        "هذا اليوم له بصمات: حذفه أو نقله لا يبقى — مزوّج البصمات يعيد إنشاء اليوم الأصلي "
+        "عند أول استيراد تالٍ فيُمحى التصحيح. صحّح الحالة (غياب/إجازة) بدل الحذف أو النقل: "
+        "التصحيح اليدوي محفوظ ولا يُطمس."
+    )
+
+    def has_punches(self, employee_id=None, work_date=None):
+        """هل لهذا اليوم بصمات تُعيد إنشاءه لو حُذف السجل أو نُقل يومه/موظفه؟
+
+        المزوّج يجمّع البصمات بـ(الموظف، يوم البصمة المحلي)، فأي تفريغ لهذا
+        المفتاح (حذف السجل، أو تغيير التاريخ/الموظف) يترك اليوم الأصلي
+        فراغًا يعيد المزوّج ملأه بـ«حاضر» عند أول استيراد تالٍ.
+        """
+        from integrations.models import RawPunch
+
+        employee_id = self.employee_id if employee_id is None else employee_id
+        work_date = self.work_date if work_date is None else work_date
+        if not employee_id or not work_date:
+            return False
+        start = timezone.make_aware(datetime.combine(work_date, time.min))
+        return RawPunch.objects.filter(
+            employee_id=employee_id,
+            punched_at__gte=start,
+            punched_at__lt=start + timedelta(days=1),
+        ).exists()
 
     @staticmethod
     def _is_locked_by_paid_payroll(employee_id, work_date):

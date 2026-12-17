@@ -922,6 +922,26 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             "total": str(invoice.total),
         },
     )
+    # فاتورة خدمة بلا أمر شراء: مسموحة عمدًا (شراء خدمة مباشر بلا أمر
+    # شراء واقع كثير من الشركات)، لكنها تُوسم في سجل التدقيق ليراها
+    # المراجع: البوابة لم تُفحص عليها لأن لا أمر شراء تُربط به (قرار
+    # أحمد ١٧/١٢/٢٠٢٦). تُسجَّل كحدث تدقيق مستقل لا كتحذير مخفي.
+    if not invoice.purchase_order_id and any(line.product.is_service for line in lines):
+        log_action(
+            user=user,
+            company=invoice.company,
+            action="post",
+            resource_type="purchase_invoice_without_po",
+            object_id=invoice.pk,
+            branch=getattr(invoice, "branch", None),
+            label=display_number(invoice),
+            details={
+                "flag": "service_invoice_without_purchase_order",
+                "note": "فاتورة خدمة بلا أمر شراء — لم تُفحص بوابة استلام الخدمة",
+                "supplier": invoice.supplier.name if invoice.supplier_id else "",
+                "total": str(invoice.total),
+            },
+        )
 
     if grn is not None:
         for line in lines:

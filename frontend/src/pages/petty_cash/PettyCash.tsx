@@ -278,6 +278,25 @@ export default function PettyCashPage() {
     }
   };
 
+  // إلغاء تمويل صندوق أُنشئ بالخطأ: عكس حركة التمويل وقيدها ووسم الصندوق ملغى.
+  const cancelFunding = async (fund: PettyCashFund) => {
+    if (
+      !window.confirm(
+        `إلغاء تمويل صندوق ${fund.name}؟ سيُعكس قيد التمويل وحركة الخزينة ويُوسم الصندوق ملغى.`,
+      )
+    )
+      return;
+    setFormError(null);
+    try {
+      await pettyCashApi.funds.cancelFunding(fund.id);
+      setSuccess("أُلغي تمويل الصندوق — عُكس القيد ورُدّ المبلغ للخزينة.");
+      setSelectedId(null);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر إلغاء التمويل");
+    }
+  };
+
   const reverseExpense = async (id: number) => {
     if (!window.confirm("عكس هذا المصروف؟ سيُستعاد رصيد الصندوق بقيد عكسي.")) return;
     setFormError(null);
@@ -417,6 +436,11 @@ export default function PettyCashPage() {
                   {canPost && f.status === "ACTIVE" && (
                     <button type="button" className="btn-small btn-danger" onClick={() => closeFund(f)}>
                       إغلاق
+                    </button>
+                  )}{" "}
+                  {canPost && f.status === "ACTIVE" && Boolean(f.funding_transaction) && (
+                    <button type="button" className="btn-small" onClick={() => void cancelFunding(f)}>
+                      إلغاء التمويل
                     </button>
                   )}
                 </td>

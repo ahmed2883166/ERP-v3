@@ -11,6 +11,7 @@ from decimal import Decimal
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from accounting.models import JournalEntry
 from assets.models import AssetDepreciation
 from assets.services import run_monthly_depreciation
 from assets.tests import AssetsTestBase, make_company
@@ -34,6 +35,23 @@ class FrozenClockDepreciationGuardTests(AssetsTestBase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertFalse(AssetDepreciation.objects.filter(asset_id=asset["id"]).exists())
+
+    def test_future_month_posts_no_journal_entry_dated_today(self):
+        """الشهر المستقبلي لا يترك أي أثر: لا قيد (بتاريخ اليوم أو غيره)
+        ولا مجمع إهلاك — وليس مجرد رفضٍ للاستجابة."""
+        self._fund(self.cash)
+        asset = self._create_asset(cost="120000", life=60)
+        self._acquire_cash(asset["id"])
+        entries_before = JournalEntry.objects.filter(company=self.company).count()
+        next_month = (FROZEN_TODAY.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
+        resp = self.client.post(
+            f"/api/assets/depreciation-runs/?company={self.company.id}",
+            {"year": next_month.year, "month": next_month.month},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), entries_before)
+        self.assertEqual(self._asset(asset["id"]).accumulated_depreciation, Decimal("0"))
 
     def test_current_month_still_posts(self):
         self._fund(self.cash)

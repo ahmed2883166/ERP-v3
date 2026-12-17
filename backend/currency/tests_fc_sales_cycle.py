@@ -24,6 +24,15 @@ from treasury.models import TreasuryAccount
 from .tests import make_company
 
 
+def past_today(days=30):
+    """تاريخ مرجعي في الماضي بدل اليوم.
+
+    حارس التاريخ المستقبلي يرفض أي مستند بتاريخ بعد اليوم، وهذه الوحدة تبني
+    سيناريوها من اليوم + أيام (تحصيل بعد يومين، دفع بعد ثلاثة)، فتقع في
+    المستقبل. الإزاحة ثابتة فتحفظ المسافات بين التواريخ كما هي."""
+    return datetime.date.today() - datetime.timedelta(days=days)
+
+
 def gl(company, code):
     rows = effective_journal_lines(company).filter(account__code=code)
     return sum((r.debit - r.credit for r in rows), Decimal("0"))
@@ -35,7 +44,7 @@ class FcSalesFullCycleTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.usd = get_or_create_currency("USD")
-        self.day0 = datetime.date.today()
+        self.day0 = past_today()
         self.customer = create_customer_with_opening(company=self.company, name="عميل دولار", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
             company=self.company,

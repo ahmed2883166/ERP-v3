@@ -23,6 +23,15 @@ from .services import (
 from .tests import make_company
 
 
+def past_today(days=30):
+    """تاريخ مرجعي في الماضي بدل اليوم.
+
+    حارس التاريخ المستقبلي يرفض أي مستند بتاريخ بعد اليوم، وهذه الوحدة تبني
+    سيناريوها من اليوم + أيام (تحصيل بعد يومين، دفع بعد ثلاثة)، فتقع في
+    المستقبل. الإزاحة ثابتة فتحفظ المسافات بين التواريخ كما هي."""
+    return datetime.date.today() - datetime.timedelta(days=days)
+
+
 def gl(company, code):
     lines = effective_journal_lines(company).filter(account__code=code)
     return sum((l.debit - l.credit for l in lines), Decimal("0"))
@@ -34,7 +43,7 @@ class InvoiceFxRevaluationTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = past_today()
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
@@ -177,7 +186,7 @@ class RealizedFxSettlementTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = past_today()
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(

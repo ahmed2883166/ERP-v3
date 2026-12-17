@@ -21,6 +21,16 @@ from retail.services import create_customer_receipt, post_sales_invoice
 from treasury.models import TreasuryAccount
 
 
+def past_today(days=30):
+    """تاريخ مرجعي في الماضي بدل اليوم.
+
+    حارس التاريخ المستقبلي يرفض أي مستند بتاريخ بعد اليوم، وهذه الوحدة تبني
+    سيناريوها من اليوم + أيام (تسوية بعد يوم، إعادة تقييم بعد يومين)، فتقع
+    في المستقبل. الإزاحة ثابتة فتحفظ المسافات بين التواريخ كما هي."""
+    return datetime.date.today() - datetime.timedelta(days=days)
+
+
+
 def gl(company, code):
     lines = effective_journal_lines(company).filter(account__code=code)
     return sum((row.debit - row.credit for row in lines), Decimal("0"))
@@ -33,7 +43,7 @@ class FxAgingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = past_today()
         self.next_day = self.today + datetime.timedelta(days=1)
         ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("40"))
         ExchangeRate.objects.create(
@@ -163,7 +173,7 @@ class CustomCurrentAssetRatioTests(TestCase):
 
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
+        self.today = past_today()
         self.first = self.today.replace(day=1)
 
     def _post(self, day, lines):

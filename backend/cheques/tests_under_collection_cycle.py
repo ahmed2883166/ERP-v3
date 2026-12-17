@@ -35,11 +35,12 @@ from treasury.models import TreasuryAccount
 
 
 class UnderCollectionCycleTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل إيداع", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل إيداع", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="UC-1",
             purchase_price=Decimal("50"),
@@ -47,40 +48,40 @@ class UnderCollectionCycleTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
             name="البنك الأهلي",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
-            branch=self.branch,
+            account=get_account(cls.company, "1010"),
+            branch=cls.branch,
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="uc",
         )
-        self.invoice = SalesInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.customer,
+        cls.invoice = SalesInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.customer,
             number="INV-UC",
-            invoice_date=self.today,
+            invoice_date=cls.today,
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
             status=SalesInvoice.Status.APPROVED,
         )
         SalesInvoiceLine.objects.create(
-            invoice=self.invoice,
-            product=self.product,
+            invoice=cls.invoice,
+            product=cls.product,
             quantity=Decimal("3"),
             unit_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        post_sales_invoice(self.invoice, created_by=self.user)
+        post_sales_invoice(cls.invoice, created_by=cls.user)
 
     # -- أدوات ---------------------------------------------------------------
     def _gl(self, code):

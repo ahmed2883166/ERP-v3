@@ -42,11 +42,14 @@ def _setup():
 
 
 class RestaurantOrderAuditTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = _setup()
+        cls.audit = AuditLog.objects.filter(resource_type="restaurant_order")
+
     def setUp(self):
-        self.company, self.branch, self.admin = _setup()
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
-        self.audit = AuditLog.objects.filter(resource_type="restaurant_order")
 
     def _create(self, table="7", status="PENDING"):
         resp = self.client.post(

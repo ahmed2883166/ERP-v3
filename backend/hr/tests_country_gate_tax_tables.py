@@ -42,11 +42,14 @@ def saudi_table():
 class EgyptTaxTableScopeTests(TestCase):
     """شركة مصر: الجداول المصرية فقط."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company(country="EG", currency="EGP")
+        cls.sa_table = saudi_table()
+
     def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company(country="EG", currency="EGP")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.sa_table = saudi_table()
 
     def test_list_shows_only_egyptian_tables(self):
         resp = self.client.get(TABLES_URL)
@@ -90,12 +93,15 @@ class EgyptTaxTableScopeTests(TestCase):
 class SaudiTaxTableScopeTests(TestCase):
     """شركة السعودية: لا ترى جدول ضريبة الدخل المصري."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company(country="SA", currency="SAR")
+        cls.sa_table = saudi_table()
+        cls.eg_table = TaxTable.objects.get(code="EG_INCOME_TAX")
+
     def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company(country="SA", currency="SAR")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.sa_table = saudi_table()
-        self.eg_table = TaxTable.objects.get(code="EG_INCOME_TAX")
 
     def test_list_shows_only_saudi_tables(self):
         resp = self.client.get(TABLES_URL)

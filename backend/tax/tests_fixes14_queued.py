@@ -20,35 +20,38 @@ from treasury.models import TreasuryAccount
 
 
 class Fixes14QueuedTaxTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name=unique_company_name())
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        activate_activity(self.company, "retail")
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
-            username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "retail")
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, roles["admin"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("100000"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _posted_invoice(self, number, **kwargs):
         defaults = {

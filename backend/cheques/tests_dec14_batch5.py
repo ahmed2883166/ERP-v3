@@ -27,22 +27,23 @@ from treasury.models import TreasuryAccount
 
 
 class ChequeBatch5Tests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل شيكات", opening_balance=Decimal("5000")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(
+            company=cls.company, name="عميل شيكات", opening_balance=Decimal("5000")
         )
-        self.supplier = create_supplier_with_opening(
-            company=self.company, name="مورّد شيكات", opening_balance=Decimal("5000")
+        cls.supplier = create_supplier_with_opening(
+            company=cls.company, name="مورّد شيكات", opening_balance=Decimal("5000")
         )
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
             name="البنك الأهلي",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
-            branch=self.branch,
+            account=get_account(cls.company, "1010"),
+            branch=cls.branch,
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
 
     def _cheque(
         self, *, kind=Cheque.Kind.RECEIVED, number="B5-1", bank_name="بنك مصر", issue_days_ago=0, due_in_days=30

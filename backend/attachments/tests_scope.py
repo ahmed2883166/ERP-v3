@@ -63,14 +63,17 @@ def _custom_role(company, code, pairs):
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA)
 class AttachmentScopeBase(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = _new_company("شركة المرفقات", "att-admin")
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.roles = seed_default_roles(self.company)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل المرفقات", opening_balance=Decimal("0")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = _new_company("شركة المرفقات", "att-admin")
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.roles = seed_default_roles(cls.company)
+        cls.customer = create_customer_with_opening(
+            company=cls.company, name="عميل المرفقات", opening_balance=Decimal("0")
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 

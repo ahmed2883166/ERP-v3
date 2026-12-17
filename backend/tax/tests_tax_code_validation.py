@@ -20,36 +20,39 @@ from tax.services import seed_tax_codes
 
 
 class TaxCodeValidationTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name=unique_company_name())
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        activate_activity(self.company, "retail")
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        user = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "retail")
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
             username="admin",
             password="x",
             role=User.Role.ADMIN,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(user, roles["admin"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
-        self.today = timezone.localdate()
-        self.codes = {c.code: c for c in seed_tax_codes(self.company)}
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("10"))
+        cls.today = timezone.localdate()
+        cls.codes = {c.code: c for c in seed_tax_codes(cls.company)}
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _sales_invoice(self, line, invoice_date=None):
         body = {

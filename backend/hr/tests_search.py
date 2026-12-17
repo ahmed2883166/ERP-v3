@@ -16,32 +16,35 @@ from hr.tests import make_company
 
 
 class EmployeePhoneSearchTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.emp1 = Employee.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company()
+        cls.emp1 = Employee.objects.create(
+            company=cls.company,
             code="E001",
             full_name_ar="موظف أول",
             full_name_en="First Employee",
             phone="01012345678",
-            branch=self.branch,
+            branch=cls.branch,
             hire_date=datetime.date(2026, 1, 1),
             basic_salary=Decimal("30000"),
-            currency=self.company.currency,
+            currency=cls.company.currency,
         )
-        self.emp2 = Employee.objects.create(
-            company=self.company,
+        cls.emp2 = Employee.objects.create(
+            company=cls.company,
             code="E002",
             full_name_ar="موظف ثانٍ",
             full_name_en="Second Employee",
             phone="01198765432",
-            branch=self.branch,
+            branch=cls.branch,
             hire_date=datetime.date(2026, 1, 1),
             basic_salary=Decimal("30000"),
-            currency=self.company.currency,
+            currency=cls.company.currency,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _list(self, query=""):
         return self.client.get(f"/api/hr/employees/{query}")

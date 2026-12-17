@@ -664,26 +664,29 @@ class BonusRunBranchScopeTests(TestCase):
     الاعتماد (حيث تُولَّد السطور) لا على العرض وحده.
     """
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.hr = make_user(cls.company, cls.branch, "hr_bonus_scope", "hr", cls.roles)
+        cls.approver = make_user(cls.company, cls.branch, "bonus_approver", "admin", cls.roles)
+        cls.emp = make_employee(cls.company, cls.branch, "E001")
+        cls.other_emp = make_employee(cls.company, cls.other_branch, "E002")
+        cls.component = PayrollComponent.objects.create(
+            company=cls.company,
+            code="BONUS",
+            name_ar="مكافأة",
+            kind=PayrollComponent.Kind.EARNING,
+            method=PayrollComponent.Method.MANUAL,
+        )
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.hr = make_user(self.company, self.branch, "hr_bonus_scope", "hr", self.roles)
-        self.approver = make_user(self.company, self.branch, "bonus_approver", "admin", self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.hr)
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
         self.approver_client = APIClient()
         self.approver_client.force_authenticate(user=self.approver)
-        self.emp = make_employee(self.company, self.branch, "E001")
-        self.other_emp = make_employee(self.company, self.other_branch, "E002")
-        self.component = PayrollComponent.objects.create(
-            company=self.company,
-            code="BONUS",
-            name_ar="مكافأة",
-            kind=PayrollComponent.Kind.EARNING,
-            method=PayrollComponent.Method.MANUAL,
-        )
 
     def _run_body(self, **extra):
         body = {
@@ -739,19 +742,22 @@ class BonusRunBranchScopeTests(TestCase):
 class SalaryIncreaseBranchScopeTests(TestCase):
     """قرار زيادة جماعي: نفس معاملة دورة المكافآت (مستند شركة، سطور فرع)."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.hr = make_user(cls.company, cls.branch, "hr_raise_scope", "hr", cls.roles)
+        cls.approver = make_user(cls.company, cls.branch, "raise_approver", "admin", cls.roles)
+        cls.emp = make_employee(cls.company, cls.branch, "E001")
+        cls.other_emp = make_employee(cls.company, cls.other_branch, "E002")
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.hr = make_user(self.company, self.branch, "hr_raise_scope", "hr", self.roles)
-        self.approver = make_user(self.company, self.branch, "raise_approver", "admin", self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.hr)
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
         self.approver_client = APIClient()
         self.approver_client.force_authenticate(user=self.approver)
-        self.emp = make_employee(self.company, self.branch, "E001")
-        self.other_emp = make_employee(self.company, self.other_branch, "E002")
 
     def _body(self, **extra):
         body = {
@@ -924,12 +930,15 @@ class SalaryIncreaseBranchScopeTests(TestCase):
 class BranchAllWriteTests(TestCase):
     """ترويسة الفرع تُضيّق الرؤية لا السلطة: صاحب branch:all يكتب في أي فرع."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.other_emp = make_employee(cls.company, cls.other_branch, "E002")
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
-        self.other_emp = make_employee(self.company, self.other_branch, "E002")
 
     def test_branch_all_user_writes_with_header(self):
         resp = self.admin_client.post(
@@ -945,25 +954,28 @@ class RecruitmentBranchScopeTests(TestCase):
     """التوظيف: فرع الطلب من إدارته، والمرشح والمقابلة يتبعان الطلب،
     والعرض لا يُصدر ولا يُحسم على فرع آخر."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.hr = make_user(cls.company, cls.branch, "hr_recruit_scope", "hr", cls.roles)
+        cls.own_department = Department.objects.create(
+            company=cls.company, branch=cls.branch, code="RD1", name_ar="إدارة فرعي"
+        )
+        cls.other_department = Department.objects.create(
+            company=cls.company, branch=cls.other_branch, code="RD2", name_ar="إدارة الفرع الثاني"
+        )
+        cls.own_request = RecruitmentRequest.objects.create(
+            company=cls.company, title="محاسب", department=cls.own_department
+        )
+        cls.other_request = RecruitmentRequest.objects.create(
+            company=cls.company, title="أمين مخزن", department=cls.other_department
+        )
+        cls.company_request = RecruitmentRequest.objects.create(company=cls.company, title="مدير مالي")
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.hr = make_user(self.company, self.branch, "hr_recruit_scope", "hr", self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.hr)
-        self.own_department = Department.objects.create(
-            company=self.company, branch=self.branch, code="RD1", name_ar="إدارة فرعي"
-        )
-        self.other_department = Department.objects.create(
-            company=self.company, branch=self.other_branch, code="RD2", name_ar="إدارة الفرع الثاني"
-        )
-        self.own_request = RecruitmentRequest.objects.create(
-            company=self.company, title="محاسب", department=self.own_department
-        )
-        self.other_request = RecruitmentRequest.objects.create(
-            company=self.company, title="أمين مخزن", department=self.other_department
-        )
-        self.company_request = RecruitmentRequest.objects.create(company=self.company, title="مدير مالي")
 
     def test_branch_user_sees_own_and_company_level_requests_only(self):
         resp = self.client.get("/api/hr/recruitment-requests/")

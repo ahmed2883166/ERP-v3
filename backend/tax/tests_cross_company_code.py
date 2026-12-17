@@ -17,15 +17,14 @@ from tax.tests import make_company
 
 
 class CrossCompanyTaxCodeTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = str(datetime.date.today())
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = str(datetime.date.today())
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
@@ -34,16 +33,20 @@ class CrossCompanyTaxCodeTests(TestCase):
         )
         # كود شركتنا (14%) وكود شركة أخرى (14% أيضًا — نفس النسبة،
         # فالرفض سببه الشركة لا النسبة).
-        self.own_code = seed_tax_codes(self.company).get(code="VAT-14")
-        self.other_company = create_company_with_setup(name="شركة أخرى")
-        self.foreign_code = TaxCode.objects.create(
-            company=self.other_company,
+        cls.own_code = seed_tax_codes(cls.company).get(code="VAT-14")
+        cls.other_company = create_company_with_setup(name="شركة أخرى")
+        cls.foreign_code = TaxCode.objects.create(
+            company=cls.other_company,
             code="VAT-14",
             name="قيمة مضافة عامة 14%",
             rate=Decimal("14"),
             category=TaxCode.Category.GENERAL,
             is_recoverable=True,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _sales_body(self, code):
         return {

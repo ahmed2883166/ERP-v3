@@ -20,22 +20,21 @@ from tax.models import TaxCode
 
 
 class TaxCodeUsageGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.admin = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.admin)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.admin = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
         # كود جديد غير مرتبط بأي صنف — مستخدم في بند فاتورة مرحّلة وحده.
-        self.code = TaxCode.objects.create(
-            company=self.company,
+        cls.code = TaxCode.objects.create(
+            company=cls.company,
             code="B3-7",
             name="كود اختبار 7%",
             rate=Decimal("7"),
             category=TaxCode.Category.GENERAL,
             is_recoverable=True,
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف اختبار",
             sku="P-B3",
             unit="قطعة",
@@ -43,22 +42,26 @@ class TaxCodeUsageGuardTests(TestCase):
             sale_price=Decimal("150"),
             tax_rate=Decimal("7"),
         )
-        self.supplier = Supplier.objects.create(company=self.company, name="مورد اختبار")
-        self.invoice = PurchaseInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.supplier,
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورد اختبار")
+        cls.invoice = PurchaseInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.supplier,
             invoice_date="2026-01-10",
             status=PurchaseInvoice.Status.POSTED,
         )
         PurchaseInvoiceLine.objects.create(
-            invoice=self.invoice,
-            product=self.product,
+            invoice=cls.invoice,
+            product=cls.product,
             quantity=Decimal("1"),
             unit_cost=Decimal("100"),
             tax_rate=Decimal("7"),
-            tax_code=self.code,
+            tax_code=cls.code,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
 
     def test_recoverable_change_on_used_code_is_refused(self):
         response = self.client.patch(f"/api/tax/tax-codes/{self.code.pk}/", {"is_recoverable": False}, format="json")

@@ -25,35 +25,38 @@ from .services import clear_cheque, create_cheque
 
 
 class StaleSaveTests(TestCase):
-    def setUp(self):
-        self.company, self.user = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.today = datetime.date.today()
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.today = datetime.date.today()
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
             name="بنك الاختبار",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
-            branch=self.branch,
+            account=get_account(cls.company, "1010"),
+            branch=cls.branch,
             opening_balance=Decimal("0"),
             current_balance=Decimal("0"),
         )
-        self.other_bank = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.other_bank = TreasuryAccount.objects.create(
+            company=cls.company,
             name="بنك ثانٍ",
             kind=TreasuryAccount.Kind.BANK,
             account=ChartOfAccount.objects.create(
-                company=self.company, code="1025", name_ar="بنك ثانٍ", kind=ChartOfAccount.Kind.ASSET
+                company=cls.company, code="1025", name_ar="بنك ثانٍ", kind=ChartOfAccount.Kind.ASSET
             ),
-            branch=self.branch,
+            branch=cls.branch,
             opening_balance=Decimal("0"),
             current_balance=Decimal("0"),
         )
-        self.customer = Customer.objects.create(
-            company=self.company,
+        cls.customer = Customer.objects.create(
+            company=cls.company,
             name="عميل أ",
             opening_balance=Decimal("5000"),
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

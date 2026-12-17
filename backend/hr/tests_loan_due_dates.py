@@ -15,10 +15,11 @@ from hr.tests import HrTestBase
 
 
 class LoanDueDateMonthEndTests(HrTestBase):
-    def setUp(self):
-        super().setUp()
-        create_fiscal_year(self.company, 2026)
-        create_fiscal_year(self.company, 2028)
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        create_fiscal_year(cls.company, 2026)
+        create_fiscal_year(cls.company, 2028)
 
     def _disburse(self, reference, issue_date, count=4):
         emp = self._employee(code=f"E-{reference}")

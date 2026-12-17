@@ -14,19 +14,22 @@ from permissions.services import assign_role, seed_default_roles
 
 
 class DefaultRuleSetPeriodTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة مرتبات")
-        activate_core_modules(self.company)
-        roles = seed_default_roles(self.company)
-        branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة مرتبات")
+        activate_core_modules(cls.company)
+        roles = seed_default_roles(cls.company)
+        branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
             username="hr-admin",
             password="pass1234",
             role=User.Role.ADMIN,
-            company=self.company,
+            company=cls.company,
             branch=branch,
         )
-        assign_role(self.user, roles["admin"], self.company, branch)
+        assign_role(cls.user, roles["admin"], cls.company, branch)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

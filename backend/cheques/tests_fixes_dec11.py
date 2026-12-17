@@ -429,20 +429,21 @@ class ChequeNumberRaceTests(TransactionTestCase):
 class ChequeBounceRestoresTreasuryTests(TestCase):
     """ارتداد شيك محصَّل: القيد الأصلي يصبح REVERSED وقيد العكس يلغي أثره."""
 
-    def setUp(self):
-        self.company, self.user = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="بنك الاختبار",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
+            account=get_account(cls.company, "1010"),
             opening_balance=Decimal("10000"),
             current_balance=Decimal("10000"),
         )
-        self.customer = Customer.objects.create(company=self.company, name="عميل", opening_balance=Decimal("5000"))
-        self.today = datetime.date.today()
+        cls.customer = Customer.objects.create(company=cls.company, name="عميل", opening_balance=Decimal("5000"))
+        cls.today = datetime.date.today()
 
     def test_bounce_after_clear_reverses_entry_and_keeps_audit_trail(self):
         cheque = create_cheque(

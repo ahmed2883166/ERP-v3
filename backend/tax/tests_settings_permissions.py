@@ -17,36 +17,39 @@ from tax.services import seed_tax_codes, seed_wht_rates
 
 
 class TaxSettingsPermissionTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name=unique_company_name())
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        activate_activity(self.company, "retail")
-        self.roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "retail")
+        cls.roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
 
-        self.admin = User.objects.create_user(
+        cls.admin = User.objects.create_user(
             username="admin",
             password="x",
             role=User.Role.ADMIN,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.admin, self.roles["admin"], self.company, self.branch)
+        assign_role(cls.admin, cls.roles["admin"], cls.company, cls.branch)
 
         # محاسب مسند لفرع واحد: عنده tax:manage بلا نطاق كل الفروع.
-        self.accountant = User.objects.create_user(
+        cls.accountant = User.objects.create_user(
             username="acc",
             password="x",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.accountant, self.roles["accountant"], self.company, self.branch)
+        assign_role(cls.accountant, cls.roles["accountant"], cls.company, cls.branch)
 
+        cls.codes = {c.code: c for c in seed_tax_codes(cls.company)}
+        cls.rates = list(seed_wht_rates(cls.company))
+
+    def setUp(self):
         self.client = APIClient()
-        self.codes = {c.code: c for c in seed_tax_codes(self.company)}
-        self.rates = list(seed_wht_rates(self.company))
 
     # ---- المحاسب الفرعي: يقرأ ولا يكتب ----
 

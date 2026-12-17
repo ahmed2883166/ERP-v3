@@ -27,60 +27,64 @@ from .services import (
 
 
 class ChequeTests(TestCase):
-    def setUp(self):
-        self.company, self.user = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        from purchasing.models import PurchaseInvoice
+
+        cls.company, cls.user = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
             name="بنك الاختبار",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
+            account=get_account(cls.company, "1010"),
             opening_balance=Decimal("10000"),
             current_balance=Decimal("10000"),
         )
-        self.customer = Customer.objects.create(
-            company=self.company,
+        cls.customer = Customer.objects.create(
+            company=cls.company,
             name="عميل أ",
             opening_balance=Decimal("5000"),
         )
-        self.supplier = Supplier.objects.create(
-            company=self.company,
+        cls.supplier = Supplier.objects.create(
+            company=cls.company,
             name="مورّد ب",
             opening_balance=Decimal("0"),
         )
         # دين مورّد قائم بفاتورة مرحّلة (حتى يقبل حارس الدفع).
         post_journal(
-            company=self.company,
+            company=cls.company,
             entry_date=datetime.date.today(),
             description="فاتورة شراء اختبار",
             lines=[
-                {"account": get_account(self.company, "1200"), "debit": Decimal("3000"), "credit": Decimal("0")},
-                {"account": get_account(self.company, "2000"), "debit": Decimal("0"), "credit": Decimal("3000")},
+                {"account": get_account(cls.company, "1200"), "debit": Decimal("3000"), "credit": Decimal("0")},
+                {"account": get_account(cls.company, "2000"), "debit": Decimal("0"), "credit": Decimal("3000")},
             ],
-            created_by=self.user,
+            created_by=cls.user,
         )
-        from purchasing.models import PurchaseInvoice
 
-        self.purchase_invoice = PurchaseInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.supplier,
+        cls.purchase_invoice = PurchaseInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.supplier,
             number="PI-TEST-1",
             status=PurchaseInvoice.Status.POSTED,
             invoice_date=datetime.date.today(),
             total=Decimal("3000"),
             subtotal=Decimal("3000"),
         )
-        roles = seed_default_roles(self.company)
-        self.viewer = User.objects.create_user(
+        roles = seed_default_roles(cls.company)
+        cls.viewer = User.objects.create_user(
             username="viewer",
             password="Viewer123",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.viewer, roles["viewer"], self.company, self.branch)
-        self.today = datetime.date.today()
+        assign_role(cls.viewer, roles["viewer"], cls.company, cls.branch)
+        cls.today = datetime.date.today()
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

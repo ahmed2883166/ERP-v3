@@ -13,19 +13,22 @@ from treasury.models import TreasuryAccount
 
 
 class RestaurantTreasurySelectionTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
         # الخزينة النقدية الوحيدة موقوفة: لا خزينة صالحة للترحيل.
-        TreasuryAccount.objects.filter(company=self.company).update(is_active=False)
-        self.order = RestaurantOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
+        TreasuryAccount.objects.filter(company=cls.company).update(is_active=False)
+        cls.order = RestaurantOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             table_number="9",
             status=RestaurantOrder.Status.SERVED,
             total_amount=Decimal("250.00"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def test_inactive_treasury_returns_clear_400_not_500(self):
         resp = self.client.patch(

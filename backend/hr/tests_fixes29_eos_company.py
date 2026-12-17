@@ -12,26 +12,27 @@ from hr.tests import make_company
 
 
 class EosEmployeeCompanyTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company(country="SA")
-        self.employee = Employee.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company(country="SA")
+        cls.employee = Employee.objects.create(
+            company=cls.company,
             code="E001",
             full_name_ar="موظف اختبار",
-            branch=self.branch,
+            branch=cls.branch,
             hire_date=datetime.date(2020, 1, 1),
             basic_salary=Decimal("10000"),
-            currency=self.company.currency,
+            currency=cls.company.currency,
         )
-        self.settlement = create_eos_settlement(
-            self.employee,
+        cls.settlement = create_eos_settlement(
+            cls.employee,
             termination_date=datetime.date(2027, 1, 1),
             reason="termination",
             unused_leave_days=Decimal("0"),
-            actor=self.user,
+            actor=cls.user,
         )
         other_company, other_branch, _u, _r = make_company(country="SA", username="admin2")
-        self.foreign = Employee.objects.create(
+        cls.foreign = Employee.objects.create(
             company=other_company,
             code="X1",
             full_name_ar="موظف شركة أخرى",

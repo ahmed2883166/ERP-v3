@@ -19,30 +19,33 @@ XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 class EmployeeExportTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.emp1 = Employee.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company()
+        cls.emp1 = Employee.objects.create(
+            company=cls.company,
             code="E001",
             full_name_ar="موظف نشط",
-            branch=self.branch,
+            branch=cls.branch,
             hire_date=datetime.date(2026, 1, 1),
             basic_salary=Decimal("30000"),
-            currency=self.company.currency,
+            currency=cls.company.currency,
             status="active",
         )
-        self.emp2 = Employee.objects.create(
-            company=self.company,
+        cls.emp2 = Employee.objects.create(
+            company=cls.company,
             code="E002",
             full_name_ar="موظف موقوف",
-            branch=self.branch,
+            branch=cls.branch,
             hire_date=datetime.date(2026, 1, 1),
             basic_salary=Decimal("12000"),
-            currency=self.company.currency,
+            currency=cls.company.currency,
             status="suspended",
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _export(self, query=""):
         return self.client.get(f"/api/hr/employees/export/{query}")

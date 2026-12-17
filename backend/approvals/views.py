@@ -32,6 +32,17 @@ DELETE = ("approvals", "delete")
 APPROVE = ("approvals", "approve")
 
 
+# أنواع المستندات بلا حقل خصم في النظام — حدودها متجاهَلة (16 ديسمبر 2026).
+DISCOUNT_POLICY_IGNORED_FIELDS = (
+    "purchase_max_discount_pct",
+    "purchase_max_discount_amount",
+    "order_max_discount_pct",
+    "order_max_discount_amount",
+    "payment_max_discount_pct",
+    "payment_max_discount_amount",
+)
+
+
 class DiscountPolicyView(APIView):
     """سياسة الخصم للشركة (سجل واحد): GET للعرض، PUT للإنشاء/التعديل."""
 
@@ -65,7 +76,13 @@ class DiscountPolicyView(APIView):
         policy = DiscountApprovalPolicy.objects.filter(company=company).first()
         # حدود الخصم تحدد متى يلزم اعتماد — تعديلها يُسجل قبل الحفظ وبعده.
         before = discount_policy_snapshot(policy) if policy is not None else None
-        serializer = DiscountApprovalPolicySerializer(policy, data=request.data, partial=True)
+        # 16 ديسمبر 2026: فاتورة الشراء وأمر الشراء ودفعة المورد **بلا حقل
+        # خصم في النظام**، فحدود الخصم الخاصة بها مخفية في الشاشة ومتجاهَلة
+        # هنا حتى لو أُرسلت في الـAPI — إعداد يبدو حاميًا وهو لا يحظر شيئًا
+        # أسوأ من غيابه. الأعمدة تبقى في القاعدة بلا حذف ولا فقد بيانات،
+        # وتعود فعّالة يوم يصبح لهذه المستندات خصم فعلي.
+        payload = {key: value for key, value in request.data.items() if key not in DISCOUNT_POLICY_IGNORED_FIELDS}
+        serializer = DiscountApprovalPolicySerializer(policy, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save(company=company, updated_by=request.user)
         log_discount_policy_change(serializer.instance, user=request.user, before=before)
@@ -134,9 +151,21 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
 
     def update(self, request, *args, **kwargs):
         """تعديل المسودة فقط: السبب والمبلغ المطلوب."""
-        instance = self.get_object()
-        if instance.status != FinancialApprovalRequest.Status.DRAFT:
-            return Response({"detail": "لا يمكن تعديل طلب ليس في حالة مسودة."}, status=status.HTTP_400_BAD_REQUEST)
+        # القفل قبل فحص الحالة: التعديل كان يفحص «مسودة» على نسخة غير
+        # مقفولة ثم يحفظ، فطلب أُرسل للاعتماد بين الفحص والحفظ يُعدَّل وهو
+        # PENDING (سباق submit/edit).
+        from django.db import transaction
+
+        from .models import FinancialApprovalRequest
+
+        with transaction.atomic():
+            instance = FinancialApprovalRequest.objects.select_for_update().get(pk=self.get_object().pk)
+            if instance.status != FinancialApprovalRequest.Status.DRAFT:
+                return Response({"detail": "لا يمكن تعديل طلب ليس في حالة مسودة."}, status=status.HTTP_400_BAD_REQUEST)
+            response = self._apply_update(request, instance)
+        return response
+
+    def _apply_update(self, request, instance):
         allowed = {"reason", "requested_amount"}
         data = {k: v for k, v in request.data.items() if k in allowed}
         if "requested_amount" in data:

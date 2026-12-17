@@ -5,6 +5,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounting.models import ChartOfAccount
+from cost_centers.models import CostCenter
 from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
 from hr.models import Employee
 from treasury.models import TreasuryAccount
@@ -19,7 +20,15 @@ class CustodySettlementLineSerializer(CompanyScopedRelatedFieldsMixin, serialize
 
     class Meta:
         model = CustodySettlementLine
-        fields = ["id", "expense_account", "expense_account_code", "expense_account_name", "amount", "receipt_ref"]
+        fields = [
+            "id",
+            "expense_account",
+            "expense_account_code",
+            "expense_account_name",
+            "amount",
+            "cost_center",
+            "receipt_ref",
+        ]
 
 
 class CustodySettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -128,6 +137,9 @@ class CustodySettlementLineInputSerializer(CompanyScopedRelatedFieldsMixin, seri
     expense_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     receipt_ref = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    # بُعد تحليلي اختياري (16 ديسمبر): يُمرَّر لقيد المصروف. مقيّد بشركة الطلب
+    # بالميكسن، ويُفحص مرة أخرى في الخدمة.
+    cost_center = serializers.PrimaryKeyRelatedField(queryset=CostCenter.objects.all(), required=False, allow_null=True)
     # لا حقل «ملاحظة» هنا: الموديل بلا عمود لها، وقبولها صامتًا يعني كتابة
     # المستخدم تضيع وهو يظنها محفوظة. الشاشة أُزيل منها الحقل، وأي عميل
     # يرسله يُرفض بحقل مجهول بدل أن يفقده بصمت — ولهذا يرث هذا المسلسل

@@ -320,12 +320,34 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "logo",
             "created_at",
         ]
-        read_only_fields = ["id", "created_at", "logo"]
+        # «الأنشطة» ليست إعدادًا حرًا: تفعيلها يمرّ من مسار تفعيل النشاط
+        # (يفحص الترخيص والبلد ويفعّل الموديولات واعتماداتها). كتابتها من
+        # PATCH الشركة كانت تفتح نشاطًا بلا ترخيص وبلا موديولات، وتقبل
+        # قيمة نشاط غير معروفة.
+        read_only_fields = ["id", "created_at", "logo", "activities"]
 
     def validate(self, attrs):
+        self._reject_direct_activities_write()
         self._validate_self_approval(attrs)
         self._validate_frozen_base_settings(attrs)
         return attrs
+
+    def _reject_direct_activities_write(self):
+        raw = getattr(self, "initial_data", None) or {}
+        if "activities" not in raw:
+            return
+        incoming = raw.get("activities")
+        current = list(getattr(self.instance, "activities", None) or [])
+        if incoming == current:
+            return
+        raise serializers.ValidationError(
+            {
+                "activities": (
+                    "الأنشطة تُفعَّل من مسار تفعيل النشاط (يفحص الترخيص والبلد ويفعّل موديولات "
+                    "النشاط واعتماداتها)، ولا تُكتب مباشرة على بيانات الشركة."
+                )
+            }
+        )
 
     def _validate_frozen_base_settings(self, attrs):
         """العملة الأساسية وبلد الشركة يتجمّدان بعد أول قيد مرحّل.

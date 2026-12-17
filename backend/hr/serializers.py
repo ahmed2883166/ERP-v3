@@ -193,6 +193,7 @@ class EmployeeSerializer(ValidatedModelSerializer):
             "branch_name",
             "department",
             "department_name",
+            "cost_center",
             "position",
             "position_name",
             "manager",

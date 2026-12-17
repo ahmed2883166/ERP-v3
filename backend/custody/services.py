@@ -246,10 +246,14 @@ def settle_custody(
         receipt_ref = (raw.get("receipt_ref") or "").strip()
         if not receipt_ref:
             raise ValidationError("مرجع الإيصال / البيان مطلوب لكل سطر مصروف — به يُوثَّق الصرف.")
-        parsed_lines.append((account, amount, receipt_ref))
+        # مركز التكلفة اختياري على السطر، ومقيّد بشركة العهدة.
+        cost_center = raw.get("cost_center")
+        if cost_center is not None and getattr(cost_center, "company_id", None) != locked.company_id:
+            raise ValidationError("مركز التكلفة من شركة أخرى — اختر مركزًا من شركة العهدة.")
+        parsed_lines.append((account, amount, receipt_ref, cost_center))
         total_expenses += amount
 
-    refs = [receipt_ref for _, _, receipt_ref in parsed_lines]
+    refs = [receipt_ref for _, _, receipt_ref, _cc in parsed_lines]
     if len(refs) != len(set(refs)):
         raise ValidationError("مرجع الإيصال مكرر داخل نفس التسوية — كل سطر بمرجع إيصال مختلف.")
     if refs:
@@ -278,8 +282,15 @@ def settle_custody(
     expense_journal = None
     if total_expenses > 0:
         journal_lines = [
-            {"account": account, "debit": amount, "credit": ZERO, "description": receipt_ref}
-            for account, amount, receipt_ref in parsed_lines
+            {
+                "account": account,
+                "debit": amount,
+                "credit": ZERO,
+                "description": receipt_ref,
+                # مركز التكلفة على سطر المصروف وحده (بُعد تحليلي).
+                **({"cost_center": cost_center} if cost_center is not None else {}),
+            }
+            for account, amount, receipt_ref, cost_center in parsed_lines
         ]
         if covered > 0:
             journal_lines.append(
@@ -338,9 +349,13 @@ def settle_custody(
     CustodySettlementLine.objects.bulk_create(
         [
             CustodySettlementLine(
-                settlement=settlement, expense_account=account, amount=amount, receipt_ref=receipt_ref
+                settlement=settlement,
+                expense_account=account,
+                amount=amount,
+                receipt_ref=receipt_ref,
+                cost_center=cost_center,
             )
-            for account, amount, receipt_ref in parsed_lines
+            for account, amount, receipt_ref, cost_center in parsed_lines
         ]
     )
 

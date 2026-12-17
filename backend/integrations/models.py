@@ -10,6 +10,7 @@ import uuid
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from core.fields import EncryptedCharField
@@ -162,7 +163,15 @@ class ZakatReturn(models.Model):
     long_term_investments = models.DecimalField("استثمارات طويلة الأجل (تُخصم)", default=Decimal("0"), **MONEY)
     adjustments = models.DecimalField("تسويات أخرى (+/-)", default=Decimal("0"), **MONEY)
     base = models.DecimalField("الوعاء الزكوي", default=Decimal("0"), **MONEY)
-    rate = models.DecimalField("النسبة %", max_digits=5, decimal_places=2, default=Decimal("2.5"))
+    # النسبة مقيدة: سالبة كانت تُنتج زكاة سالبة تُعتمد وتُسدَّد بلا قيد،
+    # وفوق 100% ليست نسبة زكاة. النسب الشائعة 2.5% (ومالها 2.577%).
+    rate = models.DecimalField(
+        "النسبة %",
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("2.5"),
+        validators=[MinValueValidator(Decimal("0.01")), MaxValueValidator(Decimal("100"))],
+    )
     amount = models.DecimalField("الزكاة المستحقة", default=Decimal("0"), **MONEY)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     journal_entry = models.OneToOneField(

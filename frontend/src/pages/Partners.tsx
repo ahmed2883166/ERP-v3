@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ApiFieldError, apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Partner, type PaymentTerm } from "../api";
+import { ApiFieldError, apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Partner, type PaymentTerm, type PriceList } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
@@ -43,6 +43,9 @@ function PartnerSection({
   const [paymentTerm, setPaymentTerm] = useState("");
   // مهلة السداد بالأيام على مستوى الشريك: تسبق شرط السداد وإعداد الشركة.
   const [termsDays, setTermsDays] = useState("");
+  // قائمة الأسعار الافتراضية للشريك (بيع للعميل، شراء للمورد). الخادم يرفض
+  // النوع الغلط بـ400، فالقائمة المعروضة مقيّدة بنوع الشريك نفسه.
+  const [priceList, setPriceList] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -66,6 +69,15 @@ function PartnerSection({
     () => apiGet<Partner[]>(listUrl()),
     [companyId, debouncedSearch],
   );
+  const priceLists = useLoad<PriceList[]>(
+    () =>
+      apiGet<PriceList[]>(
+        `/price_lists/price-lists/?company=${companyId}&kind=${
+          isCustomer ? "SALE" : "PURCHASE"
+        }`,
+      ),
+    [companyId, isCustomer],
+  );
 
   const termName = (id?: number | null) =>
     terms.find((t) => t.id === id)?.name ?? "—";
@@ -82,6 +94,7 @@ function PartnerSection({
     setDiscountFixed("");
     setPaymentTerm("");
     setTermsDays("");
+    setPriceList("");
     setEditingId(null);
     setNewOpeningBalance("");
     setAdjustReason("");
@@ -100,6 +113,7 @@ function PartnerSection({
     setDiscountFixed(p.discount_fixed != null ? String(p.discount_fixed) : "");
     setPaymentTerm(p.payment_term ? String(p.payment_term) : "");
     setTermsDays(p.payment_terms_days != null ? String(p.payment_terms_days) : "");
+    setPriceList(p.price_list ? String(p.price_list) : "");
     setFormError(null);
     setNewOpeningBalance("");
     setAdjustReason("");
@@ -171,6 +185,13 @@ function PartnerSection({
         discount_percent: isCustomer ? (discountPercent ? Number(discountPercent) : 0) : undefined,
         discount_fixed: isCustomer ? (discountFixed ? Number(discountFixed) : 0) : undefined,
         payment_terms_days: termsDays === "" ? null : Number(termsDays),
+        // قائمة أسعار الشريك: بيع للعميل وشراء للمورد (النوع مضمون من القائمة
+        // المعروضة). فارغة = بلا قائمة خاصة.
+        price_list: priceList ? Number(priceList) : null,
+        // تأكيد تكرار الاسم: الحفظ الأول لا يؤكّد شيئًا (undefined يُسقط
+        // المفتاح من JSON فلا يُرسل أصلًا)، وإعادة الإرسال بعد موافقة
+        // المستخدم ترسله true صراحةً.
+        confirm_duplicate_name: undefined as boolean | undefined,
       };
       // الرصيد الافتتاحي لا يُرسل عند التعديل: المفتاح يُحذف تمامًا بدل
       // إرسال undefined (اختبار الشاشة يتحقق من غياب المفتاح).
@@ -277,6 +298,23 @@ function PartnerSection({
             placeholder="اتركه فارغًا لاستخدام إعداد الشركة"
             title="تاريخ استحقاق الفاتورة = تاريخ الفاتورة + هذه المهلة. تُستخدم قبل شرط السداد وقبل مهلة الشركة الافتراضية."
           />
+        </label>
+        <label className="field">
+          <span>
+            {isCustomer ? "قائمة أسعار البيع" : "قائمة أسعار الشراء"} (اختياري)
+          </span>
+          <select
+            value={priceList}
+            onChange={(e) => setPriceList(e.target.value)}
+          >
+            <option value="">— بلا قائمة خاصة —</option>
+            {(priceLists.data ?? []).map((pl) => (
+              <option key={pl.id} value={String(pl.id)}>
+                {pl.name}
+                {pl.is_default ? " (افتراضية)" : ""}
+              </option>
+            ))}
+          </select>
         </label>
         {isCustomer && (
           <>

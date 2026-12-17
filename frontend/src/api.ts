@@ -1101,6 +1101,8 @@ export interface Partner {
   payment_term?: number | null;
   /** مهلة السداد بالأيام على الشريك — تسبق شرط السداد وإعداد الشركة. */
   payment_terms_days?: number | null;
+  /** قائمة الأسعار الافتراضية للشريك (بيع للعميل / شراء للمورد). */
+  price_list?: number | null;
   outstanding?: number | string;
   credit_status?: "ok" | "near" | "over";
 }

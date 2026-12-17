@@ -37,7 +37,9 @@ class ZakatTreasuryControlTests(TestCase):
         self.zakat = ZakatReturn.objects.create(
             company=self.company,
             period_start=datetime.date(2026, 1, 1),
-            period_end=datetime.date(2026, 12, 31),
+            # فترة **منتهية**: اعتماد إقرار عن فترة لم تنته بعد صار مرفوضًا
+            # (مراجعة 16 ديسمبر، بند 7) — التاريخ وحده تغيّر، والتأكيدات كما هي.
+            period_end=datetime.date(2026, 11, 30),
             equity=Decimal("1000000"),
             long_term_liabilities=Decimal("200000"),
             provisions=Decimal("50000"),

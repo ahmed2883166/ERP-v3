@@ -132,6 +132,8 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
                     "expense_account": line["expense_account"],
                     "amount": line["amount"],
                     "receipt_ref": line.get("receipt_ref") or "",
+                    # مركز تكلفة اختياري لكل سطر مصروف (16 ديسمبر).
+                    "cost_center": line.get("cost_center"),
                 }
                 for line in data.get("lines") or []
             ],

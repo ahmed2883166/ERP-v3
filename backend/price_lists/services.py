@@ -77,3 +77,28 @@ def resolve_price(*, company, kind, product, price_list=None, partner=None, on_d
         if price is not None:
             return price
     return None
+
+
+# المستندات والكيانات التي تحمل قائمة أسعار — حذف القائمة يفكّ ربطها بصمت.
+PRICE_LIST_LINKS = (
+    ("partners", "Customer", "عميل"),
+    ("partners", "Supplier", "مورّد"),
+    ("retail", "SalesInvoice", "فاتورة بيع"),
+    ("retail", "SalesQuotation", "عرض سعر"),
+    ("retail", "SalesOrder", "أمر بيع"),
+    ("purchasing", "PurchaseOrder", "أمر شراء"),
+    ("purchasing", "PurchaseInvoice", "فاتورة شراء"),
+)
+
+
+def price_list_usage(price_list) -> dict:
+    """{التسمية: العدد} لكل كيان مربوط بالقائمة — فارغ يعني غير مستخدمة."""
+    from django.apps import apps
+
+    usage = {}
+    for app_label, model_name, label in PRICE_LIST_LINKS:
+        model = apps.get_model(app_label, model_name)
+        count = model.objects.filter(price_list=price_list).count()
+        if count:
+            usage[label] = count
+    return usage

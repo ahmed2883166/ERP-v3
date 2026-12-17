@@ -181,11 +181,33 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None, branch=None) -> dic
             _to_cents(Decimal(totals[section]["actual"]) - Decimal(totals[section]["budgeted"]))
         )
 
+    # نطاق المقارنة: الموازنة على مستوى الشركة (لا فرع لسطورها)، فلا يجوز
+    # مقارنتها بفعلي فرع واحد — انحراف مضلل يوهم بفرق لا وجود له. عند طلب
+    # فرع: الفعلي يبقى مفلترًا للفرع، والمقارنة (انحراف/تجاوز) تُلغى وتُعلَن
+    # `comparable=false` مع تعليق صريح، بدل رقم لا معنى له.
+    comparable = branch is None
+    if not comparable:
+        for row in rows:
+            row["variance"] = None
+            row["variance_pct"] = None
+            row["overrun"] = False
+            row["unfavorable"] = False
+        for section, bucket in totals.items():
+            bucket["variance"] = None
     return {
         "fiscal_year": fiscal_year.name,
         "up_to_month": up_to_month,
         "date_from": str(fiscal_year.start_date),
         "date_to": str(end),
+        "scope": "branch" if branch is not None else "company",
+        "budget_scope": "company",
+        "comparable": comparable,
+        "scope_note": (
+            "الموازنة مسجّلة على مستوى الشركة (بلا فرع) — الأرقام هنا فعلية الفرع المطلوب "
+            "دون مقارنة موازنة، لأن مقارنتها بموازنة الشركة كلها مضللة."
+            if not comparable
+            else ""
+        ),
         "rows": rows,
         "totals": totals,
     }

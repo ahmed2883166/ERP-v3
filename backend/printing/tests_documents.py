@@ -484,8 +484,20 @@ class PrintDocumentTests(TestCase):
         self.assertEqual(data["qr_svg"], "")
 
     def test_sales_invoice_carries_einvoice_qr(self):
+        # الرمز الرسمي للمستند الصادر: الفاتورة تُطبع مرحّلة (كان الاختبار
+        # يطبع مسودة ويتوقع رمزًا رسميًا عليها — وهو ما منعه إصلاح 16 ديسمبر).
+        self.invoice.status = "POSTED"
+        self.invoice.save(update_fields=["status"])
         resp = self._get("sales_invoice")
         self.assertTrue(resp.data["qr_svg"].startswith("data:image/svg+xml;base64,"))
+        self.assertIn("ETA", resp.data["qr_note"])
+
+    def test_draft_sales_invoice_has_no_einvoice_qr(self):
+        """مسودة ليست مستندًا صادرًا: لا رمز رسمي ولا تسمية جهة."""
+        self.assertEqual(self.invoice.status, "DRAFT")
+        resp = self._get("sales_invoice")
+        self.assertEqual(resp.data["qr_svg"], "")
+        self.assertEqual(resp.data["qr_note"], "")
 
     def test_other_documents_have_no_qr(self):
         resp = self._get("sales_quotation")

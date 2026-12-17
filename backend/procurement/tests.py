@@ -546,16 +546,13 @@ class ServiceAcceptanceTests(ProcurementBaseTests):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def test_gate_blocks_invoice_until_accepted(self):
+    def test_gate_counts_accepted_acceptances_only(self):
+        """استلام **مسودة** لا يحجب الفوترة ولا يغطيها: البوابة تعمل على
+        الاستلام المعتمد وحده (مراجعة 16 ديسمبر، بند 17 — قبلها كانت
+        ورقة مسودة تحجب فاتورة سليمة)."""
         order = self._service_order()
-        acc = self._create_acceptance(order)
+        self._create_acceptance(order)
         inv = self._create_invoice(qty="10", order_id=order.pk, po_line_id=order.lines.first().pk)
-        # استلام مسودة لا يكفي.
-        resp = self.client.post(f"/api/purchasing/invoices/{inv['id']}/post/")
-        self.assertEqual(resp.status_code, 400)
-        resp = self._as_approver(f"/api/procurement/service-acceptances/{acc['id']}/accept/")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.data["status"], "ACCEPTED")
         resp = self.client.post(f"/api/purchasing/invoices/{inv['id']}/post/")
         self.assertEqual(resp.status_code, 200, resp.content)
 

@@ -43,7 +43,8 @@ class ZakatConcurrencyTests(TransactionTestCase):
         self.zakat = ZakatReturn.objects.create(
             company=self.company,
             period_start=datetime.date(2026, 1, 1),
-            period_end=datetime.date(2026, 12, 31),
+            # فترة منتهية: اعتماد فترة لم تنته بعد مرفوض (مراجعة 16 ديسمبر، بند 7).
+            period_end=datetime.date(2026, 11, 30),
             equity=Decimal("1000000"),
             long_term_liabilities=Decimal("200000"),
             provisions=Decimal("50000"),

@@ -3,10 +3,12 @@
 from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework import status, viewsets
+from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import log_action
 from core.api_guards import CountryFeatureViewMixin
 from core.permissions import (
     BranchScopedMixin,
@@ -56,12 +58,46 @@ HR_READ = ("hr", "view")
 HR_EDIT = ("hr", "edit")
 
 
-def _bearer_token(request) -> str:
-    """التوكن من الترويسة أو من الرابط — بعض الأجهزة لا ترسل ترويسات."""
+def _strict_bool(value):
+    """قراءة منطقية صارمة: `bool("false")` في بايثون True، وهو ما كان
+    يحوّل طلب شهادة امتثال إلى طلب إنتاج. غير المفهوم يعيد None (400)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+        if lowered in {"false", "0", "no", "off"}:
+            return False
+    if isinstance(value, int):
+        return bool(value)
+    return None
+
+
+def _bearer_token(request, *, allow_query=False) -> str:
+    """التوكن من الترويسة، ومن الرابط فقط لمسار الجهاز (iclock).
+
+    أجهزة ZKTeco لا ترسل ترويسات، فمسار `iclock` يبقى يقبل `?token=`.
+    أما مسار الاستقبال الحديث (JSON/CSV) فيقبل الترويسة وحدها: توكن في
+    الرابط يتسرب إلى سجلات الخادم والوكيل والـReferer بلا داعٍ.
+    """
     header = request.headers.get("Authorization", "")
     if header.lower().startswith("bearer "):
         return header.split(" ", 1)[1].strip()
+    if not allow_query:
+        return ""
     return (request.query_params.get("token") or "").strip()
+
+
+class DeviceIngestThrottle(SimpleRateThrottle):
+    """حدّ معدل على مسارات البصمات — كانت مفتوحة بلا حد إطلاقًا."""
+
+    scope = "device_punch_ingest"
+
+    def get_cache_key(self, request, view):
+        token = _bearer_token(request, allow_query=True)
+        ident = token[:16] if token else self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
 def _device_rows(request):
@@ -87,6 +123,7 @@ class DevicePunchIngestView(APIView):
 
     authentication_classes = []
     permission_classes = []
+    throttle_classes = [DeviceIngestThrottle]
 
     def post(self, request):
         device = resolve_device_token(_bearer_token(request))
@@ -110,14 +147,16 @@ class IclockView(APIView):
 
     authentication_classes = []
     permission_classes = []
+    throttle_classes = [DeviceIngestThrottle]
 
     def _device(self, request):
-        device = resolve_device_token(_bearer_token(request))
+        device = resolve_device_token(_bearer_token(request, allow_query=True))
         if device is None:
             return None
         serial = (request.query_params.get("SN") or "").strip()
-        # إن رُبط التوكن برقم تسلسلي، لا يُقبل جهاز بغيره.
-        if device.serial_number and serial and serial != device.serial_number:
+        # توكن مربوط برقم تسلسلي لا يُقبل بلا رقم مطابق: إغفال SN كان
+        # يمرّ فيُستخدم التوكن من أي جهاز.
+        if device.serial_number and serial != device.serial_number:
             return None
         return device
 
@@ -238,7 +277,19 @@ class CsidRegistrationView(APIView):
                 {"detail": "أدخل المفتاح الخاص أولًا — يُستخدم لتوليد طلب الشهادة (CSR)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        compliance = bool(request.data.get("compliance", True))
+        compliance = _strict_bool(request.data.get("compliance", True))
+        if compliance is None:
+            return Response(
+                {"detail": "قيمة compliance يجب أن تكون true أو false."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # شهادة الامتثال لا تحلّ محل شهادة إنتاج قائمة: طلب امتثال بعد
+        # الإنتاج كان يستبدل شهادة الإنتاج وسرّها بشهادة امتثال صامتة.
+        if compliance and settings_obj.environment == settings_obj.Environment.PRODUCTION:
+            return Response(
+                {"detail": "الربط في بيئة الإنتاج — لا يمكن تسجيل شهادة امتثال فوق شهادة الإنتاج."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         from .clients import TransportError, ZatcaClient, generate_csr
         from .crypto import CryptoError
 
@@ -256,9 +307,23 @@ class CsidRegistrationView(APIView):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         # تُحفظ الشهادة والسرّ مشفّرين؛ الرد يعيد الحالة فقط بلا أي سر.
+        # البيئة تتبع الشهادة المسجَّلة: امتثال ثم إنتاج، لا العكس.
         settings_obj.certificate = result["certificate"]
         settings_obj.client_secret = result["secret"]
-        settings_obj.save(update_fields=["certificate", "client_secret", "updated_at"])
+        # شهادة الامتثال شهادة اختبار، وشهادة الإنتاج شهادة إنتاج.
+        settings_obj.environment = (
+            settings_obj.Environment.SANDBOX if compliance else settings_obj.Environment.PRODUCTION
+        )
+        settings_obj.save(update_fields=["certificate", "client_secret", "environment", "updated_at"])
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="integration_settings",
+            object_id=settings_obj.pk,
+            label=f"تسجيل شهادة ربط (CSID) — {'امتثال' if compliance else 'إنتاج'}",
+            details={"environment": settings_obj.environment, "request_id": result.get("request_id", "")},
+        )
         return Response(
             {
                 "status": "ok",
@@ -319,7 +384,14 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Read
         invoice, error = self._invoice(request)
         if error:
             return error
-        record, payload = payload_preview(invoice, authority=request.data.get("authority") or None)
+        authority = request.data.get("authority") or None
+        # جهة غير معروفة كانت ترمي KeyError (500)؛ الآن 400 برسالة.
+        if authority is not None and authority not in ("eta", "zatca"):
+            return Response({"detail": "الجهة يجب أن تكون eta أو zatca."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            record, payload = payload_preview(invoice, authority=authority)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(
             {
                 "record": EInvoiceRecordSerializer(record).data,
@@ -609,7 +681,12 @@ class RawPunchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyMo
             return Response({"detail": "اختر الموظف."}, status=status.HTTP_400_BAD_REQUEST)
         from hr.models import Employee
 
-        employee = Employee.objects.filter(pk=employee_id, company=punch.company).first()
+        # نطاق الفرع: مستخدم محدود بفرع لا يربط بصمة بموظف فرع آخر.
+        employees = Employee.objects.filter(pk=employee_id, company=punch.company)
+        branch = branch_from_request(request)
+        if branch is not None:
+            employees = employees.filter(branch=branch)
+        employee = employees.first()
         if employee is None:
             return Response({"detail": "الموظف غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
         try:

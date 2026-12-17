@@ -312,7 +312,16 @@ def create_fund(
 
 @transaction.atomic
 def add_expense(
-    fund, *, expense_account, amount, description, receipt_ref, expense_date=None, created_by=None, branch=None
+    fund,
+    *,
+    expense_account,
+    amount,
+    description,
+    receipt_ref,
+    expense_date=None,
+    created_by=None,
+    branch=None,
+    cost_center=None,
 ) -> PettyCashExpense:
     """مصروف من الصندوق — يُرحَّل فورًا (مدين المصروف / دائن 1020).
 
@@ -367,6 +376,7 @@ def add_expense(
         expense_account=expense_account,
         amount=amount,
         receipt_ref=receipt_ref,
+        cost_center=cost_center,
         created_by=created_by,
     )
     expense.journal = post_journal(
@@ -374,7 +384,13 @@ def add_expense(
         entry_date=expense_date,
         description=f"مصروف صندوق {locked.name} — {str(description).strip()}",
         lines=[
-            {"account": expense_account, "debit": amount, "credit": ZERO, "description": str(receipt_ref).strip()},
+            {
+                "account": expense_account,
+                "debit": amount,
+                "credit": ZERO,
+                "description": str(receipt_ref).strip(),
+                "cost_center": cost_center,
+            },
             {
                 "account": _petty_cash_account(locked.company),
                 "debit": ZERO,

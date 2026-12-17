@@ -18,7 +18,7 @@ from .serializers import (
     PriceListSerializer,
     ResolvePriceSerializer,
 )
-from .services import resolve_price
+from .services import price_list_usage, resolve_price
 
 READ = ("price_lists", "view")
 
@@ -74,6 +74,31 @@ class PriceListViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Model
             price_list.save(update_fields=["is_default"])
         return Response(PriceListSerializer(price_list).data)
 
+    def destroy(self, request, *args, **kwargs):
+        """حذف قائمة أسعار مربوطة بمستندات أو شركاء ممنوع.
+
+        كل روابط `price_list` بـ`SET_NULL`: الحذف كان يفكّ الربط بصمت،
+        فتعود الفاتورة/العميل للتسعير الافتراضي بلا أي إشعار — تغيير سعر
+        مستقبلي لا يراه أحد. القائمة المستخدمة تُعطَّل (is_default=False)
+        أو تُفرَّغ بدل حذفها.
+        """
+        self.assert_company_wide_write("حذف قوائم الأسعار")
+        price_list = self.get_object()
+        usage = price_list_usage(price_list)
+        if usage:
+            parts = "، ".join(f"{label} {count}" for label, count in usage.items())
+            return Response(
+                {
+                    "detail": (
+                        f"القائمة مستخدمة ({parts}) — حذفها يفكّ الربط بصمت ويغيّر تسعير مستندات قائمة. "
+                        "أزل الربط أو أوقف القائمة بدل حذفها."
+                    ),
+                    "usage": usage,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
     @action(detail=True, methods=["post"], url_path="lines")
     def add_line(self, request, pk=None):
         """إضافة بند واحد لقائمة (منتج + سعر + حد أدنى + صلاحية)."""
@@ -86,8 +111,12 @@ class PriceListViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Model
             return Response({"detail": "المنتج من شركة أخرى."}, status=status.HTTP_400_BAD_REQUEST)
         # نفس المنتج بنفس الحد الأدنى مكرر في القائمة نفسها: قيد فريد في
         # الموديل كان يرد IntegrityError (500). هنا 400 برسالة واضحة.
+        # التكرار يُفحص بنفس مفتاح قيد الموديل: (منتج، حد أدنى، تاريخ سريان).
+        # بلا تاريخ السريان كان البند المجدول الثاني لنفس المنتج والحد
+        # الأدنى يُرفض رغم أن الموديل يسمح به (سعر لاحق).
         min_quantity = serializer.validated_data.get("min_quantity")
-        duplicate = price_list.lines.filter(product=product)
+        valid_from = serializer.validated_data.get("valid_from")
+        duplicate = price_list.lines.filter(product=product, valid_from=valid_from)
         if min_quantity is not None:
             duplicate = duplicate.filter(min_quantity=min_quantity)
         if duplicate.exists():

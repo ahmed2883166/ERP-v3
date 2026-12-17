@@ -105,8 +105,15 @@ class EInvoiceBranchScopeTests(BranchScopeBase):
             client_secret="secret",
         )
         settings_obj.save()
-        self.record_1 = self._preview(self.invoice_1)["record"]["id"]
-        self.record_2 = self._preview(self.invoice_2)["record"]["id"]
+        # السجل يُنشأ صراحةً: المعاينة صارت **قراءة فقط** (مراجعة 16 ديسمبر،
+        # بند 4) — كانت تنشئ السجل بصلاحية قراءة. المعاينة نفسها تُستدعى
+        # للتأكد من عملها، والسجل من مسار الإنشاء الرسمي.
+        from integrations.services import ensure_record
+
+        self._preview(self.invoice_1)
+        self._preview(self.invoice_2)
+        self.record_1 = ensure_record(SalesInvoice.objects.get(pk=self.invoice_1)).pk
+        self.record_2 = ensure_record(SalesInvoice.objects.get(pk=self.invoice_2)).pk
 
     def _invoice(self, branch):
         self.as_user(self.admin)

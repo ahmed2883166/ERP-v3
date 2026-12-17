@@ -149,7 +149,9 @@ class ZakatTests(TestCase):
             "/api/integrations/zakat-returns/",
             {
                 "period_start": "2026-01-01",
-                "period_end": "2026-12-31",
+                # فترة منتهية: اعتماد إقرار عن فترة لم تنته بعد مرفوض
+                # (مراجعة 16 ديسمبر، بند 7) — التاريخ وحده تغيّر.
+                "period_end": "2026-11-30",
                 "equity": "1000000",
                 "long_term_liabilities": "200000",
                 "provisions": "50000",
@@ -182,7 +184,7 @@ class ZakatTests(TestCase):
         obj = ZakatReturn(
             company=self.company,
             period_start=datetime.date(2026, 1, 1),
-            period_end=datetime.date(2026, 12, 31),
+            period_end=datetime.date(2026, 11, 30),
             equity=Decimal("100"),
             fixed_assets=Decimal("500"),
         )

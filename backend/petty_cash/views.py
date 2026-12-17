@@ -172,6 +172,16 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             account = ChartOfAccount.objects.get(pk=request.data.get("expense_account"), company=company)
         except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "حساب مصروف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        # مركز التكلفة اختياري (16 ديسمبر): يُمرَّر لقيد المصروف، ومقيّد بشركة
+        # الطلب — مركز من شركة أخرى يُرفض بلا كشف وجوده.
+        cost_center = None
+        raw_cost_center = request.data.get("cost_center")
+        if raw_cost_center not in (None, ""):
+            from cost_centers.models import CostCenter
+
+            cost_center = CostCenter.objects.filter(pk=raw_cost_center, company=company).first()
+            if cost_center is None:
+                return Response({"detail": "مركز تكلفة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         expense = add_expense(
             fund,
             expense_account=account,
@@ -181,6 +191,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             expense_date=request.data.get("expense_date"),
             created_by=request.user,
             branch=branch,
+            cost_center=cost_center,
         )
         return Response(PettyCashExpenseSerializer(expense).data, status=status.HTTP_201_CREATED)
 

@@ -17,6 +17,10 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/auth/", include("core.auth_urls")),
     path("api/setup/", include("core.setup_urls")),
+    # notifications تطبيق مساند لا موديول، فاكتشاف MODULE_APPS أدناه لا
+    # يصل إليه: بلا هذا السطر كان سجل البريد وإرسال رسالة الاختبار
+    # (وشاشتهما في الواجهة) يردّان 404.
+    path("api/notifications/", include("notifications.urls")),
 ]
 
 # مسار API لكل موديول — اكتشاف تلقائي من السجل.

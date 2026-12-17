@@ -495,7 +495,11 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
             raise ValueError("كل أوامر الفاتورة يجب أن تكون لنفس العميل والفرع.")
         if order.status != ServiceOrder.Status.DONE or order.sales_invoice_id:
             raise ValueError(f"أمر الشغل «{order.title}» ليس منفذًا غير مفوتر.")
-        if order.contract_id and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY:
+        if (
+            order.contract_id
+            and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
+            and not order.bill_outside_subscription
+        ):
             raise ValueError(f"أمر الشغل «{order.title}» مغطى باشتراك شهري — يُفوتر من دورة العقد لا منفردًا.")
         service_charge = order_service_charge(order)
         if service_charge > 0:
@@ -651,8 +655,22 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     billed = {}
     for order in orders:
         order_billed = order_material_charge(order)
+        # خارج نطاق الاشتراك: التزام أداء منفصل يُفوتر بقيمته المتفق عليها
+        # فوق قيمة الاشتراك (IFRS 15 — مقابل منفصل مقابل خدمة منفصلة).
+        if order.amount > 0 and order.bill_outside_subscription:
+            lines.append(
+                {
+                    "product": product,
+                    "quantity": Decimal("1"),
+                    "unit_price": order.amount,
+                    "description": f"أمر خارج نطاق الاشتراك — {order.title}"[:255],
+                    "tax_rate": order.tax_rate,
+                    "discount_amount": Decimal("0"),
+                }
+            )
+            order_billed += order.amount
         # أجرة الساعات لا تدخل قيمة الاشتراك الثابتة؛ تُفوتر صراحة.
-        if order.amount <= 0:
+        elif order.amount <= 0:
             hourly_charge = order_service_charge(order)
             if hourly_charge > 0:
                 lines.append(
@@ -1043,7 +1061,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         # الاشتراك، وأمر الاشتراك بلا مبلغ ثابت تُفوتر أجرة ساعاته صراحةً.
         # استثناء الأجرة لكل أوامر الاشتراك كان يعرض 0 بينما الفاتورة
         # تدرج الساعات — تقرير يخالف الفوترة.
-        service_charge_billed = (not monthly) or (order.amount or Decimal("0")) <= 0
+        service_charge_billed = (not monthly) or (order.amount or Decimal("0")) <= 0 or order.bill_outside_subscription
         estimated = order_billable_amount(order, include_service=service_charge_billed)
         unbilled_total += estimated
         unbilled.append(
@@ -1060,15 +1078,19 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         )
 
     # أوامر بمبلغ ثابت (> 0) تحت عقد اشتراك شهري: دورة العقد تغطي الخدمة
-    # بالاشتراك، والأمر لا يُفوتر منفردًا — فمبلغه الثابت لا يدخل أي
-    # فاتورة. القرار المحاسبي مفتوح (هل يُفوتر فوق الاشتراك؟)، فهذا
-    # التقرير يُظهر المال المعلّق بوضوح ولا يغيّر الفوترة نفسها.
+    # بالاشتراك، والأمر لا يُفوتر منفردًا. القرار المحاسبي (مراجعة ١٦/١٢،
+    # بند ٤٤): لا تُفوتر فوق الاشتراك — العقد الشهري هو مقابل الخدمة في
+    # الفترة، والفاتورة تُصدر مرة واحدة لقيمة الاشتراك، فإضافة مبلغ الأمر
+    # فوقها تجعل العميل يدفع مقابل الخدمة نفسها مرتين. المبلغ الثابت هنا
+    # تقييم للعمل المغطى لا مستحق على العميل، وهذا التقرير يُظهره حتى يرى
+    # المالك قيمة ما يغطيه اشتراكه ولا يُترك في عمى عن العمل غير المدفوع.
     fixed_under_subscription = []
     fixed_under_subscription_total = Decimal("0")
     fixed_orders = (
         orders.filter(
             contract__billing_mode=ServiceContract.BillingMode.MONTHLY,
             amount__gt=0,
+            bill_outside_subscription=False,
             status=ServiceOrder.Status.DONE,
             sales_invoice__isnull=True,
         )
@@ -1108,7 +1130,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "unbilled_done": unbilled,
         "unbilled_total": str(_money(unbilled_total)),
         "fixed_under_subscription_label": (
-            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر — الاشتراك يغطي الخدمة فلا تدخل أي فاتورة"
+            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر — الاشتراك يغطي الخدمة فلا تدخل أي فاتورة "
+            "(قيمة العمل المغطى، وليست مستحقة على العميل)"
         ),
         "fixed_under_subscription": fixed_under_subscription,
         "fixed_under_subscription_total": str(_money(fixed_under_subscription_total)),

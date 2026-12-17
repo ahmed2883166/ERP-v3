@@ -678,6 +678,7 @@ export function TripProfitabilityPage() {
               rowKey={() => "totals"}
               empty="لا توجد بيانات بعد."
             />
+            {report.data?.basis_note ? <p className="muted">{String(report.data.basis_note)}</p> : null}
           </Card>
 
           <Card title="ربحية كل رحلة">

@@ -35,6 +35,9 @@ import { TripProfitabilityPage } from "../logistics/trips";
 const report = {
   date_from: "",
   date_to: "",
+  basis: "two-bases",
+  basis_note:
+    "جدول «ربحية كل رحلة» يجمع كل مصروفات الرحلة حتى ما سُجّل خارج الفترة (تكلفة الرحلة كاملة)، والإجماليات مصروفات الفترة وحدها.",
   totals: {
     trips: 2,
     vehicles: 1,
@@ -115,6 +118,8 @@ describe("TripProfitabilityPage — ربحية الرحلات وتكلفة ال�
     expect(screen.getByText("4.38")).toBeInTheDocument();
     // تفاصيل المصروفات تحت إجمالي المصروفات في جدول الرحلات
     expect(screen.getByText(/وقود 1,500.00/)).toBeInTheDocument();
+    // سطر توضيح الأساسين ظاهر تحت إجمالي الفترة (قرار بند ٤٣)
+    expect(screen.getByText(/تكلفة الرحلة كاملة/)).toBeInTheDocument();
   });
 
   it("يعيد التحميل بفلتر الفترة عند تغيير التاريخ", async () => {

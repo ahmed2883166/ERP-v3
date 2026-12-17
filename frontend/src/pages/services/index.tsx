@@ -98,6 +98,7 @@ interface ServiceOrder {
   amount: string;
   hourly_rate: string;
   tax_rate: string;
+  bill_outside_subscription?: boolean;
   scheduled_date: string | null;
   checklist: { title: string; done: boolean }[];
   actual_hours: string;
@@ -811,6 +812,8 @@ export function ServiceOrdersPage() {
     tax_rate: "0",
     checklist: "",
   });
+  // خارج نطاق الاشتراك: يُفوتر بقيمته فوق الاشتراك (التزام أداء منفصل).
+  const [billOutside, setBillOutside] = useState(false);
 
   const ordersUrl = `/services/orders/?${queryString({
     company: companyId ?? 0,
@@ -868,6 +871,7 @@ export function ServiceOrdersPage() {
       tax_rate: "0",
       checklist: "",
     });
+    setBillOutside(false);
   };
 
   const startEdit = (order: ServiceOrder) => {
@@ -889,6 +893,7 @@ export function ServiceOrdersPage() {
       tax_rate: order.tax_rate,
       checklist: order.checklist.map((item) => item.title).join("\n"),
     });
+    setBillOutside(Boolean(order.bill_outside_subscription));
   };
 
   const submit = async (event: FormEvent) => {
@@ -911,6 +916,7 @@ export function ServiceOrdersPage() {
         amount: form.amount || "0",
         hourly_rate: form.hourly_rate || "0",
         tax_rate: form.tax_rate || "0",
+        bill_outside_subscription: billOutside,
       };
       if (!editing) body.checklist = form.checklist;
       const saved = editing
@@ -1142,6 +1148,21 @@ export function ServiceOrdersPage() {
             <label className="field">
               <span>نسبة الضريبة %</span>
               <input type="number" min="0" max="100" step="0.01" value={form.tax_rate} onChange={(e) => setF("tax_rate", e.target.value)} />
+            </label>
+            <label
+              className="field"
+              title="لو مفتوحة، قيمة الأمر الثابتة تُفوتر فوق قيمة الاشتراك في دورة العقد كالتزام أداء منفصل. لو مقفولة، الاشتراك يغطي الخدمة."
+            >
+              <span>خارج نطاق الاشتراك</span>
+              <span style={{ display: "flex", alignItems: "center", gap: "0.5rem", minHeight: 38 }}>
+                <input
+                  type="checkbox"
+                  checked={billOutside}
+                  onChange={(e) => setBillOutside(e.target.checked)}
+                  style={{ width: "1.05rem", height: "1.05rem", minHeight: "auto", margin: 0, flex: "0 0 auto" }}
+                />
+                <span style={{ fontSize: "0.85rem" }}>يُفوتر فوق الاشتراك</span>
+              </span>
             </label>
             <label className="field">
               <span>الوصف</span>

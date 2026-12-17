@@ -524,8 +524,6 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         buffer = io.BytesIO()
         # تصدير الموظفين يحمل رواتبهم: حدث تدقيق واحد للطلب كله (من نزّل،
         # ومتى، وكام صفًا، وفي أي نطاق) — مثل تصدير import_export وملف البنك.
-        from audit.services import log_action
-
         log_action(
             user=request.user,
             company=self.get_company(),
@@ -537,6 +535,9 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 "rows": queryset.count(),
                 "search": request.query_params.get("search", ""),
                 "status": request.query_params.get("status", ""),
+                # التصدير يحمل عمود الراتب الأساسي: يُسجَّل في الحدث حتى يُعرف
+                # من نزّل رواتب الموظفين لا مجرد من نزّل قائمة أسماء.
+                "includes_salary": True,
             },
         )
         workbook.save(buffer)

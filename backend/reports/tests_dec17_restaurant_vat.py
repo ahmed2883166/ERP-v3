@@ -123,7 +123,9 @@ class RestaurantVatMonthTests(TestCase):
         self._return(order, datetime.date(2027, 1, 25))
         jan = sales_tax(self.company, *self._month(2027, 1))
         self.assertEqual(jan["output"]["restaurant_returns"], 1)
-        self.assertEqual(Decimal(jan["output"]["restaurant_returns_tax"]), Decimal("14.00"))
+        # الإشارة سالبة: المرتجع يُخصم من ضريبة الشهر بعد تثبيت قراءته من
+        # الدفتر داخل شهره (نفس ما يثبته tests_dec17_restaurant_ledger_keys).
+        self.assertEqual(Decimal(jan["output"]["restaurant_returns_tax"]), Decimal("-14.00"))
         self.assertEqual(Decimal(jan["output"]["net_output_tax"]), Decimal("14.00"))
 
     def test_vat_return_matches_the_2100_balance_of_the_month(self):

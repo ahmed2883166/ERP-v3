@@ -284,6 +284,11 @@ class Employee(CompanyScopedModel):
         # البصمة تُشتق من القيمة الصريحة في كل حفظ: لا تبقى قديمة بعد تعديل
         # الرقم، ولا تُحسب في أي مسار كتابة آخر.
         self.national_id_bidx = blind_index(self.national_id)
+        # حفظ انتقائي للرقم وحده كان يترك البصمة القديمة في القاعدة (الحقل
+        # غير مشمول في update_fields)، فيضيع البحث بالرقم الجديد.
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and "national_id" in update_fields:
+            kwargs["update_fields"] = tuple(update_fields) + ("national_id_bidx",)
         if not self.currency_id and self.company_id:
             self.currency_id = self.company.currency_id
         if self.pk:

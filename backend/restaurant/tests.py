@@ -56,25 +56,27 @@ class RestaurantDemoModuleTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
-    def test_registry_declares_restaurant_as_demo(self):
-        self.assertTrue(REGISTRY_BY_CODE["restaurant"].get("is_demo"))
+    def test_registry_declares_restaurant_as_a_real_activity(self):
+        # restaurant is a full activity now: it posts sales, VAT, treasury and COGS
+        # (deep review section 1) — it is no longer an example module.
+        self.assertFalse(REGISTRY_BY_CODE["restaurant"].get("is_demo"))
         activity = next(a for a in ACTIVITIES if a["code"] == "restaurant")
-        self.assertTrue(activity.get("is_demo"))
-        self.assertIn("مثال", activity["name_ar"])
+        self.assertFalse(activity.get("is_demo"))
+        self.assertNotIn("مثال", activity["name_ar"])
 
-    def test_modules_api_declares_restaurant_as_demo(self):
+    def test_modules_api_does_not_mark_restaurant_as_demo(self):
+        # restaurant posts real accounting (section 1) — no demo flag.
         resp = self.client.get("/api/modules/available/")
         self.assertEqual(resp.status_code, 200, resp.content)
         rows = {row["code"]: row for row in resp.data}
-        self.assertTrue(rows["restaurant"]["is_demo"])
-        # موديول حقيقي لا يُعلَّم كمثال.
+        self.assertFalse(rows["restaurant"].get("is_demo"))
         self.assertFalse(rows["retail"]["is_demo"])
 
-    def test_activity_api_declares_demo_flag(self):
+    def test_activity_api_does_not_mark_restaurant_as_demo(self):
         resp = self.client.get("/api/modules/activities/")
         self.assertEqual(resp.status_code, 200, resp.content)
         rows = {row["code"]: row for row in resp.data}
-        self.assertTrue(rows["restaurant"]["is_demo"])
+        self.assertFalse(rows["restaurant"].get("is_demo"))
         self.assertFalse(rows["retail"]["is_demo"])
 
     def test_paid_order_posts_receipt_and_journal_once(self):

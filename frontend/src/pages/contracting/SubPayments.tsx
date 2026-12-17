@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
@@ -32,7 +33,7 @@ export default function SubPaymentsPage() {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [contract, setContract] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch, defaultBranch] = useDefaultBranch();
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [paymentDate, setPaymentDate] = useState(today());
   const [amount, setAmount] = useState("");
@@ -73,7 +74,7 @@ export default function SubPaymentsPage() {
         notes: notes || "",
       });
       setContract("");
-      setBranch("");
+      setBranch(defaultBranch);
       setTreasuryAccount("");
       setPaymentDate(today());
       setAmount("");

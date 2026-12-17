@@ -9,7 +9,6 @@ import {
   apiPostNoBody,
   companyIdOf,
   fmtMoney,
-  getActiveBranch,
   resolvePrice,
   type Branch,
   type Invoice,
@@ -21,6 +20,7 @@ import {
   type TreasuryAccount,
 } from "../api";
 import { useAuth } from "../auth";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { usePermissions } from "../permissions";
 import { AttachmentsCard } from "../components/Attachments";
 import {
@@ -149,11 +149,7 @@ export default function InvoicesPage() {
   const [notes, setNotes] = useState("");
   // شاشة الإنشاء تبدأ بالفرع النشط من الترويسة (كانت «— اختر الفرع —»
   // فالمستخدم يختار فرعًا كل مرة، وقد يحفظ على غير الفرع الذي يعمل عليه).
-  const [branch, setBranch] = useState(() => {
-    const active = getActiveBranch();
-    if (active && active !== "all") return active;
-    return user?.branch ? String(user.branch) : "";
-  });
+  const [branch, setBranch] = useDefaultBranch();
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [currency, setCurrency] = useState("");

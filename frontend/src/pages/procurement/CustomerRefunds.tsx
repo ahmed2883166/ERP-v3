@@ -1,6 +1,7 @@
 // استرداد نقدي للعملاء (البند 6): مستند مستقل مرتبط بإيصال تحصيل —
 // صرف خزينة مقابل العملاء (1100)، لا إيصال سالب ولا قيد يدوي.
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -39,7 +40,7 @@ export default function CustomerRefundsPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [customer, setCustomer] = useState("");
   const [receiptId, setReceiptId] = useState("");
   const [treasury, setTreasury] = useState("");

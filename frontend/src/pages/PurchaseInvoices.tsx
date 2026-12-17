@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -111,7 +112,7 @@ export default function PurchaseInvoicesPage() {
     null,
   );
   const [supplier, setSupplier] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch, defaultBranch] = useDefaultBranch();
   const [invoiceDate, setInvoiceDate] = useState(today());
   // تاريخ الاستحقاق: فارغ = يحدده الخادم من شروط دفع المورد.
   const [dueDate, setDueDate] = useState("");
@@ -212,7 +213,7 @@ export default function PurchaseInvoicesPage() {
     setSupplier(String(po.supplier ?? ""));
     // فرع الفاتورة = فرع أمر الشراء (تفريغه كان يترك الفاتورة على فرع
     // المستخدم، وقد يختلف عن فرع الأمر).
-    setBranch(po.branch ? String(po.branch) : "");
+    setBranch(po.branch ? String(po.branch) : defaultBranch);
     setLines(
       (po.lines ?? [])
         .map((l) => ({

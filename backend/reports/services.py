@@ -4037,11 +4037,26 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
     المصدر هو الدفتر لا المستند: مجموع (دائن − مدين) على 2100 في قيود
     الخزينة التابعة لطلب/مرتجع/إلغاء طلب مطعم داخل الفترة. بذلك يدخل
     القبض والمرتجع والإلغاء بنفس إشاراتها في الدفتر، بلا حساب مكرر.
+
+    المفاتيح الإضافية كلها من نفس القيود لا من المستندات:
+    ``orders`` و``returns`` أعداد مستندات مختلفة ظاهرة في القيود،
+    و``subtotal`` إيراد 4000 في القيود نفسها (الطلب يرحّل الإيراد على
+    4000 والضريبة على 2100 في قيد واحد)، و``returns_tax`` الجزء الضريبي
+    من قيود المرتجعات والإلغاءات.
     """
     from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
     from treasury.models import TreasuryTransaction
 
+    empty = {
+        "count": 0,
+        "orders": 0,
+        "returns": 0,
+        "subtotal": ZERO,
+        "tax": ZERO,
+        "returns_tax": ZERO,
+    }
     account = get_or_create_account(company, "2100")
+    revenue = get_or_create_account(company, "4000")
     transactions = TreasuryTransaction.objects.filter(company=company).filter(
         Q(restaurant_order__isnull=False)
         | Q(restaurant_order_return__isnull=False)
@@ -4052,21 +4067,49 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
     # القيد مرتبط بالحركة بعمود المفتاح لا بوسم المصدر: قيود الخزينة
     # تُوسم source_type="treasury_transaction" بلا source_id، فالربط من
     # الحركة إلى قيدها (journal_entry_id) هو الطريق الصحيح.
-    entry_ids = [eid for eid in transactions.values_list("journal_entry_id", flat=True) if eid]
+    rows = list(transactions.values("id", "journal_entry_id", "restaurant_order", "restaurant_order_return"))
+    entry_ids = sorted({row["journal_entry_id"] for row in rows if row["journal_entry_id"]})
     if not entry_ids:
-        return {"count": 0, "tax": ZERO}
-    totals = JournalLine.objects.filter(
-        entry__company=company,
-        entry__status__in=EFFECTIVE_STATUSES,
-        entry_id__in=entry_ids,
-        # تاريخ القيد هو تاريخ الحركة: ضريبة الشهر تدخل شهرها وحده.
-        entry__entry_date__gte=date_from,
-        entry__entry_date__lte=date_to,
-        account=account,
-    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+        return empty
+    # المرتجع والإلغاء لهما إشارة معاكسة في الدفتر، ويُفصلان هنا للعرض.
+    reversing_entries = {
+        row["journal_entry_id"]
+        for row in rows
+        if row["journal_entry_id"] and (row["restaurant_order_return"] or not row["restaurant_order"])
+    }
+    totals = (
+        JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            entry_id__in=entry_ids,
+            # تاريخ القيد هو تاريخ الحركة: ضريبة الشهر تدخل شهرها وحده.
+            entry__entry_date__gte=date_from,
+            entry__entry_date__lte=date_to,
+            account_id__in=[account.pk, revenue.pk],
+        )
+        .values("entry_id", "account_id")
+        .annotate(credit=Sum("credit"), debit=Sum("debit"))
+    )
+    in_period = set()
+    tax = ZERO
+    subtotal = ZERO
+    returns_tax = ZERO
+    for row in totals:
+        in_period.add(row["entry_id"])
+        net = (row["credit"] or ZERO) - (row["debit"] or ZERO)
+        if row["account_id"] == account.pk:
+            tax += net
+            if row["entry_id"] in reversing_entries:
+                returns_tax += net
+        else:
+            subtotal += net
     return {
         "count": len(entry_ids),
-        "tax": (totals["credit"] or ZERO) - (totals["debit"] or ZERO),
+        "orders": len({row["restaurant_order"] for row in rows if row["restaurant_order"]}),
+        "returns": len({row["restaurant_order_return"] for row in rows if row["restaurant_order_return"]}),
+        "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
+        "tax": tax.quantize(CENT, rounding=ROUND_HALF_UP),
+        "returns_tax": returns_tax.quantize(CENT, rounding=ROUND_HALF_UP),
     }
 
 
@@ -4116,7 +4159,11 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             # ضريبة طلبات المطعم: تُرحَّل إلى 2100 بقيد خزينة، فتُقرأ من
             # الدفتر داخل شهرها لا كرصيد افتتاحي في الشهر التالي.
             "restaurant_orders": restaurant["count"],
+            "restaurant_orders_distinct": restaurant["orders"],
+            "restaurant_returns": restaurant["returns"],
+            "restaurant_subtotal": _money(restaurant["subtotal"]),
             "restaurant_tax": _money(restaurant["tax"]),
+            "restaurant_returns_tax": _money(restaurant["returns_tax"]),
             "net_output_tax": _money(output_tax),
         },
         "input": {

@@ -15,6 +15,7 @@ from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
     CompanyWideWriteMixin,
+    can_view_all_branches,
     fill_branch,
     write_branch_from_request,
 )
@@ -121,12 +122,36 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def _default_branch_for_company_wide_user(self, serializer):
+        """صاحب «كل الفروع» بلا فرع نشط: يُنسب الطلب لفرع الشركة الرئيسي.
+
+        الموديول بلا شاشة بعد، فلا حقل فرع يختاره المستخدم؛ وكان fill_branch
+        يرد 400 «اختر الفرع» فيقف إنشاء الطلبات لصاحب كل الفروع وهو لا يملك
+        وسيلة لإرسال فرع. الفرع الرئيسي هو فرع إعداد الشركة، والقبض يقع في
+        خزينته؛ ومن أرسل فرعًا أو كان مقيّدًا بفرع فسلوكه كما هو (لا يُملأ له
+        شيء هنا).
+        """
+        if serializer.validated_data.get("branch") is not None or self.get_active_branch() is not None:
+            return
+        company = self.get_company()
+        if company is None or not can_view_all_branches(self.request.user, company):
+            return
+        from core.models import Branch
+
+        branch = (
+            Branch.objects.filter(company=company, is_main=True).order_by("id").first()
+            or Branch.objects.filter(company=company).order_by("id").first()
+        )
+        if branch is not None:
+            serializer.validated_data["branch"] = branch
+
     def perform_create(self, serializer):
         # طلب يُنشأ بحالة نهائية يتخطى مسار الحالة كله (وبدون أي أثر
         # انتقال) — الإنشاء يبدأ من حالة غير نهائية.
         requested_status = serializer.validated_data.get("status", RestaurantOrder.Status.PENDING)
         if requested_status in (RestaurantOrder.Status.PAID, RestaurantOrder.Status.CANCELLED):
             raise ValidationError({"status": "لا يُنشأ طلب بحالة نهائية (مدفوع/ملغي) — ابدأ بقيد الانتظار."})
+        self._default_branch_for_company_wide_user(serializer)
         fill_branch(serializer, self)
         # الطلب يُقبض في خزينة فرعه وقت الدفع، فبلا فرع لا مسار للقبض.
         if serializer.validated_data.get("branch") is None:

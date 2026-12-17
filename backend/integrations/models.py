@@ -47,6 +47,11 @@ class IntegrationSettings(models.Model):
     certificate = EncryptedCharField("الشهادة الرقمية", max_length=8192, blank=True)
     private_key = EncryptedCharField("المفتاح الخاص", max_length=8192, blank=True)
     api_base_url = models.URLField("عنوان خدمة الربط", blank=True)
+    # توكن ETA المؤقت: يُخزَّن مشفّرًا مع وقت انتهائه، ويُعاد استخدامه حتى
+    # قرب انتهائه بدل طلب توكن جديد مع كل إرسال (توثيق ETA يعدّ ذلك نمطًا
+    # خاطئًا صريحًا). لا يُعاد في أي رد API.
+    eta_access_token = EncryptedCharField("توكن ETA المؤقت", max_length=4096, blank=True)
+    eta_token_expires_at = models.DateTimeField("انتهاء توكن ETA", null=True, blank=True)
     # معرّف جهاز/وحدة الفوترة عند ZATCA (EGS) عند توفره.
     device_id = models.CharField("معرّف الجهاز", max_length=128, blank=True)
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)

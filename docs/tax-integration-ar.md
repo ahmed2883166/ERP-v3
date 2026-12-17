@@ -2,7 +2,7 @@
 
 هذا المستند يشرح ما نُفِّذ فعليًا في موديول `integrations`، وما يعمل بلا أي شهادة، وما يتوقف على شهادة أو موافقة من الجهة، وكيف تُجرَّب المنظومة على بيئة الاختبار (sandbox).
 
-الحالة: الفرع `feat/tax-integration`، بلا دمج وبلا Pull Request.
+الحالة (١٧ ديسمبر ٢٠٢٦): الشغل على `main` عند `b63eb61` + باتش الإكمال (توكن ETA، قايمة المرفوضة، إعادة الإرسال).
 
 ---
 
@@ -15,7 +15,7 @@
 | الوظيفة | الدالة | ملاحظة |
 | --- | --- | --- |
 | بصمة SHA-256 بترميز base64 | `sha256_b64` | تُستخدم في البصمة وبصمة المستند |
-| تطبيع مبسّط لمستند UBL | `canonicalize_xml` | نزع مسافات بينية + ترتيب سمات |
+| تطبيع C14N 1.1 لمستند UBL | `canonicalize_xml` | عبر `canonical.py`: إعلانات xmlns في موضعها، سمات مرتّبة، تهريب حسب المواصفة، التعليقات تُهمل |
 | بصمة الفاتورة السعودية | `zatca_invoice_hash` | تُحسب بعد استبعاد كتلة التوقيع |
 | توقيع ECDSA / RSA | `sign_digest` / `verify_digest` | النوع يتبع المفتاح نفسه |
 | الختم التشفيري | `sign_zatca_invoice` / `stamp_zatca_invoice` | SignedInfo بمرجعين + XAdES SignedProperties + التوقيع على SignedInfo |
@@ -33,7 +33,16 @@
 
 كل نداء شبكة يمرّ عبر `Transport`. الافتراضي `UrllibTransport` (مكتبة بايثون القياسية، بلا اعتمادية جديدة)، والاختبارات تحقن نقلًا وهميًا فلا تلمس الشبكة.
 
-- **`EtaClient`** (مصر): توكن OAuth2 بـ`client_credentials` من `/connect/token`، ثم `POST /api/v1.0/documentsubmissions` مع الختم الإلكتروني. يقرأ `acceptedDocuments` و`rejectedDocuments` ويعيد حالة موحّدة.
+- **`EtaClient`** (مصر): توكن OAuth2 بـ`client_credentials` من `/connect/token` على **خدمة الهوية** (منفصلة عن مضيف الـAPI)، ثم `POST /api/v1.0/documentsubmissions` مع الختم الإلكتروني. يقرأ `acceptedDocuments` و`rejectedDocuments` ويعيد حالة موحّدة.
+  - **التوكن يُخزَّن ويُعاد استخدامه:** يُحفظ مشفّرًا في `IntegrationSettings.eta_access_token` مع وقت انتهائه `eta_token_expires_at`، ويُجدَّد تلقائيًا قبل انتهائه بدقيقتين (الهامش `ETA_TOKEN_REFRESH_MARGIN`)، ويُسقط عند رد 401 (مع إعادة محاولة واحدة) وعند تغيير بيانات الاعتماد أو البيئة. لا يظهر في أي رد API.
+  - الأساس من توثيق ETA: `expires_in` قيمته المعلنة ٣٦٠٠ ثانية (ساعة) — https://sdk.invoicing.eta.gov.eg/api/01-login-as-taxpayer-system/ (قسم Outputs وAdditional Considerations)، وتخزين التوكن وطلب توكن مع كل نداء «نمط خاطئ» — https://sdk.invoicing.eta.gov.eg/integrationpractices/ (Common Integration Anti-patterns، البند ١).
+  - عناوين البيئات (من جدول URL/Environment في https://sdk.invoicing.eta.gov.eg/faq/):
+    | | اختبار (PreProd) | إنتاج (Prod) |
+    | --- | --- | --- |
+    | خدمة الهوية (التوكن) | `https://id.preprod.eta.gov.eg` | `https://id.eta.gov.eg` |
+    | خدمة الـAPI (المستندات) | `https://api.preprod.invoicing.eta.gov.eg` | `https://api.invoicing.eta.gov.eg` |
+    | بوابة التسجيل | `https://profile.preprod.eta.gov.eg` | `https://profile.eta.gov.eg` |
+    | بوابة الفوترة | `https://preprod.invoicing.eta.gov.eg` | `https://invoicing.eta.gov.eg` |
 - **`ZatcaClient`** (السعودية): طلب CSID للامتثال `/compliance` ثم الإنتاج `/production/csids` بالـOTP، وإخلاء `/invoices/clearance/single` أو إبلاغ `/invoices/reporting/single` مع المصادقة الأساسية `CSID:secret` و`Accept-Version: V2`.
 - `generate_csr`: توليد CSR موقع بالمفتاح الخاص لإرساله مع الـOTP.
 
@@ -79,6 +88,8 @@
 
 ---
 
+> خطوات تسجيل المنشأة عند ETA والحصول على Client ID/Secret وشهادة الختم: `docs/eta-registration-ar.md`.
+
 ## ٤. خطوات التشغيل على بيئة الاختبار
 
 ### تجهيز الإعدادات
@@ -112,7 +123,7 @@
 
 1. **التطبيع صار C14N 1.1 حقيقيًا** (`canonical.py`) — إعلانات xmlns في موضعها، سمات مرتّبة، تهريب حسب المواصفة، والتعليقات تُهمل. البصمة ثابتة مهما اختلف ترتيب السمات أو المسافات.
 2. **XAdES مكتمل البنية** — `SignedProperties` مع `SigningTime` وبصمة الشهادة والمُصدر والرقم التسلسلي، و`SignedInfo` بمرجعين (بيانات الفاتورة + خصائص التوقيع)، والتوقيع على `SignedInfo` المطبَّع لا على البصمة وحدها.
-3. **CSR لا يحوي امتدادات قالب ZATCA** (القالب الصناعي واسم الجهاز) — يُضاف عند التسجيل الرسمي.
+3. **CSR يحوي امتدادات قالب ZATCA** (`generate_zatca_csr`: القالب في SAN والخصائص الثلاث — نوع الفاتورة والعنوان والنشاط — في الاسم)، لكن **قبول الجهة له غير مُختبر** بدون شهادة حقيقية.
 4. **إعادة المحاولة تحتاج مجدولًا خارجيًا** — الأمر `process_einvoice_queue` جاهز، لكن جدولته (cron) مسؤولية تشغيل الخادم.
 5. **شاشة التجربة بسيطة** — تعرض الحمولة وتتيح تسجيل CSID؛ لا تحاكي ردود الجهة.
 
@@ -140,6 +151,14 @@ python manage.py process_einvoice_queue --dry-run
 
 يستهلك الطلبات في الانتظار، والفاشلة التي حلّ موعد `next_retry_at`، ويتخطى الفاشلة بلا موعد (تحتاج تدخلًا بشريًا). يُشغَّل من cron كل ٥–١٥ دقيقة.
 
+## ٥-ج. الفواتير المرفوضة وإعادة الإرسال
+
+رفض الهيئة يُخزَّن على السجل نفسه (`EInvoiceRecord.status = rejected` والسبب في `last_error`) وفي الطلب (`EInvoiceSubmission.error`)، فالفاتورة تبقى في قايمة المرفوضة قابلة للإصلاح.
+
+- `GET /api/integrations/einvoice-records/?status=rejected` — قايمة المرفوضة (حالة غير معروفة ترجع ٤٠٠ لا قايمة فارغة).
+- `POST /api/integrations/einvoice-records/{id}/resubmit/` بصلاحية `tax:manage` — يبني **حمولة جديدة** من بيانات الفاتورة الحالية ويضيف طلبًا جديدًا للصندوق. الحمولة القديمة تخصّ الفاتورة قبل الإصلاح، فإعادة إرسالها كما هي تعيد نفس الرفض. الإجراء يرفض غير المرفوضة بـ٤٠٠.
+- من الشاشة: زر «عرض المرفوضة فقط» فوق جدول السجلات، وعمود «سبب الرفض / آخر خطأ»، وزر «أعد الإرسال» على الصف المرفوض لمن يملك `tax:manage`.
+
 ## ٦. الاختبارات
 
 - `backend/integrations/tests_tax_crypto.py` — ١٧ اختبارًا: البصمة، الختم، QR، الختم المصري، الشهادة التجريبية.
@@ -147,7 +166,9 @@ python manage.py process_einvoice_queue --dry-run
 - كل النداءات عبر نقل وهمي: **صفر اتصال شبكي**.
 - `tests_tax_integration.py` تشمل أيضًا تسجيل CSID من الـAPI وأمر إعادة المحاولة.
 - `tests_tax_canonical.py` — ١٢ اختبارًا للتطبيع C14N 1.1 وثبات البصمة.
-- الموديول كاملًا: ١٠٠ اختبار تمر.
+- `tests_eta_token.py` — ١١ اختبارًا لدورة حياة التوكن: توكن واحد يخدم إرسالين، تجاهل التوكن قرب الانتهاء، احترام `expires_in`، القيمة الافتراضية عند غيابه، 401 يجدد مرة واحدة، 401 بعد التجديد يفشل بلا إعادة، تغيير الاعتماد يسقط التوكن، عدم تسرب التوكن في الرد، والتوكن من خدمة الهوية لا من مضيف الـAPI.
+- `tests_einvoice_resubmit.py` — ٥ اختبارات: تخزين سبب الرفض، فلتر المرفوضة، رفض الحالة غير المعروفة، إعادة إرسال بحمولة جديدة، ورفض إعادة الإرسال لغير المرفوضة.
+- الموديول كاملًا: ١٠٠+ اختبار تمر.
 
 ## ٧. الخطوة التالية
 

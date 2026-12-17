@@ -117,6 +117,8 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             "procurement/supplier-refunds/new": "/api/procurement/supplier-refunds/",
             "purchasing/branch-policies/new": "/api/purchasing/branch-purchase-policies/",
             "purchasing/goods-receipts/new": "/api/purchasing/goods-receipts/",
+            "foreigntrade/lcs/new": "/api/foreigntrade/letters-of-credit/",
+            "foreigntrade/shipments/new": "/api/foreigntrade/shipments/",
             "purchasing/invoices/new": "/api/purchasing/invoices/",
             "purchasing/orders/new": "/api/purchasing/orders/",
             "purchasing/payments/new": "/api/purchasing/payments/",

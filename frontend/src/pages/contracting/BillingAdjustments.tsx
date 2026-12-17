@@ -1,6 +1,7 @@
 import { useContractingLookups } from "./shared";
 import { PageHeader } from "../../components/ui";
 import { useEffect, useState, type FormEvent } from "react";
+import { useBusyGuard } from "../../hooks/useBusyGuard";
 import {
   apiDelete,
   apiGet,
@@ -25,6 +26,8 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
   const [form, setForm] = useState({ customer: "", name: "", kind: "ADDITION", calc_type: "FIXED", value: "", account: "", tax_rate: "0", apply_by_default: true, is_active: true, sort_order: "0" });
   const [editingId, setEditingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // بند ٦٦: بند المستخلص كان يُضاف مرتين بضغطتين.
+  const { busy, guard } = useBusyGuard();
   const reload = () => {
     if (!companyId) return;
     const q = `company=${companyId}${customerFilter ? `&customer=${customerFilter}` : ""}`;
@@ -52,12 +55,12 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
       value: form.value === "" ? 0 : Number(form.value),
       tax_rate: form.tax_rate === "" ? 0 : Number(form.tax_rate),
     };
-    void run(async () => {
+    void guard(() => run(async () => {
       if (editingId) await apiPatch(`/contracting/invoice-adjustment-items/${editingId}/`, payload);
       else await apiPost("/contracting/invoice-adjustment-items/", payload);
       setEditingId(null);
       setForm({ customer: customerFilter, name: "", kind: "ADDITION", calc_type: "FIXED", value: "", account: "", tax_rate: "0", apply_by_default: true, is_active: true, sort_order: "0" });
-    });
+    }));
   };
   return (
     <Card>
@@ -121,7 +124,9 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
         <label className="field"><span>الترتيب</span><input type="number" step="1" value={form.sort_order} onChange={(e) => setForm({ ...form, sort_order: e.target.value })} /></label>
         <label><input type="checkbox" checked={form.apply_by_default} onChange={(e) => setForm({ ...form, apply_by_default: e.target.checked })} /> يُطبق افتراضيًا</label>
         <label><input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} /> نشط</label>
-        <button className="btn btn-primary" type="submit">{editingId ? "حفظ التعديل" : "إضافة البند"}</button>
+        <button className="btn btn-primary" type="submit" disabled={busy}>
+          {busy ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "إضافة البند"}
+        </button>
         {editingId && <button type="button" className="btn btn-outline-secondary" onClick={() => setEditingId(null)}>إلغاء</button>}
       </form>
         </>

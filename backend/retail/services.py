@@ -256,11 +256,37 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     )
 
 
+def _invoice_posted_rate(invoice: SalesInvoice) -> Decimal | None:
+    """سعر الصرف الذي رُحّلت به الفاتورة، مقروءًا من قيدها لا من حقلها.
+
+    `exchange_rate` على الفاتورة حقل قابل للتعديل بعد الترحيل (تحديث سعر
+    العملة، تصحيح يدوي)، وقراءته لاحقًا عند المرتجع أو التسوية تُقيّم
+    المستند بسعر لم يُقيَّد به البيع فينفصل المستند عن الدليل. سطر المدينين
+    (1100) في قيد الفاتورة يحمل المبلغين بالأساسي والأجنبي معًا، فنسبتهما
+    هي السعر المرحّل نفسه — بلا اعتماد على أي حقل متغيّر.
+    """
+    entry = invoice.journal_entry if invoice.journal_entry_id else None
+    if entry is None:
+        return None
+    line = entry.lines.filter(account__code="1100").first()
+    if line is None:
+        return None
+    base = (line.debit or Decimal("0")) - (line.credit or Decimal("0"))
+    foreign = (line.debit_fc or Decimal("0")) - (line.credit_fc or Decimal("0"))
+    if base <= 0 or foreign <= 0:
+        return None
+    return (base / foreign).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
+
 def _invoice_exchange_rate(invoice: SalesInvoice) -> Decimal:
-    """سعر تحويل مبالغ الفاتورة (ومنها بنود الإضافة/الخصم) للأساسي."""
+    """سعر تحويل مبالغ الفاتورة (ومنها بنود الإضافة/الخصم) للأساسي.
+
+    بعد الترحيل يُقرأ السعر من القيد (السعر الذي قُيّدت به فعلًا)؛ قبله من
+    حقل الفاتورة.
+    """
     if invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
         return Decimal("1")
-    return Decimal(str(invoice.exchange_rate or "1"))
+    return _invoice_posted_rate(invoice) or Decimal(str(invoice.exchange_rate or "1"))
 
 
 def _converted_adjustment_total(adjustments, attr: str, rate: Decimal) -> Decimal:
@@ -3172,10 +3198,11 @@ def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
         sales_return.tax_total = tax_total + adj_tax
         sales_return.total = sales_return.subtotal - discount_total + sales_return.tax_total
         return sales_return
-    from currency.services import posted_invoice_exchange_rate, split_invoice_totals
+    from currency.services import split_invoice_totals
 
     invoice = sales_return.sales_invoice
-    rate = posted_invoice_exchange_rate(invoice)
+    # سعر الصرف المرحّل من قيد الفاتورة (باتش المرتجع الأجنبي + المانعين).
+    rate = _invoice_exchange_rate(invoice)
     sales_return.exchange_rate = rate
     sales_return.subtotal_fc = (subtotal + adj_total).quantize(CENT, rounding=ROUND_HALF_UP)
     sales_return.discount_total_fc = discount_total
@@ -3836,6 +3863,15 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             "adjustments_detail",
             "tax_total",
             "total",
+            # لقطة العملة الأجنبية: الترحيل يعيد حساب الإجماليات، وإغفال
+            # حقولها هنا كان يتركها NULL في قاعدة البيانات ويُبقيها في
+            # الذاكرة وحدها — فتُقرأ المرتجعات الأجنبية بلا سعر صرف.
+            "exchange_rate",
+            "subtotal_fc",
+            "discount_total_fc",
+            "tax_total_fc",
+            "adjustments_tax_total_fc",
+            "total_fc",
             "journal_entry",
             "status",
             "number",
@@ -5707,26 +5743,28 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
 
     from treasury.models import TreasuryTransaction as _TreasuryTransaction
 
-    # الحركة المعكوسة لا تخص الدرج: عكس الصرف يردّ النقد إلى الدرج، فاحتساب
-    # الصرف الأصلي في «المدفوع» يُنقص المتوقع بمبلغ لم يخرج أصلًا (فرق وهمي
-    # +المبلغ). العكس يُكتب قيدًا مصدره `treasury_reversal` بمعرّف الحركة.
+    # الحركة المعكوسة لا تخص الدرج حين وقع عكسها في الوردية نفسها: العكس
+    # يردّ النقد، فاحتساب الحركة الأصلية في «المدفوع» يُنقص المتوقع بمبلغ
+    # لم يخرج أصلًا (فرق وهمي +المبلغ). العكس يُكتب قيدًا مصدره
+    # `treasury_reversal` بمعرّف الحركة — ويُقرأ داخل زمن الوردية وحده،
+    # فقراءته لكل تاريخ الشركة كانت تمسح سجل العكس كله في كل إغلاق
+    # (بند ٣/٧)، وتُسقط حركة خرجت فعلًا في وردية أُغلقت بعد عكسها.
     reversed_txn_ids = [
         int(value)
-        for value in _JournalEntry.objects.filter(company=session.company, source_type="treasury_reversal").values_list(
-            "source_id", flat=True
-        )
-        if str(value).isdigit()
-    ]
-    drawer_moves = (
-        _TreasuryTransaction.objects.filter(
+        for value in _JournalEntry.objects.filter(
             company=session.company,
-            treasury_account=session.treasury_account,
+            source_type="treasury_reversal",
             created_at__gte=session.opened_at,
             created_at__lte=now,
-        )
-        .exclude(journal_entry__status="REVERSED")
-        .exclude(pk__in=reversed_txn_ids)
-    )
+        ).values_list("source_id", flat=True)
+        if str(value).isdigit()
+    ]
+    drawer_moves = _TreasuryTransaction.objects.filter(
+        company=session.company,
+        treasury_account=session.treasury_account,
+        created_at__gte=session.opened_at,
+        created_at__lte=now,
+    ).exclude(pk__in=reversed_txn_ids)
     other_cash_receipts = drawer_moves.filter(kind=_TreasuryTransaction.Kind.RECEIPT).aggregate(total=_Sum("amount"))[
         "total"
     ] or Decimal("0")
@@ -5736,7 +5774,32 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     drawer_payments = drawer_moves.filter(kind=_TreasuryTransaction.Kind.PAYMENT).aggregate(total=_Sum("amount"))[
         "total"
     ] or Decimal("0")
-    expected = session.opening_balance + cash_sales + other_cash_receipts - cash_returns - drawer_payments
+    # عكس حركة سبقت الوردية: النقد يعود إلى الدرج (عكس صرف) أو يخرج منه
+    # (عكس قبض) **داخل هذه الوردية**، والحركة الأصلية في وردية سابقة فلا
+    # يراها drawer_moves — بلا احتساب أثر العكس يظهر فرق وهمي بمبلغه
+    # (قبض 500 عُكس لاحقًا: ‎-500، وصرف 500 عُكس لاحقًا: +500).
+    prior_reversals = _TreasuryTransaction.objects.filter(
+        company=session.company,
+        treasury_account=session.treasury_account,
+        pk__in=reversed_txn_ids,
+        created_at__lt=session.opened_at,
+    ).values_list("kind", "amount")
+    reversal_into_drawer = Decimal("0")
+    reversal_out_of_drawer = Decimal("0")
+    for kind, amount in prior_reversals:
+        if kind == _TreasuryTransaction.Kind.PAYMENT:
+            reversal_into_drawer += amount
+        elif kind == _TreasuryTransaction.Kind.RECEIPT:
+            reversal_out_of_drawer += amount
+    expected = (
+        session.opening_balance
+        + cash_sales
+        + other_cash_receipts
+        + reversal_into_drawer
+        - cash_returns
+        - drawer_payments
+        - reversal_out_of_drawer
+    )
     session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
     session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)
     session.cash_difference = (counted_cash - expected).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -5769,6 +5832,8 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             "opening_balance": str(session.opening_balance),
             "other_cash_receipts": str(other_cash_receipts),
             "drawer_payments": str(drawer_payments),
+            "reversal_into_drawer": str(reversal_into_drawer),
+            "reversal_out_of_drawer": str(reversal_out_of_drawer),
             "treasury_account": session.treasury_account_id,
             "branch": session.branch_id,
         },

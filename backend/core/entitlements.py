@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from contextlib import contextmanager
 from typing import Any
 
 from django.conf import settings
@@ -149,7 +150,12 @@ def assert_activity_allowed(activity_code: str, *, label: str = "") -> None:
     code = (activity_code or "").strip()
     if not code:
         return
-    allowed = activity_limit(load_saved())
+    license_obj = load_saved()
+    if license_obj is None:
+        # كان الفحص fail-open: بلا ترخيص سليم لا حد أنشطة، فيُفعّل أي نشاط.
+        # الفروع والمستخدمون يرفضان بلا ترخيص في هذا الملف؛ الأنشطة كذلك.
+        raise EntitlementError("لا يوجد ترخيص سليم على هذا الجهاز — أضف الترخيص أولًا.")
+    allowed = activity_limit(license_obj)
     if allowed is None:
         return
     if code not in allowed:
@@ -168,6 +174,23 @@ def user_limit(license_obj: licensing.License | None) -> int:
 def _company_license(company) -> licensing.License | None:
     """ترخيص الشركة: الملف المحفوظ إن وُجد، وإلا None."""
     return load_saved()
+
+
+@contextmanager
+def limit_lock(company):
+    """يقفل صف الشركة حول عدّ الحد وإنشاء الصف في معاملة واحدة.
+
+    العدّ ثم الإنشاء كانا خطوتين بلا قفل: طلبان متوازيان يعدّان العدد
+    نفسه ثم ينشئان معًا، فيتجاوز العدد حد الترخيص. القفل على صف الشركة
+    يُسلسل الطلبين فالثاني يعدّ بعد الأول.
+    """
+    from django.db import transaction
+
+    from .models import Company
+
+    with transaction.atomic():
+        Company.objects.select_for_update().filter(pk=getattr(company, "pk", None)).first()
+        yield
 
 
 def assert_can_add_branch(company, user=None) -> None:

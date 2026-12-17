@@ -40,6 +40,7 @@
 """
 
 import datetime
+from unittest.mock import patch
 from decimal import Decimal
 
 from django.test import TestCase
@@ -354,7 +355,10 @@ class FullYearCycleTests(TestCase):
                 user=self.user,
             )
             self._rent(day)
-            run_monthly_depreciation(self.company, 2026, month, user=self.user)
+            # الشهر الحالي لا يُهلَك قبل آخر يوم فيه؛ السنة المراد إقفالها
+            # تُشغَّل كأن نهايتها وقعت (اختبار دورة سنة كاملة).
+            with patch("assets.services.clock_today", return_value=datetime.date(2027, 1, 5)):
+                run_monthly_depreciation(self.company, 2026, month, user=self.user)
             run_amortization(self.company, 2026, month, user=self.user)
             self._payroll(month)
 

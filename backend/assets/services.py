@@ -159,6 +159,13 @@ def seed_asset_categories(company):
     """
     from core.models import Company
 
+    # قراءة القائمة تُنادى في كل طلب: لا نكتب شيئًا إن كانت الفئات موجودة،
+    # فيبقى مسار القراءة قراءةً (استعلام واحد) لا سبعة get_or_create.
+    codes = [code for code, _name in DEFAULT_CATEGORIES]
+    existing = set(AssetCategory.objects.filter(company=company, code__in=codes).values_list("code", flat=True))
+    if existing.issuperset(codes):
+        return []
+
     with transaction.atomic():
         Company.objects.select_for_update().filter(pk=company.pk).first()
         created = []
@@ -844,6 +851,9 @@ def _adjustment_events(asset: Asset, component):
                     "delta": total,
                     "snapshot": snapshot,
                     "target": snapshot,
+                    # تحسين/رسملة إضافية: يسري بعد يومه كما كان (قرار موثّق:
+                    # «التحسين على تاريخ القسط لا يدخل في ذلك القسط»).
+                    "source": "capitalization",
                 }
             )
     events.sort(key=lambda e: (e["date"], e["created_at"] is not None, e["created_at"]))
@@ -1083,9 +1093,9 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
         else:
             per_unit = ZERO
 
-    # أحداث داخل الفترة: تعديل القيمة يسري بعد يومه (المقطع يشمل
-    # يوم الحدث بالمعدل القديم كما كان)، وتغيير التقدير يسري من
-    # يومه (المقطع قبله ينتهي اليوم السابق).
+    # أحداث داخل الفترة: تعديل القيمة (اضمحلال/إعادة تقييم/عكس) وتغيير
+    # التقدير كلاهما يسري من يومه، فالمقطع السابق ينتهي اليوم السابق له.
+    # كان تعديل القيمة يسري بعد يومه فيُهلَك يوم الحدث بالمعدل القديم.
     inside = []
     for e in events:
         if interval_start <= e["date"] <= interval_end:
@@ -1110,11 +1120,25 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
             # سبقها تعديل قيمة في الفترة نفسها) أساس المعدل الجديد.
             monthly, per_unit = rates_at(book_value, change.effective_date, salvage)
             event_idx += 1
+        # تعديل قيمة يقع يومه في بداية اليوم: يُطبَّق قبل احتساب المقطع
+        # فيُهلَك يوم الحدث بالمعدل الجديد لا القديم.
+        while (
+            event_idx < len(inside)
+            and inside[event_idx][1] == 0
+            and inside[event_idx][0] <= cursor
+            and inside[event_idx][2].get("source") != "capitalization"
+        ):
+            event = inside[event_idx][2]
+            book_value = event["target"] if event["target"] is not None else book_value + event["delta"]
+            salvage = _salvage_at(asset, component, event["date"], changes)
+            monthly, per_unit = rates_at(book_value, event["date"], salvage)
+            event_idx += 1
         month_end = date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
         seg_end = min(month_end, interval_end)
         if event_idx < len(inside):
             next_date, next_kind, _obj = inside[event_idx]
-            boundary = next_date if next_kind == 0 else next_date - timedelta(days=1)
+            takes_effect_same_day = next_kind == 1 or _obj.get("source") != "capitalization"
+            boundary = next_date - timedelta(days=1) if takes_effect_same_day else next_date
             seg_end = min(seg_end, boundary)
         if seg_end >= cursor:
             days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
@@ -1155,6 +1179,14 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
             event_idx += 1
         if seg_end < cursor - timedelta(days=1):
             break
+    # تسوية نهاية العمر: تقريب الأقساط الشهرية يترك كسورًا، وتعديل قيمة في
+    # منتصف الشهر الأخير يقسم الشهر فلا يلتقط المقطع الأخير الباقي. إذا
+    # انقضى العمر عند نهاية الفترة، يُضمّ المتبقي فوق التخريدية كله، فتنتهي
+    # القيمة الدفترية على التخريدية بالضبط لا فوقها.
+    if _remaining_months_at(asset, component, start, life, interval_end, changes) <= 0:
+        residual = _q(max(ZERO, book_value - salvage))
+        if residual > 0:
+            total += residual
     return total
 
 
@@ -1346,6 +1378,12 @@ def run_monthly_depreciation(company, year, month, user=None, branch=None):
     if date(year, month, 1) > clock_today():
         raise ValueError(f"لا يمكن تشغيل إهلاك {year}-{month:02d} قبل بداية الشهر — الشهر المستقبلي يُشغَّل في وقته.")
     month_end = date(year, month, calendar.monthrange(year, month)[1])
+    # ولا الشهر الحالي قبل نهايته: قسط الشهر مصروف شهر كامل، وتشغيله في
+    # منتصفه يقيّد قيدًا بتاريخ مستقبلي (آخر الشهر) قبل أن يستحق.
+    if month_end > clock_today():
+        raise ValueError(
+            f"إهلاك {year}-{month:02d} لم يستحق بعد — الشهر الحالي يُهلَك بعد آخر يوم فيه ({month_end:%Y-%m-%d})."
+        )
     assets = _assets_with_started_unit(company, month_end, branch=branch)
     posted, skipped, errors = [], [], []
     total_amount = ZERO
@@ -2061,6 +2099,10 @@ def replace_component(
     old_start = old.depreciation_start_date or asset.depreciation_start_date
     if replacement_date < old_start:
         raise ValueError("تاريخ الاستبدال يسبق بداية إهلاك المكوّن.")
+    # قسط الشهر نفسه (أو شهر لاحق) رُحّل كاملًا: يُعكس أولًا حتى يُحتسب
+    # المستحق حتى تاريخ الاستبدال بدقة — نفس ما يفعله الاستبعاد. بلا هذا
+    # كان الاستبدال يفشل برسالة «أقساط بتاريخ لاحق» بينما الاستبعاد ينجح.
+    _reverse_installments_after(asset, replacement_date, user=user)
     _check_no_later_depreciation(asset, old, replacement_date)
     new_salvage = Decimal(str(new_salvage or "0"))
     if new_life_months <= 0:
@@ -2207,6 +2249,8 @@ def replace_component(
     )
 
     # 4) تبديل المكونات ومزامنة تكلفة الأصل.
+    # المكوّن الجديد يبدأ من اليوم التالي لتاريخ الاستبدال: القديم أُهلِك حتى
+    # تاريخ الاستبدال شاملًا، فبدء الجديد في اليوم نفسه كان يهلَك اليوم مرتين.
     new_component = AssetComponent.objects.create(
         asset=asset,
         code=new_code,
@@ -2214,7 +2258,7 @@ def replace_component(
         original_cost=new_cost,
         salvage_value=new_salvage,
         useful_life_months=new_life_months,
-        depreciation_start_date=replacement_date,
+        depreciation_start_date=replacement_date + timedelta(days=1),
         status=AssetComponent.Status.ACTIVE,
     )
     old.status = AssetComponent.Status.REPLACED

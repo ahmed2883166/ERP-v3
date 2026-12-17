@@ -55,7 +55,18 @@ EFFECTIVE_STATUSES = (JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED)
 SALES_COST_CENTER_SOURCES = ("sales_invoice", "sales_return")
 
 FILED_PERIOD_EXEMPT_SOURCES = frozenset(
-    {"vat_settlement", "vat_adjustment", "closing", "fiscal_year", "opening_entry", "revaluation"}
+    {
+        "vat_settlement",
+        "vat_adjustment",
+        "closing",
+        "fiscal_year",
+        "opening_entry",
+        "revaluation",
+        # إعادة تقييم الخزينة/البنك تُرحَّل بمصدر fx_revaluation لا revaluation،
+        # فكانت تُحجب داخل فترة مقدَّمة رغم أنها تصحيح تقييم لا حركة تغيّر
+        # أرقام الإقرار — نفس نية إعفاء revaluation.
+        "fx_revaluation",
+    }
 )
 
 

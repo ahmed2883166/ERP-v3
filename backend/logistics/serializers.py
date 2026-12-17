@@ -489,6 +489,17 @@ class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             raise serializers.ValidationError(
                 {"branch": "الرحلة عليها مصروفات مرحّلة على فرعها الحالي — لا تُنقل لفرع آخر فينفصل الإيراد عن المصروف."}
             )
+        # الحالة مسار أمامي: COMPLETED نهائية. الرجوع منها إلى PLANNED أو
+        # IN_PROGRESS يعيد فتح رحلة قُرئ إيرادها وصُرفت مصروفاتها، فتُحسب
+        # مرتين في تقارير الربحية. التصحيح بعكس المصروفات أو بإلغاء صريح.
+        if inst is not None and "status" in attrs and attrs["status"] != inst.status:
+            if inst.status == Trip.Status.COMPLETED and attrs["status"] in (
+                Trip.Status.PLANNED,
+                Trip.Status.IN_PROGRESS,
+            ):
+                raise serializers.ValidationError(
+                    {"status": "الرحلة مكتملة — لا تعود مخططة أو جارية. اعكس مصروفاتها أو ألغِها صراحةً."}
+                )
         # رحلة عليها مصروفات مرحّلة: الإيراد والحالة والعربية والسائق والعميل
         # والتاريخ صارت لقطات رُحّل عليها المصروف، فتعديلها يجعل تقرير
         # ربحية الرحلات/العربيات يخالف الدفتر (رحلة ملغاة بإيراد 1 ومصروف

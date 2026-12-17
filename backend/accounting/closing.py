@@ -641,6 +641,22 @@ def preview_close(company, fiscal_year):
                 "credit": credit,
             }
         )
+    # سطر الأرباح المرحلة (3200) هو ما يوازن قيد الإقفال: صافي الربح
+    # دائن وصافي الخسارة مدين. بلا إظهاره كان مجموع سطور المعاينة يبدو
+    # غير متوازن (38,000 مدين مقابل 23,500 دائن) فيظنه المستخدم خللًا،
+    # مع أن القيد الفعلي يوازن بهذا السطر نفسه.
+    if net != ZERO:
+        closing_lines.append(
+            {
+                "code": RETAINED_EARNINGS_CODE,
+                "name": "الأرباح المرحلة",
+                "kind": "equity",
+                "branch_id": None,
+                "debit": -net if net < ZERO else ZERO,
+                "credit": net if net > ZERO else ZERO,
+                "balancing": True,
+            }
+        )
     total_debit = sum((l["debit"] for l in closing_lines), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
     total_credit = sum((l["credit"] for l in closing_lines), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
     return {
@@ -649,7 +665,10 @@ def preview_close(company, fiscal_year):
         "start_date": str(fiscal_year.start_date),
         "end_date": str(fiscal_year.end_date),
         "rows": [{**r, "balance": str(r["balance"])} for r in rows],
-        "closing_lines": [{**l, "debit": str(l["debit"]), "credit": str(l["credit"])} for l in closing_lines],
+        "closing_lines": [
+            {**l, "debit": str(l["debit"]), "credit": str(l["credit"]), "balancing": l.get("balancing", False)}
+            for l in closing_lines
+        ],
         "net_profit": str(net),
         "total_debit": str(total_debit),
         "total_credit": str(total_credit),

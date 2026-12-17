@@ -90,7 +90,12 @@ class PurchaseOrderViewSet(
     history_resource_type = "purchase_order"
     audit_resource_type = "purchase_order"
     audit_fields = PURCHASE_ORDER_AUDIT_FIELDS
-    queryset = PurchaseOrder.objects.select_related("supplier", "branch").prefetch_related("lines")
+    # بنود الفواتير المرحّلة المرتبطة ببنود الأمر تُحمّل مع البنود: المتبقي
+    # للفوترة (كمية الأمر − المفوتر) يُقرأ في كل صف من شاشة الأوامر،
+    # واستعلام لكل بند كان سيصير N+1.
+    queryset = PurchaseOrder.objects.select_related("supplier", "branch").prefetch_related(
+        "lines__invoice_lines__invoice"
+    )
     serializer_class = PurchaseOrderSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name"]

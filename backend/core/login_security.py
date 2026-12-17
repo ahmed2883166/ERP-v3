@@ -91,21 +91,57 @@ def check_locked(username, ip):
     return remaining
 
 
-def record_failure(username, ip, user=None):
-    """يسجّل محاولة فاشلة؛ يحظر عند تجاوز الحد. يرجع قائمة النطاقات المحظورة الآن."""
+def reserve_attempt(username, ip):
+    """يحجز محاولة على عدّاد الحساب قبل فحص كلمة المرور.
+
+    العيب: الفحص كان قراءةً فقط، فطلبات متوازية على الحساب نفسه تمر كلها
+    قبل أن يسجّل أيها فشله — ١٢ طلبًا متوازيًا تُفحص فيها ١٢ كلمة مرور
+    وحد المحاولات ٥. الحجز يزيد العدّاد ذريًّا تحت قفل الصف قبل الفحص،
+    فالمحاولة الزائدة عن الحد تُرفض ولو لم ينتهِ أي طلب آخر بعد.
+
+    نطاق الحساب وحده: عدّاد الـIP يبقى على الفشل، لأن مكتبًا يشارك IP
+    واحدًا فحسابُ كل محاولةٍ عليه يحظر المكتب كله بلا فشل واحد.
+
+    يرجع ثواني الانتظار إن رُفضت المحاولة، أو 0 إن مُنحت.
+    """
+    now = timezone.now()
+    window = timedelta(seconds=_cfg("LOGIN_FAILURE_WINDOW_SECONDS", 900))
+    max_failures, durations = _limit(LoginThrottle.Scope.ACCOUNT)
+    scope, key = _keys(username, ip)[0]
+    with transaction.atomic():
+        row, _ = LoginThrottle.objects.select_for_update().get_or_create(scope=scope, key=key)
+        if row.last_failure_at and now - row.last_failure_at > window:
+            row.failures = 0
+        row.failures += 1
+        row.last_failure_at = now
+        over = row.failures > max_failures
+        row.save()
+    if not over:
+        return 0
+    return int(durations[0])
+
+
+def record_failure(username, ip, user=None, reserved=False):
+    """يسجّل محاولة فاشلة؛ يحظر عند تجاوز الحد. يرجع قائمة النطاقات المحظورة الآن.
+
+    reserved=True: المحاولة حُجزت في reserve_attempt قبل فحص كلمة المرور،
+    فلا تُحسب مرتين؛ يُقيَّم الحظر على العدّاد المحجوز نفسه.
+    """
     now = timezone.now()
     window = timedelta(seconds=_cfg("LOGIN_FAILURE_WINDOW_SECONDS", 900))
     reset_after = timedelta(seconds=_cfg("LOGIN_LEVEL_RESET_SECONDS", 86400))
     newly_locked = []
     for scope, key in _keys(username, ip):
         max_failures, durations = _limit(scope)
+        already_counted = reserved and scope == LoginThrottle.Scope.ACCOUNT
         with transaction.atomic():
             row, _ = LoginThrottle.objects.select_for_update().get_or_create(scope=scope, key=key)
             if row.last_failure_at and now - row.last_failure_at > window:
                 row.failures = 0
             if row.last_failure_at and now - row.last_failure_at > reset_after:
                 row.lock_level = 0
-            row.failures += 1
+            if not already_counted:
+                row.failures += 1
             row.last_failure_at = now
             if row.failures >= max_failures:
                 seconds = durations[min(row.lock_level, len(durations) - 1)]

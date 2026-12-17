@@ -84,7 +84,19 @@ class AvailableModulesView(APIView):
                 for module in modules
                 if module_supports_country(company.country, REGISTRY_BY_CODE.get(module.code) or {})
             ]
-        data = ModuleSerializer(modules, many=True, context={"company": company}).data
+        # سياق واحد للقائمة كلها: مجموعة المفعّل وأنشطة الشركة تُحسب مرة
+        # واحدة بدل استعلامين لكل موديول (٩٠ استعلامًا ل٣٩ موديولًا).
+        context = {"company": company}
+        if company is not None:
+            from core.activity_scope import company_activities
+
+            from .models import CompanyModule
+
+            context["active_module_ids"] = set(
+                CompanyModule.objects.filter(company=company, is_active=True).values_list("module_id", flat=True)
+            )
+            context["activities"] = company_activities(company)
+        data = ModuleSerializer(modules, many=True, context=context).data
         return Response(data)
 
 

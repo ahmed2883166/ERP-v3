@@ -33,6 +33,9 @@ _METHOD_FALLBACK = {
 # قائمة سماح صريحة — مسارات ذاتية/عامة لأي مستخدم مسجّل فقط.
 _ALLOWLIST_PATH_SUFFIXES = ("/auth/me/", "/modules/available/")
 
+# علامة: الطلب على طريقة غير منفذة في الـ ViewSet (DRF يرد 405).
+_NOT_IMPLEMENTED = object()
+
 
 class ModulePermission(BasePermission):
     """يتحقق أن المستخدم يملك (الموديول:الإجراء) المطلوب لهذا الإجراء."""
@@ -43,48 +46,54 @@ class ModulePermission(BasePermission):
         user = request.user
         if not user or not user.is_authenticated:
             return False
-        if user.is_superuser:
-            return True
         if getattr(view, "module_permission_exempt", False):
             return True
         if request.path.endswith(_ALLOWLIST_PATH_SUFFIXES):
             return True
 
-        required = getattr(view, "required_permission", None)
-        if required is not None:
-            module_code, action = required
-            company = self._company(request)
-            if not self._module_active(company, module_code):
-                return False
-            return user_has_permission_in_request(request, company, module_code, action)
-
-        # طريقة غير منفذة أصلًا في الـ ViewSet (مثل PUT على ReadOnly)
-        # يرد عليها DRF بـ 405 — لا نحوّلها لرفض صلاحية 403.
-        actions = getattr(view, "action_map", None) or getattr(view, "actions", None)
-        if actions is not None and request.method.lower() not in actions:
+        # المشرف العام يتجاوز فحص الصلاحية لا فحص تفعيل الوحدة: تعطيل
+        # الوحدة للشركة قيد على الشركة نفسها (ترخيص/نطاق عمل)، فلا يفتحه
+        # مشرف عام من داخل الشركة — وإلا اختلف الرد على نفس المورد بينه
+        # وبين مالك الشركة (200 مقابل 403) على مورد واحد. الاستثناء
+        # الوحيد هو وحدات النواة (وفيها شاشة الوحدات، فتبقى مفتوحة
+        # لإعادة التفعيل)، وطلب بلا شركة لا حكم فيه.
+        required = self._required_pair(request, view)
+        if required is _NOT_IMPLEMENTED:
             return True
-
-        perm_map = getattr(view, "permission_map", None)
-        if not perm_map:
-            return False
-
-        action_key = getattr(view, "action", None)
-        if action_key is not None:
-            required = perm_map.get(action_key)
-        else:
-            # APIView بلا action: الخريطة قد تكون بمفتاح اسم الطريقة
-            # ({"get": ...} في التقارير) أو بمفتاح دلالي ({"view": ...}
-            # / {"edit": ...}) — جرّب اسم الطريقة أولًا ثم الدلالي.
-            required = perm_map.get(request.method.lower())
-            if required is None:
-                required = perm_map.get(_METHOD_FALLBACK.get(request.method, "view"))
         if required is None:
-            return False
+            return bool(user.is_superuser)
         module_code, action = required
         company = self._company(request)
         if not self._module_active(company, module_code):
             return False
+        if user.is_superuser:
+            return True
         return user_has_permission_in_request(request, company, module_code, action)
+
+    @staticmethod
+    def _required_pair(request, view):
+        """(كود الوحدة، الإجراء) المطلوب لهذا الطلب، أو None، أو _NOT_IMPLEMENTED."""
+        required = getattr(view, "required_permission", None)
+        if required is not None:
+            return required
+        # طريقة غير منفذة أصلًا في الـ ViewSet (مثل PUT على ReadOnly)
+        # يرد عليها DRF بـ 405 — لا نحوّلها لرفض صلاحية 403.
+        actions = getattr(view, "action_map", None) or getattr(view, "actions", None)
+        if actions is not None and request.method.lower() not in actions:
+            return _NOT_IMPLEMENTED
+        perm_map = getattr(view, "permission_map", None)
+        if not perm_map:
+            return None
+        action_key = getattr(view, "action", None)
+        if action_key is not None:
+            return perm_map.get(action_key)
+        # APIView بلا action: الخريطة قد تكون بمفتاح اسم الطريقة
+        # ({"get": ...} في التقارير) أو بمفتاح دلالي ({"view": ...}
+        # / {"edit": ...}) — جرّب اسم الطريقة أولًا ثم الدلالي.
+        required = perm_map.get(request.method.lower())
+        if required is None:
+            required = perm_map.get(_METHOD_FALLBACK.get(request.method, "view"))
+        return required
 
     @staticmethod
     def _module_active(company, module_code):

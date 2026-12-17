@@ -1554,6 +1554,10 @@ export interface PurchaseOrderLine {
   product_name?: string;
   quantity: number;
   received_quantity?: number;
+  /** المفوتر تراكميًا من بنود فواتير شراء مرحّلة على هذا البند. */
+  invoiced_quantity?: string;
+  /** المتبقي للفوترة = الكمية − المفوتر (لا − المستلم). */
+  uninvoiced_quantity?: string;
   unit_cost?: number;
   tax_rate: number;
   line_total?: number;

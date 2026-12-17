@@ -1930,6 +1930,15 @@ class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin
                     "adjustments_detail",
                     "tax_total",
                     "total",
+                    # لقطة العملة الأجنبية: compute_return_totals يحسبها،
+                    # وإغفالها هنا كان يترك المرتجع الأجنبي بلا سعر صرف
+                    # ولا إجماليات بعملة الفاتورة في قاعدة البيانات.
+                    "exchange_rate",
+                    "subtotal_fc",
+                    "discount_total_fc",
+                    "tax_total_fc",
+                    "adjustments_tax_total_fc",
+                    "total_fc",
                 ]
             )
         return sales_return

@@ -71,12 +71,17 @@ def menu_visible_for_company(company, menu):
     return company_has_activity(company, (menu or {}).get("activity"))
 
 
-def visible_menus_for_company(company, menus):
-    """بنود القوائم التي تظهر لشركة: بلدها ونشاطاتها المفعّلة فقط."""
+def visible_menus_for_company(company, menus, activities=None):
+    """بنود القوائم التي تظهر لشركة: بلدها ونشاطاتها المفعّلة فقط.
+
+    activities: أنشطة الشركة محسوبة مسبقًا. قائمة الموديولات تمرّ على كل
+    موديول، فحسابها لكل موديول كان استعلامًا إضافيًا لكل صف.
+    """
     from core.country_features import menu_visible
 
     country = getattr(company, "country", None)
-    activities = company_activities(company)
+    if activities is None:
+        activities = company_activities(company)
     visible = []
     for menu in menus or []:
         menu = menu or {}

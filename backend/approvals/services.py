@@ -648,7 +648,15 @@ def _sync_request(original: FinancialApprovalRequest, locked: FinancialApprovalR
 
 @transaction.atomic
 def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
-    """اعتماد طلب بانتظار الاعتماد — المعتمِد فقط، وليس منشئ الطلب."""
+    """اعتماد طلب بانتظار الاعتماد — المعتمِد فقط، وليس منشئ الطلب.
+
+    المبلغ والخصم يُعاد حلّهما من المستند لحظة الاعتماد لا من لقطة الطلب:
+    الطلب يحمل أرقام المستند وقت إنشائه، وقد يتغيّر المستند بين الطلب
+    والاعتماد (خصم زاد، أو بند أُضيف). تمرير أرقام الطلب القديمة كان
+    يعتمد مبلغًا ليس مبلغ المستند — فيبقى السجل وتغطية الخصم على رقم
+    غلط. زيادة المبلغ أو الخصم بعد الطلب ترفض الاعتماد وتطلب طلبًا جديدًا،
+    وانخفاضهما يُصحّح أرقام الطلب على المستند الحالي.
+    """
     original = req
     req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.PENDING:
@@ -656,10 +664,42 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     _require_approver(user, req.company)
     if req.requested_by_id is not None and req.requested_by_id == user.pk:
         raise ValueError("لا يجوز أن يعتمد منشئ الطلب طلبه.")
+    # قفل المستند نفسه قبل قراءته: تعديل متزامن بين الحل والاعتماد يمرّ
+    # بأرقام لم تُعتمد.
+    lock_document_approvals(req.company, req.doc_type, req.document_id)
+    _document, snapshot, total, pct, amount = resolve_document(req.company, req.doc_type, req.document_id)
+    current_total = _to_cents(total)
+    requested = _to_cents(req.requested_amount or Decimal("0"))
+    if current_total > requested:
+        raise ValueError(
+            f"قيمة المستند الآن {current_total} وأكبر من المبلغ المطلوب {requested} — "
+            "تغيّر بعد الطلب؛ أنشئ طلب اعتماد جديدًا بالقيمة الحالية."
+        )
+    approved_pct = Decimal(req.discount_pct or 0)
+    approved_amount = Decimal(req.discount_amount or 0)
+    if pct > approved_pct or amount > approved_amount:
+        raise ValueError(
+            f"خصم المستند الآن {pct}% / {amount} أكبر من الخصم المطلوب "
+            f"{approved_pct}% / {approved_amount} — زاد بعد الطلب؛ أنشئ طلب اعتماد جديدًا."
+        )
+    req.requested_amount = current_total
+    req.discount_pct = pct
+    req.discount_amount = amount
+    req.snapshot = snapshot
     req.status = FinancialApprovalRequest.Status.APPROVED
     req.approved_by = user
     req.approved_at = timezone.now()
-    req.save(update_fields=["status", "approved_by", "approved_at"])
+    req.save(
+        update_fields=[
+            "status",
+            "approved_by",
+            "approved_at",
+            "requested_amount",
+            "discount_pct",
+            "discount_amount",
+            "snapshot",
+        ]
+    )
     log_action(
         user=user,
         company=req.company,

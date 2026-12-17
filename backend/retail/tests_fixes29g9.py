@@ -11,17 +11,22 @@ from retail.tests import make_company
 
 
 class ConvertOrderDiscountTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             sku="G9-1",
             name="صنف",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self._seq = 0
+        cls._seq = 0
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def _order(self, *, discount, lines):
         self._seq += 1

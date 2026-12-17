@@ -24,10 +24,15 @@ from retail.tests import make_company
 
 
 class Fixes18bTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ", is_main=False)
+        cls.today = datetime.date.today()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
-        self.today = datetime.date.today()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
 
     def _gl1200(self, branch):
         agg = JournalLine.objects.filter(

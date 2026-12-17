@@ -32,21 +32,27 @@ def _product(company, sku):
 
 
 class StorageLocationCompanyTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(
-            username="approver", password="x", company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = User.objects.create_user(
+            username="approver", password="x", company=cls.company, branch=cls.branch
         )
-        self.wh = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+        cls.wh = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="A", name="مخزن أ", is_default=True
         )
         other_company = create_company_with_setup(name="شركة أخرى")
         other_branch = other_company.branches.filter(is_main=True).first()
-        self.other_wh = Warehouse.objects.create(
+        cls.other_wh = Warehouse.objects.create(
             company=other_company, branch=other_branch, code="B", name="مخزن شركة أخرى", is_default=True
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other_wh.refresh_from_db()
+        self.wh.refresh_from_db()
 
     def test_create_location_with_other_company_warehouse_refused(self):
         resp = self.client.post(
@@ -76,37 +82,44 @@ class StorageLocationCompanyTests(TestCase):
 
 
 class CountShortageAllocationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(
-            username="approver", password="x", company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = User.objects.create_user(
+            username="approver", password="x", company=cls.company, branch=cls.branch
         )
-        self.default_wh = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="MAIN", name="الرئيسي", is_default=True
+        cls.default_wh = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="MAIN", name="الرئيسي", is_default=True
         )
-        self.other_wh = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
-        self.product = _product(self.company, "CNT-ALLOC")
+        cls.other_wh = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="B", name="مخزن ب")
+        cls.product = _product(cls.company, "CNT-ALLOC")
         # إجمالي الفرع 10: الافتراضي 2 بتكلفة 50، والآخر 8 بتكلفة 60.
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("2"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="alloc-default",
-            warehouse=self.default_wh,
+            warehouse=cls.default_wh,
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("8"),
             unit_cost=Decimal("60"),
             source_type="test",
             source_id="alloc-other",
-            warehouse=self.other_wh,
+            warehouse=cls.other_wh,
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.default_wh.refresh_from_db()
+        self.other_wh.refresh_from_db()
 
     def test_branch_count_shortage_allocated_across_warehouses(self):
         session = StockCountSession.objects.create(

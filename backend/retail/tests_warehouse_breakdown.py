@@ -53,15 +53,22 @@ def _product(company, sku, method="AVG"):
 
 
 class WarehouseBreakdownTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
         # أ هو الافتراضي — أي انحراف عند العكس يظهر فيه فورًا.
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="A", name="مخزن أ", is_default=True
         )
-        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
-        self.today = datetime.date.today()
+        cls.wh_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="B", name="مخزن ب")
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.wh_a.refresh_from_db()
+        self.wh_b.refresh_from_db()
 
     def _receive(self, product, qty, cost, warehouse):
         return receive_stock(

@@ -21,14 +21,20 @@ from retail.models import Product, StockCostLayer, StockMovement
 
 
 class DocumentMovementDateTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = timezone.localdate()
-        create_fiscal_year(self.company, self.today.year)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company, name="أسمنت", sku="CEM-D", purchase_price=Decimal("100"), cost_method="FIFO"
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = timezone.localdate()
+        create_fiscal_year(cls.company, cls.today.year)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company, name="أسمنت", sku="CEM-D", purchase_price=Decimal("100"), cost_method="FIFO"
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _receive_via_grn(self, suffix, receipt_date, unit_cost, quantity="10"):
         order = PurchaseOrder.objects.create(

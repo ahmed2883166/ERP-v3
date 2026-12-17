@@ -48,11 +48,12 @@ def _make_product(company, purchase_price="5"):
 class NrvReversalWithLegacyBalanceTests(TestCase):
     """البند 7: تخفيض رصيد قديم بلا طبقات قابل للعكس."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = _make_product(self.company)
-        _receive(self.company, self.branch, self.product, 6, 10, source_id="r1")
-        stock = Stock.objects.get(company=self.company, branch=self.branch, product=self.product)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = _make_product(cls.company)
+        _receive(cls.company, cls.branch, cls.product, 6, 10, source_id="r1")
+        stock = Stock.objects.get(company=cls.company, branch=cls.branch, product=cls.product)
         # رصيد قديم بلا طبقات: 4 وحدات فوق الطبقات الست
         stock.quantity = Decimal("10")
         stock.save(update_fields=["quantity"])
@@ -82,16 +83,17 @@ class NrvReversalWithLegacyBalanceTests(TestCase):
 class StockValueAdjustmentWithoutItsLayerTests(TestCase):
     """البند 8: لا تعديل قيمة على طبقة استلام أخرى."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = _make_product(self.company, purchase_price="10")
-        _receive(self.company, self.branch, self.product, 5, 10, source_id="r1")
-        _receive(self.company, self.branch, self.product, 5, 10, source_id="r2")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = _make_product(cls.company, purchase_price="10")
+        _receive(cls.company, cls.branch, cls.product, 5, 10, source_id="r1")
+        _receive(cls.company, cls.branch, cls.product, 5, 10, source_id="r2")
         # استُهلكت طبقة الاستلام الأول بالكامل
         consume_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("5"),
             source_type="test",
             source_id="sell-1",

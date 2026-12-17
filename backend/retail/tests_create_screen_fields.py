@@ -17,31 +17,34 @@ from warehouses.models import Warehouse
 
 
 class CreateScreenFieldsTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="S1",
             purchase_price=Decimal("10"),
             sale_price=Decimal("20"),
             cost_method="FIFO",
         )
-        self.today = str(datetime.date.today())
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+        cls.today = str(datetime.date.today())
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="A", name="مخزن أ", is_default=True
         )
-        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
+        cls.wh_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="B", name="مخزن ب")
         # رصيد فعلي في مخزن المصدر حتى يكون للتحويل وللتسوية رصيد يقارن به.
         Stock.objects.create(
-            company=self.company,
-            branch=self.branch,
-            warehouse=self.wh_a,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            warehouse=cls.wh_a,
+            product=cls.product,
             quantity=Decimal("5"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def test_adjustment_keeps_its_kind_and_notes(self):
         resp = self.client.post(

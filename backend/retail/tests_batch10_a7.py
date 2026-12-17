@@ -34,20 +34,19 @@ def make_company():
 
 
 class ProductStockSettingsGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="A7-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
             cost_method="AVG",
         )
-        self.empty_product = Product.objects.create(
-            company=self.company,
+        cls.empty_product = Product.objects.create(
+            company=cls.company,
             name="صنف بلا مخزون",
             sku="A7-2",
             purchase_price=Decimal("100"),
@@ -55,13 +54,20 @@ class ProductStockSettingsGuardTests(TestCase):
             cost_method="AVG",
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("100"),
-            created_by=self.user,
+            created_by=cls.user,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.empty_product.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _patch(self, product, **fields):
         return self.client.patch(f"/api/retail/products/{product.pk}/", fields, format="json")

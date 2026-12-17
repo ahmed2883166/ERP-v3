@@ -34,24 +34,27 @@ def _product(company, sku):
 
 
 class AdjustmentAcrossWarehousesTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="ADJ-A", name="مخزن أ", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="ADJ-A", name="مخزن أ", is_default=True
         )
-        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="ADJ-B", name="مخزن ب")
-        self.product = _product(self.company, "ADJ-MULTI")
-        for warehouse, qty in ((self.wh_a, 6), (self.wh_b, 4)):
+        cls.wh_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="ADJ-B", name="مخزن ب")
+        cls.product = _product(cls.company, "ADJ-MULTI")
+        for warehouse, qty in ((cls.wh_a, 6), (cls.wh_b, 4)):
             receive_stock(
-                company=self.company,
-                branch=self.branch,
-                product=self.product,
+                company=cls.company,
+                branch=cls.branch,
+                product=cls.product,
                 quantity=Decimal(str(qty)),
                 unit_cost=Decimal("50"),
                 source_type="test",
                 source_id=f"adj-{warehouse.code}",
                 warehouse=warehouse,
             )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
@@ -85,29 +88,34 @@ class AdjustmentAcrossWarehousesTests(TestCase):
 
 
 class SingleTransferJournalTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع وجهة", is_main=False)
-        self.products = [_product(self.company, "TRF-ONE"), _product(self.company, "TRF-TWO")]
-        for product in self.products:
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع وجهة", is_main=False)
+        cls.products = [_product(cls.company, "TRF-ONE"), _product(cls.company, "TRF-TWO")]
+        for product in cls.products:
             receive_stock(
-                company=self.company,
-                branch=self.branch,
+                company=cls.company,
+                branch=cls.branch,
                 product=product,
                 quantity=Decimal("5"),
                 unit_cost=Decimal("50"),
                 source_type="test",
                 source_id=f"trf-{product.sku}",
             )
-        self.transfer = StockTransfer.objects.create(
-            company=self.company,
-            from_branch=self.branch,
-            to_branch=self.branch2,
+        cls.transfer = StockTransfer.objects.create(
+            company=cls.company,
+            from_branch=cls.branch,
+            to_branch=cls.branch2,
             number="TRF-SINGLE-1",
             transfer_date=datetime.date.today(),
         )
-        for product in self.products:
-            StockTransferLine.objects.create(transfer=self.transfer, product=product, quantity=Decimal("2"))
+        for product in cls.products:
+            StockTransferLine.objects.create(transfer=cls.transfer, product=product, quantity=Decimal("2"))
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.transfer.refresh_from_db()
 
     def test_two_lines_post_one_journal(self):
         post_stock_transfer(self.transfer, created_by=self.user)

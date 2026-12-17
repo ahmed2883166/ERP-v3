@@ -71,12 +71,17 @@ def _layer_quantity(company, branch, product, *, batch=None):
 class CostLayerBatchBindingTests(TestCase):
     """البند ١: طبقة التكلفة مرتبطة بالتشغيلة."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = _product(self.company, "BC-1")
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="BCA", name="مخزن أ", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = _product(cls.company, "BC-1")
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="BCA", name="مخزن أ", is_default=True
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.wh_a.refresh_from_db()
 
     def _batch(self, number="LOT-1", quantity="10"):
         return ProductBatch.objects.create(
@@ -136,15 +141,22 @@ class CostLayerBatchBindingTests(TestCase):
 class BatchStockCountTests(TestCase):
     """البند ٢: الجرد على تشغيلة يخصم من مخزن التشغيلة لا الافتراضي."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = _product(self.company, "BC-2", tracking=Product.TrackingMode.BATCH)
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="BC1", name="الافتراضي", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = _product(cls.company, "BC-2", tracking=Product.TrackingMode.BATCH)
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="BC1", name="الافتراضي", is_default=True
         )
-        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="BC2", name="الثاني")
-        self.wh_c = Warehouse.objects.create(company=self.company, branch=self.branch, code="BC3", name="الثالث")
-        self.today = datetime.date.today()
+        cls.wh_b = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="BC2", name="الثاني")
+        cls.wh_c = Warehouse.objects.create(company=cls.company, branch=cls.branch, code="BC3", name="الثالث")
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.wh_a.refresh_from_db()
+        self.wh_b.refresh_from_db()
+        self.wh_c.refresh_from_db()
 
     def _batch(self, number="LOT-C", quantity="10"):
         return ProductBatch.objects.create(
@@ -214,9 +226,10 @@ class BatchStockCountTests(TestCase):
 class OpeningStockReversalTrackingTests(TestCase):
     """البند ٣: عكس الرصيد الافتتاحي يرجّع التشغيلة والسيريالات."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
 
     def test_batch_opening_reversal_restores_batch_quantity(self):
         product = _product(self.company, "BC-3", tracking=Product.TrackingMode.BATCH)

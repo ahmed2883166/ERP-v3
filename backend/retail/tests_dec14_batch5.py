@@ -12,12 +12,17 @@ from retail.tests import make_company
 
 
 class CreditLimitWithholdingTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل حد", opening_balance=Decimal("0"))
+        cls.customer.credit_limit = Decimal("950")
+        cls.customer.save(update_fields=["credit_limit"])
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل حد", opening_balance=Decimal("0"))
-        self.customer.credit_limit = Decimal("950")
-        self.customer.save(update_fields=["credit_limit"])
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
 
     def _invoice(self, total="1000", wht="100"):
         invoice = SalesInvoice.objects.create(
@@ -44,19 +49,23 @@ class CreditLimitWithholdingTests(TestCase):
 
 
 class DraftOrderInvoiceTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل أمر", opening_balance=Decimal("0")
-        )
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل أمر", opening_balance=Decimal("0"))
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أمر",
             sku="SO-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _order(self, status):
         order = SalesOrder.objects.create(

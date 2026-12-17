@@ -45,31 +45,28 @@ BASE = "/api/retail/"
 class BranchIsolationBase(TestCase):
     """شركة بفرعين، ومدير فرع يملك كل الصلاحيات داخل فرعه بلا branch:all."""
 
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع آخر")
-        other_company = Company.objects.create(name="شركة أخرى", currency=self.company.currency)
-        self.foreign_branch = Branch.objects.create(company=other_company, name="فرع شركة أخرى")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع آخر")
+        other_company = Company.objects.create(name="شركة أخرى", currency=cls.company.currency)
+        cls.foreign_branch = Branch.objects.create(company=other_company, name="فرع شركة أخرى")
         # كل الصلاحيات عدا «كل الفروع»: مدير فرع كامل الصلاحيات محدود بفرعه.
-        role = Role.objects.create(company=self.company, code="branch_manager", name_ar="مدير فرع")
+        role = Role.objects.create(company=cls.company, code="branch_manager", name_ar="مدير فرع")
         for perm in Permission.objects.exclude(action=Permission.Action.BRANCH_ALL):
             RolePermission.objects.create(role=role, permission=perm)
-        self.manager = User.objects.create_user(
+        cls.manager = User.objects.create_user(
             username="branch_manager",
             password="Bm1234567",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.manager, role, self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.manager)
-        self.admin_client = APIClient()
-        self.admin_client.force_authenticate(user=self.admin)
-        self.today = str(datetime.date.today())
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.manager, role, cls.company, cls.branch)
+        cls.today = str(datetime.date.today())
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="BI-1",
             purchase_price=Decimal("50"),
@@ -77,32 +74,38 @@ class BranchIsolationBase(TestCase):
             cost_method="FIFO",
             tax_rate=Decimal("0"),
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="صندوق الفرع",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="bi-own",
         )
         receive_stock(
-            company=self.company,
-            branch=self.other_branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.other_branch,
+            product=cls.product,
             quantity=Decimal("7"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="bi-other",
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.manager)
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
 
     def _ids(self, resp):
         rows = resp.data["results"] if isinstance(resp.data, dict) else resp.data
@@ -144,29 +147,30 @@ class StockMovementCostLayerTests(BranchIsolationBase):
 
 
 class BatchSerialTests(BranchIsolationBase):
-    def setUp(self):
-        super().setUp()
-        self.own_batch = ProductBatch.objects.create(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.own_batch = ProductBatch.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             batch_number="B-OWN",
             expiry_date=datetime.date.today() + datetime.timedelta(days=10),
             quantity=Decimal("4"),
         )
-        self.foreign_batch = ProductBatch.objects.create(
-            company=self.company,
-            branch=self.other_branch,
-            product=self.product,
+        cls.foreign_batch = ProductBatch.objects.create(
+            company=cls.company,
+            branch=cls.other_branch,
+            product=cls.product,
             batch_number="B-OTHER",
             expiry_date=datetime.date.today() + datetime.timedelta(days=10),
             quantity=Decimal("3"),
         )
-        self.own_serial = ProductSerial.objects.create(
-            company=self.company, branch=self.branch, product=self.product, serial_number="SN-OWN"
+        cls.own_serial = ProductSerial.objects.create(
+            company=cls.company, branch=cls.branch, product=cls.product, serial_number="SN-OWN"
         )
-        self.foreign_serial = ProductSerial.objects.create(
-            company=self.company, branch=self.other_branch, product=self.product, serial_number="SN-OTHER"
+        cls.foreign_serial = ProductSerial.objects.create(
+            company=cls.company, branch=cls.other_branch, product=cls.product, serial_number="SN-OTHER"
         )
 
     def test_batches_scoped(self):
@@ -354,16 +358,17 @@ class PosSessionZReportTests(BranchIsolationBase):
 
 
 class InvoiceAdjustmentTests(BranchIsolationBase):
-    def setUp(self):
-        super().setUp()
-        self.item = SalesInvoiceAdjustmentItem.objects.create(
-            company=self.company,
-            customer=self.customer,
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.item = SalesInvoiceAdjustmentItem.objects.create(
+            company=cls.company,
+            customer=cls.customer,
             name="إضافة",
             kind="ADDITION",
             calc_type="FIXED",
             value=Decimal("10"),
-            account=get_account(self.company, "4200"),
+            account=get_account(cls.company, "4200"),
             tax_rate=Decimal("0"),
         )
 

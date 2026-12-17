@@ -19,7 +19,8 @@ from retail.services import approve_sales_invoice, submit_sales_invoice
 
 
 class CancelApprovedInvoiceTests(TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         company = create_company_with_setup(
             name="شركة إلغاء فواتير", currency_code="EGP", country="EG", prevent_self_approval=False
         )
@@ -30,17 +31,23 @@ class CancelApprovedInvoiceTests(TestCase):
         )
         roles = seed_default_roles(company)
         branch = company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
+        cls.user = User.objects.create_user(
             username="cancel-admin", password="<redacted>", role=User.Role.ADMIN, company=company, branch=branch
         )
-        assign_role(self.user, roles["admin"], company, branch)
+        assign_role(cls.user, roles["admin"], company, branch)
         create_fiscal_year(company, 2026)
-        self.company = company
-        self.branch = branch
+        cls.company = company
+        cls.branch = branch
+        cls.customer = Customer.objects.create(company=company, name="عميل")
+        cls.product = Product.objects.create(company=company, name="صنف", sku="P1", sale_price=Decimal("100"))
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.customer = Customer.objects.create(company=company, name="عميل")
-        self.product = Product.objects.create(company=company, name="صنف", sku="P1", sale_price=Decimal("100"))
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
+        self.user.refresh_from_db()
 
     def _approved_invoice(self):
         invoice = SalesInvoice.objects.create(

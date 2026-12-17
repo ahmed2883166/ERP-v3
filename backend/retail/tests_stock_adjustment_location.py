@@ -16,38 +16,37 @@ from warehouses.models import StorageLocation, Warehouse
 
 
 class StockAdjustmentLocationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = datetime.date.today()
-        self.warehouse_a = Warehouse.objects.create(
-            company=self.company,
-            branch=self.branch,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.warehouse_a = Warehouse.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             code="A",
             name="مخزن أ",
             is_default=True,
         )
-        self.warehouse_b = Warehouse.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.warehouse_b = Warehouse.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             code="B",
             name="مخزن ب",
         )
-        self.location_a = StorageLocation.objects.create(
-            company=self.company,
-            warehouse=self.warehouse_a,
+        cls.location_a = StorageLocation.objects.create(
+            company=cls.company,
+            warehouse=cls.warehouse_a,
             code="A-S1",
             name="رف أ",
         )
-        self.location_b = StorageLocation.objects.create(
-            company=self.company,
-            warehouse=self.warehouse_b,
+        cls.location_b = StorageLocation.objects.create(
+            company=cls.company,
+            warehouse=cls.warehouse_b,
             code="B-S1",
             name="رف ب",
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف موقع",
             sku="LOC-ADJ",
             purchase_price=Decimal("50"),
@@ -57,26 +56,36 @@ class StockAdjustmentLocationTests(TestCase):
         )
         # إجمالي الفرع 5، لكن الافتراضي أ فيه 2 وب فيه 3.
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("2"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="loc-adj-a",
-            warehouse=self.warehouse_a,
+            warehouse=cls.warehouse_a,
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("3"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="loc-adj-b",
-            warehouse=self.warehouse_b,
+            warehouse=cls.warehouse_b,
         )
-        self._adjustment_seq = 0
+        cls._adjustment_seq = 0
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.location_a.refresh_from_db()
+        self.location_b.refresh_from_db()
+        self.product.refresh_from_db()
+        self.warehouse_a.refresh_from_db()
+        self.warehouse_b.refresh_from_db()
 
     def _adjustment(self, system_quantity, counted_quantity):
         self._adjustment_seq += 1

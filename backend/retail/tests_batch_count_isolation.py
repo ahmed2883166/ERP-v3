@@ -21,13 +21,14 @@ from retail.tracking import receive_batch
 
 
 class BatchCountIsolationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(
-            username="approver", password="x", company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = User.objects.create_user(
+            username="approver", password="x", company=cls.company, branch=cls.branch
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف تشغيلات",
             sku="BATCH-ISO",
             purchase_price=Decimal("150"),
@@ -37,24 +38,29 @@ class BatchCountIsolationTests(TestCase):
             tracking_mode=Product.TrackingMode.BATCH,
         )
         # ثلاث تشغيلات × 10 = إجمالي 30، بتكاليف مختلفة.
-        self.batches = {}
+        cls.batches = {}
         for number, cost in (("A", "100"), ("B", "200"), ("C", "300")):
             receive_stock(
-                company=self.company,
-                branch=self.branch,
-                product=self.product,
+                company=cls.company,
+                branch=cls.branch,
+                product=cls.product,
                 quantity=Decimal("10"),
                 unit_cost=Decimal(cost),
             )
-            self.batches[number] = receive_batch(
-                company=self.company,
-                branch=self.branch,
-                product=self.product,
+            cls.batches[number] = receive_batch(
+                company=cls.company,
+                branch=cls.branch,
+                product=cls.product,
                 batch_number=number,
                 expiry_date=None,
                 quantity=Decimal("10"),
                 unit_cost=Decimal(cost),
             )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _total(self):
         return Stock.objects.filter(company=self.company, branch=self.branch, product=self.product).aggregate(

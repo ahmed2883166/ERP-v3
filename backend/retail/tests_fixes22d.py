@@ -30,12 +30,13 @@ from warehouses.services import post_warehouse_transfer
 
 
 class RowLockBeforeStatusTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="LOCK-1",
             purchase_price=Decimal("50"),
@@ -44,14 +45,19 @@ class RowLockBeforeStatusTests(TestCase):
             cost_method="FIFO",
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("20"),
             unit_cost=Decimal("50"),
             source_type="test",
             source_id="LOCK-OPEN",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
 
     def test_stale_sales_invoice_cannot_post_twice(self):
         invoice = SalesInvoice.objects.create(

@@ -24,13 +24,14 @@ from warehouses.services import _reversal_unit_cost
 
 
 class CostVariancePostingTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.warehouse = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="CV1", name="مخزن", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.warehouse = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="CV1", name="مخزن", is_default=True
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف مختلط",
             sku="CV-1",
             purchase_price=Decimal("50"),
@@ -39,12 +40,17 @@ class CostVariancePostingTests(TestCase):
             cost_method="FIFO",
         )
         Stock.objects.create(
-            company=self.company,
-            branch=self.branch,
-            warehouse=self.warehouse,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            warehouse=cls.warehouse,
+            product=cls.product,
             quantity=Decimal("100"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.warehouse.refresh_from_db()
 
     def _layer(self, quantity, unit_cost, source_id="seed"):
         return StockCostLayer.objects.create(
@@ -139,8 +145,9 @@ class CostVariancePostingTests(TestCase):
 class ReversalUnitCostTests(TestCase):
     """قيمة الكمية الراجعة في عكس التحويل: القيمة الدفترية الأصلية."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
 
     def _line(self, product_id, batch_id=None, quantity="1", method="FIFO"):
         class _Line:

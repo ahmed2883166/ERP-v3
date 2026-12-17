@@ -100,14 +100,17 @@ class CustomerReceiptAuditTests(BundleBBase):
 
 
 class OpeningStockAuditTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company, name="صنف", sku="AUD-OP1", purchase_price=Decimal("50"), sale_price=Decimal("80")
+        )
+        cls.today = str(datetime.date.today())
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.product = Product.objects.create(
-            company=self.company, name="صنف", sku="AUD-OP1", purchase_price=Decimal("50"), sale_price=Decimal("80")
-        )
-        self.today = str(datetime.date.today())
 
     def test_create_and_reverse_opening_stock_are_logged(self):
         resp = self.client.post(
@@ -148,15 +151,20 @@ class OpeningStockAuditTests(TestCase):
 
 
 class PosSessionAuditTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("0"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
 
     def test_close_session_logs_expected_counted_and_difference(self):
         session = PosSession.objects.create(
@@ -178,12 +186,17 @@ class PosSessionAuditTests(TestCase):
 
 
 class StockCountEntryAuditTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company, name="صنف", sku="AUD-CNT1", purchase_price=Decimal("50"), sale_price=Decimal("80")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company, name="صنف", sku="AUD-CNT1", purchase_price=Decimal("50"), sale_price=Decimal("80")
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("10"))
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def test_blind_count_entry_is_logged_with_actor(self):
         session = StockCountSession.objects.create(

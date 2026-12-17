@@ -19,13 +19,12 @@ from retail.tests import make_company
 
 
 class SalesDocumentGuardsTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="SD-1",
             purchase_price=Decimal("10"),
@@ -33,22 +32,26 @@ class SalesDocumentGuardsTests(TestCase):
             tax_rate=Decimal("0"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("100"),
             unit_cost=Decimal("10"),
             source_type="test",
             source_id="sd",
         )
-        self.price_list = PriceList.objects.create(company=self.company, name="شرائح", kind="SALE", is_default=True)
+        cls.price_list = PriceList.objects.create(company=cls.company, name="شرائح", kind="SALE", is_default=True)
         PriceListLine.objects.create(
-            price_list=self.price_list, product=self.product, price=Decimal("20"), min_quantity=Decimal("1")
+            price_list=cls.price_list, product=cls.product, price=Decimal("20"), min_quantity=Decimal("1")
         )
         PriceListLine.objects.create(
-            price_list=self.price_list, product=self.product, price=Decimal("15"), min_quantity=Decimal("10")
+            price_list=cls.price_list, product=cls.product, price=Decimal("15"), min_quantity=Decimal("10")
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _order(self, **line):
         body = {

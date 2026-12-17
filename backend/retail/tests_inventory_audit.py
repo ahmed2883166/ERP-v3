@@ -21,16 +21,13 @@ from retail.tests import make_approver, make_company
 
 
 class InventoryAuditTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch_b = Branch.objects.create(company=self.company, name="فرع ب", is_main=False)
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.approver_client = APIClient()
-        self.approver_client.force_authenticate(user=self.approver)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch_b = Branch.objects.create(company=cls.company, name="فرع ب", is_main=False)
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف مخزون",
             sku="AUD-1",
             purchase_price=Decimal("50"),
@@ -38,7 +35,16 @@ class InventoryAuditTests(TestCase):
             tax_rate=Decimal("0"),
             cost_method="FIFO",
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.approver_client = APIClient()
+        self.approver_client.force_authenticate(user=self.approver)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.product.refresh_from_db()
 
     # ------------------------------------------------------------------
     # تحويل المخزون: المسودة

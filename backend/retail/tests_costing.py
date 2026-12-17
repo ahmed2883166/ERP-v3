@@ -27,13 +27,14 @@ def _receive(company, branch, product, qty, cost, src="test"):
 
 
 class CostingMethodTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        self.products = {}
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        cls.products = {}
         for method in ("FIFO", "AVG", "STD"):
             product = Product.objects.create(
-                company=self.company,
+                company=cls.company,
                 name=f"صنف {method}",
                 sku=f"P-{method}",
                 purchase_price=Decimal("50"),
@@ -41,7 +42,7 @@ class CostingMethodTests(TestCase):
                 cost_method=method,
                 standard_cost=Decimal("55"),
             )
-            self.products[method] = product
+            cls.products[method] = product
 
     def _stock_two_receipts(self, method):
         """استلام 10 @ 50 ثم 10 @ 70 لنفس المنتج."""
@@ -203,14 +204,15 @@ class CostingMethodTests(TestCase):
 class CostingJournalTests(TestCase):
     """فروقات المعيارية تظهر في قيد فاتورة الشراء (5100)."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
         from partners.services import create_supplier_with_opening
         from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
 
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد اختبار", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف معياري",
             sku="P-STD-J",
             purchase_price=Decimal("50"),
@@ -218,17 +220,21 @@ class CostingJournalTests(TestCase):
             cost_method="STD",
             standard_cost=Decimal("55"),
         )
-        self.today = str(datetime.date.today())
-        self.invoice = PurchaseInvoice.objects.create(
-            company=self.company, branch=self.branch, supplier=self.supplier, number="PI-TEST", invoice_date=self.today
+        cls.today = str(datetime.date.today())
+        cls.invoice = PurchaseInvoice.objects.create(
+            company=cls.company, branch=cls.branch, supplier=cls.supplier, number="PI-TEST", invoice_date=cls.today
         )
         PurchaseInvoiceLine.objects.create(
-            invoice=self.invoice,
-            product=self.product,
+            invoice=cls.invoice,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("70"),
             tax_rate=Decimal("0"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.invoice.refresh_from_db()
 
     def test_std_variance_posted_to_5100(self):
         from purchasing.services import post_purchase_invoice

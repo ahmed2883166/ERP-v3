@@ -35,27 +35,32 @@ def make_company():
 
 
 class QuotationConversionLockTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=Decimal("0"))
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=Decimal("0"))
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="QL-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
         )
-        self.quotation = SalesQuotation.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.customer,
+        cls.quotation = SalesQuotation.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.customer,
             number="Q-1",
             quotation_date=datetime.date.today(),
             status=SalesQuotation.Status.ACCEPTED,
         )
-        self.quotation.lines.create(
-            product=self.product, quantity=Decimal("2"), unit_price=Decimal("150"), tax_rate=Decimal("0")
+        cls.quotation.lines.create(
+            product=cls.product, quantity=Decimal("2"), unit_price=Decimal("150"), tax_rate=Decimal("0")
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.quotation.refresh_from_db()
 
     def test_second_conversion_is_refused(self):
         convert_quotation_to_order(self.quotation, created_by=self.user)

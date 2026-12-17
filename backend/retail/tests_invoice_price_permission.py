@@ -19,40 +19,46 @@ from retail.tests import make_approver, make_company
 
 
 class InvoiceLinePricePermissionTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.approver = make_approver(self.company, self.branch)
-        roles = seed_default_roles(self.company)
-        self.sales_user = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        roles = seed_default_roles(cls.company)
+        cls.sales_user = User.objects.create_user(
             username="sales1",
             password="pass1234",
             role=User.Role.SALES,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.sales_user, roles["sales"], self.company, self.branch)
+        assign_role(cls.sales_user, roles["sales"], cls.company, cls.branch)
         # دور مبيعات (ينشئ الفواتير) + دور محاسب (يملك retail:approve).
-        self.sales_approver = User.objects.create_user(
+        cls.sales_approver = User.objects.create_user(
             username="sales_approver",
             password="pass1234",
             role=User.Role.SALES,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.sales_approver, roles["sales"], self.company, self.branch)
-        assign_role(self.sales_approver, roles["accountant"], self.company, self.branch)
-        self.client = APIClient()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.sales_approver, roles["sales"], cls.company, cls.branch)
+        assign_role(cls.sales_approver, roles["accountant"], cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل اختبار", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("50"))
-        self.today = str(datetime.date.today())
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("50"))
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.sales_approver.refresh_from_db()
+        self.sales_user.refresh_from_db()
 
     def _body(self, price, discount="0"):
         return {

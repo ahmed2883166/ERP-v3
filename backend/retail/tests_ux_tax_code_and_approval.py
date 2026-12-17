@@ -11,13 +11,14 @@ from tax.models import TaxCode
 
 
 class ProductTaxCodeTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.code = TaxCode.objects.create(company=cls.company, code="VAT14", name="قيمة مضافة 14%", rate=Decimal("14"))
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(self.user)
-        self.code = TaxCode.objects.create(
-            company=self.company, code="VAT14", name="قيمة مضافة 14%", rate=Decimal("14")
-        )
 
     def test_tax_code_fills_product_rate(self):
         response = self.client.post(
@@ -44,8 +45,11 @@ class ProductTaxCodeTests(TestCase):
 
 
 class SalesInvoiceSimplifiedPathTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 

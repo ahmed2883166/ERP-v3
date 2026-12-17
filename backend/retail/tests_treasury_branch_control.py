@@ -25,45 +25,57 @@ from treasury.models import TreasuryAccount
 
 
 class RetailTreasuryBranchControlTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name=unique_company_name())
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        activate_activity(self.company, "retail")
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.user = User.objects.create_user(
-            username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "retail")
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.user = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, roles["admin"], self.company, self.branch)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("20"))
-        gl = get_account(self.company, "1000")
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("20"))
+        gl = get_account(cls.company, "1000")
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="صندوق الفرع الأول",
             kind=TreasuryAccount.Kind.CASH,
             account=gl,
             current_balance=Decimal("10000"),
         )
-        self.other_cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.other_branch,
+        cls.other_cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.other_branch,
             name="صندوق الفرع الثاني",
             kind=TreasuryAccount.Kind.CASH,
             account=gl,
             current_balance=Decimal("10000"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.company.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.other_branch.refresh_from_db()
+        self.other_cash.refresh_from_db()
+        self.product.refresh_from_db()
+        self.user.refresh_from_db()
 
     def _invoice(self, treasury, number="INV-1", quantity="2"):
         invoice = SalesInvoice.objects.create(

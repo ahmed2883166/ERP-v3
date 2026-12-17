@@ -23,13 +23,14 @@ from warehouses.models import Warehouse
 
 
 class StockValueDistributionTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.warehouse = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="VD1", name="مخزن", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.warehouse = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="VD1", name="مخزن", is_default=True
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف VD-1",
             sku="VD-1",
             purchase_price=Decimal("37.9967"),
@@ -37,6 +38,11 @@ class StockValueDistributionTests(TestCase):
             tax_rate=Decimal("0"),
             cost_method="FIFO",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.warehouse.refresh_from_db()
 
     def _receive(self, qty, cost, source_id="GRN-V1"):
         return receive_stock(

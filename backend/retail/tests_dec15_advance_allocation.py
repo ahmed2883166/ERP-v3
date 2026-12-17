@@ -52,35 +52,40 @@ def gl_balance(company, code):
 
 
 class CustomerAdvanceAllocationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل مقدم", opening_balance=Decimal("0")
-        )
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل مقدم", opening_balance=Decimal("0"))
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="ADV-ALLOC-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("200"),
             unit_cost=Decimal("100"),
-            created_by=self.user,
+            created_by=cls.user,
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _advance(self, amount="10000", day=None):
         return create_customer_advance(

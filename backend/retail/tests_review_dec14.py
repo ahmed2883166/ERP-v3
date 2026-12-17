@@ -12,11 +12,15 @@
 from django.test import TestCase
 
 from retail.models import PosSession, SalesInvoice
-from retail.tests import RetailInvoiceTests
+from retail.tests import RetailInvoiceTests, invoice_fixtures
 
 
 class ReturnPriceAndPosAtomicTests(TestCase):
     # نفس تهيئة ومساعدات اختبارات فواتير التجزئة، بلا إعادة تشغيل اختباراتها.
+    @classmethod
+    def setUpTestData(cls):
+        invoice_fixtures(cls)
+
     setUp = RetailInvoiceTests.setUp
     _create_invoice = RetailInvoiceTests._create_invoice
     _post_approved = RetailInvoiceTests._post_approved

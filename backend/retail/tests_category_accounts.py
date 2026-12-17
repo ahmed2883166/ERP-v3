@@ -31,19 +31,24 @@ def _account(company, code, name, kind):
 
 
 class ProductAccountResolutionTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.medical_inventory = _account(self.company, "1250", "مخزون المواد الطبية", ChartOfAccount.Kind.ASSET)
-        self.medical_cogs = _account(self.company, "5010", "تكلفة المواد الطبية", ChartOfAccount.Kind.EXPENSE)
-        self.medical_revenue = _account(self.company, "4020", "إيراد المواد الطبية", ChartOfAccount.Kind.REVENUE)
-        self.category = Category.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.medical_inventory = _account(cls.company, "1250", "مخزون المواد الطبية", ChartOfAccount.Kind.ASSET)
+        cls.medical_cogs = _account(cls.company, "5010", "تكلفة المواد الطبية", ChartOfAccount.Kind.EXPENSE)
+        cls.medical_revenue = _account(cls.company, "4020", "إيراد المواد الطبية", ChartOfAccount.Kind.REVENUE)
+        cls.category = Category.objects.create(
+            company=cls.company,
             name="مواد طبية",
-            inventory_account=self.medical_inventory,
-            cogs_account=self.medical_cogs,
-            revenue_account=self.medical_revenue,
+            inventory_account=cls.medical_inventory,
+            cogs_account=cls.medical_cogs,
+            revenue_account=cls.medical_revenue,
         )
-        self.product = Product.objects.create(company=self.company, name="شاش طبي", sku="MED-1", category=self.category)
+        cls.product = Product.objects.create(company=cls.company, name="شاش طبي", sku="MED-1", category=cls.category)
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def test_product_inherits_category_accounts(self):
         accounts = resolve_product_accounts(self.company, product=self.product)
@@ -81,14 +86,17 @@ class ProductAccountResolutionTests(TestCase):
 
 
 class CategoryApiValidationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        # شركة أخرى بحساباتها — لاختبار رفض حساب من شركة غير شركة الطلب.
+        cls.other_company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(cls.other_company)
+        cls.foreign_account = get_account(cls.other_company, "1200")
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        # شركة أخرى بحساباتها — لاختبار رفض حساب من شركة غير شركة الطلب.
-        self.other_company = create_company_with_setup(name=unique_company_name())
-        seed_default_chart(self.other_company)
-        self.foreign_account = get_account(self.other_company, "1200")
 
     def _post_category(self, payload):
         return self.client.post(f"/api/retail/categories/?company={self.company.id}", payload, format="json")
@@ -114,42 +122,48 @@ class CategoryApiValidationTests(TestCase):
 
 
 class ProductPostingAccountsTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        create_fiscal_year(self.company, datetime.date.today().year)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        create_fiscal_year(cls.company, datetime.date.today().year)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
-            branch=self.branch,
+            account=get_account(cls.company, "1000"),
+            branch=cls.branch,
             current_balance=Decimal("50000"),
         )
-        self.inventory = _account(self.company, "1250", "مخزون المواد الطبية", ChartOfAccount.Kind.ASSET)
-        self.cogs = _account(self.company, "5010", "تكلفة المواد الطبية", ChartOfAccount.Kind.EXPENSE)
-        self.revenue = _account(self.company, "4020", "إيراد المواد الطبية", ChartOfAccount.Kind.REVENUE)
-        self.category = Category.objects.create(
-            company=self.company,
+        cls.inventory = _account(cls.company, "1250", "مخزون المواد الطبية", ChartOfAccount.Kind.ASSET)
+        cls.cogs = _account(cls.company, "5010", "تكلفة المواد الطبية", ChartOfAccount.Kind.EXPENSE)
+        cls.revenue = _account(cls.company, "4020", "إيراد المواد الطبية", ChartOfAccount.Kind.REVENUE)
+        cls.category = Category.objects.create(
+            company=cls.company,
             name="مواد طبية",
-            inventory_account=self.inventory,
-            cogs_account=self.cogs,
-            revenue_account=self.revenue,
+            inventory_account=cls.inventory,
+            cogs_account=cls.cogs,
+            revenue_account=cls.revenue,
         )
-        self.special = Product.objects.create(
-            company=self.company, name="شاش طبي", sku="MED-1", category=self.category, sale_price=Decimal("100")
+        cls.special = Product.objects.create(
+            company=cls.company, name="شاش طبي", sku="MED-1", category=cls.category, sale_price=Decimal("100")
         )
-        self.normal = Product.objects.create(
-            company=self.company, name="صنف عادي", sku="STD-1", sale_price=Decimal("100")
+        cls.normal = Product.objects.create(
+            company=cls.company, name="صنف عادي", sku="STD-1", sale_price=Decimal("100")
         )
-        for product in (self.special, self.normal):
+        for product in (cls.special, cls.normal):
             receive_stock(
-                company=self.company,
-                branch=self.branch,
+                company=cls.company,
+                branch=cls.branch,
                 product=product,
                 quantity=Decimal("10"),
                 unit_cost=Decimal("50"),
             )
-        self.customer = Customer.objects.create(company=self.company, name="عميل")
+        cls.customer = Customer.objects.create(company=cls.company, name="عميل")
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.special.refresh_from_db()
 
     def _invoice(self, lines):
         invoice = SalesInvoice.objects.create(
@@ -245,18 +259,21 @@ class ProductPostingAccountsTests(TestCase):
 class UnlinkedProductAccountTests(TestCase):
     """بانر الشاشة: حسابات شجرة المخزون/التكلفة/الإيراد بلا تصنيف يربطها."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        root = get_account(self.company, "1200")
-        self.child = ChartOfAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        root = get_account(cls.company, "1200")
+        cls.child = ChartOfAccount.objects.create(
+            company=cls.company,
             code="1201",
             name_ar="مخزون مواد طبية",
             kind=ChartOfAccount.Kind.ASSET,
             parent=root,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _unlinked(self):
         resp = self.client.get(f"/api/retail/categories/unlinked/?company={self.company.id}")
@@ -293,32 +310,38 @@ class UnlinkedProductAccountTests(TestCase):
 class ReportAccountCoverageTests(TestCase):
     """تقارير المخزون وقائمة الدخل تلتقط حسابات الفئة المخصصة."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        create_fiscal_year(self.company, datetime.date.today().year)
-        self.inventory = _account(self.company, "1250", "مخزون مواد طبية", ChartOfAccount.Kind.ASSET)
-        self.cogs = _account(self.company, "5010", "تكلفة المواد الطبية", ChartOfAccount.Kind.EXPENSE)
-        self.category = Category.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        create_fiscal_year(cls.company, datetime.date.today().year)
+        cls.inventory = _account(cls.company, "1250", "مخزون مواد طبية", ChartOfAccount.Kind.ASSET)
+        cls.cogs = _account(cls.company, "5010", "تكلفة المواد الطبية", ChartOfAccount.Kind.EXPENSE)
+        cls.category = Category.objects.create(
+            company=cls.company,
             name="مواد طبية",
-            inventory_account=self.inventory,
-            cogs_account=self.cogs,
+            inventory_account=cls.inventory,
+            cogs_account=cls.cogs,
         )
-        self.product = Product.objects.create(
-            company=self.company, name="شاش طبي", sku="MED-R1", category=self.category, sale_price=Decimal("100")
+        cls.product = Product.objects.create(
+            company=cls.company, name="شاش طبي", sku="MED-R1", category=cls.category, sale_price=Decimal("100")
         )
         # رصيد افتتاحي مرحّل: مدين حساب مخزون الفئة (1250) — به يصبح
         # للتقارير رصيد مخزون حقيقي على الحساب المخصص.
         create_opening_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
             opening_date=datetime.date.today(),
-            created_by=self.user,
+            created_by=cls.user,
         )
-        self.customer = Customer.objects.create(company=self.company, name="عميل")
+        cls.customer = Customer.objects.create(company=cls.company, name="عميل")
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
 
     def test_income_statement_cogs_and_ratios_inventory_include_category_accounts(self):
         from reports.services import _ratio_components, balance_sheet, income_statement

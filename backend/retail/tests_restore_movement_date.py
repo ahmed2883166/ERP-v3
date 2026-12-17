@@ -37,28 +37,29 @@ def _product(company, sku="MD-1", method="FIFO"):
 class RestoreMovementDateTests(TestCase):
     """استعادة شرائح الصرف / كمية بتكلفة: التاريخ الممرَّر يصل للحركة."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = _product(self.company)
-        self.dec01 = datetime.date(2026, 12, 1)
-        self.dec10 = datetime.date(2026, 12, 10)
-        self.dec15 = datetime.date(2026, 12, 15)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = _product(cls.company)
+        cls.dec01 = datetime.date(2026, 12, 1)
+        cls.dec10 = datetime.date(2026, 12, 10)
+        cls.dec15 = datetime.date(2026, 12, 15)
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
-            movement_date=self.dec01,
+            movement_date=cls.dec01,
         )
-        _total, self.breakdown = consume_stock_detail(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+        _total, cls.breakdown = consume_stock_detail(
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("4"),
             source_type="test_issue",
             source_id="ISS-1",
-            movement_date=self.dec10,
+            movement_date=cls.dec10,
         )
 
     def test_restore_stock_layers_records_the_passed_date(self):
@@ -121,20 +122,25 @@ class RestoreMovementDateTests(TestCase):
 class DocumentReversalMovementDateTests(TestCase):
     """المسارات المستندية: الحركة تاخد تاريخ المستند/العكس لا تاريخ الترحيل."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=Decimal("0"))
-        self.product = _product(self.company, "MD-2")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=Decimal("0"))
+        cls.product = _product(cls.company, "MD-2")
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("50"),
             movement_date=datetime.date(2026, 12, 1),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
 
     def _posted_invoice(self, invoice_date):
         resp = self.client.post(

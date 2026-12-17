@@ -19,21 +19,29 @@ from retail.services import (
 
 
 class ReversedCustomerReturnJournalTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.today = timezone.localdate()
-        self.invoice = SalesInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.customer,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.today = timezone.localdate()
+        cls.invoice = SalesInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.customer,
             number="SI-G30",
-            invoice_date=self.today,
+            invoice_date=cls.today,
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
             total=Decimal("10000"),
             status=SalesInvoice.Status.POSTED,
         )
-        self._journal("JE-SI-G30", JournalEntry.Status.POSTED, debit_code="1100", credit_code="4000", amount="10000")
+        cls._journal(
+            cls, "JE-SI-G30", JournalEntry.Status.POSTED, debit_code="1100", credit_code="4000", amount="10000"
+        )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.invoice.refresh_from_db()
 
     def _journal(self, number, status, *, debit_code, credit_code, amount):
         journal = JournalEntry.objects.create(

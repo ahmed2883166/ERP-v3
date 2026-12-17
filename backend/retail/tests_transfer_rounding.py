@@ -21,17 +21,18 @@ from warehouses.models import Warehouse
 
 
 class TransferRoundingTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
-        self.wh1 = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="TR1", name="مخزن أول", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ", is_main=False)
+        cls.wh1 = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="TR1", name="مخزن أول", is_default=True
         )
-        self.wh2 = Warehouse.objects.create(
-            company=self.company, branch=self.branch2, code="TR2", name="مخزن ثانٍ", is_default=True
+        cls.wh2 = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch2, code="TR2", name="مخزن ثانٍ", is_default=True
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف TR-1",
             sku="TR-1",
             purchase_price=Decimal("1.2345"),
@@ -39,6 +40,13 @@ class TransferRoundingTests(TestCase):
             tax_rate=Decimal("0"),
             cost_method="FIFO",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
+        self.product.refresh_from_db()
+        self.wh1.refresh_from_db()
+        self.wh2.refresh_from_db()
 
     def _seed_layer(self, qty, cost):
         """طبقة بتكلفة أربع منازل قيمتها كسر قرش (1.2345 × 3 = 3.7035)."""

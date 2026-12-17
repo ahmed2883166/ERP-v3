@@ -24,44 +24,51 @@ from treasury.models import TreasuryAccount
 
 
 class InvoiceApprovalTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
         # افتراضي الشركة الجديد: الترحيل مباشرة بلا اعتماد (إعداد
         # sales_invoice_approval_required=False). هذه الاختبارات تخصّ
         # دورة الاعتماد نفسها، فتُشغَّل الرقابة صراحةً.
-        self.company.sales_invoice_approval_required = True
-        self.company.save(update_fields=["sales_invoice_approval_required"])
-        self.approver = make_approver(self.company, self.branch)
+        cls.company.sales_invoice_approval_required = True
+        cls.company.save(update_fields=["sales_invoice_approval_required"])
+        cls.approver = make_approver(cls.company, cls.branch)
         # موظف مبيعات بلا صلاحية اعتماد.
-        roles = seed_default_roles(self.company)
-        self.sales_user = User.objects.create_user(
+        roles = seed_default_roles(cls.company)
+        cls.sales_user = User.objects.create_user(
             username="sales1",
             password="<redacted>",
             role=User.Role.SALES,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.sales_user, roles["sales"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        assign_role(cls.sales_user, roles["sales"], cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل اختبار", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
-        self.today = str(datetime.date.today())
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("10"))
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.sales_user.refresh_from_db()
 
     def _create_invoice(self, user=None):
         if user is not None:

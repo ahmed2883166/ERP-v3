@@ -22,11 +22,12 @@ from retail.tests import make_company
 
 
 class ReverseReturnAvgCostTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف متوسط",
             sku="AVG-REV",
             purchase_price=Decimal("50"),
@@ -34,7 +35,12 @@ class ReverseReturnAvgCostTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.customer.refresh_from_db()
+        self.product.refresh_from_db()
 
     def _gl_1200(self):
         return JournalLine.objects.filter(

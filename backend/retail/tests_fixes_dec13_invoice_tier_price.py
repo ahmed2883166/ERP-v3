@@ -15,34 +15,37 @@ from treasury.models import TreasuryAccount
 
 
 class InvoiceQuantityTierPriceTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
         TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
             name="صندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("1000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="P-14",
             purchase_price=Decimal("10"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.price_list = PriceList.objects.create(company=self.company, name="بيع", kind="SALE", is_default=True)
+        cls.price_list = PriceList.objects.create(company=cls.company, name="بيع", kind="SALE", is_default=True)
         PriceListLine.objects.create(
-            price_list=self.price_list, product=self.product, min_quantity=Decimal("1"), price=Decimal("100")
+            price_list=cls.price_list, product=cls.product, min_quantity=Decimal("1"), price=Decimal("100")
         )
         PriceListLine.objects.create(
-            price_list=self.price_list, product=self.product, min_quantity=Decimal("10"), price=Decimal("90")
+            price_list=cls.price_list, product=cls.product, min_quantity=Decimal("10"), price=Decimal("90")
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _invoice(self, quantity, with_price=None):
         line = {"product": self.product.pk, "quantity": quantity, "discount_amount": 0}

@@ -21,8 +21,9 @@ from treasury.models import TreasuryAccount
 
 
 class Base(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
 
 
 class ServiceProductAdjustmentTests(Base):

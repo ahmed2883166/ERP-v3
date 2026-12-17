@@ -23,31 +23,36 @@ from treasury.models import TreasuryAccount
 
 
 class PosServerPriceTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        roles = seed_default_roles(self.company)
-        self.sales = User.objects.create_user(
-            username="sales-pos", password="x", role=User.Role.SALES, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        roles = seed_default_roles(cls.company)
+        cls.sales = User.objects.create_user(
+            username="sales-pos", password="x", role=User.Role.SALES, company=cls.company, branch=cls.branch
         )
-        assign_role(self.sales, roles["sales"], self.company, self.branch)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.sales, roles["sales"], cls.company, cls.branch)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="POS-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("14"),
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="صندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        PosSession.objects.create(company=self.company, branch=self.branch, treasury_account=self.cash)
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("20"))
+        PosSession.objects.create(company=cls.company, branch=cls.branch, treasury_account=cls.cash)
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("20"))
+
+    def setUp(self):
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.sales.refresh_from_db()
 
     def _payload(self, **item_extra):
         item = {"product": self.product.pk, "quantity": "1"}

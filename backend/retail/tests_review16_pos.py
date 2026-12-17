@@ -17,29 +17,28 @@ from treasury.models import TreasuryAccount
 
 
 class PosSaleAndSessionTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("1000"),
-            branch=self.branch,
+            branch=cls.branch,
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="POS-1",
             purchase_price=Decimal("10"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.batch_product = Product.objects.create(
-            company=self.company,
+        cls.batch_product = Product.objects.create(
+            company=cls.company,
             name="متتبع",
             sku="POS-B",
             tracking_mode="BATCH",
@@ -50,36 +49,43 @@ class PosSaleAndSessionTests(TestCase):
         from retail.costing import receive_stock
 
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
             quantity=Decimal("10"),
             unit_cost=Decimal("10"),
             source_type="test",
             source_id="pos",
         )
         receive_stock(
-            company=self.company,
-            branch=self.branch,
-            product=self.batch_product,
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.batch_product,
             quantity=Decimal("10"),
             unit_cost=Decimal("10"),
             source_type="test",
             source_id="pos-b",
         )
-        self.batch = ProductBatch.objects.create(
-            company=self.company,
-            branch=self.branch,
-            product=self.batch_product,
+        cls.batch = ProductBatch.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.batch_product,
             batch_number="B-1",
             quantity=Decimal("10"),
             unit_cost=Decimal("10"),
         )
-        self.session = PosSession.objects.create(
-            company=self.company,
-            branch=self.branch,
-            treasury_account=self.cash,
+        cls.session = PosSession.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            treasury_account=cls.cash,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.batch.refresh_from_db()
+        self.session.refresh_from_db()
 
     def _sale(self, items):
         return self.client.post(

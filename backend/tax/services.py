@@ -721,11 +721,18 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
                     "created_by": user,
                 },
             )
-    except IntegrityError:
+    except IntegrityError as exc:
         # إنشاءان متزامنان للفترة نفسها: فاز أحدهما بقيد الوحدة
         # (company, period_key) — الثاني يأخذ المسار البديل لا نسخة ثانية.
         obj = VatReturn.objects.filter(company=company, period_key=preview["period_key"]).first()
         created = False
+        if obj is None:
+            # فشل الإنشاء لسبب آخر (قيد أو بيانات ناقصة) — الرسالة العربية
+            # الصريحة بدل AttributeError غامض على obj=None.
+            raise ValueError(
+                f"تعذّر إنشاء إقرار {preview['period_key']}: فشل الحفظ لتعارض في البيانات. "
+                "راجع شاشة الإقرارات وأعد المحاولة، ولو تكرر أبلغ الدعم."
+            ) from exc
     if not created:
         raise ValueError(
             f"يوجد إقرار بالفعل عن {preview['period_key']} (حالته: {obj.get_status_display()}). "

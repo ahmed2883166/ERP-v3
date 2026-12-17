@@ -11,8 +11,11 @@
 
 from decimal import Decimal
 
+from django.test import TestCase
+
 from hr.models import PayrollComponent, PayrollResult
-from hr.services import calculate_payroll_cycle
+from hr.services import annual_income_tax, calculate_payroll_cycle
+from hr.tax_data import EGYPT_LAW_7_2024_BRACKET_GROUPS, EGYPT_LAW_7_2024_EXEMPTION
 from hr.tests import HrTestBase
 
 FEB_2027 = ("2027-02-01", "2027-02-28")
@@ -150,3 +153,48 @@ class BonusTaxTests(HrTestBase):
         amounts = self._amounts(cycle_id, employee)
         self.assertEqual(amounts["TAX-BONUS"], Decimal("2250.00"), amounts)
         self.assertEqual(amounts["BONUS-RE"], Decimal("10000.00"), amounts)
+
+
+class TaxBracketContinuityTests(TestCase):
+    """الشرائح متصلة تصاعدية: لا نطة عند أي حد (قانون 7/2024).
+
+    المجموعات القديمة كانت تحذف شريحة 0% فوق 600,000، فتنط الضريبة 4,000
+    جنيه مرة واحدة، وتتكرر النطة عند 700/800/900 ألف و1.2 مليون.
+    """
+
+    def _tax(self, annual_taxable):
+        return annual_income_tax(
+            Decimal(str(annual_taxable)),
+            {
+                "annual_personal_exemption": EGYPT_LAW_7_2024_EXEMPTION,
+                "annual_bracket_groups": EGYPT_LAW_7_2024_BRACKET_GROUPS,
+            },
+        )
+
+    def test_no_step_at_each_bracket_boundary(self):
+        for boundary, rate in (
+            ("600000", Decimal("0.25")),
+            ("700000", Decimal("0.25")),
+            ("800000", Decimal("0.25")),
+            ("900000", Decimal("0.25")),
+            ("1200000", Decimal("0.275")),
+        ):
+            with self.subTest(boundary=boundary):
+                before = self._tax(boundary)
+                after = self._tax(Decimal(boundary) + Decimal("1"))
+                self.assertAlmostEqual(
+                    after - before,
+                    rate,
+                    places=6,
+                    msg=f"نطة عند {boundary}: {before} → {after}",
+                )
+
+    def test_zero_bracket_applies_to_every_income(self):
+        # 600,000 = 0% حتى 40,000 + 10% × 15,000 + 15% × 15,000 + 20% × 130,000
+        #           + 22.5% × 200,000 + 25% × 200,000 = 124,750
+        self.assertEqual(self._tax("600000"), Decimal("124750.00"))
+
+    def test_top_bracket_is_progressive_not_flat(self):
+        # 1,300,000: 124,750 (حتى 600 ألف) + 25% × 600,000 (حتى 1.2 مليون)
+        # + 27.5% × 100,000 = 302,250 — لا 27.5% على الدخل كله.
+        self.assertEqual(self._tax("1300000"), Decimal("302250.00"))

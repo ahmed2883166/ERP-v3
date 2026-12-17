@@ -1105,32 +1105,31 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 bonus_tax = bonus_marginal_tax(
                     taxable_base, prior_bonus_taxable, cycle_bonus_taxable, rule_configuration
                 )
-                if bonus_tax > 0:
-                    deductions += bonus_tax
-                    lines.append(
-                        (
-                            component,
-                            f"{component.code}-BONUS",
-                            "ضريبة المكافأة — فرق سنوي",
-                            component.kind,
-                            bonus_tax,
-                            False,
-                            {
-                                "method": "bonus_marginal_tax",
-                                "bonus_taxable": str(cycle_bonus_taxable),
-                                "prior_bonus_taxable": str(prior_bonus_taxable),
-                                "taxable_base": str(taxable_base),
-                                "annual_taxable_without_bonus": str(
-                                    annual_taxable_base(taxable_base, exemption, prior_bonus_taxable)
-                                ),
-                                "annual_taxable_with_bonus": str(
-                                    annual_taxable_base(
-                                        taxable_base, exemption, prior_bonus_taxable + cycle_bonus_taxable
-                                    )
-                                ),
-                            },
-                        )
+                # سطر ضريبة المكافأة يظهر في المسير دائمًا — حتى لو صفر —
+                # عشان المراجع يشوف السطر بدل ما يستنتج غيابه.
+                deductions += bonus_tax
+                lines.append(
+                    (
+                        component,
+                        f"{component.code}-BONUS",
+                        "ضريبة المكافأة — فرق سنوي",
+                        component.kind,
+                        bonus_tax,
+                        False,
+                        {
+                            "method": "bonus_marginal_tax",
+                            "bonus_taxable": str(cycle_bonus_taxable),
+                            "prior_bonus_taxable": str(prior_bonus_taxable),
+                            "taxable_base": str(taxable_base),
+                            "annual_taxable_without_bonus": str(
+                                annual_taxable_base(taxable_base, exemption, prior_bonus_taxable)
+                            ),
+                            "annual_taxable_with_bonus": str(
+                                annual_taxable_base(taxable_base, exemption, prior_bonus_taxable + cycle_bonus_taxable)
+                            ),
+                        },
                     )
+                )
         # تأمينات الشهر بلا أجر/بالأيام: الالتزام للمصلحة كامل دائمًا.
         # الشركة تتحمل حصتها بنسبة أيام العمل فقط، والباقي مديونية على
         # الموظف (لا مصروف) — وشهر بلا أجر: الحصتان عليه والشركة صفر.

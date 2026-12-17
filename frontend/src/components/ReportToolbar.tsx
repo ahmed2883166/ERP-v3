@@ -7,6 +7,7 @@ import { ReportExport, type ExportFormat } from "./ReportExport";
 export function ReportToolbar({
   path,
   query,
+  branch,
   disabled = false,
   onPrint,
   formats = ["xlsx", "csv"],
@@ -16,6 +17,7 @@ export function ReportToolbar({
   path: string;
   /** فلاتر الشاشة المطبَّقة بلا علامة ?. */
   query: string;
+  branch?: string;
   /** يُعطّل كل أزرار التولبار قبل ظهور البيانات. */
   disabled?: boolean;
   /** عند تمريره يظهر زر الطباعة/PDF؛ بدون تمريره يظهر التصدير فقط. */
@@ -36,7 +38,7 @@ export function ReportToolbar({
           طباعة / PDF
         </button>
       )}
-      <ReportExport path={path} query={query} disabled={disabled} formats={formats} />
+      <ReportExport path={path} query={query} branch={branch} disabled={disabled} formats={formats} />
       {children}
     </div>
   );

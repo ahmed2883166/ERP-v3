@@ -22,6 +22,7 @@ class VatReturnCreateErrorPathTests(VatReturnTests):
             "output_tax": "0.00",
             "input_tax": "0.00",
             "net_payable": "0.00",
+            "other_movements": "0.00",
         }
         with mock.patch("tax.services.vat_preview", return_value=preview):
             with mock.patch.object(VatReturn.objects, "get_or_create", side_effect=IntegrityError("boom")):

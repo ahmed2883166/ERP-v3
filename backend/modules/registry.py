@@ -58,6 +58,7 @@ MODULE_APPS = [
     "logistics",
     "medical",
     "contracting",
+    "cartrade",  # تجارة السيارات (شاحنات نقل ثقيل)
     "restaurant",  # موديول مثال (is_demo) — إضافة نشاط جديد في خطوتين، بلا محاسبة
     "foreigntrade",  # استيراد وتصدير — شحنات وتكلفة واقعة وجمارك واعتمادات مستندية.
 ]

@@ -22,6 +22,7 @@ from .models import (
     OwnerAdvance,
     OwnerAgreement,
     OwnerClaim,
+    OwnerClaimSettlement,
     OwnerProfile,
     OwnerSettlement,
     RoutePrice,
@@ -41,6 +42,7 @@ from .services import (
     compute_waybill_amounts,
     insurance_balance,
     lookup_route_price,
+    owner_claim_shipper_outstanding,
     post_trip_expense,
     refresh_waybill_snapshots,
 )
@@ -1248,27 +1250,42 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
     remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     shipper = serializers.SerializerMethodField()
     shipper_settlement = serializers.SerializerMethodField()
+    shipper_settlements = serializers.SerializerMethodField()
+    shipper_remaining = serializers.SerializerMethodField()
 
     def get_shipper(self, obj):
         """الشركة المشحون لها (معرّفها) — لاختيار فاتورة الخصم في شاشة المطالبات."""
         return obj.waybill.shipper_id if obj.waybill_id else None
 
+    def _posted_settlements(self, obj):
+        if not obj.pk:
+            return []
+        if not hasattr(obj, "_posted_shipper_settlements"):
+            obj._posted_shipper_settlements = list(obj.settlements.filter(status=OwnerClaimSettlement.Status.POSTED))
+        return obj._posted_shipper_settlements
+
+    def get_shipper_settlements(self, obj):
+        return [
+            {
+                "id": settlement.pk,
+                "method": settlement.method,
+                "method_display": settlement.get_method_display(),
+                "amount": str(settlement.amount),
+                "write_off": str(settlement.write_off),
+                "settlement_date": settlement.settlement_date,
+                "sales_invoice": settlement.sales_invoice_id,
+            }
+            for settlement in self._posted_settlements(obj)
+        ]
+
     def get_shipper_settlement(self, obj):
-        """سداد المطالبة القائم للشركة المشحون لها (أو None) — لشاشة المطالبات."""
-        settlement = (
-            obj.settlements.filter(status="POSTED").order_by("-settlement_date", "-id").first() if obj.pk else None
-        )
-        if settlement is None:
-            return None
-        return {
-            "id": settlement.pk,
-            "method": settlement.method,
-            "method_display": settlement.get_method_display(),
-            "amount": str(settlement.amount),
-            "write_off": str(settlement.write_off),
-            "settlement_date": settlement.settlement_date,
-            "sales_invoice": settlement.sales_invoice_id,
-        }
+        rows = self.get_shipper_settlements(obj)
+        return rows[0] if rows else None
+
+    def get_shipper_remaining(self, obj):
+        if obj.destination != OwnerClaim.Destination.SHIPPER:
+            return "0.00"
+        return f"{owner_claim_shipper_outstanding(obj, posted_settlements=self._posted_settlements(obj)):.2f}"
 
     def get_waybill_number(self, obj):
         # بوليصة مسودة بلا رقم تظهر «مسودة #<المعرّف>» لا فراغًا.
@@ -1292,6 +1309,8 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "amount_applied",
             "remaining",
             "shipper_settlement",
+            "shipper_settlements",
+            "shipper_remaining",
             "reason",
             "deduction_source",
             "destination",

@@ -1045,13 +1045,6 @@ class OwnerClaimSettlement(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_owner_claim_settlement_amount_positive"),
             models.CheckConstraint(condition=Q(write_off__gte=0), name="ck_owner_claim_settlement_write_off_gte_zero"),
-            # تسوية قائمة واحدة لكل مطالبة: العكس يوسم القديمة REVERSED
-            # فيُسمح بتسوية جديدة صحيحة، ولا يُقفل الإقفال مرتين.
-            models.UniqueConstraint(
-                fields=("claim",),
-                condition=Q(status="POSTED"),
-                name="uq_owner_claim_settlement_posted",
-            ),
         ]
 
     def __str__(self):

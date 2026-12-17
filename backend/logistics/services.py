@@ -1007,6 +1007,19 @@ def reverse_owner_claim(claim_id, *, company, actor=None):
     return claim
 
 
+def owner_claim_shipper_outstanding(claim, *, posted_settlements=None):
+    """Deducted from the owner, less posted payments and explicit write-offs."""
+    if claim.destination != OwnerClaim.Destination.SHIPPER:
+        return ZERO
+    if posted_settlements is None:
+        queryset = OwnerClaimSettlement.objects.filter(claim=claim, status=OwnerClaimSettlement.Status.POSTED)
+        totals = queryset.aggregate(amount=Sum("amount"), written_off=Sum("write_off"))
+        consumed = (totals["amount"] or ZERO) + (totals["written_off"] or ZERO)
+    else:
+        consumed = sum((row.amount + row.write_off for row in posted_settlements), ZERO)
+    return money(claim.amount_applied - consumed)
+
+
 @transaction.atomic
 def settle_owner_claim(
     claim_id,
@@ -1030,9 +1043,9 @@ def settle_owner_claim(
     ٢١٢٠ بلا رصيد دائن فيصير مدينًا (أصلًا وهميًا) وتُقفل المطالبة بلا
     خصم فيُدفع لصاحب العربية كاملًا وتتحمل الشركة المبلغ.
 
-    القيد الفريد على المطالبة يمنع الإقفال مرتين، والتسوية لا تمسّ تقدّم
-    الخصم في المطالبة (status/amount_applied يبقيان لتسوية صاحب العربية)،
-    وأي فرق بين المخصوم والمسدَّد يُرحَّل على الفروقات (٤٢٠٠) صراحةً.
+    يُحسب المتاح بعد طرح صافي التسويات المرحّلة السابقة من المخصوم
+    التراكمي. يمكن سداد خصم جديد بعد سداد سابق، لكن لا يُدفع المبلغ
+    مرتين. حالة المطالبة نفسها تبقى تعبّر عن الخصم من صاحب العربية.
     """
     amount = money(amount)
     settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية المطالبة")
@@ -1045,8 +1058,6 @@ def settle_owner_claim(
         raise ValueError("التسوية تخص المطالبات المستحقة للشركة المشحون لها (٢١٢٠) فقط.")
     if claim.status in (OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.REVERSED):
         raise ValueError("لا يمكن تسوية مطالبة مسودة أو مرفوضة أو معكوسة.")
-    if OwnerClaimSettlement.objects.filter(claim=claim, status=OwnerClaimSettlement.Status.POSTED).exists():
-        raise ValueError("المطالبة لها مستند تسوية قائم بالفعل — اعكسه قبل إعادة السداد.")
     if amount <= 0:
         raise ValueError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
     # المخصوم فعلًا هو الرصيد الدائن على ٢١٢٠ — لا مبلغ المطالبة كاملًا.
@@ -1055,9 +1066,10 @@ def settle_owner_claim(
         raise ValueError(
             "المطالبة لم تُخصم بعد من مستحقات صاحب العربية — اخصمها في تسويته أولًا ثم سدّدها للشركة المشحون لها."
         )
-    if amount > deducted:
-        raise ValueError(f"مبلغ التسوية ({amount}) يتجاوز المخصوم فعلًا من صاحب العربية ({deducted}).")
-    difference = money(deducted - amount)
+    outstanding = owner_claim_shipper_outstanding(claim)
+    if amount > outstanding:
+        raise ValueError(f"مبلغ التسوية ({amount}) يتجاوز المخصوم المتاح للسداد بعد التسويات السابقة ({outstanding}).")
+    difference = money(outstanding - amount)
     if difference > 0 and not write_off:
         raise ValueError(
             f"المبلغ أقل من المخصوم من صاحب العربية بـ{difference} "
@@ -1631,10 +1643,19 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
     )
     if settlement.status != OwnerSettlement.Status.POSTED:
         raise ValueError("التسوية ليست مرحّلة.")
+    # احجز نفس صفوف المطالبات التي يُقفل عليها السداد، فلا يُسدَّد
+    # الخصم بعد فحص العكس وقبل إزالة رصيده من 2120.
+    deductions = list(settlement.deductions.all())
+    claims = {
+        claim.pk: claim
+        for claim in OwnerClaim.objects.select_for_update()
+        .filter(pk__in={deduction.claim_id for deduction in deductions if deduction.claim_id})
+        .order_by("pk")
+    }
     paid_claim = next(
         (
             deduction.claim_id
-            for deduction in settlement.deductions.all()
+            for deduction in deductions
             if deduction.claim_id
             and OwnerClaimSettlement.objects.filter(
                 claim_id=deduction.claim_id, status=OwnerClaimSettlement.Status.POSTED
@@ -1665,9 +1686,9 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
         )
     if settlement.journal_entry_id:
         reverse_journal(settlement.journal_entry, created_by=actor, entry_date=settlement.settlement_date)
-    for deduction in settlement.deductions.all():
+    for deduction in deductions:
         if deduction.claim_id:
-            claim = deduction.claim
+            claim = claims[deduction.claim_id]
             claim.amount_applied = money(claim.amount_applied - deduction.amount)
             claim.status = OwnerClaim.Status.APPROVED if claim.amount_applied == 0 else OwnerClaim.Status.PARTIAL
             claim.save(update_fields=["amount_applied", "status", "updated_at"])

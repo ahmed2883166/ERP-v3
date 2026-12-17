@@ -31,7 +31,7 @@ from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch
 from treasury.models import TreasuryAccount
 
-from .models import Cheque
+from .models import Cheque, ChequeClearance
 
 ZERO = Decimal("0")
 # حدود الحقول النصية في النموذج — تُفحص هنا فتصل الرسالة عربية واضحة
@@ -529,6 +529,8 @@ def clear_cheque(
     cheque.treasury_account = account
     cheque.status = Cheque.Status.CLEARED
     cheque.cleared_at = timezone.now()
+    cheque.reversal_entry = None
+    cheque.bounced_at = None
     cheque.save(
         update_fields=[
             "treasury_account",
@@ -536,12 +538,15 @@ def clear_cheque(
             "status",
             "cleared_at",
             "journal_entry",
+            "reversal_entry",
+            "bounced_at",
             "clearance_receipt_id",
             "clearance_payment_id",
             "related_invoice_id",
             "related_invoice_number",
         ]
     )
+    ChequeClearance.objects.create(cheque=cheque, journal_entry=cheque.journal_entry)
     log_action(
         user=user,
         company=cheque.company,

@@ -131,4 +131,19 @@ describe("سداد المطالبة للشركة المشحون له", () => {
     await screen.findByText("WB-0011");
     expect(screen.queryByText("سداد للمشحون له")).toBeNull();
   });
+  it("يعرض سداد الباقي بعد سداد سابق ويحدد السداد عند عكسه", async () => {
+    const first = { id: 8, amount: "3000.00", settlement_date: "2026-12-15" };
+    lists["/logistics/claims/"] = [{
+      ...baseClaim,
+      shipper_settlement: first,
+      shipper_settlements: [first],
+      shipper_remaining: "2000.00",
+    }];
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "سداد للمشحون له" }));
+    expect((screen.getByLabelText("المبلغ") as HTMLInputElement).value).toBe("2000.00");
+    fireEvent.click(await screen.findByRole("button", { name: "عكس السداد" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith("/logistics/claims/4/reverse-settlement/", { settlement: 8 }));
+  });
 });

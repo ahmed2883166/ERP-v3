@@ -1556,18 +1556,34 @@ def reverse_journal(
     # بلا قفل لمعرفة الصفوف المطلوبة، ثم تُقفل السنة والفترات، ثم يُقفل
     # القيد ويُقرأ من جديد قبل الحكم على حالته (عكسان متزامنان كانا
     # يقرآن POSTED معًا فيُنشآن قيدي عكس لأصل واحد).
-    prefetch = JournalEntry.objects.filter(pk=entry.pk).values("company_id", "entry_date").first()
+    prefetch = JournalEntry.objects.filter(pk=entry.pk).values("entry_date", "reversal_of_id").first()
     if prefetch is None:
         raise ValueError("القيد غير موجود.")
+    root_id = entry.pk
+    parent_id = prefetch["reversal_of_id"]
+    depth = 0
+    while parent_id is not None:
+        root_id = parent_id
+        parent_id = JournalEntry.objects.values_list("reversal_of_id", flat=True).get(pk=root_id)
+        depth += 1
+    # اقفل الشيك قبل السنة والقيد: التحصيل والارتداد يقفلان الشيك أولًا.
+    # الرابط الدائم لا يتغيّر عندما يشير الشيك إلى تحصيل أحدث.
+    from cheques.models import Cheque, ChequeClearance
+
+    historical_cheque = ChequeClearance.objects.filter(journal_entry_id=root_id).values("cheque_id")
+    cheque = (
+        Cheque.objects.select_for_update()
+        .filter(Q(journal_entry_id=root_id) | Q(pk__in=historical_cheque))
+        .order_by("pk")
+        .first()
+    )
     _lock_period_rows(entry.company, [prefetch["entry_date"], timezone.localdate()])
     entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
-    root = entry
-    depth = 0
-    while root.reversal_of_id is not None:
-        root = root.reversal_of
-        depth += 1
+    if depth % 2 == 1 and cheque is not None and cheque.journal_entry_id != root_id:
+        raise ValueError("لا يمكن إعادة أثر تحصيل شيك قديم بعد تحصيله مرة أخرى. صحّح التحصيل الحالي من سجل الشيكات.")
+    root = entry if root_id == entry.pk else JournalEntry.objects.get(pk=root_id)
     # حركة خزينة تخص مستندًا تشغيليًا (صرف عهدة، مرتجع تسوية عهدة،
     # تسوية/تمويل صندوق نثريات، مستند عملة أجنبية): عكس قيدها من هنا
     # يعكس القيد ويردّ الرصيد ويترك المستند قائمًا، فيُعكس المستند بعدها

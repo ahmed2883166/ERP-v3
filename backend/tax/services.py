@@ -30,6 +30,7 @@ from .models import (
 )
 
 CENT = Decimal("0.01")
+VAT_FILED_STATUSES = (VatReturn.Status.SUBMITTED, VatReturn.Status.OFFSET)
 
 
 def assert_period_not_filed(company, entry_date, *, allow_vat_return=None):
@@ -43,7 +44,7 @@ def assert_period_not_filed(company, entry_date, *, allow_vat_return=None):
     """
     filed = VatReturn.objects.filter(
         company=company,
-        status=VatReturn.Status.SUBMITTED,
+        status__in=VAT_FILED_STATUSES,
         period_start__lte=entry_date,
         period_end__gte=entry_date,
     )
@@ -583,11 +584,12 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
         # إلى الشهر التالي ويُستهلك في مخرجاته.
         declared_unpaid = VatReturn.objects.filter(
             company=company,
-            status=VatReturn.Status.SUBMITTED,
             period_end__lt=period_start,
             net_payable__gt=0,
         ).filter(
-            dj_models.Q(settlement_entry__isnull=True) | dj_models.Q(settlement_entry__entry_date__gt=period_end)
+            dj_models.Q(status=VatReturn.Status.SUBMITTED)
+            & (dj_models.Q(settlement_entry__isnull=True) | dj_models.Q(settlement_entry__entry_date__gt=period_end))
+            | dj_models.Q(status=VatReturn.Status.OFFSET, offset_settled_at__date__gt=period_end)
         ).aggregate(total=Sum("net_payable"))["total"] or Decimal("0")
         credit -= declared_unpaid
     return _to_cents(credit - debit)
@@ -1260,7 +1262,7 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
     filed = set(
         VatReturn.objects.filter(
             company=company,
-            status=VatReturn.Status.SUBMITTED,
+            status__in=VAT_FILED_STATUSES,
             period_start__lt=period_start,
         ).values_list("period_key", flat=True)
     )

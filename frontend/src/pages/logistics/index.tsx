@@ -726,9 +726,11 @@ export function ClaimsPage() {
     }catch(e){setReverseError(e instanceof Error?e.message:"تعذّرت العملية");}
     finally{setReversing(false);}
   };
+  const shipperRemaining = (c: Row) => c.shipper_remaining ?? (c.shipper_settlement ? 0 : (c.amount_applied ?? 0));
+  const shipperSettlements = (c: Row): Row[] => c.shipper_settlements ?? (c.shipper_settlement ? [c.shipper_settlement] : []);
   const openSettle=(c:Row)=>{
     setSettleError(null);
-    setSettle({method:"TREASURY",amount:String(c.amount_applied ?? ""),treasury_account:"",sales_invoice:"",write_off:false,settlement_date:today()});
+    setSettle({method:"TREASURY",amount:String(shipperRemaining(c)),treasury_account:"",sales_invoice:"",write_off:false,settlement_date:today()});
     setSettleFor(c);
   };
   const submitSettle=async()=>{
@@ -745,15 +747,15 @@ export function ClaimsPage() {
         write_off:!!settle.write_off,
         ...(settle.method==="TREASURY"?{treasury_account:Number(settle.treasury_account)}:{sales_invoice:Number(settle.sales_invoice)}),
       });
-      setSettleFor(null); setNotice("تم سداد المطالبة للشركة المشحون له وإقفال ٢١٢٠");
+      setSettleFor(null); setNotice("تم تسجيل السداد للشركة المشحون لها");
       list.setData(await apiGet(`/logistics/claims/?${query}`));
     }catch(e){setSettleError(e instanceof Error?e.message:"تعذّر السداد");}
     finally{setSettling(false);}
   };
-  const reverseSettlement=async(c:Row)=>{
+  const reverseSettlement=async(c:Row, settlement: Row)=>{
     setError(null); setNotice(null);
     try{
-      await apiPost(`/logistics/claims/${c.id}/reverse-settlement/`,{});
+      await apiPost(`/logistics/claims/${c.id}/reverse-settlement/`,Array.isArray(c.shipper_settlements) ? { settlement: settlement.id } : {});
       setNotice("تم عكس سداد المطالبة — المطالبة مفتوحة للسداد من جديد");
       list.setData(await apiGet(`/logistics/claims/?${query}`));
     }catch(e){setError(e instanceof Error?e.message:"تعذّر عكس السداد");}
@@ -768,15 +770,21 @@ export function ClaimsPage() {
       <label>لصالح<select value={form.destination} onChange={(e)=>setForm({...form,destination:e.target.value})}><option value="SHIPPER">الشركة المشحون لها</option><option value="USER">نحن (استرداد)</option></select></label>
       <DateField label="التاريخ" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button type="submit" className="btn btn-primary">إنشاء مطالبة</button></form></Card>}
     <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"},{value:"REVERSED",label:"معكوسة"}]} count={list.data?.length??null}/>
-    <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td className="num">{money(c.amount)}</td><td className="num">{money(c.amount_applied)}</td><td className="num">{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge>{c.shipper_settlement&&<div className="muted small">مسدَّدة للمشحون له: {money(c.shipper_settlement.amount)}</div>}</td><td>
+    <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td className="num">{money(c.amount)}</td><td className="num">{money(c.amount_applied)}</td><td className="num">{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge>{c.destination==="SHIPPER"&&<div className="muted small">المتاح للسداد للمشحون له: {money(shipperRemaining(c))}</div>}</td><td>
       <button type="button" className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</button>{" "}
       {canApprove&&c.status==="DRAFT"&&<><button type="button" className="btn btn-sm btn-success" onClick={()=>{if(!window.confirm("اعتماد المطالبة؟ سيُرحَّل قيد استحقاق على 2320 ويصبح خصمًا متاحًا في التسويات."))return;void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة");}}>اعتماد</button>{" "}<button type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`رفض مطالبة بمبلغ ${money(c.amount)} على البوليصة ${c.waybill_number}؟ الرفض نهائي.`))return;void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة");}}>رفض</button></>}{" "}
       {canReverse&&CLAIM_REVERSIBLE.includes(c.status)&&<ReverseButton disabledReason={c.deduction_source==="SETTLEMENT"&&Number(c.amount_applied)>0?"سبقت خصمها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor(c);}}/>}
-      {canApprove&&c.destination==="SHIPPER"&&!c.shipper_settlement&&Number(c.amount_applied)>0&&!["DRAFT","REJECTED","REVERSED"].includes(c.status)&&<>{" "}<button type="button" className="btn btn-sm btn-outline-success nowrap" onClick={()=>openSettle(c)}>سداد للمشحون له</button></>}
-      {canReverse&&c.shipper_settlement&&<>{" "}<button type="button" className="btn btn-sm btn-outline-danger nowrap" onClick={()=>{if(!window.confirm(`عكس سداد المطالبة بمبلغ ${money(c.shipper_settlement.amount)} للشركة المشحون لها؟ سيُردّ القيد وحركة الخزينة وتعود المطالبة مفتوحة للسداد.`))return;void reverseSettlement(c);}}>عكس السداد</button></>}
+      {canApprove&&c.destination==="SHIPPER"&&Number(shipperRemaining(c))>0&&!["DRAFT","REJECTED","REVERSED"].includes(c.status)&&<>{" "}<button type="button" className="btn btn-sm btn-outline-success nowrap" onClick={()=>openSettle(c)}>سداد للمشحون له</button></>}
+      {canReverse&&shipperSettlements(c).map((settlement: Row)=><div key={settlement.id} className="muted small">
+        {fmtDateDMY(settlement.settlement_date)} · {money(settlement.amount)}{" "}
+        <button type="button" className="btn btn-sm btn-outline-danger nowrap" onClick={()=>{
+          if(!window.confirm(`عكس السداد بمبلغ ${money(settlement.amount)} للشركة المشحون لها؟ سيُرد القيد وحركة الخزينة.`))return;
+          void reverseSettlement(c, settlement);
+        }}>عكس السداد</button>
+      </div>)}
     </td></tr>)}</tbody></table></div></Card>
     {settleFor&&<Card title={`سداد المطالبة للشركة المشحون له — ${settleFor.shipper_name||""}`}>
-      <p className="muted">المخصوم فعلًا من صاحب العربية: <strong>{money(settleFor.amount_applied)}</strong> — السداد لا يتجاوز هذا المبلغ، ويقفل التزام ٢١٢٠ على الشركة المشحون لها.</p>
+      <p className="muted">المتاح للسداد بعد التسويات السابقة: <strong>{money(shipperRemaining(settleFor))}</strong></p>
       <form className="form-grid" onSubmit={(e)=>{e.preventDefault();void submitSettle();}}>
         <label>طريقة السداد<select value={settle.method} onChange={(e)=>setSettle({...settle,method:e.target.value,treasury_account:"",sales_invoice:""})}><option value="TREASURY">صرف من الخزينة</option><option value="DISCOUNT">خصم على فاتورة نقل</option></select></label>
         <Field label="المبلغ" required type="number" step="0.01" value={settle.amount} onChange={(v)=>setSettle({...settle,amount:v})}/>

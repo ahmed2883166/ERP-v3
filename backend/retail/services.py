@@ -370,6 +370,41 @@ def sales_return_net_amount(sales_return) -> Decimal:
     return sales_return.total
 
 
+def _sales_returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
+    """نصيب مرتجعات فاتورة بيع أجنبية من فروق إعادة التقييم التي خرجت معها.
+
+    كل مرتجع مرحّل خفّض 1100 بقيمته الدفترية (دائن 1100 في قيده)، لا
+    بصافي المرتجع الأصلي؛ الفرق بينهما هو نصيبه من فروق إعادة التقييم،
+    وقد خرج مع المرتجع فلا يبقى في القيمة الدفترية للمتبقي ولا يُحسب
+    مرة ثانية في إعادة التقييم التالية. مرتجع معكوس يُستبعد (حالته
+    REVERSED أو قيده غير مرحّل). as_of_date اختياري: مرتجعات حتى ذلك
+    التاريخ فقط.
+    """
+    from django.db.models import Sum
+
+    from accounting.models import JournalEntry, JournalLine
+
+    if invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
+        return Decimal("0")
+    returns = SalesReturn.objects.filter(
+        company=invoice.company,
+        sales_invoice=invoice,
+        status=SalesReturn.Status.POSTED,
+        journal_entry__status=JournalEntry.Status.POSTED,
+    )
+    if as_of_date is not None:
+        returns = returns.filter(return_date__lte=as_of_date)
+    total = Decimal("0")
+    for sales_return in returns:
+        ar_credit = JournalLine.objects.filter(entry=sales_return.journal_entry, account__code="1100").aggregate(
+            total=Sum("credit")
+        )["total"] or Decimal("0")
+        if ar_credit <= 0:
+            continue
+        total += (ar_credit - sales_return_net_amount(sales_return)).quantize(CENT, rounding=ROUND_HALF_UP)
+    return total
+
+
 def _customer_refunds_by_receipt(company, *, customer=None, customer_ids=None, as_of_date=None, branch=None):
     """مبالغ الاسترداد النقدي للعميل المرحّلة، مجمّعة على إيصال التحصيل.
 
@@ -3016,24 +3051,65 @@ def _return_adjustment_reversals(sales_return: SalesReturn, lines):
     return total_amount, total_tax, detail, list(account_lines.values())
 
 
+def return_is_foreign_currency(sales_return: SalesReturn) -> bool:
+    """هل المرتجع على فاتورة بعملة أجنبية؟ (مرتجع بلا فاتورة أصل: لا)."""
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    if invoice is None or invoice.currency_id is None:
+        return False
+    return invoice.currency_id != sales_return.company.currency_id
+
+
 def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
     """إجماليات المرتجع من بنوده + نصيبه من بنود الفاتورة المرنة.
 
     يُطبَّق هنا وراثة خصم مستند الفاتورة (A11) لا عند الترحيل وحده،
     فالمعاينة قبل الترحيل تُظهر نفس الصافي الذي سيُرحَّل.
+
+    مرتجع فاتورة أجنبية: بنود المرتجع تحمل سعر بند الفاتورة بعملتها،
+    فالإجماليات المحسوبة هنا بعملة الفاتورة تُحفظ في الحقول *_fc وتُحوَّل
+    للأساسي بسعر صرف الفاتورة نفسه (لا بسعر يوم المرتجع)، وإلا رُحّل
+    المرتجع بمبالغ لا علاقة لها بالبيع الأصلي. المرتجعات القديمة
+    ومرتجعات العملة الأساسية تبقى على المسار الأول كما هي.
     """
     lines = list(sales_return.lines.select_related("invoice_line").all()) if sales_return.pk else []
     _inherit_invoice_document_discount(sales_return, lines)
-    subtotal, discount_total, tax_total, _total = compute_doc_totals(lines, sales_return.discount_total)
+    subtotal, discount_total, tax_total, total = compute_doc_totals(lines, sales_return.discount_total)
     adj_total, adj_tax, detail, account_lines = _return_adjustment_reversals(sales_return, lines)
-    sales_return.adjustments_total = adj_total
-    sales_return.adjustments_tax_total = adj_tax
+    if not return_is_foreign_currency(sales_return):
+        sales_return.adjustments_total = adj_total
+        sales_return.adjustments_tax_total = adj_tax
+        sales_return.adjustments_detail = detail
+        sales_return._adjustment_account_lines = account_lines
+        sales_return.subtotal = subtotal + adj_total
+        sales_return.discount_total = discount_total
+        sales_return.tax_total = tax_total + adj_tax
+        sales_return.total = sales_return.subtotal - discount_total + sales_return.tax_total
+        return sales_return
+    from currency.services import split_invoice_totals
+
+    invoice = sales_return.sales_invoice
+    rate = Decimal(str(invoice.exchange_rate or "1"))
+    sales_return.exchange_rate = rate
+    sales_return.subtotal_fc = (subtotal + adj_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    sales_return.discount_total_fc = discount_total
+    sales_return.adjustments_tax_total_fc = adj_tax.quantize(CENT, rounding=ROUND_HALF_UP)
+    sales_return.tax_total_fc = (tax_total + adj_tax).quantize(CENT, rounding=ROUND_HALF_UP)
+    sales_return.total_fc = sales_return.subtotal_fc - discount_total + sales_return.tax_total_fc
+
+    def _to_base(amount):
+        return (Decimal(amount or "0") * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+
+    split = split_invoice_totals(
+        sales_return.company, invoice.currency, rate, subtotal, discount_total, tax_total, total
+    )
+    sales_return.adjustments_total = _to_base(adj_total)
+    sales_return.adjustments_tax_total = _to_base(adj_tax)
     sales_return.adjustments_detail = detail
-    sales_return._adjustment_account_lines = account_lines
-    sales_return.subtotal = subtotal + adj_total
-    sales_return.discount_total = discount_total
-    sales_return.tax_total = tax_total + adj_tax
-    sales_return.total = sales_return.subtotal - discount_total + sales_return.tax_total
+    sales_return._adjustment_account_lines = [(account, _to_base(amount)) for account, amount in account_lines]
+    sales_return.subtotal = split["subtotal"] + sales_return.adjustments_total
+    sales_return.discount_total = split["discount_total"]
+    sales_return.tax_total = split["tax_total"] + sales_return.adjustments_tax_total
+    sales_return.total = sales_return.subtotal - sales_return.discount_total + sales_return.tax_total
     return sales_return
 
 
@@ -3216,11 +3292,13 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 "مرتجع بيع بلا فاتورة أصل يتطلب اعتماد مدير — صلاحية الترحيل وحدها لا تكفي. "
                 "اربط المرتجع بفاتورته الأصلية، أو رحّله من حساب مدير يملك صلاحية اعتماد المبيعات."
             )
-    # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
-    # منسوخة من الفاتورة بعملتها، وترحيلها كأنها بالأساسي يرحّل
-    # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
-    if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.currency_id is not None:
-        raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
+    # مرتجع فاتورة أجنبية: المدعوم هو الآجل (ذمة 1100). النقدية/البنك
+    # بعملة أجنبية مسار آخر: الرد يخرج من خزينة بعملتها، وفرق العملة عليه
+    # محقق (4710/5710) لا غير محقق (4720)، ويحتاج قراره واختباره وحده.
+    if return_is_foreign_currency(sales_return):
+        invoice = sales_return.sales_invoice
+        if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT or sales_return.treasury_account_id is not None:
+            raise ValueError("المرتجعات الأجنبية النقدية لسه مش مدعومة — المدعوم مرتجع فاتورة آجلة بعملة أجنبية.")
     # الفاتورة الأصلية يجب أن تكون مرحّلة: مرتجع على مسودة لم تُرحَّل بعد
     # كان يُرحَّل ويصرف نقدًا مقابل بيع لم يدخل الدفاتر ولا خرج من المخزون.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.status != SalesInvoice.Status.POSTED:
@@ -3284,7 +3362,12 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     f"({line.invoice_line.tax_rate}%) للمنتج {line.product.name} — المرتجع يعكس ضريبة البيع."
                 )
         if line.invoice_line_id and line.invoice_line.invoice.currency_id is not None:
-            raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
+            fx_invoice = line.invoice_line.invoice
+            if (
+                fx_invoice.currency_id != sales_return.company.currency_id
+                and fx_invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT
+            ):
+                raise ValueError("المرتجعات الأجنبية النقدية لسه مش مدعومة — المدعوم مرتجع فاتورة آجلة بعملة أجنبية.")
         if line.invoice_line_id and line.invoice_line.invoice.status != SalesInvoice.Status.POSTED:
             raise ValueError("بند الفاتورة الأصلية غير مرحّل — لا يُرحَّل مرتجع عليه.")
         # سقف كمية المنتج على الفاتورة: بنود هذا المرتجع (مرتبطة أو لا)
@@ -3514,7 +3597,38 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         wht_return = (net_sales * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(
             CENT, rounding=ROUND_HALF_UP
         )
-    refund_total = sales_return.total - wht_return
+    # المبلغ المردود من مصدر واحد يستخدمه الترحيل والعكس معًا: العكس
+    # يعيد بالضبط ما خرج، ولا يعيد حساب ضريبة بسعر صرف آخر.
+    refund_total = sales_return_net_amount(sales_return)
+    # مرتجع فاتورة أجنبية آجلة: 1100 يتحرك بالقيمة الدفترية لا بالصافي
+    # الأصلي. القيمة الدفترية للمتبقي = المتبقي الأصلي + فروق إعادة
+    # التقييم المتراكمة − نصيب التسويات − نصيب المرتجعات السابقة، ومنها
+    # نصيب هذا المرتجع: نصيبه = (ما ينقص من القيمة الدفترية) − (صافي
+    # المرتجع بسعر الفاتورة). النصيب يُردّ من 4720/5720 معه، وإلا بقي
+    # ربح/خسارة غير محققة معلّقة في 1100 بعد خروج الذمة.
+    ar_decrease = refund_total
+    fx_reval_share = Decimal("0")
+    if return_is_foreign_currency(sales_return):
+        from currency.services import sales_invoice_carrying
+
+        invoice = sales_return.sales_invoice
+        rate = Decimal(str(sales_return.exchange_rate or invoice.exchange_rate or "1"))
+        net_sales_fc = (sales_return.subtotal_fc or Decimal("0")) - (sales_return.discount_total_fc or Decimal("0"))
+        wht_fc = Decimal("0")
+        if (invoice.wht_rate or Decimal("0")) > 0:
+            wht_fc = (net_sales_fc * invoice.wht_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        return_net_fc = ((sales_return.total_fc or Decimal("0")) - wht_fc).quantize(CENT, rounding=ROUND_HALF_UP)
+        remaining_fc, carrying_before = sales_invoice_carrying(company, invoice, sales_return.return_date)
+        if remaining_fc > 0 and return_net_fc > 0:
+            if return_net_fc >= remaining_fc:
+                carrying_after = Decimal("0")
+            else:
+                carrying_after = (carrying_before * (remaining_fc - return_net_fc) / remaining_fc).quantize(
+                    CENT, rounding=ROUND_HALF_UP
+                )
+            ar_decrease = (carrying_before - carrying_after).quantize(CENT, rounding=ROUND_HALF_UP)
+            fx_reval_share = (ar_decrease - refund_total).quantize(CENT, rounding=ROUND_HALF_UP)
+        _ = rate
     journal_lines = []
     if product_net != 0:
         # الإيراد المعكوس على حساب إيراد كل صنف (منتج > فئة > 4000)،
@@ -3571,12 +3685,23 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         refund_account = get_account(company, "1100")
     else:
         raise ValueError("المرتجع يحتاج عميلًا أو حساب خزينة لرد المبلغ.")
-    if refund_total != 0:
+    if ar_decrease != 0:
         journal_lines.append(
             {
                 "account": refund_account,
-                "debit": -refund_total if refund_total < 0 else Decimal("0"),
-                "credit": refund_total if refund_total > 0 else Decimal("0"),
+                "debit": -ar_decrease if ar_decrease < 0 else Decimal("0"),
+                "credit": ar_decrease if ar_decrease > 0 else Decimal("0"),
+            }
+        )
+    if fx_reval_share != 0:
+        from accounting.services import get_or_create_account
+
+        share_account = get_or_create_account(company, "4720" if fx_reval_share > 0 else "5720")
+        journal_lines.append(
+            {
+                "account": share_account,
+                "debit": fx_reval_share if fx_reval_share > 0 else Decimal("0"),
+                "credit": -fx_reval_share if fx_reval_share < 0 else Decimal("0"),
             }
         )
     if wht_return != 0:
@@ -3734,11 +3859,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
 
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
         _assert_treasury_for_document(locked, sales_return.branch, label="المرتجع")
-        _wht = Decimal("0")
-        if sales_return.sales_invoice_id and (sales_return.sales_invoice.wht_rate or Decimal("0")) > 0:
-            _net = sales_return.subtotal - sales_return.discount_total
-            _wht = (_net * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
-        locked.current_balance += sales_return.total - _wht
+        locked.current_balance += sales_return_net_amount(sales_return)
         locked.save(update_fields=["current_balance"])
     reverse_journal(sales_return.journal_entry, created_by=created_by)
     sales_return.status = SalesReturn.Status.REVERSED
@@ -3996,7 +4117,23 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     advance_allocations = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
         effective_linked_journal_q("journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    return (owed - returns - direct - stored - advance_allocations).quantize(CENT, rounding=ROUND_HALF_UP)
+    # فاتورة أجنبية: المتبقي بالقيمة الدفترية لا بالأصلية — الفرق التراكمي
+    # لإعادة التقييم مطروحًا منه نصيب التسويات ونصيب المرتجعات. بلا هذا
+    # البند يُخصَّص إيصال على متبقي أكبر من رصيد 1100 بفرق العملة، ويدخل
+    # الرقم نفسه في حساب فرق العملة المحقق عند التحصيل.
+    from currency.services import (
+        _cumulative_invoice_difference,
+        _settled_revaluation_portion,
+    )
+
+    revaluation = Decimal("0")
+    if invoice.currency_id is not None and invoice.currency_id != company.currency_id:
+        revaluation = (
+            _cumulative_invoice_difference("SALES", invoice.pk)
+            - _settled_revaluation_portion("SALES", invoice.pk)
+            - _sales_returned_revaluation_portion(invoice)
+        )
+    return (owed - returns - direct - stored - advance_allocations + revaluation).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _validate_allocations(company, branch, customer, allocations, amount, receipt_date=None):

@@ -12,12 +12,57 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { monthStart, today } from "../commercial";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { monthEnd, monthStart, today } from "../commercial";
+import { fmtDateDMY } from "../../dates";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+
+interface WhtSettlementLine {
+  id: number;
+  supplier_name: string;
+  invoices_count: number;
+  base_amount: string;
+  wht_amount: string;
+  documents: { number: string; date: string; base: string; wht: string }[];
+}
+
+interface WhtSettlementPayment {
+  id: number;
+  amount: string;
+  payment_date: string;
+  treasury_name: string;
+  entry_number: string | null;
+}
+
+interface WhtSettlement {
+  id: number;
+  period_key: string;
+  period_start: string;
+  period_end: string;
+  status: "DRAFT" | "PARTIAL" | "PAID";
+  total_withheld: string;
+  paid_amount: string;
+  remaining_amount: string;
+  ledger_balance: string;
+  notes: string;
+  lines: WhtSettlementLine[];
+  payments: WhtSettlementPayment[];
+}
+
+const WHT_STATUS: Record<WhtSettlement["status"], { label: string; tone: "grey" | "amber" | "green" }> = {
+  DRAFT: { label: "مسودة (لم يُسدد)", tone: "grey" },
+  PARTIAL: { label: "مسدد جزئيًا", tone: "amber" },
+  PAID: { label: "مسدد بالكامل", tone: "green" },
+};
+
+interface TreasuryAccount {
+  id: number;
+  name: string;
+  current_balance: string;
+}
 
 interface WhtRate {
   id: number;
@@ -69,10 +114,32 @@ export function WithholdingPage() {
   const [dateTo, setDateTo] = useState(today());
   const [applied, setApplied] = useState({ from: monthStart(), to: today() });
 
+  // مستند تسوية خصم المنبع: فترة + سداد (جزئي/كامل) على حساب 2130.
+  const [settleFrom, setSettleFrom] = useState(monthStart());
+  const [settleTo, setSettleTo] = useState(monthEnd());
+  const [settleNotes, setSettleNotes] = useState("");
+  const [settleBusy, setSettleBusy] = useState(false);
+  const [settleError, setSettleError] = useState<string | null>(null);
+  const [settleNote, setSettleNote] = useState<string | null>(null);
+  const [selectedSettlement, setSelectedSettlement] = useState<WhtSettlement | null>(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payDate, setPayDate] = useState(today());
+  const [payTreasuryId, setPayTreasuryId] = useState("");
+  const [settleRefreshKey, setSettleRefreshKey] = useState(0);
+
   const rates = useLoad<WhtRate[]>(
     async () => apiGet<WhtRate[]>(`/tax/wht-rates/?company=${companyId}`),
     [companyId, refreshKey],
   );
+  const settlements = useLoad<WhtSettlement[]>(
+    async () => apiGet<WhtSettlement[]>(`/tax/wht-settlements/?company=${companyId}`),
+    [companyId, settleRefreshKey],
+  );
+  const treasuryAccounts = useLoad<TreasuryAccount[]>(
+    async () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
+    [companyId],
+  );
+
   const report = useLoad<WhtReport>(
     async () =>
       apiGet<WhtReport>(
@@ -110,6 +177,73 @@ export function WithholdingPage() {
       setRefreshKey((k) => k + 1);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حذف النسبة");
+    }
+  };
+
+  const openSettlement = (row: WhtSettlement) => {
+    setSelectedSettlement(row);
+    setPayAmount(Number(row.remaining_amount) > 0 ? row.remaining_amount : "");
+    setPayDate(today());
+    setSettleError(null);
+    setSettleNote(null);
+  };
+
+  const createSettlement = async () => {
+    setSettleError(null);
+    setSettleNote(null);
+    setSettleBusy(true);
+    try {
+      const obj = await apiPost<WhtSettlement>("/tax/wht-settlements/", {
+        period_start: settleFrom,
+        period_end: settleTo,
+        notes: settleNotes,
+      });
+      setSettleNote(`أُنشئ مستند تسوية ${obj.period_key} — إجمالي المخصوم ${fmtMoney(obj.total_withheld)}.`);
+      setSettleRefreshKey((k) => k + 1);
+      setSelectedSettlement(obj);
+      setPayAmount(obj.remaining_amount);
+    } catch (err) {
+      setSettleError(err instanceof Error ? err.message : "تعذّر إنشاء المستند");
+    } finally {
+      setSettleBusy(false);
+    }
+  };
+
+  const paySettlement = async () => {
+    if (!selectedSettlement || !payTreasuryId || !payDate || !payAmount) return;
+    const remaining = Number(selectedSettlement.remaining_amount);
+    if (Number(payAmount) > remaining) {
+      setSettleError(`المبلغ أكبر من المتبقي (${fmtMoney(selectedSettlement.remaining_amount)}).`);
+      return;
+    }
+    const account = (treasuryAccounts.data ?? []).find((a) => String(a.id) === payTreasuryId);
+    if (
+      !window.confirm(
+        `سداد ${fmtMoney(payAmount)} من تسوية ${selectedSettlement.period_key} بتاريخ ${fmtDateDMY(payDate)} من ${account?.name ?? "الخزينة"}؟ سيُرحّل قيد مدين 2130 / دائن الخزينة.`,
+      )
+    )
+      return;
+    setSettleError(null);
+    setSettleBusy(true);
+    try {
+      const obj = await apiPost<WhtSettlement>(`/tax/wht-settlements/${selectedSettlement.id}/pay/`, {
+        amount: payAmount,
+        treasury_account: Number(payTreasuryId),
+        payment_date: payDate,
+        confirm_negative_treasury: true,
+      });
+      setSelectedSettlement(obj);
+      setPayAmount(obj.remaining_amount);
+      setSettleNote(
+        Number(obj.remaining_amount) > 0
+          ? `سُدد جزء — المتبقي ${fmtMoney(obj.remaining_amount)}.`
+          : `تم سداد التسوية بالكامل — رصيد 2130 عليها صفر.`,
+      );
+      setSettleRefreshKey((k) => k + 1);
+    } catch (err) {
+      setSettleError(err instanceof Error ? err.message : "تعذّر تسجيل السداد");
+    } finally {
+      setSettleBusy(false);
     }
   };
 
@@ -194,6 +328,190 @@ export function WithholdingPage() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </>
+        )}
+      </Card>
+      <Card title="تسويات خصم المنبع">
+        <p className="muted small">
+          المستند يجمّد صورة المخصوم في الفترة (مَن خُصم منه، وأي فواتير، وبأي تواريخ) ثم يسجّل السداد على
+          حساب 2130 «ضريبة خصم منبع مستحقة» — مدين 2130 / دائن الخزينة.
+        </p>
+        {canManageBlocked && (
+          <p className="muted">إنشاء المستند وسداده يخصّان الشركة كلها — يحتاجان صلاحية كل الفروع.</p>
+        )}
+        <div className="form-grid">
+          <label className="field">
+            <span>من</span>
+            <DateInput value={settleFrom} onChange={setSettleFrom} disabled={!canManage} />
+          </label>
+          <label className="field">
+            <span>إلى</span>
+            <DateInput value={settleTo} onChange={setSettleTo} disabled={!canManage} />
+          </label>
+          <label className="field">
+            <span>ملاحظات</span>
+            <input value={settleNotes} onChange={(e) => setSettleNotes(e.target.value)} disabled={!canManage} />
+          </label>
+          <div className="form-actions">
+            <Button variant="primary" type="button" onClick={createSettlement} disabled={!canManage || settleBusy}>
+              إنشاء مستند للفترة
+            </Button>
+          </div>
+        </div>
+        {settleError && <ErrorBox message={settleError} />}
+        {settleNote && <div className="success-box">{settleNote}</div>}
+        {settlements.loading ? (
+          <Loading />
+        ) : settlements.error ? (
+          <ErrorBox message={settlements.error} />
+        ) : !settlements.data || settlements.data.length === 0 ? (
+          <EmptyState title="لا توجد مستندات تسوية بعد." />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الفترة</th>
+                  <th>إجمالي المخصوم</th>
+                  <th>المسدد</th>
+                  <th>المتبقي</th>
+                  <th>رصيد 2130 عند الإنشاء</th>
+                  <th>الحالة</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {settlements.data.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.period_key}</td>
+                    <td className="num">{fmtMoney(row.total_withheld)}</td>
+                    <td className="num">{fmtMoney(row.paid_amount)}</td>
+                    <td className="num">{fmtMoney(row.remaining_amount)}</td>
+                    <td className="num">{fmtMoney(row.ledger_balance)}</td>
+                    <td>
+                      <StatusBadge tone={WHT_STATUS[row.status].tone} dot>
+                        {WHT_STATUS[row.status].label}
+                      </StatusBadge>
+                    </td>
+                    <td>
+                      <button className="btn btn-ghost" type="button" onClick={() => openSettlement(row)}>
+                        فتح
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {selectedSettlement && (
+          <>
+            <h4>مستند {selectedSettlement.period_key} — التفصيل</h4>
+            <div className="table-wrap">
+              <table className="table dense">
+                <thead>
+                  <tr>
+                    <th>المورّد</th>
+                    <th>عدد الفواتير</th>
+                    <th>الصافي قبل الضريبة</th>
+                    <th>المخصوم</th>
+                    <th>الفواتير</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedSettlement.lines.map((line) => (
+                    <tr key={line.id}>
+                      <td>{line.supplier_name}</td>
+                      <td className="num">{line.invoices_count}</td>
+                      <td className="num">{fmtMoney(line.base_amount)}</td>
+                      <td className="num">{fmtMoney(line.wht_amount)}</td>
+                      <td className="small">
+                        {line.documents.map((doc) => `${doc.number} (${fmtDateDMY(doc.date)})`).join(" · ") || "—"}
+                      </td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <td>
+                      <strong>الإجمالي</strong>
+                    </td>
+                    <td colSpan={2}>—</td>
+                    <td>
+                      <strong>{fmtMoney(selectedSettlement.total_withheld)}</strong>
+                    </td>
+                    <td>—</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            {selectedSettlement.payments.length > 0 && (
+              <div className="table-wrap">
+                <table className="table dense">
+                  <thead>
+                    <tr>
+                      <th>تاريخ السداد</th>
+                      <th>المبلغ</th>
+                      <th>الخزينة</th>
+                      <th>القيد</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedSettlement.payments.map((p) => (
+                      <tr key={p.id}>
+                        <td>{fmtDateDMY(p.payment_date)}</td>
+                        <td className="num">{fmtMoney(p.amount)}</td>
+                        <td>{p.treasury_name}</td>
+                        <td>{p.entry_number ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {Number(selectedSettlement.remaining_amount) > 0 && (
+              <div className="form-grid">
+                <label className="field">
+                  <span>مبلغ السداد (المتبقي {fmtMoney(selectedSettlement.remaining_amount)})</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    max={selectedSettlement.remaining_amount}
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    disabled={!canManage || settleBusy}
+                  />
+                </label>
+                <label className="field">
+                  <span>حساب الخزينة</span>
+                  <select
+                    value={payTreasuryId}
+                    onChange={(e) => setPayTreasuryId(e.target.value)}
+                    disabled={!canManage || settleBusy}
+                  >
+                    <option value="">اختر حساب خزينة…</option>
+                    {(treasuryAccounts.data ?? []).map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} — {fmtMoney(t.current_balance)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>تاريخ السداد الفعلي</span>
+                  <DateInput value={payDate} onChange={setPayDate} required disabled={!canManage || settleBusy} />
+                </label>
+                <div className="form-actions">
+                  <Button
+                    variant="primary"
+                    type="button"
+                    onClick={paySettlement}
+                    disabled={!canManage || settleBusy || !payTreasuryId || !payAmount || !payDate}
+                  >
+                    سداد (جزئي أو كامل)
+                  </Button>
+                </div>
               </div>
             )}
           </>

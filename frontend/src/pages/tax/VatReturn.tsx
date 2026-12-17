@@ -32,7 +32,8 @@ interface VatReturn {
   period_key: string;
   period_start: string;
   period_end: string;
-  status: "DRAFT" | "SUBMITTED";
+  status: "DRAFT" | "SUBMITTED" | "OFFSET";
+  offset_reason?: string;
   output_tax: string;
   input_tax: string;
   adjustment: string;
@@ -43,6 +44,12 @@ interface VatReturn {
   submitted_at: string | null;
   created_at: string;
 }
+
+const STATUS_LABEL: Record<VatReturn["status"], string> = {
+  DRAFT: "مسودة",
+  SUBMITTED: "مقدَّم",
+  OFFSET: "مسوّى مقابل رصيد دائن",
+};
 
 interface VatPreview {
   period_start: string;
@@ -92,6 +99,7 @@ export function VatReturnPage() {
   const [adjustmentReason, setAdjustmentReason] = useState("");
   const [treasuryId, setTreasuryId] = useState("");
   const [settlementDate, setSettlementDate] = useState(today());
+  const [offsetReason, setOffsetReason] = useState("");
 
   const list = useLoad<VatReturn[]>(
     async () =>
@@ -147,6 +155,7 @@ export function VatReturnPage() {
     setSelected(v);
     setAdjustment(v.adjustment);
     setAdjustmentReason(v.adjustment_reason);
+    setOffsetReason("");
     setNote(null);
     setError(null);
   };
@@ -196,7 +205,7 @@ export function VatReturnPage() {
   };
 
   const settleReturn = async () => {
-    if (!selected || !treasuryId || !settlementDate) return;
+    if (!selected || !canManage || busy || selected.status !== "SUBMITTED" || selected.settlement_entry !== null || !treasuryId || !settlementDate) return;
     const account = (treasury.data ?? []).find((a) => String(a.id) === treasuryId);
     const payable = Number(selected.net_payable);
     if (
@@ -214,7 +223,11 @@ export function VatReturnPage() {
     try {
       const obj = await apiPost<VatReturn>(
         `/tax/vat-returns/${selected.id}/settle/`,
-        { treasury_account: Number(treasuryId), settlement_date: settlementDate },
+        {
+          treasury_account: Number(treasuryId),
+          settlement_date: settlementDate,
+          ...(payable < 0 ? { allow_credit_refund: true } : {}),
+        },
       );
       setSelected(obj);
       setNote(
@@ -226,6 +239,26 @@ export function VatReturnPage() {
       setRefreshKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر تسوية الإقرار");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const offsetReturn = async () => {
+    const reason = offsetReason.trim();
+    if (!selected || !canManage || busy || selected.status !== "SUBMITTED" || selected.settlement_entry !== null || Number(selected.net_payable) <= 0 || !reason)
+      return;
+    if (!window.confirm(`إقفال إقرار ${selected.period_key} مقابل الرصيد الدائن؟ لا يترتب على الإقفال دفع أو استرداد نقدي.`)) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const obj = await apiPost<VatReturn>(`/tax/vat-returns/${selected.id}/offset/`, { reason });
+      setSelected(obj);
+      setOffsetReason("");
+      setNote("سُوّي الإقرار مقابل الرصيد الدائن من غير حركة خزينة.");
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إقفال الإقرار");
     } finally {
       setBusy(false);
     }
@@ -366,7 +399,7 @@ export function VatReturnPage() {
                     <td className="num">{fmtMoney(v.input_tax)}</td>
                     <td className="num">{fmtMoney(v.adjustment)}</td>
                     <td className="num">{fmtMoney(v.net_payable)}</td>
-                    <td>{v.status === "SUBMITTED" ? "مقدَّم" : "مسودة"}</td>
+                    <td>{STATUS_LABEL[v.status]}</td>
                     <td>{v.settlement_number ?? "—"}</td>
                     <td>
                       <button className="btn btn-ghost" type="button" onClick={() => openReturn(v)}>
@@ -381,7 +414,7 @@ export function VatReturnPage() {
         )}
       </Card>
       {selected && (
-        <Card title={`إقرار ${selected.period_key} — ${selected.status === "SUBMITTED" ? "مقدَّم" : "مسودة"}`}>
+        <Card title={`إقرار ${selected.period_key} — ${STATUS_LABEL[selected.status]}`}>
           <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
             <Button variant="outline-secondary" className="no-print" type="button" onClick={() => setShowPrint(true)}
             >
@@ -440,6 +473,8 @@ export function VatReturnPage() {
                 </div>
               </div>
             </form>
+          ) : selected.status === "OFFSET" ? (
+            selected.offset_reason && <p>سبب الإقفال: {selected.offset_reason}</p>
           ) : (
             <div className="form-grid">
               <label className="field">
@@ -472,9 +507,24 @@ export function VatReturnPage() {
                     ? "تمت التسوية"
                     : Number(selected.net_payable) === 0
                       ? "الصافي صفر — لا تسوية مطلوبة"
-                      : "تسوية الإقرار"}
+                      : Number(selected.net_payable) < 0
+                        ? "استرداد الرصيد الدائن"
+                        : "تسوية الإقرار"}
                 </Button>
               </div>
+              {canManage && selected.settlement_entry === null && Number(selected.net_payable) > 0 && (
+                <>
+                  <label className="field">
+                    <span>سبب الإقفال</span>
+                    <input value={offsetReason} onChange={(e) => setOffsetReason(e.target.value)} disabled={busy} />
+                  </label>
+                  <div className="form-actions">
+                    <Button variant="outline-secondary" type="button" onClick={offsetReturn} disabled={busy || !offsetReason.trim()}>
+                      إقفال مقابل الرصيد الدائن
+                    </Button>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </Card>
@@ -490,7 +540,7 @@ export function VatReturnPage() {
           companyName={typeof user?.company === "object" ? user.company?.name : ""}
           meta={[
             { label: "الفترة", value: fmtPeriodArLong(selected.period_start, selected.period_end) },
-            { label: "حالة الإقرار", value: selected.status === "SUBMITTED" ? "مقدَّم للمصلحة" : "مسودة غير مقدَّمة" },
+            { label: "حالة الإقرار", value: STATUS_LABEL[selected.status] },
             ...(selected.submitted_at
               ? [{ label: "تاريخ التقديم", value: fmtDateArLong(selected.submitted_at) }]
               : []),

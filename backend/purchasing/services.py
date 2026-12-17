@@ -1460,7 +1460,9 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
         return Decimal("0")
     total_variance = invoice_line.price_variance
     if total_variance is None:
-        rate = invoice_line.invoice.exchange_rate or Decimal("1")
+        from currency.services import posted_invoice_exchange_rate
+
+        rate = posted_invoice_exchange_rate(invoice_line.invoice)
         total_variance = (
             (invoice_line.quantity * invoice_line.unit_cost * Decimal(str(rate))).quantize(CENT, rounding=ROUND_HALF_UP)
             - (invoice_line.quantity * invoice_line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -1596,6 +1598,15 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     )
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
+    from currency.services import original_invoice_for_foreign_return, posted_invoice_exchange_rate
+
+    invoice = original_invoice_for_foreign_return(
+        pr.company,
+        pr.purchase_invoice if pr.purchase_invoice_id else None,
+        (line.invoice_line.invoice for line in lines if line.invoice_line_id),
+    )
+    if invoice is not None:
+        pr.purchase_invoice = invoice
     # تطابق الفاتورة المرتبطة (رأسًا وبنودًا) قبل أي حركة مخزون/قيد.
     validate_purchase_return_invoice_match(
         pr.company_id, pr.branch_id, pr.supplier_id, pr.purchase_invoice if pr.purchase_invoice_id else None
@@ -1627,9 +1638,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # مرتجع فاتورة أجنبية: بنود المرتجع بعملة الفاتورة؛ الإجماليات
     # بالأساسي بسعر صرف الفاتورة الأصلي، والذمة تُخفَّض بقيمتها
     # الدفترية (الأصلي + إعادة التقييم التراكمية) والفرق عملة محقق.
-    invoice = pr.purchase_invoice if pr.purchase_invoice_id else None
-    is_fc = bool(invoice is not None and invoice.currency_id is not None)
-    rate = Decimal(str(invoice.exchange_rate)) if is_fc else Decimal("1")
+    is_fc = bool(invoice is not None and invoice.currency_id not in (None, pr.company.currency_id))
+    rate = posted_invoice_exchange_rate(invoice) if is_fc else Decimal("1")
     totals_fc = compute_totals(lines)
     totals = {k: (v * rate).quantize(CENT, rounding=ROUND_HALF_UP) for k, v in totals_fc.items()}
     pr.subtotal = totals["subtotal"]
@@ -1915,6 +1925,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             "total",
             "journal_entry",
             "status",
+            "purchase_invoice",
         ]
     )
     log_action(

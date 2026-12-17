@@ -220,6 +220,40 @@ class VatReversalAndConsecutiveReturnsTests(VatReturnTests):
         again = self.client.post(f"/api/tax/vat-returns/{january.pk}/offset/", {"reason": "مرة ثانية"}, format="json")
         self.assertEqual(again.status_code, 400, again.content)
 
+    def test_offset_stays_filed_and_does_not_block_next_month(self):
+        jan_start, jan_end = _month(2026, 1)
+        feb_start, feb_end = _month(2026, 2)
+        invoice = self._sales_invoice(jan_start + datetime.timedelta(days=4), "1000.00")
+        january = create_vat_return(self.company, jan_start, jan_end, user=self.user)
+        self.assertEqual(january.net_payable, Decimal("140.00"))
+        submit_vat_return(january, user=self.user)
+        self._reverse(invoice["id"])
+        offset = self.client.post(
+            f"/api/tax/vat-returns/{january.pk}/offset/", {"reason": "عكس الفاتورة"}, format="json"
+        )
+        self.assertEqual(offset.status_code, 200, offset.content)
+        self.assertEqual(vat_account_balance(self.company), Decimal("0.00"))
+        february = create_vat_return(self.company, feb_start, feb_end, user=self.user)
+        response = self.client.post(f"/api/tax/vat-returns/{february.pk}/submit/", {}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        february.refresh_from_db()
+        self.assertEqual(february.net_payable, Decimal("0.00"))
+
+    def test_offset_does_not_reopen_the_original_posting_period(self):
+        from django.core.exceptions import ValidationError
+
+        from tax.services import assert_period_not_filed
+
+        start, end = _month(2026, 1)
+        invoice = self._sales_invoice(start + datetime.timedelta(days=4), "1000.00")
+        vat = create_vat_return(self.company, start, end, user=self.user)
+        submit_vat_return(vat, user=self.user)
+        self._reverse(invoice["id"])
+        response = self.client.post(f"/api/tax/vat-returns/{vat.pk}/offset/", {"reason": "عكس الفاتورة"}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        with self.assertRaises(ValidationError):
+            assert_period_not_filed(self.company, end)
+
     def test_offset_refused_when_the_balance_covers_the_amount(self):
         jan_start, jan_end = _month(2026, 1)
         self._sales_invoice(jan_start + datetime.timedelta(days=4), "1000.00")

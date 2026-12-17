@@ -286,6 +286,37 @@ class OwnerClaimSettlementTests(LogisticsBase):
         self.assertEqual(claim.status, OwnerClaim.Status.PARTIAL)
         self.assertEqual(claim.remaining, Decimal("2000.00"))
 
+    def test_second_deduction_can_pay_the_remaining_shipper_liability(self):
+        self.deliver(self.waybill_data["id"])
+        self._deduct_from_owner(amount="3000")
+        account = self.treasury.pk
+        first = self._settle({"method": "TREASURY", "amount": "3000", "treasury_account": account})
+        self.assertEqual(first.status_code, 201, first.content)
+        self.assertEqual(self.gl("2120"), Decimal("0.00"))
+
+        second_waybill = self.waybill(owner_price="9000")
+        self.deliver(second_waybill["id"])
+        first_waybill = self.waybill_data
+        self.waybill_data = second_waybill
+        self._deduct_from_owner(amount="2000")
+        self.waybill_data = first_waybill
+        self.assertEqual(self.gl("2120"), Decimal("-2000.00"))
+
+        second = self._settle({"method": "TREASURY", "amount": "2000", "treasury_account": account})
+        self.assertEqual((second.status_code, self.gl("2120")), (201, Decimal("0.00")), second.content)
+        detail = self.client.get(f"/api/logistics/claims/{self.claim_id}/").data
+        self.assertEqual(detail["shipper_remaining"], "0.00")
+        self.assertEqual({row["amount"] for row in detail["shipper_settlements"]}, {"3000.00", "2000.00"})
+        extra = self._settle({"method": "TREASURY", "amount": "1", "treasury_account": account})
+        self.assertEqual(extra.status_code, 400, extra.content)
+        reversed_one = self.client.post(
+            f"/api/logistics/claims/{self.claim_id}/reverse-settlement/",
+            {"settlement": first.data["id"]},
+            format="json",
+        )
+        self.assertEqual(reversed_one.status_code, 200, reversed_one.content)
+        self.assertEqual(self.gl("2120"), Decimal("-3000.00"))
+
     def test_insurance_claim_is_settled_after_its_approval_deduction(self):
         """مطالبة التأمين تُخصم عند الاعتماد، فسدادها بعدها مسموح بلا تسوية صاحب عربية."""
         self.client.post(

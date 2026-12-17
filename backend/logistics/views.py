@@ -5,7 +5,7 @@ import functools
 import os
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.http import FileResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -582,7 +582,13 @@ class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
 
 
 class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
-    queryset = OwnerClaim.objects.select_related("branch", "waybill__shipper", "owner").all()
+    queryset = OwnerClaim.objects.select_related("branch", "waybill__shipper", "owner").prefetch_related(
+        Prefetch(
+            "settlements",
+            queryset=OwnerClaimSettlement.objects.filter(status=OwnerClaimSettlement.Status.POSTED),
+            to_attr="_posted_shipper_settlements",
+        )
+    )
     serializer_class = OwnerClaimSerializer
     filter_backends = [SearchFilter]
     search_fields = ["owner__name", "waybill__number", "waybill__shipper__name", "reason"]
@@ -637,9 +643,20 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     def reverse_settlement(self, request, pk=None):
         """عكس سداد المطالبة للشركة المشحون لها — يعيد فتحها للسداد الصحيح."""
         claim = self.get_object()
-        settlement = claim.settlements.filter(status=OwnerClaimSettlement.Status.POSTED).first()
-        if settlement is None:
+        settlements = claim.settlements.filter(status=OwnerClaimSettlement.Status.POSTED)
+        settlement_id = request.data.get("settlement")
+        if settlement_id is not None:
+            try:
+                settlement_id = int(settlement_id)
+            except (TypeError, ValueError):
+                raise DRFValidationError({"settlement": "معرّف السداد غير صحيح."}) from None
+            settlements = settlements.filter(pk=settlement_id)
+        candidates = list(settlements[:2])
+        if not candidates:
             raise DRFValidationError("المطالبة ليس لها تسوية قائمة لعكسها.")
+        if len(candidates) > 1:
+            raise DRFValidationError("حدد السداد المطلوب عكسه؛ للمطالبة أكثر من سداد قائم.")
+        settlement = candidates[0]
         settlement = reverse_owner_claim_settlement(settlement.pk, company=self.get_company(), actor=request.user)
         return Response(
             {

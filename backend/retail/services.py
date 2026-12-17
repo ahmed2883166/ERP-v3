@@ -3172,10 +3172,10 @@ def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
         sales_return.tax_total = tax_total + adj_tax
         sales_return.total = sales_return.subtotal - discount_total + sales_return.tax_total
         return sales_return
-    from currency.services import split_invoice_totals
+    from currency.services import posted_invoice_exchange_rate, split_invoice_totals
 
     invoice = sales_return.sales_invoice
-    rate = Decimal(str(invoice.exchange_rate or "1"))
+    rate = posted_invoice_exchange_rate(invoice)
     sales_return.exchange_rate = rate
     sales_return.subtotal_fc = (subtotal + adj_total).quantize(CENT, rounding=ROUND_HALF_UP)
     sales_return.discount_total_fc = discount_total
@@ -3379,6 +3379,20 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 "مرتجع بيع بلا فاتورة أصل يتطلب اعتماد مدير — صلاحية الترحيل وحدها لا تكفي. "
                 "اربط المرتجع بفاتورته الأصلية، أو رحّله من حساب مدير يملك صلاحية اعتماد المبيعات."
             )
+    lines = list(sales_return.lines.select_related("product", "invoice_line__invoice").all())
+    if not lines:
+        raise ValueError("المرتجع بلا بنود.")
+    from currency.services import original_invoice_for_foreign_return
+
+    invoice = original_invoice_for_foreign_return(
+        sales_return.company,
+        sales_return.sales_invoice if sales_return.sales_invoice_id else None,
+        (line.invoice_line.invoice for line in lines if line.invoice_line_id),
+    )
+    if invoice is not None:
+        if invoice.company_id != sales_return.company_id:
+            raise ValueError("فاتورة البيع الأصلية لا تنتمي إلى شركة المرتجع.")
+        sales_return.sales_invoice = invoice
     # مرتجع فاتورة أجنبية: المدعوم هو الآجل (ذمة 1100). النقدية/البنك
     # بعملة أجنبية مسار آخر: الرد يخرج من خزينة بعملتها، وفرق العملة عليه
     # محقق (4710/5710) لا غير محقق (4720)، ويحتاج قراره واختباره وحده.
@@ -3395,9 +3409,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # المبيعات والمرتجعات والمخزون بين الفروع. يُفحص قبل أي حركة.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.branch_id != sales_return.branch_id:
         raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
-    lines = list(sales_return.lines.select_related("product", "invoice_line__invoice").all())
-    if not lines:
-        raise ValueError("المرتجع بلا بنود.")
     # عميل المرتجع هو عميل الفاتورة الأصلية: مرتجع باسم عميل آخر يخصم
     # ذمة من لم يبع له أحد. يُفحص عند الترحيل لأن المسار الخدمي متاح
     # لمن أُنشئ مرتجعه خارج المسلسل.
@@ -3695,7 +3706,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         from currency.services import sales_invoice_carrying
 
         invoice = sales_return.sales_invoice
-        rate = Decimal(str(sales_return.exchange_rate or invoice.exchange_rate or "1"))
         net_sales_fc = (sales_return.subtotal_fc or Decimal("0")) - (sales_return.discount_total_fc or Decimal("0"))
         wht_fc = Decimal("0")
         if (invoice.wht_rate or Decimal("0")) > 0:
@@ -3711,7 +3721,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 )
             ar_decrease = (carrying_before - carrying_after).quantize(CENT, rounding=ROUND_HALF_UP)
             fx_reval_share = (ar_decrease - refund_total).quantize(CENT, rounding=ROUND_HALF_UP)
-        _ = rate
     journal_lines = []
     if product_net != 0:
         # الإيراد المعكوس على حساب إيراد كل صنف (منتج > فئة > 4000)،
@@ -3830,6 +3839,13 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             "journal_entry",
             "status",
             "number",
+            "sales_invoice",
+            "exchange_rate",
+            "subtotal_fc",
+            "discount_total_fc",
+            "adjustments_tax_total_fc",
+            "tax_total_fc",
+            "total_fc",
         ]
     )
     log_action(

@@ -49,6 +49,28 @@ def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def posted_invoice_exchange_rate(invoice):
+    """Read the original posting rate, not today's rate or changed metadata."""
+    journal = invoice.journal_entry if invoice.journal_entry_id else None
+    if journal is not None and journal.currency_id == invoice.currency_id:
+        return Decimal(str(journal.exchange_rate or "1"))
+    # Historic imports may not have a currency-marked original journal.
+    return Decimal(str(invoice.exchange_rate or "1"))
+
+
+def original_invoice_for_foreign_return(company, header_invoice, line_invoices):
+    """An FX return can have only one original invoice and one original rate."""
+    invoices = {invoice.pk: invoice for invoice in line_invoices}
+    if header_invoice is not None:
+        invoices[header_invoice.pk] = header_invoice
+    foreign = [invoice for invoice in invoices.values() if invoice.currency_id not in (None, company.currency_id)]
+    if not foreign:
+        return header_invoice
+    if len(invoices) != 1:
+        raise ValueError("المرتجع بعملة أجنبية يحتاج فاتورة أصلية واحدة — افصل بنود كل فاتورة في مرتجع مستقل.")
+    return foreign[0]
+
+
 def exchange_rate_usage(rate) -> dict:
     """هل اعتمد شيء مُرحّل على سعر الصرف هذا؟
 

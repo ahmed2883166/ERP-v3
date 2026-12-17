@@ -240,6 +240,11 @@ _database_config = dj_database_url.parse(_database_url, conn_max_age=600)
 _database_config["ATOMIC_REQUESTS"] = True
 if _database_config.get("ENGINE") != "django.db.backends.postgresql":
     raise ImproperlyConfigured("DATABASE_URL يجب أن يشير إلى PostgreSQL — لا يُقبل أي محرك قواعد بيانات آخر.")
+if os.environ.get("ERP_DOCKER_LAN") == "true":
+    if DEBUG or "*" in ALLOWED_HOSTS:
+        raise ImproperlyConfigured("تشغيل Docker LAN لا يسمح بـ DEBUG أو بالنجمة في LAN_ALLOWED_HOSTS.")
+    if _database_config.get("PASSWORD") in (None, "", "erp-secret"):
+        raise ImproperlyConfigured("غيّر كلمة سر PostgreSQL الافتراضية قبل تشغيل Docker LAN.")
 DATABASES = {"default": _database_config}
 
 # اختبارات متوازية: استثناء التطبيقات المزروعة عبر post_migrate من

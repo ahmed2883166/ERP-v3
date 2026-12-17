@@ -17,29 +17,28 @@ from permissions.services import assign_role, seed_default_roles
 
 
 class UnpaidLeaveInsuranceTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة إجازة بلا أجر")
-        self.company.prevent_self_approval = False
-        self.company.save(update_fields=["prevent_self_approval"])
-        activate_core_modules(self.company)
-        seed_default_chart(self.company)
-        create_fiscal_year(self.company, 2027)
-        roles = seed_default_roles(self.company)
-        branch = self.company.branches.filter(is_main=True).first()
-        self.branch = branch
-        self.user = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة إجازة بلا أجر")
+        cls.company.prevent_self_approval = False
+        cls.company.save(update_fields=["prevent_self_approval"])
+        activate_core_modules(cls.company)
+        seed_default_chart(cls.company)
+        create_fiscal_year(cls.company, 2027)
+        roles = seed_default_roles(cls.company)
+        branch = cls.company.branches.filter(is_main=True).first()
+        cls.branch = branch
+        cls.user = User.objects.create_user(
             username="hr4",
             password="pass1234",
             role=User.Role.ADMIN,
-            company=self.company,
+            company=cls.company,
             branch=branch,
         )
-        assign_role(self.user, roles["admin"], self.company, branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        seed_company_hr_defaults(self.company)
-        self.employee = Employee.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, branch)
+        seed_company_hr_defaults(cls.company)
+        cls.employee = Employee.objects.create(
+            company=cls.company,
             code="U1",
             full_name_ar="موظف بلا أجر",
             branch=branch,
@@ -47,9 +46,13 @@ class UnpaidLeaveInsuranceTests(TestCase):
             basic_salary=Decimal("10000"),
             insurance_wage=Decimal("10000"),
             is_insured=True,
-            currency=self.company.currency,
+            currency=cls.company.currency,
         )
-        assign_default_components(self.employee)
+        assign_default_components(cls.employee)
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _leave(self, start, end, days):
         resp = self.client.post(

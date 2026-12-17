@@ -382,22 +382,25 @@ class SaudiPartialMonthInsuranceTests(HrTestBase):
     في نفس القسيمة. الاختبار يقارن الاثنين ويثبت أنهما نسبة واحدة.
     """
 
-    def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company(country="SA", currency="SAR")
-        create_fiscal_year(self.company, 2026)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company(country="SA", currency="SAR")
+        create_fiscal_year(cls.company, 2026)
 
+        cls.approver = make_user(cls.company, cls.branch, "approver_sa", "admin", cls.roles)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            name="صندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(cls.company, "1000"),
+        )
+        cls.ruleset = cls.company.payrollruleset_set.first()
+
+    def setUp(self):
         from rest_framework.test import APIClient
 
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.approver = make_user(self.company, self.branch, "approver_sa", "admin", self.roles)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            name="صندوق",
-            kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
-        )
-        self.ruleset = self.company.payrollruleset_set.first()
 
     def _sa_employee(self):
         employee = Employee.objects.create(

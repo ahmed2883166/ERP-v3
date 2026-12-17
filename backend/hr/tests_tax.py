@@ -38,9 +38,10 @@ def _insurance_component(method):
 
 
 class EgyptTaxTests(TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         seed_egypt_tax_table()
-        self.tax_config = resolve_tax_config("EG", datetime.date(2026, 1, 31))
+        cls.tax_config = resolve_tax_config("EG", datetime.date(2026, 1, 31))
 
     def _tax(self, monthly_base):
         return calculate_component(

@@ -22,17 +22,20 @@ from treasury.models import TreasuryAccount
 class SaudiEosTestBase(TestCase):
     """قاعدة سعودية: مكافأة نهاية الخدمة م84/85 (نصف شهر لكل سنة ثم شهر)."""
 
-    def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company(country="SA")
-        create_fiscal_year(self.company, 2027)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company(country="SA")
+        create_fiscal_year(cls.company, 2027)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _employee(self, code="E001", basic="10000", hire="2020-01-01"):
         return Employee.objects.create(

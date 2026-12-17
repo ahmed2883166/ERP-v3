@@ -17,18 +17,21 @@ from modules.tests import make_company
 
 
 class FutureDatedLoanTests(TestCase):
-    def setUp(self):
-        self.company, self.user = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.employee = Employee.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.employee = Employee.objects.create(
+            company=cls.company,
             code="E-B16",
             full_name_ar="موظف دفعة 16",
-            branch=self.branch,
+            branch=cls.branch,
             hire_date=datetime.date(2025, 1, 1),
             basic_salary=Decimal("10000"),
-            currency=self.company.currency,
+            currency=cls.company.currency,
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

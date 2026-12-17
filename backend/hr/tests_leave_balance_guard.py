@@ -15,27 +15,31 @@ from permissions.services import assign_role, seed_default_roles
 
 
 class LeaveBalanceGuardTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة رصيد الإجازات")
-        activate_core_modules(self.company)
-        roles = seed_default_roles(self.company)
-        branch = self.company.branches.filter(is_main=True).first()
-        self.branch = branch
-        self.user = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        from hr.tests_leftovers import make_employee
+
+        cls.company = create_company_with_setup(name="شركة رصيد الإجازات")
+        activate_core_modules(cls.company)
+        roles = seed_default_roles(cls.company)
+        branch = cls.company.branches.filter(is_main=True).first()
+        cls.branch = branch
+        cls.user = User.objects.create_user(
             username="hrlb",
             password="pass1234",
             role=User.Role.ADMIN,
-            company=self.company,
+            company=cls.company,
             branch=branch,
         )
-        assign_role(self.user, roles["admin"], self.company, branch)
+        assign_role(cls.user, roles["admin"], cls.company, branch)
+
+        cls.employee = make_employee(cls.company, branch)
+        cls.employee.hire_date = datetime.date(2025, 1, 1)
+        cls.employee.save(update_fields=["hire_date"])
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        from hr.tests_leftovers import make_employee
-
-        self.employee = make_employee(self.company, branch)
-        self.employee.hire_date = datetime.date(2025, 1, 1)
-        self.employee.save(update_fields=["hire_date"])
 
     def _request(self, days, start="2027-03-01", end="2027-03-31"):
         resp = self.client.post(

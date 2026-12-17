@@ -63,21 +63,24 @@ def make_user(company, branch, username, role_name, roles):
 
 
 class HrTestBase(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company()
         # دورات الاختبار في يناير 2027 — تحتاج سنة مالية 2027 بفتراتها.
-        create_fiscal_year(self.company, 2027)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
+        create_fiscal_year(cls.company, 2027)
         # معتمِد مختلف عن منشئ الدورة (لا يعتمد المنشئ دورته بنفسه).
-        self.approver = make_user(self.company, self.branch, "approver", "admin", self.roles)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.approver = make_user(cls.company, cls.branch, "approver", "admin", cls.roles)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        self.ruleset = PayrollRuleSet.objects.get(company=self.company)
+        cls.ruleset = PayrollRuleSet.objects.get(company=cls.company)
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _employee(self, code="E001", basic="30000", insured=True, insurance_wage="30000", hire="2026-01-01"):
         employee = Employee.objects.create(

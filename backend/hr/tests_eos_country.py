@@ -15,8 +15,9 @@ END = datetime.date(2026, 1, 1)
 
 
 class SaudiEosTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company(country="SA")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company(country="SA")
 
     def _amount(self, hire, reason, salary="10000"):
         emp = make_employee(self.company, self.branch, code=f"E{hire}{reason}", hire=hire, salary=salary)
@@ -54,8 +55,9 @@ class SaudiEosTests(TestCase):
 
 
 class EgyptEosTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company(country="EG")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company(country="EG")
 
     def _emp(self, hire="2018-01-01", salary="10000", **extra):
         return make_employee(self.company, self.branch, code="E001", hire=hire, salary=salary, **extra)

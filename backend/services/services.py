@@ -600,6 +600,15 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
     if isinstance(period_day, str):
         period_day = datetime.date.fromisoformat(period_day)
     start, end, amount = _cycle_period(contract, period_day)
+    # دورة لفترة لم تبدأ بعد: إيراد وذمة قبل الاستحقاق إن رُحّلت المسودة،
+    # ودورة تحجز فترة شهرها فلا تُعاد بياناتها عند استحقاقها.
+    today = timezone.localdate()
+    if start > today:
+        raise ValueError(f"فترة الفوترة ({start} — {end}) لم تبدأ بعد — لا تُولَّد دورة لفترة مستقبلية.")
+    if isinstance(invoice_date, str):
+        invoice_date = datetime.date.fromisoformat(invoice_date)
+    if invoice_date is not None and invoice_date > today:
+        raise ValueError(f"تاريخ الفاتورة ({invoice_date}) في المستقبل — لا تُفوتر دورة بتاريخ لم يأت بعد.")
     # دورة واحدة لكل شهر: المطابقة بالفترة المتداخلة لا بتطابق (بداية، نهاية)
     # حرفيًا — تعديل تاريخ بدء/انتهاء الاشتراك يغيّر حدود الفترة المحسوبة
     # لنفس الشهر، فكان يولّد دورة ثانية لنفس الشهر (3,100 + 2,000 لشهر واحد).
@@ -740,6 +749,10 @@ def generate_due_invoices(*, company=None, as_of=None, actor=None, branch=None) 
     as_of = as_of or timezone.localdate()
     if isinstance(as_of, str):
         as_of = datetime.date.fromisoformat(as_of)
+    # as_of مستقبلي يولّد دورات لفترات لم تستحق (سنة قادمة = 12 دورة دفعة
+    # واحدة). التوليد يقف عند اليوم دائمًا.
+    if as_of > timezone.localdate():
+        raise ValueError(f"تاريخ التوليد ({as_of}) في المستقبل — التوليد يقف عند اليوم فقط.")
     qs = (
         ServiceContract.objects.filter(
             billing_mode=ServiceContract.BillingMode.MONTHLY,

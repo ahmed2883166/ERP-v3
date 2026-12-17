@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 
 from .normalization import clean_city_name, normalize_city_name
 
@@ -939,6 +940,94 @@ class OwnerClaim(models.Model):
     @property
     def remaining(self):
         return self.amount - self.amount_applied
+
+
+class OwnerClaimSettlement(models.Model):
+    """مستند تسوية مطالبة مستحقة للشركة المشحون لها (٢١٢٠).
+
+    المطالبة الموجّهة للشركة تُرحَّل دائنة ٢١٢٠ عند اعتمادها/خصمها، وكانت
+    تبقى بلا مسار إقفال: لا صرف ولا مقاصة، فتتراكم الالتزامات مفتوحة. هذا
+    المستند يقفلها بطريقتين: خصم على فاتورة نقل للشركة (مدين ٢١٢٠ / دائن
+    ١١٠٠)، أو صرف من الخزينة (مدين ٢١٢٠ / دائن الخزينة). القيد الفريد على
+    المطالبة يمنع الإقفال مرتين، وأي فرق بين مبلغ المطالبة والمسدَّد
+    يُرحَّل على حساب الفروقات (٤٢٠٠) لا يبقى معلّقًا.
+    """
+
+    class Method(models.TextChoices):
+        DISCOUNT = "DISCOUNT", "خصم على فاتورة نقل"
+        TREASURY = "TREASURY", "صرف من الخزينة"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="owner_claim_settlements")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="owner_claim_settlements",
+    )
+    claim = models.OneToOneField(
+        OwnerClaim, on_delete=models.PROTECT, verbose_name="المطالبة", related_name="settlement"
+    )
+    owner = models.ForeignKey(
+        "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="claim_settlements"
+    )
+    method = models.CharField("طريقة التسوية", max_length=12, choices=Method.choices)
+    amount = models.DecimalField("المبلغ المسدَّد/المخصوم", **MONEY)
+    write_off = models.DecimalField("فرق مرحّل على الفروقات", **MONEY, default=Decimal("0"))
+    settlement_date = models.DateField("تاريخ التسوية")
+    sales_invoice = models.ForeignKey(
+        "retail.SalesInvoice",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="فاتورة النقل المخصوم عليها",
+        related_name="owner_claim_settlements",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="owner_claim_settlements",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="owner_claim_settlements",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="owner_claim_settlements",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="owner_claim_settlements",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تسوية مطالبة صاحب عربية"
+        verbose_name_plural = "تسويات مطالبات أصحاب العربيات"
+        ordering = ["-settlement_date", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_owner_claim_settlement_amount_positive"),
+            models.CheckConstraint(condition=Q(write_off__gte=0), name="ck_owner_claim_settlement_write_off_gte_zero"),
+        ]
+
+    def __str__(self):
+        return f"تسوية مطالبة #{self.claim_id}"
 
 
 class DriverCustody(models.Model):

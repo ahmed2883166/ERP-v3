@@ -44,7 +44,9 @@ from .services import (
 )
 
 D = Decimal
-YEAR = 2027
+# سنة ماضية لا مستقبلية: حارس core.posting_dates يرفض أي مستند مالي بتاريخ
+# لم يأتِ (تحصيل/إفراج/دفعة)، والسنة ثابتة نسبيًا فلا يتقادم الاختبار.
+YEAR = datetime.date.today().year - 1
 
 
 class ContractingReconciliationTests(TestCase):

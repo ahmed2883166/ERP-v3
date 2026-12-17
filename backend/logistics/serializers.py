@@ -487,6 +487,25 @@ class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             raise serializers.ValidationError(
                 {"branch": "الرحلة عليها مصروفات مرحّلة على فرعها الحالي — لا تُنقل لفرع آخر فينفصل الإيراد عن المصروف."}
             )
+        # رحلة عليها مصروفات مرحّلة: الإيراد والحالة والعربية والسائق والعميل
+        # والتاريخ صارت لقطات رُحّل عليها المصروف، فتعديلها يجعل تقرير
+        # ربحية الرحلات/العربيات يخالف الدفتر (رحلة ملغاة بإيراد 1 ومصروف
+        # 3,000 مرحّل على عربية لم تنفذها). الإلغاء يحتاج عكس المصروف أولًا.
+        if inst is not None and TripExpense.objects.filter(trip=inst, status=TripExpense.Status.POSTED).exists():
+            protected = ("revenue", "vehicle", "driver", "customer", "trip_date")
+            changed = [field for field in protected if field in attrs and attrs.get(field) != getattr(inst, field)]
+            cancelling = (
+                "status" in attrs and attrs["status"] == Trip.Status.CANCELLED and inst.status != Trip.Status.CANCELLED
+            )
+            if cancelling:
+                changed.append("status")
+            if changed:
+                raise serializers.ValidationError(
+                    {
+                        changed[0]: "الرحلة عليها مصروفات مرحّلة — لا يمكن تعديل إيرادها أو حالتها أو عربيتها"
+                        " أو سائقها أو عميلها أو تاريخها. اعكس المصروفات أولًا."
+                    }
+                )
         return attrs
 
 

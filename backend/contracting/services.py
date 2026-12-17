@@ -20,6 +20,7 @@ from accounting.services import (
 from audit.decorators import audited
 from audit.services import log_action
 from core.services import assert_not_self_approval, next_number
+from core.posting_dates import assert_not_future
 from core.numbering import assert_posting_date_order, document_label
 from core.numbering import assign_number as _assign_number_shared
 from tax.services import assert_period_not_filed
@@ -418,6 +419,7 @@ def create_subcontractor_payment(
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if retention_held < 0:
         raise ValueError("المحجوز لا يمكن أن يكون سالبًا.")
+    payment_date = assert_not_future(payment_date, label="تاريخ دفعة مقاول الباطن")
     certified = amount + retention_held
     # التزامن: قفل صف العقد أولًا ثم صف الشهادة (إن وُجدت) — وبنفس
     # الترتيب في الاعتماد، فلا جمود متبادل. كل فحوص المستحق/المتبقي
@@ -1206,6 +1208,9 @@ def collect_billing(
         raise ValueError("لا يمكن التحصيل من مستخلص غير معتمَد.")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # تحصيل بتاريخ مستقبلي يُرحَّل بقيد مؤرخ مستقبلًا فتتغير نقدية وذمة
+    # فترة لم تحدث (بند ٣/٧).
+    collection_date = assert_not_future(collection_date, label="تاريخ تحصيل المستخلص")
     outstanding = billing_outstanding(billing)
     if amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق على المستخلص ({outstanding}).")
@@ -1330,6 +1335,7 @@ def release_retention(
         raise ValueError("لا يمكن الإفراج عن محجوز مستخلص غير معتمَد.")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    release_date = assert_not_future(release_date, label="تاريخ الإفراج عن المحجوز")
     remaining = retention_remaining(billing)
     if amount > remaining:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المحجوز المتبقي ({remaining}).")

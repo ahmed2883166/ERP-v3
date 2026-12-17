@@ -25,7 +25,89 @@ from core.clock import today as clock_today
 from django.utils import timezone
 
 
-def available_balance_as_of(account, day=None):
+def _treasury_balance_prefetch(company, day=None):
+    """كل ما يحتاجه «المتاح حتى اليوم» لكل خزائن الشركة — استعلامات مجمّعة.
+
+    `available_balance_as_of` تُنادي لكل خزينة على حِدة (~٦ استعلامات):
+    الرصيد المخزّن، الحركات المرشحة، فروق إعادة التقييم، تحويلان
+    مستقبليان. شاشة الخزائن تناديها لكل صف، فصارت ٦٧ استعلامًا لعشر
+    خزائن وتزيد خطيًا. هنا تُحمَّل نفس البيانات مرة واحدة، والحساب نفسه
+    لا يتغيّر (نفس الشروط ونفس قلبات العكس).
+    """
+    from collections import defaultdict
+
+    from django.db.models import Q, Sum
+
+    from accounting.models import JournalEntry
+
+    from .models import TreasuryFxRevaluationAdjustment
+
+    day = day or clock_today()
+    balances = dict(TreasuryAccount.objects.filter(company=company).values_list("pk", "current_balance"))
+
+    candidates = defaultdict(list)
+    rows = list(
+        TreasuryTransaction.objects.filter(treasury_account__company=company)
+        .filter(
+            Q(transaction_date__gt=day)
+            | Q(journal_entry__status=JournalEntry.Status.REVERSED)
+            | Q(journal_entry__reversals__isnull=False)
+        )
+        .select_related("journal_entry")
+        .distinct()
+    )
+    for txn in rows:
+        candidates[txn.treasury_account_id].append(txn)
+    flips = journal_reversal_flips([t.journal_entry_id for t in rows if t.journal_entry_id])
+
+    adjustments = defaultdict(list)
+    for row in (
+        TreasuryFxRevaluationAdjustment.objects.filter(treasury_account__company=company)
+        .select_related("entry")
+        .values("treasury_account_id", "amount", "entry_id", "entry__entry_date", "entry__status")
+    ):
+        adjustments[row["treasury_account_id"]].append(row)
+    adjustment_flips = journal_reversal_flips(
+        [row["entry_id"] for group in adjustments.values() for row in group if row["entry_id"]]
+    )
+
+    future_in = defaultdict(lambda: Decimal("0"))
+    for row in (
+        TreasuryTransfer.objects.filter(
+            to_account__company=company,
+            transfer_date__gt=day,
+            status=TreasuryTransfer.Status.POSTED,
+            reversal_entry__isnull=True,
+        )
+        .values("to_account_id")
+        .annotate(total=Sum("amount"))
+    ):
+        future_in[row["to_account_id"]] += row["total"] or Decimal("0")
+    future_out = defaultdict(lambda: Decimal("0"))
+    for row in (
+        TreasuryTransfer.objects.filter(
+            from_account__company=company,
+            transfer_date__gt=day,
+            status=TreasuryTransfer.Status.POSTED,
+            reversal_entry__isnull=True,
+        )
+        .values("from_account_id")
+        .annotate(total=Sum("amount"))
+    ):
+        future_out[row["from_account_id"]] += row["total"] or Decimal("0")
+
+    return {
+        "balances": balances,
+        "candidates": candidates,
+        "flips": flips,
+        "adjustments": adjustments,
+        "adjustment_flips": adjustment_flips,
+        "future_in": future_in,
+        "future_out": future_out,
+    }
+
+
+def available_balance_as_of(account, day=None, prefetched=None):
     """النقدية المتاحة في حساب خزينة حتى يوم: رصيد الأستاذ في ذلك اليوم.
 
     مصدر واحد لكل قارئ يحتاج «المتاح»: بوابة الرصيد السالب، التحويل بين
@@ -40,26 +122,26 @@ def available_balance_as_of(account, day=None):
     الدليل كانت تنسب رصيد كل الصناديق لكل صندوق.
     """
     day = day or clock_today()
-    # الرصيد من الصف الحالي لا من الكائن الممرَّر: قد يكون محمَّلًا قبل
-    # آخر ترحيل (شاشة تُعيد الحساب بعد حركة على الكائن نفسه).
-    balance = Decimal(TreasuryAccount.objects.values_list("current_balance", flat=True).get(pk=account.pk))
-    # فرق كل حركة بين أثرها في الرصيد الحالي وأثرها في ذلك اليوم:
-    # - مؤرخة بعد اليوم: لا أثر لها في اليوم؛
-    # - قيدها عُكس بعد اليوم (أو أُعيد): كانت فعّالة في اليوم، فيُعاد
-    #   أثرها — العكس اللاحق ليس حركة مستقبلية بل تصحيح بعد التاريخ
-    #   (كشف يناير بعد عكس قبض في مارس يظل يُظهر القبض).
-    candidates = (
-        TreasuryTransaction.objects.filter(treasury_account=account)
-        .filter(
-            Q(transaction_date__gt=day)
-            | Q(journal_entry__status=JournalEntry.Status.REVERSED)
-            | Q(journal_entry__reversals__isnull=False)
+    if prefetched is None:
+        # الرصيد من الصف الحالي لا من الكائن الممرَّر: قد يكون محمَّلًا قبل
+        # آخر ترحيل (شاشة تُعيد الحساب بعد حركة على الكائن نفسه).
+        balance = Decimal(TreasuryAccount.objects.values_list("current_balance", flat=True).get(pk=account.pk))
+        candidates = list(
+            TreasuryTransaction.objects.filter(treasury_account=account)
+            .filter(
+                Q(transaction_date__gt=day)
+                | Q(journal_entry__status=JournalEntry.Status.REVERSED)
+                | Q(journal_entry__reversals__isnull=False)
+            )
+            .select_related("journal_entry")
+            .distinct()
         )
-        .select_related("journal_entry")
-        .distinct()
-    )
-    candidates = list(candidates)
-    flips = journal_reversal_flips([t.journal_entry_id for t in candidates if t.journal_entry_id])
+        flips = journal_reversal_flips([t.journal_entry_id for t in candidates if t.journal_entry_id])
+    else:
+        # بيانات محمّلة مسبقًا لكل خزائن الشركة — نفس الحساب بلا استعلام.
+        balance = prefetched["balances"].get(account.pk, Decimal("0"))
+        candidates = prefetched["candidates"].get(account.pk, [])
+        flips = prefetched["flips"]
     for txn in candidates:
         effect = txn.amount if txn.kind == TreasuryTransaction.Kind.RECEIPT else -txn.amount
         now_part = effect if treasury_journal_is_effective(txn) else Decimal("0")
@@ -81,13 +163,19 @@ def available_balance_as_of(account, day=None):
     # ما كان يفعله في ذلك اليوم — فقيد عُكس لاحقًا يبقى محسوبًا في تاريخه.
     from .models import TreasuryFxRevaluationAdjustment
 
-    adjustments = list(
-        TreasuryFxRevaluationAdjustment.objects.filter(treasury_account=account)
-        .select_related("entry")
-        .values("amount", "entry_id", "entry__entry_date", "entry__status")
-    )
+    if prefetched is None:
+        adjustments = list(
+            TreasuryFxRevaluationAdjustment.objects.filter(treasury_account=account)
+            .select_related("entry")
+            .values("amount", "entry_id", "entry__entry_date", "entry__status")
+        )
+        adjustment_flips = (
+            journal_reversal_flips([row["entry_id"] for row in adjustments if row["entry_id"]]) if adjustments else {}
+        )
+    else:
+        adjustments = prefetched["adjustments"].get(account.pk, [])
+        adjustment_flips = prefetched["adjustment_flips"]
     if adjustments:
-        adjustment_flips = journal_reversal_flips([row["entry_id"] for row in adjustments if row["entry_id"]])
         for row in adjustments:
             amount = row["amount"] or Decimal("0")
             now_effect = amount if row["entry__status"] == JournalEntry.Status.POSTED else Decimal("0")
@@ -99,27 +187,30 @@ def available_balance_as_of(account, day=None):
                 else Decimal("0")
             )
             balance -= now_effect - then_effect
-
-    future_in = TreasuryTransfer.objects.filter(
-        to_account=account,
-        transfer_date__gt=day,
-        status=TreasuryTransfer.Status.POSTED,
-        reversal_entry__isnull=True,
-    )
-    future_out = TreasuryTransfer.objects.filter(
-        from_account=account,
-        transfer_date__gt=day,
-        status=TreasuryTransfer.Status.POSTED,
-        reversal_entry__isnull=True,
-    )
-    balance -= sum((row.amount for row in future_in), Decimal("0"))
-    balance += sum((row.amount for row in future_out), Decimal("0"))
+    if prefetched is None:
+        future_in = TreasuryTransfer.objects.filter(
+            to_account=account,
+            transfer_date__gt=day,
+            status=TreasuryTransfer.Status.POSTED,
+            reversal_entry__isnull=True,
+        )
+        future_out = TreasuryTransfer.objects.filter(
+            from_account=account,
+            transfer_date__gt=day,
+            status=TreasuryTransfer.Status.POSTED,
+            reversal_entry__isnull=True,
+        )
+        balance -= sum((row.amount for row in future_in), Decimal("0"))
+        balance += sum((row.amount for row in future_out), Decimal("0"))
+    else:
+        balance -= prefetched["future_in"].get(account.pk, Decimal("0"))
+        balance += prefetched["future_out"].get(account.pk, Decimal("0"))
     return balance
 
 
-def treasury_balance_as_of(account, day=None):
+def treasury_balance_as_of(account, day=None, prefetched=None):
     """اسم قديم محفوظ للتوافق — نفس available_balance_as_of."""
-    return available_balance_as_of(account, day)
+    return available_balance_as_of(account, day, prefetched=prefetched)
 
 
 def _money(value):
@@ -750,6 +841,8 @@ def post_treasury_transfer(
     to_account,
     amount,
     transfer_date,
+    amount_fc=None,
+    exchange_rate=None,
     description="",
     created_by=None,
     confirm_negative_treasury=None,
@@ -768,6 +861,8 @@ def post_treasury_transfer(
         to_account=to_account,
         amount=amount,
         transfer_date=transfer_date,
+        amount_fc=amount_fc,
+        exchange_rate=exchange_rate,
         description=description,
         created_by=created_by,
         audit=False,
@@ -780,7 +875,17 @@ def post_treasury_transfer(
 
 
 def create_treasury_transfer_draft(
-    *, company, from_account, to_account, amount, transfer_date, description="", created_by=None, audit=True
+    *,
+    company,
+    from_account,
+    to_account,
+    amount,
+    transfer_date,
+    amount_fc=None,
+    exchange_rate=None,
+    description="",
+    created_by=None,
+    audit=True,
 ) -> TreasuryTransfer:
     """مسودة تحويل بلا قيد ولا تحريك رصيد — عليها يُنشأ طلب
     الاعتماد المالي (TREASURY_TRANSFER) قبل الترحيل."""
@@ -797,11 +902,32 @@ def create_treasury_transfer_draft(
     to_currency = to_account.currency_id or company.currency_id
     if from_currency != to_currency:
         raise ValueError("التحويل بين حسابين بعملتين مختلفتين غير مدعوم؛ سجّله قبضًا وصرفًا بسعر الصرف.")
+    # تحويل أحد طرفيه بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان.
+    # المبلغ الأساسي وحده لا يُقيَّم لاحقًا بسعر الإقفال فيبقى خارج
+    # إعادة التقييم ويصير الفرق بين الدفاتر والرصيد الأجنبي صامتًا.
+    foreign = from_currency != company.currency_id
+    if foreign:
+        if amount_fc in (None, "") or exchange_rate in (None, ""):
+            raise ValueError("تحويل بعملة أجنبية يحتاج المبلغ الأجنبي وسعر الصرف — المبلغ الأساسي وحده لا يمكن تقييمه.")
+        amount_fc = _money(amount_fc)
+        exchange_rate = _money(exchange_rate)
+        if amount_fc <= 0 or exchange_rate <= 0:
+            raise ValueError("المبلغ الأجنبي وسعر الصرف يجب أن يكونا أكبر من صفر.")
+        expected = (amount_fc * exchange_rate).quantize(Decimal("0.01"))
+        if expected != amount:
+            raise ValueError(f"المبلغ الأساسي ({amount}) لا يساوي المبلغ الأجنبي × سعر الصرف ({expected}).")
+    else:
+        if amount_fc not in (None, "") or exchange_rate not in (None, ""):
+            raise ValueError("المبلغ الأجنبي وسعر الصرف للتحويلات التي أحد طرفيها بعملة أجنبية فقط.")
+        amount_fc = None
+        exchange_rate = None
     draft = TreasuryTransfer.objects.create(
         company=company,
         from_account=from_account,
         to_account=to_account,
         amount=amount,
+        amount_fc=amount_fc,
+        exchange_rate=exchange_rate,
         transfer_date=transfer_date,
         description=description or "",
         status=TreasuryTransfer.Status.DRAFT,
@@ -995,6 +1121,26 @@ _document_relations_cache = None
 # الدفع): طلب المطعم المدفوع يبقى PAID مربوطًا بحركة معكوسة.
 _DOCUMENTS_BLOCKED_WITHOUT_REVERSAL_PATH = frozenset({"restaurant.restaurantorder"})
 
+# مستندات لها مسار عكس/إلغاء من شاشتها لكنه لا يُسمّى reversal* في الحقول،
+# فيفوته الاكتشاف الآلي (الذي يقرأ أسماء الحقول). بلا إعلانها هنا تُعكس
+# حركتها من شاشة الخزينة أو اليومية فيرجع النقد ويبقى المستند قائمًا
+# بمستحق، ثم يرفض مسار المستند لأنه يجد الحركة معكوسة — فلا مطابقة بين
+# المستند والدفاتر ولا سبيل للإصلاح. القيمة اسم الشاشة في رسالة الرفض.
+_DOCUMENTS_WITH_OWN_CANCEL_PATH = {
+    "accruals.prepayment": "شاشة المقدمات والمستحقات",
+    "hr.employeeloan": "شاشات الموارد البشرية (السلف)",
+    "logistics.drivercustody": "شاشة العهد",
+    "logistics.insurancerelease": "شاشة صرف التأمين/الادخار",
+    "logistics.owneradvance": "شاشة الدفعات المقدمة",
+    "logistics.ownersettlement": "شاشة تسويات أصحاب العربيات",
+    "logistics.tripexpense": "شاشة مصروفات الرحلات",
+    "petty_cash.pettycashfund": "شاشة النثريات (تمويل الصندوق)",
+    "procurement.customerrefund": "شاشة مرتجعات المشتريات",
+    "procurement.supplierrefund": "شاشة مرتجعات المشتريات",
+    "purchasing.supplieradvance": "شاشة دفعات الموردين المقدمة",
+    "retail.customeradvance": "شاشة الدفعات المقدمة للعملاء",
+}
+
 
 def _document_has_own_reversal_path(model):
     """هل للمستند مسار عكس خاص به؟ (حقل reversal* في نموذجه).
@@ -1003,6 +1149,8 @@ def _document_has_own_reversal_path(model):
     المستخدم؛ مستند بلا مسار عكس تُترك حركته تُعكس من الخزينة كما كانت.
     """
     if model._meta.label_lower in _DOCUMENTS_BLOCKED_WITHOUT_REVERSAL_PATH:
+        return True
+    if model._meta.label_lower in _DOCUMENTS_WITH_OWN_CANCEL_PATH:
         return True
     return any("reversal" in f.name for f in model._meta.get_fields())
 
@@ -1040,7 +1188,10 @@ def treasury_transaction_owner_screen(txn):
         return screen
     for rel in _document_relations():
         if rel.related_model._default_manager.filter(**{rel.field.name: txn.pk}).exists():
-            return _DOCUMENT_APP_SCREENS.get(rel.related_model._meta.app_label, "شاشة المستند")
+            label = rel.related_model._meta.label_lower
+            return _DOCUMENTS_WITH_OWN_CANCEL_PATH.get(label) or _DOCUMENT_APP_SCREENS.get(
+                rel.related_model._meta.app_label, "شاشة المستند"
+            )
     return None
 
 

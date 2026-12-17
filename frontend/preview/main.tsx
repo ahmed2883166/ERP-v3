@@ -223,7 +223,7 @@ const CUSTOMS = [
     id: 42,
     shipment: 3,
     shipment_number: "SHP-0002",
-    declaration_no: "",
+    declaration_no: "4519",
     customs_office: "ميناء جدة",
     declaration_date: "2026-11-12",
     declared_value: "210000.00",

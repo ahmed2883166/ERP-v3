@@ -1123,6 +1123,28 @@ def cancel_service_acceptance(acc: PurchaseServiceAcceptance, user=None, reason=
     if acc.status == acc.Status.ACCEPTED and not reason:
         raise ValueError("عكس استلام معتمد يحتاج سببًا مكتوبًا.")
     was_accepted = acc.status == acc.Status.ACCEPTED
+    # عكس استلام **بعد فوترة بنوده** كان يمر: البوابة تُفحص عند الترحيل
+    # فقط، فيبقى مفوتر مرحّل بلا استلام يغطيه ويصير دفعة لخدمة لم يُثبت
+    # استلامها. المنع: المعتمد المتبقي بعد العكس يغطي المفوتر المرحّل.
+    if was_accepted:
+        from purchasing.models import PurchaseOrder
+
+        order = PurchaseOrder.objects.select_for_update().get(pk=acc.purchase_order_id)
+        invoiced = invoiced_quantities_for_order(order)
+        accepted = accepted_quantities_for_order(order)
+        this_acceptance = {}
+        for line in acc.lines.all():
+            key = line.purchase_order_line_id
+            this_acceptance[key] = this_acceptance.get(key, Decimal("0")) + Decimal(str(line.quantity_accepted))
+        for pol_id, quantity in this_acceptance.items():
+            billed = invoiced.get(pol_id, Decimal("0"))
+            after = accepted.get(pol_id, Decimal("0")) - quantity
+            if billed and after < billed:
+                raise ValueError(
+                    f"لا يمكن عكس الاستلام {acc.display_number}: بنوده مفوترة فعلًا "
+                    f"({billed} على البند {pol_id}). المتبقي بعد العكس ({after}) لا يغطي المفوتر — "
+                    "أعكس فاتورة الخدمة أو أصلحها أولًا، ثم أعكس الاستلام."
+                )
     acc.status = acc.Status.CANCELLED
     acc.save(update_fields=["status"])
     log_action(
@@ -1173,6 +1195,16 @@ def require_service_acceptance(invoice) -> None:
     # فاتورتين كل منهما 5 كانتا تمرّان معًا فيصير المفوتر 10 على استلام 5.
     already_invoiced = invoiced_quantities_for_order(order, exclude_invoice=invoice)
     lines = list(invoice.lines.select_related("purchase_order_line__product").all())
+    # بند فاتورة بلا ربط ببند أمر شراء كان يتخطى البوابة تمامًا: المقارنة
+    # تمرّ على البنود المربوطة فقط، ففاتورة خدمة كاملة غير مربوطة تُرحَّل
+    # بلا أي استلام معتمد (بند ٢/٧). على أمر له استلام خدمة معتمد الربط
+    # إجباري: تُربط البنود بأمر الشراء أو لا تُرحَّل الفاتورة.
+    unlinked = [line for line in lines if not line.purchase_order_line_id]
+    if unlinked:
+        raise ValueError(
+            f"أمر الشراء {order.display_number} خدمة — كل بنود فاتورته يجب أن تُربط ببنود الأمر: "
+            f"{len(unlinked)} بند بلا ربط يتخطى بوابة استلام الخدمة."
+        )
     # بنود الفاتورة الحالية تُجمَّع على بند الأمر نفسه قبل المقارنة: بندان
     # 5+5 على بند واحد كان كلٌّ منهما يُقارن وحده بـ«5 مستلمة» فيمرّان
     # معًا وتُرحَّل فاتورة 1,000 مقابل خدمة مستلمة 500 (بند ٢/٧).

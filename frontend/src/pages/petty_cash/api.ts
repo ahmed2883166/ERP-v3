@@ -118,6 +118,9 @@ export const pettyCashApi = {
       apiPost<PettyCashHandover>(`/petty_cash/funds/${id}/handover/`, body),
     close: (id: number, body: unknown) =>
       apiPost<PettyCashFund>(`/petty_cash/funds/${id}/close/`, body),
+    // إلغاء تمويل صندوق أُنشئ بالخطأ: عكس حركة التمويل وقيدها.
+    cancelFunding: (id: number) =>
+      apiPost<PettyCashFund>(`/petty_cash/funds/${id}/cancel-funding/`, {}),
   },
   expenses: {
     reverse: (id: number) =>

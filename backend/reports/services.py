@@ -777,14 +777,17 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     بفرعها؛ الرصيد الافتتاحي على مستوى الشركة بلا فرع فيُستبعد من
     أعمار فرع واحد ويظهر في «كل الفروع» فقط.
     """
+    from retail.services import _invoice_active_as_of_q
+
     invoices = list(
         SalesInvoice.objects.filter(
             company=company,
-            status=SalesInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
             **({"branch": branch} if branch is not None else {}),
         )
+        .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
         .select_related("customer")
+        .distinct()
         .order_by("invoice_date", "id")
     )
     # الأرصدة بالقيمة الدفترية (لا بالنقد): مساعد القيمة الدفترية
@@ -1245,19 +1248,22 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     الرصيد الافتتاحي أولًا (أقدم دين)؛ والرصيد الافتتاحي المتبقي يُدرج
     في شريحة 90+ يومًا. المتأخر = أرصدة فواتير تجاوزت تاريخ استحقاقها.
     """
+    from purchasing.services import _invoice_active_as_of_q as _purchase_invoice_active_as_of_q
+
     invoices = list(
         PurchaseInvoice.objects.filter(
             company=company,
-            status=PurchaseInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
             **({"branch": branch} if branch is not None else {}),
         )
+        .filter(_purchase_invoice_active_as_of_q(PurchaseInvoice, as_of_date))
         .select_related("supplier")
+        .distinct()
         .order_by("invoice_date", "id")
     )
     # الأرصدة بالقيمة الدفترية (لا بالنقد) — مرآة ar_aging: مساعد
     # القيمة الدفترية يطابق 2000.
-    from purchasing.services import _invoice_carrying_remaining
+    from purchasing.services import _invoice_carrying_remaining, _purchase_carrying_prefetch
 
     partner_ids = {inv.supplier_id for inv in invoices}
     # PP-01: مستحق تكاليف إضافية قد لا يكون مورّد أي فاتورة (ناقل).
@@ -1281,20 +1287,45 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     balances = {}
     landed_rows = []
     opening_remaining = {}
+    # بيانات محمّلة مرة واحدة لكل المورّدين بدل استعلامات لكل مورّد (N+1)
+    # — نفس الحساب بالحرف، انظر _purchase_carrying_prefetch.
+    carrying_prefetch = _purchase_carrying_prefetch(company, as_of_date=as_of_date, branch=branch)
+    # تاريخ سريان الرصيد الافتتاحي وقيمة ما قبل التقرير — استعلامان
+    # لكل المورّدين بدل استعلامين لكل مورّد (مرآة ar_aging).
+    opening_effective, opening_future_delta = (
+        _opening_data_prefetch(company, "supplier", partner_ids, as_of_date) if branch is None else ({}, {})
+    )
     for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
-        historical_opening = _opening_balance_as_of(company, "supplier", sup, as_of_date) if branch is None else None
+        # تعديل افتتاحي مؤرخ بعد التقرير لا يغيّر أعمار تاريخ سابق له.
+        # الدالتان المجمّعتان تعطيان فرق (مدين − دائن)؛ رصيد المورّد
+        # افتتاحي دائن، فالإشارة معكوسة عن جانب العملاء.
+        historical_opening = (
+            (sup.opening_balance or Decimal("0")) + opening_future_delta.get(sup.pk, Decimal("0"))
+            if branch is None
+            else None
+        )
         carrying = _invoice_carrying_remaining(
-            company, sup, as_of_date=as_of_date, branch=branch, opening_balance=historical_opening
+            company,
+            sup,
+            as_of_date=as_of_date,
+            branch=branch,
+            opening_balance=historical_opening,
+            prefetched=carrying_prefetch,
         )
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
         landed_rows.extend(carrying.pop("_landed_remaining", []))
-        opening_remaining[sup.pk] = (
-            _opening_remaining_as_of(
-                company, "supplier_opening", sup, as_of_date, opening_consumed, opening_balance=historical_opening
+        if branch is None:
+            effective_date = opening_effective.get(sup.pk)
+            if effective_date is None:
+                created = getattr(sup, "created_at", None)
+                effective_date = created.date() if created else None
+            opening_remaining[sup.pk] = (
+                Decimal("0")
+                if (effective_date is not None and as_of_date < effective_date)
+                else historical_opening - opening_consumed
             )
-            if branch is None
-            else Decimal("0")
-        )
+        else:
+            opening_remaining[sup.pk] = Decimal("0")
         for inv_id, row in carrying.items():
             # مفاتيح مساعدة تبدأ بشرطة سفلية (_opening_consumed،
             # _refund_leftover) ليست فواتير ولا تُفكَّك.
@@ -1442,10 +1473,20 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
 
     total = sum(buckets.values(), Decimal("0"))
     # مرآة جانب العملاء: فائض سداد بعد مرتجع مقدم للمورّد.
-    from purchasing.services import purchase_invoice_payment_map
+    from purchasing.services import _purchase_payment_map_prefetch, purchase_invoice_payment_map
 
     excess_map = (
-        purchase_invoice_payment_map(company, invoices, as_of_date=as_of_date, branch=branch) if invoices else {}
+        purchase_invoice_payment_map(
+            company,
+            invoices,
+            as_of_date=as_of_date,
+            branch=branch,
+            prefetched=_purchase_payment_map_prefetch(
+                company, {inv.supplier_id for inv in invoices}, as_of_date=as_of_date, branch=branch
+            ),
+        )
+        if invoices
+        else {}
     )
     per_supplier_advances = {}
     for inv in invoices:
@@ -3984,6 +4025,51 @@ def _purchase_tax_split_for_doc(doc, model):
     }
 
 
+def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
+    """ضريبة طلبات المطعم على 2100 داخل الفترة — من قيود الخزينة المرتبطة بها.
+
+    طلب المطعم يرحّل ضريبته إلى 2100 بقيد قبض خزينة، والمرتجع والإلغاء
+    يعكسانها بقيد صرف. إقرار القيمة المضافة كان يُبنى من مستندات المبيعات
+    وحدها (فواتير/مرتجعات/مستخلصات/طبية)، فطلب المطعم لم يدخل مخرجات شهره
+    إطلاقًا: ضريبته تقف في 2100 فتظهر كرصيد افتتاحي في إقرار الشهر التالي
+    فقط — ضريبة شهر تُعلن في شهر آخر.
+
+    المصدر هو الدفتر لا المستند: مجموع (دائن − مدين) على 2100 في قيود
+    الخزينة التابعة لطلب/مرتجع/إلغاء طلب مطعم داخل الفترة. بذلك يدخل
+    القبض والمرتجع والإلغاء بنفس إشاراتها في الدفتر، بلا حساب مكرر.
+    """
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+    from treasury.models import TreasuryTransaction
+
+    account = get_or_create_account(company, "2100")
+    transactions = TreasuryTransaction.objects.filter(company=company).filter(
+        Q(restaurant_order__isnull=False)
+        | Q(restaurant_order_return__isnull=False)
+        | Q(restaurant_order_cancellation__isnull=False)
+    )
+    if branch is not None:
+        transactions = transactions.filter(journal_entry__branch=branch)
+    # القيد مرتبط بالحركة بعمود المفتاح لا بوسم المصدر: قيود الخزينة
+    # تُوسم source_type="treasury_transaction" بلا source_id، فالربط من
+    # الحركة إلى قيدها (journal_entry_id) هو الطريق الصحيح.
+    entry_ids = [eid for eid in transactions.values_list("journal_entry_id", flat=True) if eid]
+    if not entry_ids:
+        return {"count": 0, "tax": ZERO}
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry_id__in=entry_ids,
+        # تاريخ القيد هو تاريخ الحركة: ضريبة الشهر تدخل شهرها وحده.
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+        account=account,
+    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    return {
+        "count": len(entry_ids),
+        "tax": (totals["credit"] or ZERO) - (totals["debit"] or ZERO),
+    }
+
+
 def sales_tax(company, date_from, date_to, branch=None) -> dict:
     """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
     المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
@@ -4002,7 +4088,8 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     purch_ret = _purchase_tax_split(PurchaseReturn, company, date_from, date_to, "return_date", branch=branch)
     contracting = _contracting_tax_totals(company, date_from, date_to, branch=branch)
     medical = _medical_tax_totals(company, date_from, date_to, branch=branch)
-    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"]
+    restaurant = _restaurant_tax_totals(company, date_from, date_to, branch=branch)
+    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"]
     input_tax = purch["recoverable"] - purch_ret["recoverable"]
     net = output_tax - input_tax
     return {
@@ -4026,6 +4113,10 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "medical_invoices": medical["count"],
             "medical_subtotal": _money(medical["subtotal"]),
             "medical_tax": _money(medical["tax"]),
+            # ضريبة طلبات المطعم: تُرحَّل إلى 2100 بقيد خزينة، فتُقرأ من
+            # الدفتر داخل شهرها لا كرصيد افتتاحي في الشهر التالي.
+            "restaurant_orders": restaurant["count"],
+            "restaurant_tax": _money(restaurant["tax"]),
             "net_output_tax": _money(output_tax),
         },
         "input": {

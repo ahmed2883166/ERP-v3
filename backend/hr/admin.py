@@ -1,4 +1,4 @@
-from django.contrib import admin
+from django.contrib import admin, messages
 
 from .models import (
     AttendanceRecord,
@@ -35,6 +35,22 @@ class AttendanceRecordAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         obj.manual_override = True
         super().save_model(request, obj, form, change)
+
+    # حذف يوم له بصمات لا يبقى: المزوّج يعيد إنشاءه حاضرًا عند أول استيراد.
+    # يُمنع من شاشة الإدارة أيضًا (بما فيها حذف جماعي) بدل حذف يُلغى صامتًا.
+    def delete_model(self, request, obj):
+        if obj.has_punches():
+            self.message_user(request, AttendanceRecord.PUNCH_DAY_VACATE_MESSAGE, level=messages.ERROR)
+            return
+        super().delete_model(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        kept = [obj for obj in queryset if obj.has_punches()]
+        if kept:
+            self.message_user(request, AttendanceRecord.PUNCH_DAY_VACATE_MESSAGE, level=messages.ERROR)
+        rest = queryset.exclude(pk__in=[obj.pk for obj in kept])
+        if rest.exists():
+            super().delete_queryset(request, rest)
 
 
 admin.site.register(EmployeeContract)

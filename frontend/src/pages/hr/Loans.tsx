@@ -44,6 +44,7 @@ export default function LoansPage() {
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [disbursing, setDisbursing] = useState<number | null>(null);
+  const [cancelling, setCancelling] = useState<number | null>(null);
   const [disburseAccount, setDisburseAccount] = useState<Record<number, string>>({});
 
   const [employee, setEmployee] = useState("");
@@ -109,6 +110,28 @@ export default function LoansPage() {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ السلفة");
     } finally {
       setSaving(false);
+    }
+  };
+
+  // إلغاء الصرف: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة.
+  const cancelDisbursement = async (loan: EmployeeLoan) => {
+    if (
+      !window.confirm(
+        `إلغاء صرف السلفة ${loan.reference}؟ سيُعكس قيد الصرف وحركة الخزينة وتُلغى أقساطها غير المخصومة.`,
+      )
+    )
+      return;
+    setFormError(null);
+    setSuccess(null);
+    setCancelling(loan.id);
+    try {
+      await hrApi.loans.cancelDisbursement(loan.id);
+      setSuccess(`أُلغي صرف السلفة ${loan.reference} — عُكس القيد ورُدّ النقد للخزينة.`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إلغاء الصرف");
+    } finally {
+      setCancelling(null);
     }
   };
 
@@ -296,7 +319,25 @@ export default function LoansPage() {
                           </Button>
                         </span>
                       )}
-                      {loan.disbursed_at && <span className="muted small">تم الصرف</span>}
+                      {loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
+                        <span className="inline-pay">
+                          <span className="muted small">تم الصرف</span>{" "}
+                          {canPost && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={cancelling === loan.id}
+                              onClick={() => void cancelDisbursement(loan)}
+                            >
+                              {cancelling === loan.id ? "جارٍ الإلغاء…" : "إلغاء الصرف"}
+                            </Button>
+                          )}
+                        </span>
+                      )}
+                      {loan.disbursed_at && (loan.status === "cancelled" || loan.status === "settled") && (
+                        <span className="muted small">تم الصرف</span>
+                      )}
                     </td>
                     <td>
                       {canDelete && (

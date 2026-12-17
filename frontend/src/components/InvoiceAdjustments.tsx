@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useBusyGuard } from "../hooks/useBusyGuard";
 import { apiDelete, apiGet, apiPatch, apiPost, fmtMoney } from "../api";
 import { Card, ErrorBox } from "./ui";
 
@@ -147,6 +148,8 @@ export function AdjustmentItemsCard({
   const [form, setForm] = useState(empty);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // بند ٦٦: بند الإضافة/الخصم كان يُضاف مرتين بضغطتين.
+  const { busy, guard } = useBusyGuard();
   const reload = () => {
     if (!companyId) return;
     const q = `company=${companyId}${ownerFilter ? `&${ownerField}=${ownerFilter}` : ""}`;
@@ -183,12 +186,12 @@ export function AdjustmentItemsCard({
       value: form.value === "" ? 0 : Number(form.value),
       tax_rate: form.tax_rate === "" ? 0 : Number(form.tax_rate),
     };
-    void run(async () => {
+    void guard(() => run(async () => {
       if (editingId) await apiPatch(`${endpoint}${editingId}/`, payload);
       else await apiPost(endpoint, payload);
       setEditingId(null);
       setForm({ ...empty, owner: ownerFilter });
-    });
+    }));
   };
   return (
     <Card title={title}>
@@ -302,7 +305,9 @@ export function AdjustmentItemsCard({
           <input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} />
         </label>
         <div className="form-actions">
-          <button className="btn btn-primary" type="submit">{editingId ? "حفظ التعديل" : "إضافة البند"}</button>
+          <button className="btn btn-primary" type="submit" disabled={busy}>
+            {busy ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "إضافة البند"}
+          </button>
         </div>
       </form>
     </Card>

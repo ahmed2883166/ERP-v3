@@ -603,7 +603,13 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        data["serial_numbers"] = [row.serial.serial_number for row in instance.serials.select_related("serial").all()]
+        # السيريالات محمّلة مسبقًا في القائمة (lines__serials__serial):
+        # استعلام واحد لكل السطور بدل استعلام لكل سطر.
+        if "serials" in getattr(instance, "_prefetched_objects_cache", {}):
+            rows = instance.serials.all()
+        else:
+            rows = instance.serials.select_related("serial").all()
+        data["serial_numbers"] = [row.serial.serial_number for row in rows]
         return data
 
 
@@ -717,6 +723,27 @@ class SalesInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializ
         return attrs
 
 
+class SalesInvoiceListSerializer(serializers.ListSerializer):
+    """يبني خريطة السداد مرة واحدة لكل عملاء الصفحة بدل مرة لكل عميل.
+
+    `payment_status` و`paid_amount` و`remaining_amount` و`excess_amount`
+    تقرأ `sales_invoice_payment_for` التي تبني خريطة كاملة لكل عميل
+    (~٦ استعلامات لكل واحد)؛ صفحة من ١٠٠ فاتورة لعشرات العملاء كانت
+    تكلّف مئات الاستعلامات. هنا تُحمَّل الخريطة مرة واحدة لعملاء الصفحة
+    وتُمرَّر عبر السياق، والحساب نفسه لا يتغيّر.
+    """
+
+    def to_representation(self, data):
+        items = list(data.all() if hasattr(data, "all") else data)
+        if items:
+            from retail.services import _payment_map_prefetch
+
+            self._context["_sales_payment_prefetch"] = _payment_map_prefetch(
+                items[0].company, {inv.customer_id for inv in items}
+            )
+        return super().to_representation(items)
+
+
 class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     number = serializers.SerializerMethodField()
     lines = SalesInvoiceLineSerializer(many=True)
@@ -740,6 +767,7 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
 
     class Meta:
         model = SalesInvoice
+        list_serializer_class = SalesInvoiceListSerializer
         # الفاتورة بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
         extra_kwargs = {"invoice_date": {"required": False}}
         fields = [

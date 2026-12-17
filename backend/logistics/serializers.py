@@ -1246,6 +1246,29 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    shipper = serializers.SerializerMethodField()
+    shipper_settlement = serializers.SerializerMethodField()
+
+    def get_shipper(self, obj):
+        """الشركة المشحون لها (معرّفها) — لاختيار فاتورة الخصم في شاشة المطالبات."""
+        return obj.waybill.shipper_id if obj.waybill_id else None
+
+    def get_shipper_settlement(self, obj):
+        """سداد المطالبة القائم للشركة المشحون لها (أو None) — لشاشة المطالبات."""
+        settlement = (
+            obj.settlements.filter(status="POSTED").order_by("-settlement_date", "-id").first() if obj.pk else None
+        )
+        if settlement is None:
+            return None
+        return {
+            "id": settlement.pk,
+            "method": settlement.method,
+            "method_display": settlement.get_method_display(),
+            "amount": str(settlement.amount),
+            "write_off": str(settlement.write_off),
+            "settlement_date": settlement.settlement_date,
+            "sales_invoice": settlement.sales_invoice_id,
+        }
 
     def get_waybill_number(self, obj):
         # بوليصة مسودة بلا رقم تظهر «مسودة #<المعرّف>» لا فراغًا.
@@ -1259,6 +1282,7 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "branch",
             "waybill",
             "waybill_number",
+            "shipper",
             "shipper_name",
             "owner",
             "owner_name",
@@ -1267,6 +1291,7 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "amount",
             "amount_applied",
             "remaining",
+            "shipper_settlement",
             "reason",
             "deduction_source",
             "destination",

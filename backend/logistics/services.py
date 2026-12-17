@@ -969,6 +969,11 @@ def reverse_owner_claim(claim_id, *, company, actor=None):
         raise ValueError("لا يمكن عكس مطالبة لم تُعتمد ولم يُرحَّل لها قيد.")
     # amount_applied لمطالبة التأمين يأتي من اعتمادها نفسه لا من تسوية،
     # فحارس التسوية يقرأ المخصوم فعلًا من التسويات لمطالبات التسوية فقط.
+    posted_settlement = OwnerClaimSettlement.objects.filter(
+        claim=claim, status=OwnerClaimSettlement.Status.POSTED
+    ).first()
+    if posted_settlement is not None:
+        raise ValueError("المطالبة مسدَّدة للشركة المشحون لها — اعكس تسوية المطالبة أولًا ثم اعكسها.")
     applied_in_settlement = claim.amount_applied if claim.deduction_source == OwnerClaim.Source.SETTLEMENT else ZERO
     _assert_not_deducted(
         "المطالبة", deduction=_deduction_in_settlement(claim=claim), amount_applied=applied_in_settlement
@@ -1018,10 +1023,16 @@ def settle_owner_claim(
 ) -> OwnerClaimSettlement:
     """تسوية مطالبة مستحقة للشركة المشحون لها — تقفل ٢١٢٠ بخصم أو صرف.
 
-    المطالبة الموجّهة للشركة تُرحَّل دائنة ٢١٢٠ بلا مسار إقفال فيبقى الالتزام
-    مفتوحًا للأبد (بند ٣/٥). القيد الفريد على المطالبة يمنع الإقفال مرتين،
-    والمطالبة تُغلق (SETTLED) فقط حين يصفر رصيدها، وأي فرق بين مبلغ
-    المطالبة والمسدَّد يُرحَّل على الفروقات (٤٢٠٠) صراحةً.
+    الالتزام على ٢١٢٠ لا يُرحَّل إلا حين تُخصم المطالبة فعلًا من مستحقات
+    صاحب العربية: خصمًا في تسويته (SETTLEMENT) أو من تأمينه عند الاعتماد
+    (INSURANCE) — في هذه الحالة ``amount_applied`` هو الرصيد الدائن القائم
+    على ٢١٢٠. لذلك لا تُسوَّى المطالبة قبل خصمها: التسوية قبل الخصم تخصم
+    ٢١٢٠ بلا رصيد دائن فيصير مدينًا (أصلًا وهميًا) وتُقفل المطالبة بلا
+    خصم فيُدفع لصاحب العربية كاملًا وتتحمل الشركة المبلغ.
+
+    القيد الفريد على المطالبة يمنع الإقفال مرتين، والتسوية لا تمسّ تقدّم
+    الخصم في المطالبة (status/amount_applied يبقيان لتسوية صاحب العربية)،
+    وأي فرق بين المخصوم والمسدَّد يُرحَّل على الفروقات (٤٢٠٠) صراحةً.
     """
     amount = money(amount)
     settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية المطالبة")
@@ -1032,21 +1043,25 @@ def settle_owner_claim(
     )
     if claim.destination != OwnerClaim.Destination.SHIPPER:
         raise ValueError("التسوية تخص المطالبات المستحقة للشركة المشحون لها (٢١٢٠) فقط.")
-    if claim.status not in (OwnerClaim.Status.APPROVED, OwnerClaim.Status.PARTIAL):
-        raise ValueError("لا يمكن تسوية مطالبة غير معتمدة أو مقفلة أو معكوسة.")
-    if OwnerClaimSettlement.objects.filter(claim=claim).exists():
-        raise ValueError("المطالبة لها مستند تسوية بالفعل — لا إقفال مرتين.")
+    if claim.status in (OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.REVERSED):
+        raise ValueError("لا يمكن تسوية مطالبة مسودة أو مرفوضة أو معكوسة.")
+    if OwnerClaimSettlement.objects.filter(claim=claim, status=OwnerClaimSettlement.Status.POSTED).exists():
+        raise ValueError("المطالبة لها مستند تسوية قائم بالفعل — اعكسه قبل إعادة السداد.")
     if amount <= 0:
         raise ValueError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
-    remaining = claim.remaining
-    if remaining <= 0:
-        raise ValueError("لا رصيد متبقيًا على المطالبة.")
-    if amount > remaining:
-        raise ValueError(f"مبلغ التسوية ({amount}) يتجاوز رصيد المطالبة ({remaining}).")
-    difference = remaining - amount
+    # المخصوم فعلًا هو الرصيد الدائن على ٢١٢٠ — لا مبلغ المطالبة كاملًا.
+    deducted = money(claim.amount_applied)
+    if deducted <= 0:
+        raise ValueError(
+            "المطالبة لم تُخصم بعد من مستحقات صاحب العربية — اخصمها في تسويته أولًا ثم سدّدها للشركة المشحون لها."
+        )
+    if amount > deducted:
+        raise ValueError(f"مبلغ التسوية ({amount}) يتجاوز المخصوم فعلًا من صاحب العربية ({deducted}).")
+    difference = money(deducted - amount)
     if difference > 0 and not write_off:
         raise ValueError(
-            f"المبلغ أقل من رصيد المطالبة بـ{difference} — مرّر write_off لتسجيل الفرق على حساب الفروقات (٤٢٠٠)."
+            f"المبلغ أقل من المخصوم من صاحب العربية بـ{difference} "
+            "— مرّر write_off لتسجيل الفرق على حساب الفروقات (٤٢٠٠)."
         )
     liability = get_or_create_account(company, "2120")
     settlement = OwnerClaimSettlement(
@@ -1117,7 +1132,7 @@ def settle_owner_claim(
         settlement.treasury_transaction = transaction
         settlement.journal_entry = transaction.journal_entry
         if settlement.write_off > 0:
-            post_journal(
+            settlement.write_off_journal_entry = post_journal(
                 company=company,
                 entry_date=settlement_date,
                 description=f"فرق تسوية مطالبة صاحب العربية {claim.owner.name} على الفروقات",
@@ -1137,9 +1152,8 @@ def settle_owner_claim(
     else:
         raise ValueError("طريقة التسوية غير معروفة — خصم على فاتورة أو صرف من الخزينة.")
     settlement.save()
-    claim.amount_applied = claim.amount
-    claim.status = OwnerClaim.Status.SETTLED if claim.remaining <= 0 else OwnerClaim.Status.PARTIAL
-    claim.save(update_fields=["amount_applied", "status", "updated_at"])
+    # لا مساس بتقدّم الخصم في المطالبة: status/amount_applied يخصّان خصمها من
+    # صاحب العربية، ومستند التسوية نفسه هو إثبات إقفالها مع الشركة المشحون لها.
     _log(
         actor,
         company,
@@ -1148,6 +1162,55 @@ def settle_owner_claim(
         claim,
         str(amount),
         {"owner": claim.owner_id, "method": method, "settlement": settlement.pk},
+    )
+    return settlement
+
+
+@transaction.atomic
+def reverse_owner_claim_settlement(settlement_id, *, company, actor=None) -> OwnerClaimSettlement:
+    """عكس سداد مطالبة للشركة المشحون لها — يفتح المطالبة للسداد من جديد.
+
+    التسوية تقفل ٢١٢٠ بمدين مقابل ١١٠٠ أو الخزينة (والفرق على ٤٢٠٠)؛ بلا
+    عكس يبقى خطأ المبلغ أو الطريقة بلا إصلاح. العكس يردّ حركة الخزينة
+    وقيدها (أو قيد الخصم)، ويردّ قيد فرق الشطب، ويوسم المستند REVERSED
+    فيُسمح بتسوية جديدة صحيحة. لا يُعكس مستند معكوس، ولا يُعكس ما لم يبق
+    خصمه قائمًا على صاحب العربية — وإلا صار ٢١٢٠ مدينًا بلا رصيد دائن.
+    """
+    from treasury.services import reverse_treasury_transaction
+
+    settlement = (
+        OwnerClaimSettlement.objects.select_for_update(of=("self",))
+        .select_related("claim", "company", "treasury_transaction", "journal_entry", "write_off_journal_entry")
+        .get(pk=settlement_id, company=company)
+    )
+    if settlement.status != OwnerClaimSettlement.Status.POSTED:
+        raise ValueError("تسوية المطالبة معكوسة بالفعل — لا تُعكس مرتين.")
+    claim = OwnerClaim.objects.select_for_update().get(pk=settlement.claim_id)
+    needed = money(settlement.amount + settlement.write_off)
+    if money(claim.amount_applied) < needed:
+        raise ValueError(
+            "لا يمكن عكس التسوية: خصم المطالبة من صاحب العربية لم يبق قائمًا "
+            f"(المخصوم {claim.amount_applied} والمطلوب {needed}) — أعد الخصم أولًا."
+        )
+    if settlement.treasury_transaction_id:
+        # الحركة تحمل قيدها؛ عكسها من مستندها يردّ النقد والقيد معًا.
+        reverse_treasury_transaction(settlement.treasury_transaction, created_by=actor, from_document=True)
+    elif settlement.journal_entry_id and settlement.journal_entry.status == "POSTED":
+        reverse_journal(settlement.journal_entry, created_by=actor, entry_date=settlement.settlement_date)
+    if settlement.write_off_journal_entry_id and settlement.write_off_journal_entry.status == "POSTED":
+        reverse_journal(settlement.write_off_journal_entry, created_by=actor, entry_date=settlement.settlement_date)
+    settlement.status = OwnerClaimSettlement.Status.REVERSED
+    settlement.reversed_at = timezone.now()
+    settlement.reversed_by = actor
+    settlement.save(update_fields=["status", "reversed_at", "reversed_by"])
+    _log(
+        actor,
+        company,
+        "reverse",
+        "owner_claim_settlement",
+        settlement,
+        str(settlement.amount),
+        {"claim": claim.pk, "owner": claim.owner_id, "method": settlement.method},
     )
     return settlement
 
@@ -1568,6 +1631,21 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
     )
     if settlement.status != OwnerSettlement.Status.POSTED:
         raise ValueError("التسوية ليست مرحّلة.")
+    paid_claim = next(
+        (
+            deduction.claim_id
+            for deduction in settlement.deductions.all()
+            if deduction.claim_id
+            and OwnerClaimSettlement.objects.filter(
+                claim_id=deduction.claim_id, status=OwnerClaimSettlement.Status.POSTED
+            ).exists()
+        ),
+        None,
+    )
+    if paid_claim is not None:
+        # عكس الخصم بعد سداد المطالبة للشركة المشحون لها يزيل الرصيد الدائن
+        # من ٢١٢٠ ويترك مدين السداد وحده — أصلًا وهميًا.
+        raise ValueError(f"مطالبة هذه التسوية (#{paid_claim}) سُدّدت للشركة المشحون لها — اعكس تسوية المطالبة أولًا.")
     if settlement.withholding_total > 0:
         settlement.owner = _lock_owner(settlement.owner_id, settlement.company)
         remaining_insurance = money(

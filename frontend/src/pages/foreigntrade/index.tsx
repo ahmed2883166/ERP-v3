@@ -1309,7 +1309,7 @@ export function TradeCustomsPage() {
       header: "الشحنة",
       render: (row) => (
         <Link to={`/foreigntrade/shipments/${row.shipment}`}>
-          {row.shipment_number ?? `#${row.shipment}`}
+          {row.shipment_number ?? "فتح الشحنة"}
         </Link>
       ),
     },
@@ -1468,7 +1468,7 @@ export function TradeCustomsPage() {
                 variant="outline-primary"
                 onClick={() => void postDeclaration(row.id)}
               >
-                ترحيل {row.declaration_no || `#${row.id}`}
+                {row.declaration_no ? `ترحيل ${row.declaration_no}` : "ترحيل البيان"}
               </Button>
             ))}
           </div>
@@ -1510,7 +1510,11 @@ export function TradeProfitabilityPage() {
       <Card title="اختيار الشحنة">
         <label className="field">
           <span>الشحنة</span>
-          <select value={shipmentId} onChange={(e) => setShipmentId(e.target.value)}>
+          <select
+            value={shipmentId}
+            onChange={(e) => setShipmentId(e.target.value)}
+            disabled={shipments.loading}
+          >
             <option value="">— اختر شحنة —</option>
             {(shipments.data ?? []).map((shipment) => (
               <option key={shipment.id} value={String(shipment.id)}>
@@ -1519,6 +1523,14 @@ export function TradeProfitabilityPage() {
             ))}
           </select>
         </label>
+        {/* قائمة فاضية بلا تفسير كانت تُقرأ كعيب: تحميل فاشل أو لا شحنات —
+            كل حالة لها نصها بدل خانة اختيار صامتة. */}
+        <LoadError error={shipments.error} onRetry={shipments.retry} />
+        {shipments.loading ? (
+          <p className="muted">جارٍ تحميل الشحنات…</p>
+        ) : (shipments.data?.length ?? 0) === 0 && !shipments.error ? (
+          <p className="muted">لا توجد شحنات بعد — أنشئ شحنة أولًا لعرض ربحيتها.</p>
+        ) : null}
       </Card>
       <LoadError error={report.error} onRetry={report.retry} />
       {report.loading && <Loading />}

@@ -60,8 +60,12 @@ type FxUnrealized = {
     rate: string;
     revalued: string;
     difference: string;
+    // كتلة مسجّلة بالأساسي على خزينة أجنبية بلا مبلغ أجنبي محفوظ:
+    // لا تدخل إعادة التقييم، وتُعرض صراحةً بدل إهمالها.
+    unrevalued_base?: string;
   }[];
   total_difference: string;
+  total_unrevalued_base?: string;
   journal_entry_id?: number;
 };
 
@@ -114,6 +118,9 @@ export default function TreasuryPage() {
   const [trFrom, setTrFrom] = useState("");
   const [trTo, setTrTo] = useState("");
   const [trAmount, setTrAmount] = useState("");
+  // تحويل أحد طرفيه بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان.
+  const [trAmountFc, setTrAmountFc] = useState("");
+  const [trRate, setTrRate] = useState("");
   const [trDate, setTrDate] = useState(today());
   const [trDesc, setTrDesc] = useState("");
   const [trError, setTrError] = useState<string | null>(null);
@@ -292,10 +299,16 @@ export default function TreasuryPage() {
         from_account: trFrom ? Number(trFrom) : null,
         to_account: trTo ? Number(trTo) : null,
         amount: Number(trAmount),
+        // الحقلان يُرسلان دائمًا (بقيمة null عند عدم إدخالهما) لأن عقد شاشات الإنشاء
+        // يقرأ المفاتيح من الحمولة نصًّا؛ الخادم يرفض أحدهما بلا الآخر برسالته.
+        amount_fc: trAmountFc ? Number(trAmountFc) : null,
+        exchange_rate: trRate ? Number(trRate) : null,
         transfer_date: trDate,
         description: trDesc,
       });
       setTrAmount("");
+      setTrAmountFc("");
+      setTrRate("");
       setTrDesc("");
       await refreshTransfers();
       // بعد التحويل نرجع لقائمة التحويلات.
@@ -876,6 +889,26 @@ export default function TreasuryPage() {
                 />
               </label>
               <label className="field">
+                <span>المبلغ الأجنبي (إن كان أحد الطرفين بعملة أجنبية) *</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={trAmountFc}
+                  onChange={(e) => setTrAmountFc(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>سعر الصرف (مع الأجنبي) *</span>
+                <input
+                  type="number"
+                  step="0.000001"
+                  min="0"
+                  value={trRate}
+                  onChange={(e) => setTrRate(e.target.value)}
+                />
+              </label>
+              <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={trDate} onChange={(v) => setTrDate(v)} required />
               </label>
@@ -1151,11 +1184,12 @@ export default function TreasuryPage() {
                         <th>سعر الإقفال</th>
                         <th>القيمة المعدّلة</th>
                         <th>الفرق</th>
+                        <th>غير قابل للتقييم</th>
                       </tr>
                     </thead>
                     <tbody>
                       {unrealized.rows.length === 0 ? (
-                        <TableEmpty colSpan={7} text="لا أرصدة بعملات أجنبية حتى هذا التاريخ." />
+                        <TableEmpty colSpan={8} text="لا أرصدة بعملات أجنبية حتى هذا التاريخ." />
                       ) : (
                         unrealized.rows.map((r) => (
                           <tr key={r.treasury_account + r.currency}>
@@ -1166,18 +1200,34 @@ export default function TreasuryPage() {
                             <td className="nowrap">{r.rate}</td>
                             <td className="nowrap">{fmtMoney(r.revalued)}</td>
                             <td className="nowrap">{fmtMoney(r.difference)}</td>
+                            <td className="nowrap">
+                              {Number(r.unrevalued_base ?? 0) !== 0 ? fmtMoney(r.unrevalued_base) : "—"}
+                            </td>
                           </tr>
                         ))
                       )}
                     </tbody>
                     <tfoot>
                       <tr>
-                        <th colSpan={6}>الإجمالي</th>
+                        <th colSpan={7}>الإجمالي</th>
                         <th className="nowrap">{fmtMoney(unrealized.total_difference)}</th>
+                        <th className="nowrap">
+                          {Number(unrealized.total_unrevalued_base ?? 0) !== 0
+                            ? fmtMoney(unrealized.total_unrevalued_base)
+                            : "—"}
+                        </th>
                       </tr>
                     </tfoot>
                   </table>
                 </div>
+                {unrealized.rows
+                  .filter((r) => Number(r.unrevalued_base ?? 0) !== 0)
+                  .map((r) => (
+                    <p key={r.treasury_account + r.currency} className="error-box" role="alert">
+                      {r.treasury_account} ({r.currency}) — مبلغ {fmtMoney(r.unrevalued_base)} بالعملة الأساسية خارج
+                      إعادة التقييم: رصيد افتتاحي أو حركة أساسية أو تحويل بلا مبلغ أجنبي محفوظ، ولا يدخل في الفرق أعلاه.
+                    </p>
+                  ))}
                 {unrealized.journal_entry_id && (
                   <p className="muted">رُحّل الفرق بقيد رقم {unrealized.journal_entry_id}.</p>
                 )}

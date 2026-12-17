@@ -1023,6 +1023,17 @@ class DirectExpense(NumberedDocumentMixin, models.Model):
         verbose_name="حركة العكس",
         related_name="direct_expense_reversals",
     )
+    # مركز التكلفة (بند ٨٧): المصروف المباشر يُقيَّد على 6300 وهو حساب
+    # مصروف تحليلي، فمركزه يُحفظ على سطر القيد ويظهر في تقرير المصروفات
+    # حسب المركز. اختياري، ويصبح مطلوبًا إذا كانت الشركة تعمل بمراكز نشطة.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="direct_expenses",
+    )
     description = models.CharField("البيان", max_length=500)
     amount = models.DecimalField("المبلغ", **MONEY)
     expense_date = models.DateField("التاريخ")

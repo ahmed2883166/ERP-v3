@@ -3,7 +3,9 @@ import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
+  costCentersApi,
   fmtMoney,
+  type CostCenter,
   type DirectExpense,
 } from "../../api";
 import { usePermissions } from "../../permissions";
@@ -39,7 +41,15 @@ export default function ExpensesPage() {
   const [amount, setAmount] = useState("");
   const [expenseDate, setExpenseDate] = useState(today());
   const [notes, setNotes] = useState("");
+  // مركز التكلفة (بند ٨٧): اختياري هنا، والخادم يفرضه إذا كانت الشركة
+  // تعمل بمراكز نشطة — فالحقل لازم يكون موجودًا في الشاشة.
+  const [costCenter, setCostCenter] = useState("");
   const [projectFilter, setProjectFilter] = useState("");
+
+  const centers = useLoad<CostCenter[]>(
+    () => costCentersApi.list(companyId ?? 0),
+    [companyId],
+  );
 
   const list = useLoad<DirectExpense[]>(
     () =>
@@ -71,6 +81,7 @@ export default function ExpensesPage() {
         amount: Number(amount),
         expense_date: expenseDate,
         notes: notes || "",
+        cost_center: costCenter ? Number(costCenter) : null,
       });
       setBranch(defaultBranch);
       setProject("");
@@ -79,6 +90,7 @@ export default function ExpensesPage() {
       setAmount("");
       setExpenseDate(today());
       setNotes("");
+      setCostCenter("");
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/contracting/expenses");
@@ -156,6 +168,15 @@ export default function ExpensesPage() {
             <label className="field">
               <span>التاريخ *</span>
               <DateInput value={expenseDate} onChange={(v) => setExpenseDate(v)} required />
+            </label>
+            <label className="field">
+              <span>مركز التكلفة</span>
+              <select value={costCenter} onChange={(e) => setCostCenter(e.target.value)}>
+                <option value="">— بدون مركز —</option>
+                {(centers.data ?? []).filter((c) => c.is_active).map((c) => (
+                  <option key={c.id} value={String(c.id)}>{c.code} — {c.name}</option>
+                ))}
+              </select>
             </label>
             <label className="field">
               <span>ملاحظات</span>

@@ -3,9 +3,11 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
+  costCentersApi,
   fmtMoney,
   hrApi,
   type Account,
+  type CostCenter,
   type Employee,
   type TreasuryAccount,
 } from "../../api";
@@ -55,6 +57,9 @@ export default function PettyCashPage() {
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expenseAccount, setExpenseAccount] = useState("");
+  // مركز التكلفة (بند ٨٧): اختياري في الشاشة، والخادم يفرضه إذا كانت
+  // الشركة تعمل بمراكز نشطة والحساب تحليلي.
+  const [costCenter, setCostCenter] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
   const [expenseDescription, setExpenseDescription] = useState("");
   const [receiptRef, setReceiptRef] = useState("");
@@ -91,6 +96,10 @@ export default function PettyCashPage() {
 
   const expenseAccounts = (glAccounts.data ?? []).filter(
     (a) => a.kind === "expense",
+  );
+  const costCenters = useLoad<CostCenter[]>(
+    () => costCentersApi.list(companyId ?? 0),
+    [companyId],
   );
   const selected = (funds.data ?? []).find((f) => f.id === selectedId) ?? null;
 
@@ -160,11 +169,13 @@ export default function PettyCashPage() {
         description: expenseDescription,
         receipt_ref: receiptRef,
         expense_date: expenseDate,
+        cost_center: costCenter ? Number(costCenter) : null,
       });
       setSuccess("تم ترحيل المصروف (مدين حساب المصروف / دائن 1020).");
       setExpenseAmount("");
       setExpenseDescription("");
       setReceiptRef("");
+      setCostCenter("");
       await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر ترحيل المصروف");
@@ -447,6 +458,17 @@ export default function PettyCashPage() {
                   مرجع الإيصال
                   <input type="text" value={receiptRef}
                     onChange={(e) => setReceiptRef(e.target.value)} required />
+                </label>
+                <label>
+                  مركز التكلفة
+                  <select value={costCenter} onChange={(e) => setCostCenter(e.target.value)}>
+                    <option value="">بدون مركز</option>
+                    {(costCenters.data ?? []).filter((c) => c.is_active).map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.code} — {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <label>
                   التاريخ

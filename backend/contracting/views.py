@@ -1082,6 +1082,7 @@ class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
             branch_scope=write_branch_from_request(self.request),
+            cost_center=serializer.validated_data.get("cost_center"),
         )
         serializer.instance = expense
 

@@ -239,7 +239,12 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
     فتطابق المجاميع أرقام vat_preview تمامًا.
     """
     from purchasing.models import PurchaseInvoice, PurchaseReturn
-    from reports.services import _contracting_tax_totals, _medical_tax_totals, _posted_tax_totals
+    from reports.services import (
+        _contracting_tax_totals,
+        _medical_tax_totals,
+        _posted_tax_totals,
+        _restaurant_tax_totals,
+    )
     from retail.models import SalesInvoice, SalesReturn
 
     output = _code_breakdown(
@@ -291,6 +296,26 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
         )
         output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + medical["subtotal"]))
         output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + medical["tax"]))
+    # طلبات المطعم المدفوعة: ضريبتها على 2100 بلا كود ضريبي (نسبة البند
+    # نصًا)، فتظهر سطرًا مستقلًا كالمستخلصات والفواتير الطبية — وبلاها
+    # يدخل إقرار الشهر التالي بفارق رصيد 2100.
+    restaurant = _restaurant_tax_totals(company, period_start, period_end)
+    if restaurant["count"]:
+        output["rows"].append(
+            {
+                "tax_code_id": None,
+                "code": None,
+                "name": "طلبات مطعم",
+                "category": None,
+                "rate": None,
+                "is_recoverable": None,
+                "base": str(_to_cents(restaurant["subtotal"])),
+                "tax": str(_to_cents(restaurant["tax"])),
+                "invoices": restaurant["count"],
+            }
+        )
+        output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + restaurant["subtotal"]))
+        output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + restaurant["tax"]))
     output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
     input_tax = purch_split["recoverable"] - purch_ret_split["recoverable"]
     input_nonrec = purch_split["non_recoverable"] - purch_ret_split["non_recoverable"]

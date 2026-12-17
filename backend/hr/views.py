@@ -19,7 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.history import DocumentHistoryMixin
-from audit.services import audit_values, log_model_change
+from audit.services import audit_values, log_action, log_model_change
 from core.country_features import CountryFeatureError, assert_item_country
 from core.permissions import (
     BranchScopedMixin,
@@ -498,6 +498,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         from core.excel import neutralise_formula_cells
 
         status_labels = {value: label for value, label in Employee.Status.choices}
+        exported = 0
         for employee in queryset:
             sheet.append(
                 [
@@ -514,6 +515,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             # أسماء الموظفين والأكواد بيانات مستخدم: خلية تبدأ بـ«=» أو «+»
             # تُثبَّت نصًا حتى لا تُنفَّذ كصيغة عند فتح الملف.
             neutralise_formula_cells(sheet[sheet.max_row])
+            exported += 1
         for index, width in enumerate([14, 34, 22, 24, 20, 14, 16, 14], start=1):
             sheet.column_dimensions[get_column_letter(index)].width = width
         for row in sheet.iter_rows(min_row=2, min_col=7, max_col=7):

@@ -1112,6 +1112,17 @@ class SalesReturn(NumberedDocumentMixin, models.Model):
     adjustments_detail = models.JSONField("تفصيل البنود المرنة المعكوسة", default=list, blank=True)
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    # مرتجع فاتورة بعملة أجنبية: لقطة سعر صرف الفاتورة وإجماليات المرتجع
+    # بعملة الفاتورة. تُملأ لمرتجعات الفواتير الأجنبية فقط، وتبقى NULL
+    # للمرتجعات القديمة ومرتجعات العملة الأساسية (منطقها كما هو: كل
+    # المبالغ بالأساسي). الإجماليات الأساسية أعلاه تُحسب بتحويل هذه
+    # بسعر الفاتورة نفسه، لا بسعر يوم المرتجع.
+    exchange_rate = models.DecimalField("سعر صرف الفاتورة", max_digits=14, decimal_places=6, null=True, blank=True)
+    subtotal_fc = models.DecimalField("الإجمالي قبل الضريبة بعملة الفاتورة", **MONEY, null=True, blank=True)
+    discount_total_fc = models.DecimalField("الخصم بعملة الفاتورة", **MONEY, null=True, blank=True)
+    tax_total_fc = models.DecimalField("الضريبة بعملة الفاتورة", **MONEY, null=True, blank=True)
+    adjustments_tax_total_fc = models.DecimalField("ضريبة البنود المرنة بعملة الفاتورة", **MONEY, null=True, blank=True)
+    total_fc = models.DecimalField("الإجمالي بعملة الفاتورة", **MONEY, null=True, blank=True)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.SET_NULL,

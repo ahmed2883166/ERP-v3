@@ -725,9 +725,12 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
             # المرتجعات السابقة منه (شراء أجنبي): مرتجع خفّض الذمة
             # بقيمته الدفترية فخرج نصيبه من الفرق معه، وإلا عُدّ مرتين.
             from purchasing.services import _returned_revaluation_portion
+            from retail.services import _sales_returned_revaluation_portion
 
             returned_portion = (
-                _returned_revaluation_portion(inv, as_of_date=as_of_date) if kind == "PURCHASE" else Decimal("0")
+                _returned_revaluation_portion(inv, as_of_date=as_of_date)
+                if kind == "PURCHASE"
+                else _sales_returned_revaluation_portion(inv, as_of_date=as_of_date)
             )
             carrying = _to_cents(
                 remaining_base
@@ -766,6 +769,34 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
         "total_difference": str(_to_cents(sum((Decimal(d["difference"]) for d in details), Decimal("0")))),
         "invoices_with_difference": sum(1 for d in details if Decimal(d["difference"]) != 0),
     }
+
+
+def sales_invoice_carrying(company: Company, invoice, as_of_date):
+    """حالة القيمة الدفترية لفاتورة بيع أجنبية في تاريخ: (المتبقي بالأجنبي، القيمة الدفترية).
+
+    نفس معادلة سطر فاتورة البيع في معاينة إعادة التقييم: المتبقي الأصلي
+    بالأساسي (من خريطة السداد) + الفرق التراكمي − نصيب التسويات السابقة −
+    نصيب المرتجعات السابقة. يستخدمها ترحيل المرتجع ليأخذ نصيبه من الفرق
+    من نفس الأرقام التي ستُحسب بها إعادة التقييم التالية.
+    """
+    from retail.services import _sales_returned_revaluation_portion, sales_invoice_payment_map
+
+    pay_map = sales_invoice_payment_map(company, [invoice], as_of_date=as_of_date)
+    remaining_base = pay_map.get(invoice.pk, {}).get("remaining_amount", Decimal("0"))
+    owed_base_original = _to_cents(invoice.total - (invoice.wht_amount or Decimal("0")))
+    owed_fc = _to_cents(invoice.total_fc - (invoice.wht_amount_fc or Decimal("0")))
+    if owed_base_original <= 0 or owed_fc <= 0:
+        return Decimal("0"), Decimal("0")
+    remaining_fc = _to_cents(owed_fc * remaining_base / owed_base_original)
+    if remaining_fc <= 0:
+        return Decimal("0"), Decimal("0")
+    carrying = _to_cents(
+        remaining_base
+        + _cumulative_invoice_difference("SALES", invoice.pk, as_of_date=as_of_date)
+        - _settled_revaluation_portion("SALES", invoice.pk, as_of_date=as_of_date)
+        - _sales_returned_revaluation_portion(invoice, as_of_date=as_of_date)
+    )
+    return remaining_fc, carrying
 
 
 def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user=None, branch=None):

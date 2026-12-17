@@ -170,8 +170,13 @@ def _company_license(company) -> licensing.License | None:
     return load_saved()
 
 
-def assert_can_add_branch(company) -> None:
-    """يرفض إضافة فرع يتجاوز حد الترخيص. بلا فحص حين الترخيص متوقف."""
+def assert_can_add_branch(company, user=None) -> None:
+    """يرفض إضافة فرع يتجاوز حد الترخيص. بلا فحص حين الترخيص متوقف.
+
+    المشرف العام (المالك) بلا حد أبدًا: القيد على من تحته وحده.
+    """
+    if user is not None and getattr(user, "is_superuser", False):
+        return
     if not enforcement_on():
         return
     license_obj = _company_license(company)
@@ -187,8 +192,13 @@ def assert_can_add_branch(company) -> None:
         raise EntitlementError(f"ترخيصك يسمح بـ{limit} فرعًا، وعدد الفروع الحالي {used}. راجع المورّد لزيادة الحد.")
 
 
-def assert_can_add_user(company) -> None:
-    """يرفض إضافة مستخدم يتجاوز حد الترخيص. بلا فحص حين الترخيص متوقف."""
+def assert_can_add_user(company, user=None) -> None:
+    """يرفض إضافة مستخدم يتجاوز حد الترخيص. بلا فحص حين الترخيص متوقف.
+
+    المشرف العام (المالك) بلا حد أبدًا: القيد على من تحته وحده.
+    """
+    if user is not None and getattr(user, "is_superuser", False):
+        return
     if not enforcement_on():
         return
     license_obj = _company_license(company)

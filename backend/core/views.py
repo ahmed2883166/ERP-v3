@@ -455,6 +455,13 @@ class SetupView(APIView):
                 is_staff=True,
                 is_superuser=False,
             )
+        # مالك الشركة = الحساب الذي أُنشئت به (أو المدير العائد بعد التصفير):
+        # تفعيل الموديولات والأنشطة مقصور عليه وحده، لا على أي مدير شركة لاحق.
+        # الحساب يبقى بلا صلاحيات المشرف العام (is_superuser=False) عمدًا:
+        # المصادقة الثنائية إلزامية للمشرف العام وكانت ستوقف كل تثبيت جديد.
+        company.owner = user
+        company.save(update_fields=["owner"])
+
         # بذرة الأدوار الافتراضية + إسناد دور المدير للمستخدم المنشئ
         from permissions.services import assign_role, seed_default_roles
 
@@ -1041,7 +1048,7 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # الفروع، فلا تكفيه صلاحية core:create/edit/delete وحدها.
         assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة الفروع")
         try:
-            entitlements.assert_can_add_branch(self.get_company())
+            entitlements.assert_can_add_branch(self.get_company(), user=self.request.user)
         except entitlements.EntitlementError as exc:
             raise PermissionDenied(str(exc))
         branch = serializer.save(company=self.get_company())
@@ -1138,7 +1145,7 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         try:
-            entitlements.assert_can_add_user(self.get_company())
+            entitlements.assert_can_add_user(self.get_company(), user=self.request.user)
         except entitlements.EntitlementError as exc:
             raise PermissionDenied(str(exc))
         user = serializer.save(company=self.get_company())

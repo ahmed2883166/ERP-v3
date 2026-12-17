@@ -482,6 +482,18 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
     mfa_enrolled = serializers.SerializerMethodField()
     mfa_enrollment_required = serializers.SerializerMethodField()
     assigned_roles = serializers.SerializerMethodField()
+    is_owner = serializers.SerializerMethodField()
+
+    def get_is_owner(self, obj) -> bool:
+        """هل هذا حساب مالك الشركة؟ (المشرف العام يُعدّ مالكًا أيضًا.)
+
+        الواجهة تستخدمه لتعطيل أزرار التفعيل — والخادم هو الحكم في كل حال.
+        """
+        if getattr(obj, "is_superuser", False):
+            return True
+        from .permissions import company_owner_id
+
+        return company_owner_id(obj.company) == obj.pk
 
     def get_assigned_roles(self, obj) -> list[dict]:
         """الأدوار المسندة فعلًا (UserRole) — لا حقل User.role القديم.
@@ -523,6 +535,7 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "theme",
             "is_active",
             "is_superuser",
+            "is_owner",
             "must_change_password",
             "mfa_enrolled",
             "mfa_enrollment_required",

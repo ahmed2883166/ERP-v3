@@ -9,6 +9,10 @@ export default function ModulesPage() {
   const companyId = companyIdOf(user);
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("core:manage") && hasPerm("core:branch_all");
+  // قرار ترخيص لا قرار تشغيل: التفعيل والإيقاف لحساب مالك الشركة وحده
+  // (أو المشرف العام). الخادم يرفض غيره بـ403، والواجهة توضّح السبب.
+  const isOwner = Boolean(user?.is_owner ?? user?.is_superuser);
+  const canToggle = canManage && isOwner;
   const [busyCode, setBusyCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,7 +22,7 @@ export default function ModulesPage() {
   );
 
   const toggle = async (m: ModuleInfo) => {
-    if (!companyId || m.is_core || !canManage) return;
+    if (!companyId || m.is_core || !canToggle) return;
     if (
       m.is_active &&
       !window.confirm(
@@ -46,6 +50,11 @@ export default function ModulesPage() {
   return (
     <div>
       <PageHeader title="إدارة الوحدات" subtitle="فعّل الوحدات التي تحتاجها وعطّل ما لا تستخدمه — الوحدات الأساسية لا يمكن تعطيلها" />
+      {canManage && !isOwner ? (
+        <p className="muted small">
+          تفعيل وإيقاف الوحدات من صلاحية حساب مالك الشركة وحده — كلّم المالك لتغيير وحدات الشركة.
+        </p>
+      ) : null}
       <ErrorBox message={error} />
       {modules.loading ? (
         <Loading />
@@ -71,16 +80,18 @@ export default function ModulesPage() {
               </div>
               <button type="button"
                 className={`btn ${m.is_active ? "btn-outline-danger" : "btn-primary"}`}
-                disabled={!canManage || m.is_core || busyCode === m.code}
+                disabled={!canToggle || m.is_core || busyCode === m.code}
                 onClick={() => void toggle(m)}
               >
                 {m.is_core
                   ? "وحدة أساسية"
                   : busyCode === m.code
                     ? "جارٍ التنفيذ…"
-                    : m.is_active
-                      ? "تعطيل"
-                      : "تفعيل"}
+                    : !canToggle
+                      ? "التفعيل بإيد المالك"
+                      : m.is_active
+                        ? "تعطيل"
+                        : "تفعيل"}
               </button>
             </Card>
           ))}

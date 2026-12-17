@@ -1701,8 +1701,18 @@ class ProductBatch(NumberedDocumentMixin, models.Model):
 
     @property
     def is_expired(self) -> bool:
+        return self.is_expired_on(None)
 
-        return self.expiry_date is not None and self.expiry_date < timezone.localdate()
+    def is_expired_on(self, on_date) -> bool:
+        """منتهية الصلاحية بتاريخ مستند معيّن، لا بتاريخ اليوم.
+
+        مستند مؤرخ قبل الانتهاء يبقى صحيحًا ولو أُدخل بعد انتهاء التشغيلة،
+        ومستند مؤرخ بعده يُرفض ولو أُدخل قبل الانتهاء — تاريخ المستند هو
+        ما يحكم الدفاتر والتقارير. بلا تاريخ (شاشة/معاينة) يُحكم باليوم.
+        """
+        if self.expiry_date is None:
+            return False
+        return self.expiry_date < (on_date or timezone.localdate())
 
 
 class ProductSerial(NumberedDocumentMixin, models.Model):

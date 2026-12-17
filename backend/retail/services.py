@@ -1930,7 +1930,11 @@ def post_sales_invoice(
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
                 validate_batch_for_sale(
-                    line.batch, product=line.product, branch=invoice.branch, quantity=qty_to_consume
+                    line.batch,
+                    product=line.product,
+                    branch=invoice.branch,
+                    quantity=qty_to_consume,
+                    on_date=invoice.invoice_date,
                 )
             elif tracking == Product.TrackingMode.SERIAL:
                 numbers = [row.serial.serial_number for row in line.serials.select_related("serial").all()]
@@ -5722,7 +5726,13 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         tracking = line.product.tracking_mode
         serial_rows = []
         if tracking == Product.TrackingMode.BATCH:
-            validate_batch_for_sale(line.batch, product=line.product, branch=note.branch, quantity=line.quantity)
+            validate_batch_for_sale(
+                line.batch,
+                product=line.product,
+                branch=note.branch,
+                quantity=line.quantity,
+                on_date=note.delivery_date,
+            )
         elif tracking == Product.TrackingMode.SERIAL:
             serial_rows = validate_serials_for_sale(
                 company=note.company,

@@ -1600,3 +1600,188 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     )
     _sync_vat_return(passed, vat_return)
     return vat_return
+
+
+def wht_account_balance(company):
+    """رصيد 2130 (ضريبة خصم منبع مستحقة) من القيود الفعّالة — موجب = مستحق للمصلحة."""
+    from django.db.models import Sum
+
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        account=get_or_create_account(company, "2130"),
+    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    return _to_cents((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
+
+
+@transaction.atomic
+def create_wht_settlement(company, period_start, period_end, user=None, notes=""):
+    """إنشاء مستند تسوية خصم منبع لفترة: لقطة المخصوم لكل مورّد + رصيد 2130.
+
+    اللقطة لا تُعاد حسابها لاحقًا: المستند دليل على ما أُعلن في الفترة،
+    وتعديل فاتورة قديمة لا يغيّر مستندًا صادرًا. الفترة الواحدة لها
+    مستند واحد (قيد الوحدة) فلا تُسوّى مرة ثانية.
+    """
+    from purchasing.models import PurchaseInvoice
+
+    from .models import WhtSettlement, WhtSettlementLine
+
+    period_key = f"{period_start:%Y-%m}"
+    if WhtSettlement.objects.filter(company=company, period_key=period_key).exists():
+        raise ValueError(f"يوجد مستند تسوية لشهر {period_key} بالفعل — لا يُنشأ مستندان لنفس الفترة.")
+    report = withholding_tax_report(company, period_start, period_end)
+    rows = report.get("suppliers") or []
+    if not rows:
+        raise ValueError("لا يوجد خصم منبع على فواتير شراء مرحّلة في هذه الفترة — لا شيء يُسوّى.")
+    settlement = WhtSettlement.objects.create(
+        company=company,
+        period_key=period_key,
+        period_start=period_start,
+        period_end=period_end,
+        ledger_balance=wht_account_balance(company),
+        notes=str(notes or "")[:300],
+        created_by=user,
+    )
+    total = Decimal("0")
+    for row in rows:
+        supplier_id = row.get("supplier_id")
+        wht = _to_cents(Decimal(str(row.get("wht_amount") or "0")))
+        documents = [
+            {
+                "number": inv["number"],
+                "date": inv["invoice_date"].isoformat(),
+                "base": str(_to_cents(inv["subtotal"] or Decimal("0"))),
+                "wht": str(_to_cents(inv["wht_amount"] or Decimal("0"))),
+            }
+            for inv in PurchaseInvoice.objects.filter(
+                company=company,
+                supplier_id=supplier_id,
+                status=PurchaseInvoice.Status.POSTED,
+                invoice_date__gte=period_start,
+                invoice_date__lte=period_end,
+                wht_amount__gt=0,
+            )
+            .order_by("invoice_date", "pk")
+            .values("number", "invoice_date", "subtotal", "wht_amount")
+        ]
+        WhtSettlementLine.objects.create(
+            settlement=settlement,
+            supplier_id=supplier_id,
+            supplier_name=str(row.get("supplier_name") or "")[:255],
+            invoices_count=int(row.get("invoices") or 0),
+            base_amount=_to_cents(Decimal(str(row.get("base") or "0"))),
+            wht_amount=wht,
+            documents=documents,
+        )
+        total += wht
+    settlement.total_withheld = total
+    settlement.save(update_fields=["total_withheld"])
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="wht_settlement",
+        object_id=settlement.pk,
+        label=settlement.period_key,
+        details={
+            "total_withheld": str(total),
+            "ledger_balance": str(settlement.ledger_balance),
+            "suppliers": len(rows),
+        },
+    )
+    return settlement
+
+
+@transaction.atomic
+def pay_wht_settlement(
+    settlement,
+    *,
+    amount,
+    treasury_account,
+    payment_date,
+    user=None,
+    confirm_negative_treasury=None,
+    note="",
+):
+    """سداد مستند تسوية خصم المنبع: مدين 2130 / دائن الخزينة (جزئي أو كامل).
+
+    لا يُسدَّد أكثر من إجمالي المخصوم في المستند، ولا أكثر من رصيد 2130
+    المتاح في الدفتر: تسوية الخصم تُخرج ما خُصم فعلًا، لا ما لم يُخصم.
+    """
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    from .models import WhtSettlement, WhtSettlementPayment
+
+    amount = _to_cents(Decimal(str(amount if amount not in (None, "") else "0")))
+    if amount <= 0:
+        raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    payment_date = _parse_settlement_date(payment_date)
+    locked = WhtSettlement.objects.select_for_update().get(pk=settlement.pk)
+    if locked.status == WhtSettlement.Status.PAID:
+        raise ValueError("هذا المستند مسدد بالكامل.")
+    paid = _to_cents(locked.payments.aggregate(total=dj_models.Sum("amount"))["total"] or Decimal("0"))
+    remaining = _to_cents((locked.total_withheld or Decimal("0")) - paid)
+    if remaining <= 0:
+        raise ValueError("لا متبقي على هذا المستند.")
+    if amount > remaining:
+        raise ValueError(f"المبلغ {amount} يتجاوز المتبقي على المستند {remaining}.")
+    if treasury_account.company_id != locked.company_id:
+        raise ValueError("حساب الخزينة لا ينتمي إلى الشركة.")
+    available = wht_account_balance(locked.company)
+    if available < amount:
+        raise ValueError(
+            f"رصيد 2130 المتاح {available} لا يغطي مبلغ السداد {amount} — "
+            "الخصم المسجل في الدفتر أقل من المبلغ المطلوب سداده."
+        )
+    txn = post_treasury_transaction(
+        company=locked.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=amount,
+        transaction_date=payment_date,
+        description=f"تسوية خصم المنبع {locked.period_key}",
+        counterpart_account=get_account(locked.company, "2130"),
+        created_by=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=treasury_account.branch,
+        journal_source_type="wht_settlement",
+        journal_source_id=str(locked.pk),
+    )
+    WhtSettlementPayment.objects.create(
+        settlement=locked,
+        amount=amount,
+        payment_date=payment_date,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        note=str(note or "")[:300],
+        created_by=user,
+    )
+    paid = _to_cents(paid + amount)
+    locked.paid_amount = paid
+    locked.status = (
+        WhtSettlement.Status.PAID if paid >= (locked.total_withheld or Decimal("0")) else WhtSettlement.Status.PARTIAL
+    )
+    if locked.status == WhtSettlement.Status.PAID and locked.settled_at is None:
+        locked.settled_at = timezone.now()
+    locked.save(update_fields=["paid_amount", "status", "settled_at"])
+    log_action(
+        user=user,
+        company=locked.company,
+        action="post",
+        resource_type="wht_settlement",
+        object_id=locked.pk,
+        label=locked.period_key,
+        details={
+            "event": "wht_settlement_payment",
+            "amount": str(amount),
+            "paid_total": str(paid),
+            "remaining": str(locked.remaining_amount),
+            "treasury_transaction": txn.pk,
+            "entry": txn.journal_entry.number if txn.journal_entry_id else "",
+        },
+    )
+    return locked

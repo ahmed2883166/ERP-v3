@@ -24,15 +24,18 @@ from core.permissions import (
 from reports.exporting import export_response
 from treasury.models import TreasuryAccount
 
-from .models import TaxCode, VatReturn, VatReturnPayment, WithholdingTaxRate
+from .models import TaxCode, VatReturn, VatReturnPayment, WhtSettlement, WithholdingTaxRate
 from .serializers import (
     TaxCodeSerializer,
     VatReturnSerializer,
+    WhtSettlementSerializer,
     WithholdingTaxRateSerializer,
 )
 from .services import (
     cancel_vat_payment,
     create_vat_return,
+    create_wht_settlement,
+    pay_wht_settlement,
     pay_vat_return,
     refresh_vat_return,
     seed_tax_codes,
@@ -526,3 +529,85 @@ class WithholdingTaxReportView(APIView):
         payload = withholding_tax_report(company, date_from, date_to, branch=branch)
         exported = export_response(request, payload, "wht-report", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
+
+
+class WhtSettlementViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """مستندات تسوية خصم المنبع: إنشاء لقطة الفترة، ثم سداد جزئي/كامل.
+
+    الفترة شهرية ومستندها واحد لكل شركة (قيد وحدة)، والتسوية تخص الشركة
+    كلها لأن الخصم على فواتير كل الفروع ورصيد 2130 واحد.
+    """
+
+    settings_action = "تسوية خصم المنبع"
+    serializer_class = WhtSettlementSerializer
+    queryset = (
+        WhtSettlement.objects.select_related("company")
+        .prefetch_related("lines", "payments__treasury_account", "payments__treasury_transaction__journal_entry")
+        .all()
+    )
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": MANAGE,
+        "pay": MANAGE,
+        "destroy": MANAGE,
+    }
+
+    def create(self, request, *args, **kwargs):
+        self._assert_company_wide_settings("إنشاء تسوية خصم المنبع")
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            period_start = datetime.date.fromisoformat(request.data.get("period_start", ""))
+            period_end = datetime.date.fromisoformat(request.data.get("period_end", ""))
+        except ValueError:
+            return Response({"detail": "تواريخ الفترة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            obj = create_wht_settlement(
+                company, period_start, period_end, user=request.user, notes=request.data.get("notes", "")
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(obj).data, status=status.HTTP_201_CREATED)
+
+    def perform_destroy(self, instance):
+        """الحذف للمسودة بلا أي دفعة — مستند سُدّد منه شيء لا يُحذف."""
+        self._assert_company_wide_settings("حذف تسوية خصم المنبع")
+        with transaction.atomic():
+            locked = WhtSettlement.objects.select_for_update().get(pk=instance.pk)
+            if locked.payments.exists():
+                raise ValidationError({"detail": "لا يُحذف مستند سُدّد منه أي مبلغ — أبقِه للأثر."})
+            locked.delete()
+
+    @action(detail=True, methods=["post"])
+    def pay(self, request, pk=None):
+        """سداد المستند: {amount, treasury_account, payment_date, note}."""
+        self._assert_company_wide_settings("سداد تسوية خصم المنبع")
+        instance = self.get_object()
+        try:
+            payment_date = datetime.date.fromisoformat(str(request.data.get("payment_date")))
+        except (TypeError, ValueError):
+            return Response({"detail": "تاريخ السداد غير صحيح (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=instance.company)
+        except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_treasury_in_branch(account, branch_from_request(request))
+        try:
+            pay_wht_settlement(
+                instance,
+                amount=request.data.get("amount"),
+                treasury_account=account,
+                payment_date=payment_date,
+                user=request.user,
+                confirm_negative_treasury=(
+                    True if str(request.data.get("confirm_negative_treasury")).strip().lower() in _TRUE_FLAGS else None
+                ),
+                note=request.data.get("note", ""),
+            )
+        except (ValueError, ValidationError) as exc:
+            detail = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
+            return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
+        instance.refresh_from_db()
+        return Response(self.get_serializer(instance).data)

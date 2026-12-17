@@ -356,3 +356,141 @@ class VatReturnPayment(models.Model):
     @property
     def is_cancelled(self) -> bool:
         return self.cancelled_at is not None
+
+
+class WhtSettlement(models.Model):
+    """مستند تسوية خصم المنبع: ربط المخصوم في الدفتر (2130) بالإقرار المدفوع.
+
+    الخصم يُسجَّل على فواتير الشراء المرحّلة (دائن 2130)، ويبقى في الحساب
+    حتى يُورَّد للمصلحة. المستند يجمّد صورة الفترة — مَن خُصم منه، وأي
+    فواتير وبأي تواريخ، وبأي مبالغ — ثم يسجّل السداد الفعلي على 2130،
+    فيبقى الفرق بين الدفتر والمستند ظاهرًا لا مخفيًا.
+
+    الفترة شهرية (مفتاح YYYY-MM)، ومستند الفترة واحد لكل شركة: تكراره
+    كان يسمح بتسوية الخصم نفسه مرتين.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة (لم يُسدد)"
+        PARTIAL = "PARTIAL", "مسدد جزئيًا"
+        PAID = "PAID", "مسدد بالكامل"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="wht_settlements",
+    )
+    period_key = models.CharField("مفتاح الفترة", max_length=16)
+    period_start = models.DateField("بداية الفترة")
+    period_end = models.DateField("نهاية الفترة")
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    # إجمالي المخصوم في الفترة (لقطة وقت الإنشاء) والمسدَّد منه.
+    total_withheld = models.DecimalField("إجمالي المخصوم", max_digits=15, decimal_places=2, default=Decimal("0"))
+    paid_amount = models.DecimalField("المسدَّد", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # رصيد 2130 في الدفتر لحظة إنشاء المستند — الفرق عنه هو ما لم يُورَّد بعد.
+    ledger_balance = models.DecimalField("رصيد 2130 عند الإنشاء", max_digits=15, decimal_places=2, default=Decimal("0"))
+    notes = models.CharField("ملاحظات", max_length=300, blank=True)
+    settled_at = models.DateTimeField("وقت تمام السداد", null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="wht_settlements_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تسوية خصم منبع"
+        verbose_name_plural = "تسويات خصم المنبع"
+        unique_together = [("company", "period_key")]
+        ordering = ["-period_end"]
+
+    def __str__(self):
+        return f"تسوية خصم منبع {self.period_key} — {self.company.name} ({self.get_status_display()})"
+
+    @property
+    def remaining_amount(self) -> Decimal:
+        remaining = (self.total_withheld or Decimal("0")) - (self.paid_amount or Decimal("0"))
+        return remaining if remaining > 0 else Decimal("0")
+
+
+class WhtSettlementLine(models.Model):
+    """سطر في تسوية خصم المنبع: مورّد واحد وما خُصم منه في الفترة.
+
+    ``documents`` لقطة الفواتير (رقم/تاريخ/أساس/مخصوم) وقت الإنشاء —
+    المستند يُقرأ بعد شهور كما كان، لا كما صارت الفواتير.
+    """
+
+    settlement = models.ForeignKey(
+        WhtSettlement,
+        on_delete=models.CASCADE,
+        verbose_name="التسوية",
+        related_name="lines",
+    )
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="wht_settlement_lines",
+    )
+    supplier_name = models.CharField("اسم المورّد", max_length=255)
+    invoices_count = models.IntegerField("عدد الفواتير", default=0)
+    base_amount = models.DecimalField("الصافي قبل الضريبة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    wht_amount = models.DecimalField("المخصوم", max_digits=15, decimal_places=2, default=Decimal("0"))
+    documents = models.JSONField("لقطة الفواتير", default=list, blank=True)
+
+    class Meta:
+        verbose_name = "سطر تسوية خصم منبع"
+        verbose_name_plural = "سطور تسويات خصم المنبع"
+        ordering = ["supplier_name", "pk"]
+
+
+class WhtSettlementPayment(models.Model):
+    """دفعة على مستند تسوية خصم المنبع: مدين 2130 / دائن الخزينة."""
+
+    settlement = models.ForeignKey(
+        WhtSettlement,
+        on_delete=models.PROTECT,
+        verbose_name="التسوية",
+        related_name="payments",
+    )
+    amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
+    payment_date = models.DateField("تاريخ السداد الفعلي")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="wht_settlement_payments",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="wht_settlement_payment",
+    )
+    note = models.CharField("ملاحظة", max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="wht_settlement_payments_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة تسوية خصم منبع"
+        verbose_name_plural = "دفعات تسويات خصم المنبع"
+        ordering = ["payment_date", "pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="ck_wht_settlement_payment_amount_positive",
+            ),
+        ]

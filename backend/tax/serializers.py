@@ -2,7 +2,15 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import TaxCode, VatReturn, VatReturnPayment, WithholdingTaxRate
+from .models import (
+    TaxCode,
+    VatReturn,
+    VatReturnPayment,
+    WhtSettlement,
+    WhtSettlementLine,
+    WhtSettlementPayment,
+    WithholdingTaxRate,
+)
 
 
 class TaxCodeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -164,3 +172,59 @@ class VatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "code_breakdown_snapshot",
             "created_at",
         ]
+
+
+class WhtSettlementLineSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = WhtSettlementLine
+        fields = ["id", "supplier", "supplier_name", "invoices_count", "base_amount", "wht_amount", "documents"]
+        read_only_fields = fields
+
+
+class WhtSettlementPaymentSerializer(serializers.ModelSerializer):
+    treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    entry_number = serializers.CharField(source="treasury_transaction.journal_entry.number", read_only=True)
+
+    class Meta:
+        model = WhtSettlementPayment
+        fields = [
+            "id",
+            "amount",
+            "payment_date",
+            "treasury_account",
+            "treasury_name",
+            "treasury_transaction",
+            "entry_number",
+            "note",
+            "created_by",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class WhtSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    lines = WhtSettlementLineSerializer(many=True, read_only=True)
+    payments = WhtSettlementPaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = WhtSettlement
+        fields = [
+            "id",
+            "company",
+            "period_key",
+            "period_start",
+            "period_end",
+            "status",
+            "total_withheld",
+            "paid_amount",
+            "remaining_amount",
+            "ledger_balance",
+            "notes",
+            "settled_at",
+            "lines",
+            "payments",
+            "created_by",
+            "created_at",
+        ]
+        read_only_fields = fields

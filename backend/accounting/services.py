@@ -58,6 +58,9 @@ FILED_PERIOD_EXEMPT_SOURCES = frozenset(
     {
         "vat_settlement",
         "vat_adjustment",
+        # تسوية خصم المنبع تخرج ما خُصم على فواتير الشراء (2130) ولا تمسّ
+        # أرقام إقرار القيمة المضافة، فلا يمنعها تاريخها داخل فترة إقرار مقدَّم.
+        "wht_settlement",
         "closing",
         "fiscal_year",
         "opening_entry",

@@ -101,7 +101,15 @@ class IntegrationSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers
         for field in ("client_secret", "certificate", "private_key"):
             if validated_data.get(field) == "":
                 validated_data.pop(field)
-        return super().update(instance, validated_data)
+        updated = super().update(instance, validated_data)
+        # توكن ETA المؤقت يخص بيانات الاعتماد والبيئة المحفوظة: تغيّر أيٍّ
+        # منها يُسقطه، وإلا أُرسل بتوكن شركة/بيئة سابقة حتى انتهاء مدته.
+        if any(field in validated_data for field in ("client_id", "client_secret", "authority", "environment")):
+            if updated.eta_access_token or updated.eta_token_expires_at is not None:
+                updated.eta_access_token = ""
+                updated.eta_token_expires_at = None
+                updated.save(update_fields=["eta_access_token", "eta_token_expires_at", "updated_at"])
+        return updated
 
 
 class EInvoiceRecordSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

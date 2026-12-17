@@ -3,6 +3,7 @@
 from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework import status, viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -266,7 +267,17 @@ def _company_or_400(request):
 
 
 # حقول الربط غير السرية التي تُسجَّل في التدقيق — الأسرار لا تُكتب في السجل.
-INTEGRATION_AUDIT_FIELDS = ("authority", "environment", "enabled", "auto_submit", "client_id", "tax_number")
+# أسماء الحقول الحقيقية على النموذج: "auto_submit" و"tax_number" لم يكونا
+# حقلين قائمين، فتغيير الرقم الضريبي أو معرّف الجهاز لم يُسجَّل في التدقيق.
+INTEGRATION_AUDIT_FIELDS = (
+    "authority",
+    "environment",
+    "enabled",
+    "client_id",
+    "tax_registration_number",
+    "device_id",
+    "api_base_url",
+)
 
 
 class IntegrationSettingsView(APIView):
@@ -409,10 +420,20 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Read
         "preview": TAX_READ,
         "queue": TAX_MANAGE,
         "submissions": TAX_READ,
+        "resubmit": TAX_MANAGE,
     }
 
     def get_queryset(self):
-        return self.apply_branch_filter(super().get_queryset())
+        queryset = self.apply_branch_filter(super().get_queryset())
+        # قايمة «المرفوضة» وغيرها: ترشيح بالحالة من نفس نطاق الفرع،
+        # وحالة غير معروفة تُرفض بخطأ واضح بدل قائمة فارغة مضللة.
+        wanted = (self.request.query_params.get("status") or "").strip()
+        if wanted:
+            allowed = {choice for choice, _label in EInvoiceRecord.Status.choices}
+            if wanted not in allowed:
+                raise ValidationError({"status": f"حالة غير معروفة: {wanted}."})
+            queryset = queryset.filter(status=wanted)
+        return queryset
 
     def _invoice(self, request):
         """الفاتورة المطلوبة داخل نطاق الفرع — فرع آخر 404 كسجل غير موجود.
@@ -471,6 +492,26 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Read
     def submissions(self, request, pk=None):
         record = self.get_object()
         return Response(EInvoiceSubmissionSerializer(record.submissions.all(), many=True).data)
+
+    @action(detail=True, methods=["post"])
+    def resubmit(self, request, pk=None):
+        """إعادة إرسال فاتورة مرفوضة بعد إصلاحها — بحمولة مبنية من جديد.
+
+        الحمولة المخزّنة في الطلب المرفوض تخصّ الفاتورة **قبل** الإصلاح،
+        فإعادة إرسالها كما هي تعيد نفس الرفض. الإجراء يبني الحمولة من
+        بيانات الفاتورة الحالية (بنودها وأرقامها الضريبية) في طلب جديد.
+        """
+        record = self.get_object()
+        if record.status != EInvoiceRecord.Status.REJECTED:
+            return Response(
+                {"detail": "إعادة الإرسال للفواتير المرفوضة فقط — استخدم طلب إرسال جديد لغيرها."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            submission = queue_submission(record.sales_invoice)
+        except (IntegrationUnavailable, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(EInvoiceSubmissionSerializer(submission).data, status=status.HTTP_201_CREATED)
 
 
 class EInvoiceSubmissionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):

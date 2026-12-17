@@ -52,9 +52,18 @@ export function EInvoicePage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  // قايمة «المرفوضة»: رفض الهيئة يُخزَّن مع الفاتورة وسببه، وتُصلح ثم تُعاد.
+  const [onlyRejected, setOnlyRejected] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
 
   const settings = useLoad<Settings>(async () => apiGet<Settings>(`/integrations/settings/?company=${companyId}`), [companyId, refreshKey]);
-  const records = useLoad<RecordRow[]>(async () => apiGet<RecordRow[]>(`/integrations/einvoice-records/?company=${companyId}`), [companyId, refreshKey]);
+  const records = useLoad<RecordRow[]>(
+    async () =>
+      apiGet<RecordRow[]>(
+        `/integrations/einvoice-records/?company=${companyId}${onlyRejected ? "&status=rejected" : ""}`,
+      ),
+    [companyId, refreshKey, onlyRejected],
+  );
   const current: Settings | undefined = settings.data ? { ...settings.data, ...form } : undefined;
 
   const save = async (e: FormEvent) => {
@@ -131,6 +140,31 @@ export function EInvoicePage() {
       setRefreshKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّرت الإضافة لصندوق الصادر");
+    }
+  };
+
+  // إعادة إرسال فاتورة مرفوضة: الخادم يبني حمولة جديدة من بيانات الفاتورة
+  // الحالية (الحمولة القديمة تخصّ الفاتورة قبل الإصلاح)، فيُنتج طلبًا جديدًا
+  // في صندوق الصادر — الإرسال الفعلي خطوة منفصلة.
+  const resubmit = async (row: RecordRow) => {
+    if (
+      !window.confirm(
+        `إعادة إرسال الفاتورة ${row.invoice_number} بعد إصلاحها؟\n` +
+          "تُبنى الحمولة من بيانات الفاتورة الحالية ويُضاف طلب إرسال جديد للصندوق.",
+      )
+    )
+      return;
+    setError(null);
+    setNotice("");
+    setBusyId(row.id);
+    try {
+      await apiPost(`/integrations/einvoice-records/${row.id}/resubmit/`, {});
+      setNotice(`أُضيفت الفاتورة ${row.invoice_number} لصندوق الصادر من جديد.`);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّرت إعادة الإرسال");
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -236,17 +270,31 @@ export function EInvoicePage() {
         {payload && <pre dir="ltr" style={{ maxHeight: 320, overflow: "auto", textAlign: "left" }}>{payload}</pre>}
       </Card>
       <Card title="سجلات الإرسال">
+        <button type="button" className={`btn btn-sm mb-2 align-self-start ${onlyRejected ? "btn-primary" : "btn-outline-secondary"}`}
+          onClick={() => setOnlyRejected((value) => !value)}>
+          {onlyRejected ? "عرض كل السجلات" : "عرض المرفوضة فقط"}
+        </button>
         {(records.data ?? []).length === 0 ? (
-          <p className="muted">لا سجلات بعد — تظهر عند معاينة أو إرسال فاتورة.</p>
+          <p className="muted">
+            {onlyRejected ? "لا فواتير مرفوضة — كل الإرسالات مقبولة أو لم تُرسل بعد." : "لا سجلات بعد — تظهر عند معاينة أو إرسال فاتورة."}
+          </p>
         ) : (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>الفاتورة</th><th>الجهة</th><th>الحالة</th><th>مرجع الجهة</th><th>آخر خطأ</th></tr></thead>
+            <thead><tr><th>الفاتورة</th><th>الجهة</th><th>الحالة</th><th>مرجع الجهة</th><th>سبب الرفض / آخر خطأ</th><th></th></tr></thead>
             <tbody>
               {(records.data ?? []).map((r) => (
                 <tr key={r.id}>
                   <td>{r.invoice_number}</td><td>{r.authority.toUpperCase()}</td>
                   <td><StatusBadge tone={STATUS_TONE[r.status] ?? "grey"}>{r.status_display}</StatusBadge></td>
                   <td>{r.authority_reference || "—"}</td><td>{r.last_error || "—"}</td>
+                  <td>
+                    {canManage && r.status === "rejected" && (
+                      <button type="button" className="btn btn-sm btn-outline-primary" disabled={busyId === r.id}
+                        onClick={() => void resubmit(r)}>
+                        {busyId === r.id ? "جارٍ..." : "أعد الإرسال"}
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

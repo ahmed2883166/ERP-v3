@@ -19,6 +19,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from django.utils import timezone
 
 from . import crypto
 
@@ -32,6 +35,13 @@ ZATCA_SANDBOX_URL = "https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-porta
 ZATCA_PRODUCTION_URL = "https://gw-fatoora.zatca.gov.sa/e-invoicing/core"
 ETA_SANDBOX_URL = "https://api.preprod.invoicing.eta.gov.eg"
 ETA_PRODUCTION_URL = "https://api.invoicing.eta.gov.eg"
+# خدمة الهوية منفصلة عن خدمة الـAPI: التوكن يُطلب من خدمة الهوية لا من
+# مضيف الـAPI. العناوين من جدول البيئات في توثيق ETA الرسمي:
+# https://sdk.invoicing.eta.gov.eg/faq/ — جدول URL/Environment (Identity Service)
+# وتأكيد الاستخدام: https://sdk.invoicing.eta.gov.eg/toolkit/static-config/
+# (IdentityServiceUrl = https://id.preprod.eta.gov.eg/connect/token)
+ETA_IDENTITY_SANDBOX_URL = "https://id.preprod.eta.gov.eg"
+ETA_IDENTITY_PRODUCTION_URL = "https://id.eta.gov.eg"
 
 
 class TransportError(Exception):
@@ -213,6 +223,16 @@ def _base_url(settings_obj, sandbox: str, production: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# صلاحية التوكن كما توثّقها ETA: ``expires_in`` بالثواني وقيمته المعلنة
+# 3600 (ساعة واحدة). تُستعمل فقط إن غاب ``expires_in`` من الرد.
+# https://sdk.invoicing.eta.gov.eg/api/01-login-as-taxpayer-system/ — Outputs
+ETA_DEFAULT_TOKEN_TTL = 3600
+# هامش التجديد: نطلب توكنًا جديدًا قبل انتهاء الحالي بهذه المدة، لأن
+# التوثيق يوجب الحصول على توكن جديد **قبل** انتهاء الصالح، والطلب نفسه
+# يستغرق وقتًا. دقيقتان أقل بكثير من ساعة، فالتجديد يقع قرب الانتهاء فقط.
+ETA_TOKEN_REFRESH_MARGIN = 120
+
+
 class EtaClient:
     """عميل مصلحة الضرائب المصرية: OAuth2 (client_credentials) ثم إرسال مستند."""
 
@@ -224,10 +244,59 @@ class EtaClient:
     def base_url(self) -> str:
         return _base_url(self.settings, ETA_SANDBOX_URL, ETA_PRODUCTION_URL)
 
+    @property
+    def identity_base_url(self) -> str:
+        """مضيف خدمة الهوية التي تصدر التوكن.
+
+        عنوان يدوي في الإعدادات (بروكسي/محاكي) يخدم الاثنين: لا معنى لتوجيه
+        التوكن إلى مضيف غير ذلك المحاكي. وبلا عنوان يدوي: مضيف خدمة الهوية
+        الرسمي حسب البيئة، لا مضيف الـAPI.
+        """
+        if (getattr(self.settings, "api_base_url", "") or "").strip():
+            return self.base_url
+        from .models import IntegrationSettings
+
+        if self.settings.environment == IntegrationSettings.Environment.PRODUCTION:
+            return ETA_IDENTITY_PRODUCTION_URL
+        return ETA_IDENTITY_SANDBOX_URL
+
     def get_token(self) -> str:
-        """توكن الوصول — يُطلب لكل عملية ولا يُخزَّن في قاعدة البيانات."""
+        """توكن الوصول — يُعاد استخدام المحفوظ حتى قرب انتهائه ثم يُجدَّد.
+
+        توثيق ETA يوجب تخزين التوكن لمدته وطلب توكن جديد قبل انتهائه، ويعدّ
+        طلب توكن مع كل نداء نمطًا خاطئًا صريحًا:
+        https://sdk.invoicing.eta.gov.eg/integrationpractices/ — Common
+        Integration Anti-patterns، البند 1.
+        """
+        cached = self._cached_token()
+        if cached:
+            return cached
+        token, expires_in = self._fetch_token()
+        self._store_token(token, expires_in)
+        return token
+
+    def invalidate_token(self) -> None:
+        """إسقاط التوكن المحفوظ — بعد 401 أو تغيير بيانات الاعتماد."""
+        if not self.settings.eta_access_token and self.settings.eta_token_expires_at is None:
+            return
+        self.settings.eta_access_token = ""
+        self.settings.eta_token_expires_at = None
+        self.settings.save(update_fields=["eta_access_token", "eta_token_expires_at", "updated_at"])
+
+    def _cached_token(self) -> str:
+        token = str(getattr(self.settings, "eta_access_token", "") or "").strip()
+        expires_at = getattr(self.settings, "eta_token_expires_at", None)
+        # إعدادات بلا الحقلين (كائن وهمي في اختبار، أو صف قديم) تعني: لا توكن محفوظ.
+        if not token or not isinstance(expires_at, datetime):
+            return ""
+        if expires_at - timedelta(seconds=ETA_TOKEN_REFRESH_MARGIN) <= timezone.now():
+            return ""
+        return token
+
+    def _fetch_token(self) -> tuple[str, int]:
+        """طلب توكن جديد؛ يعيد التوكن ومدته بالثواني كما أعلنتها الجهة."""
         response = self.transport.post_form(
-            f"{self.base_url}/connect/token",
+            f"{self.identity_base_url}/connect/token",
             {
                 "grant_type": "client_credentials",
                 "client_id": self.settings.client_id,
@@ -238,19 +307,44 @@ class EtaClient:
         token = body.get("access_token")
         if not token:
             raise TransportError("لم تُرجع ETA توكن وصول — راجع معرّف العميل والسر.", retryable=False)
-        return token
+        try:
+            ttl = int(body.get("expires_in"))
+        except (TypeError, ValueError):
+            ttl = ETA_DEFAULT_TOKEN_TTL
+        if ttl <= 0:
+            ttl = ETA_DEFAULT_TOKEN_TTL
+        return str(token), ttl
 
-    def submit_document(self, document: dict, seal: dict | None = None) -> dict:
-        """إرسال مستند واحد؛ يعيد ملخصًا موحدًا للحالة والمرجع."""
-        token = self.get_token()
-        payload = {"documents": [document]}
-        if seal:
-            payload["signatures"] = {document.get("internalID", ""): seal}
-        response = self.transport.post_json(
+    def _store_token(self, token: str, ttl: int) -> None:
+        self.settings.eta_access_token = token
+        self.settings.eta_token_expires_at = timezone.now() + timedelta(seconds=ttl)
+        self.settings.save(update_fields=["eta_access_token", "eta_token_expires_at", "updated_at"])
+
+    def _post_documents(self, payload: dict, token: str) -> HttpResponse:
+        return self.transport.post_json(
             f"{self.base_url}/api/v1.0/documentsubmissions",
             payload,
             headers={"Authorization": f"Bearer {token}"},
         )
+
+    def submit_document(self, document: dict, seal: dict | None = None) -> dict:
+        """إرسال مستند واحد؛ يعيد ملخصًا موحدًا للحالة والمرجع."""
+        payload = {"documents": [document]}
+        if seal:
+            payload["signatures"] = {document.get("internalID", ""): seal}
+        response = self._post_documents(payload, self.get_token())
+        if response.status_code == 401:
+            # 401 يعني توكنًا منتهيًا أو مُبطَلًا (التوثيق: بعض النداءات تبدأ
+            # بردّ غير مصرّح حين ينتهي التوكن). نجدد مرة واحدة فقط: التوكن
+            # المحفوظ أُسقط، والتوكن الجديد يخدم بقية الطلبات.
+            self.invalidate_token()
+            response = self._post_documents(payload, self.get_token())
+        if response.status_code == 401:
+            raise TransportError(
+                "رفضت ETA التوكن بعد تجديده — راجع بيانات الاعتماد أو صلاحية النظام.",
+                retryable=False,
+                status_code=401,
+            )
         body = response.body if isinstance(response.body, dict) else {}
         accepted = _as_list(body.get("acceptedDocuments"))
         rejected = _as_list(body.get("rejectedDocuments"))

@@ -2654,7 +2654,7 @@ def _unit_sums(qs, field):
     return {(row["asset_id"], row["component_id"]): (row["total"] or ZERO) for row in rows}
 
 
-def _register_value_maps(company, day, month_end):
+def _register_value_maps(company, day, month_end, *, asset_ids=None):
     """خرائط مجاميع الإهلاك والاضمحلال وعكوسه لكل وحدة، وحالة الاستبعاد.
 
     تقرير السجل كان يقرأ `accumulated_depreciation` و`net_book_value`
@@ -2668,6 +2668,14 @@ def _register_value_maps(company, day, month_end):
     dep = AssetDepreciation.objects.filter(asset__company=company, journal_entry__status="POSTED")
     imp = AssetAdjustment.objects.filter(asset__company=company, kind=AssetAdjustment.Kind.IMPAIRMENT)
     rev = AssetImpairmentReversal.objects.filter(asset__company=company, status=AssetImpairmentReversal.Status.POSTED)
+    disposals = AssetDisposal.objects.filter(
+        asset__company=company, disposal_date__lte=day, reversal_journal__isnull=True
+    )
+    if asset_ids is not None:
+        dep = dep.filter(asset_id__in=asset_ids)
+        imp = imp.filter(asset_id__in=asset_ids)
+        rev = rev.filter(asset_id__in=asset_ids)
+        disposals = disposals.filter(asset_id__in=asset_ids)
     return {
         "dep": _unit_sums(dep, "amount"),
         "dep_asof": _unit_sums(dep.filter(period_date__lte=month_end), "amount"),
@@ -2675,12 +2683,19 @@ def _register_value_maps(company, day, month_end):
         "imp_asof": _unit_sums(imp.filter(event_date__lte=month_end), "amount"),
         "rev": _unit_sums(rev, "reversal_amount"),
         "rev_asof": _unit_sums(rev.filter(event_date__lte=month_end), "reversal_amount"),
-        "disposed": set(
-            AssetDisposal.objects.filter(
-                asset__company=company, disposal_date__lte=day, reversal_journal__isnull=True
-            ).values_list("asset_id", flat=True)
-        ),
+        "disposed": set(disposals.values_list("asset_id", flat=True)),
     }
+
+
+def prime_asset_list_values(assets, company):
+    """Set per-request read data for this page and its prefetched components."""
+    if not assets:
+        return
+    day = clock_today()
+    month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
+    maps = _register_value_maps(company, day, month_end, asset_ids=[asset.pk for asset in assets])
+    for asset in assets:
+        asset._list_value_maps = (day, month_end, maps)
 
 
 def _accumulated_from_maps(asset, maps, suffix):

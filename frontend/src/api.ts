@@ -597,9 +597,13 @@ export async function apiDownloadFrom(url: string, filename: string): Promise<vo
   URL.revokeObjectURL(objectUrl);
 }
 
-export async function apiDownload(path: string, filename: string): Promise<void> {
+export async function apiDownload(
+  path: string,
+  filename: string,
+  opts?: { branch?: string | null },
+): Promise<void> {
   const res = await fetch(`${base()}${path}`, {
-    headers: authHeaders(),
+    headers: authHeaders(undefined, true, opts?.branch),
     credentials: "include",
   });
   if (!res.ok) {
@@ -1455,6 +1459,7 @@ export interface SalesInvoiceLine {
   product: number;
   product_name?: string;
   quantity: number;
+  remaining_return_quantity?: string;
   unit_price: number;
   tax_rate: number;
   discount_amount?: number;

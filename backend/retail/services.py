@@ -93,6 +93,46 @@ from .models import (
 CENT = Decimal("0.01")
 
 
+def _posted_return_lines_for_invoices(invoice_ids):
+    return SalesReturnLine.objects.filter(sales_return__status=SalesReturn.Status.POSTED).filter(
+        models_Q(sales_return__sales_invoice_id__in=invoice_ids)
+        | models_Q(sales_return__sales_invoice__isnull=True, invoice_line__invoice_id__in=invoice_ids)
+    )
+
+
+def remaining_sales_return_line_quantities(invoices):
+    """Available quantity per invoice line, regardless of the returns list filters."""
+    posted = [invoice for invoice in invoices if invoice.status == SalesInvoice.Status.POSTED]
+    if not posted:
+        return {}
+    linked, legacy = {}, {}
+    zero = Decimal("0")
+    records = (
+        _posted_return_lines_for_invoices([inv.pk for inv in posted])
+        .filter(sales_return__company_id=posted[0].company_id)
+        .values("product_id", "invoice_line_id", "invoice_line__invoice_id", "sales_return__sales_invoice_id")
+        .annotate(total=models_Sum("quantity"))
+    )
+    for record in records:
+        if record["invoice_line_id"]:
+            line_id = record["invoice_line_id"]
+            linked[line_id] = linked.get(line_id, zero) + record["total"]
+        else:
+            key = (record["sales_return__sales_invoice_id"], record["product_id"])
+            legacy[key] = legacy.get(key, zero) + record["total"]
+    remaining = {}
+    for invoice in posted:
+        # القديم قد يربط الفاتورة والصنف فقط، بلا سطر أو تشغيلة. اخصم تلك
+        # الكمية مرة واحدة من المتبقي للصنف، على أقدم سطر أولًا.
+        for line in sorted(invoice.lines.all(), key=lambda line: line.pk):
+            available = max(zero, line.quantity - linked.get(line.pk, zero))
+            key = (invoice.pk, line.product_id)
+            subtract = min(available, legacy.get(key, zero))
+            legacy[key] = legacy.get(key, zero) - subtract
+            remaining[line.pk] = available - subtract
+    return remaining
+
+
 def _movement_warehouse(company, product, source_type, source_id, kind=None):
     """مخزن حركة سابقة (لعكس/مرتجع يعيد إلى نفس المخزن الذي صُرف منه).
 
@@ -3379,11 +3419,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # كلٌّ على حدة فوق المباع: السقف كان يقارن بمباع الفاتورة وحده.
     prior_returned = {}
     for row in (
-        SalesReturnLine.objects.filter(sales_return__status=SalesReturn.Status.POSTED)
-        .filter(
-            models_Q(sales_return__sales_invoice_id__in=return_invoice_ids)
-            | models_Q(sales_return__sales_invoice__isnull=True, invoice_line__invoice_id__in=return_invoice_ids)
-        )
+        _posted_return_lines_for_invoices(return_invoice_ids)
         .exclude(sales_return=sales_return)
         .values("product_id", "quantity", "sales_return__sales_invoice_id", "invoice_line__invoice_id")
     ):

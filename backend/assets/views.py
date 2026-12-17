@@ -112,6 +112,7 @@ from .services import (
     movement_history,
     physical_inventory_summary,
     post_impairment_reversal,
+    prime_asset_list_values,
     record_impairment,
     record_production,
     reject_insurance_claim,
@@ -405,6 +406,16 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "acquisition_date")
         return self.apply_branch_filter(qs)
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset()).prefetch_related(None).prefetch_related("components")
+        page = self.paginate_queryset(queryset)
+        assets = page if page is not None else list(queryset)
+        prime_asset_list_values(assets, self.get_company())
+        serializer = self.get_serializer(assets, many=True)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     def get_serializer_context(self):
         context = super().get_serializer_context()

@@ -375,16 +375,19 @@ class StockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             return str(obj.average_cost or Decimal("0.0000"))
         if obj.average_cost and obj.average_cost > 0:
             return str(obj.average_cost)
-        layers = StockCostLayer.objects.filter(
-            company_id=obj.company_id,
-            branch_id=obj.branch_id,
-            product_id=obj.product_id,
-            warehouse_id=obj.warehouse_id,
-            quantity__gt=0,
-        ).aggregate(qty=Sum("quantity"), value=Sum(F("quantity") * F("unit_cost")))
-        qty = layers["qty"] or Decimal("0")
-        if qty > 0:
-            avg = (layers["value"] or Decimal("0")) / qty
+        if hasattr(obj, "layer_cost_qty"):
+            qty, value = obj.layer_cost_qty, obj.layer_cost_value
+        else:
+            layers = StockCostLayer.objects.filter(
+                company_id=obj.company_id,
+                branch_id=obj.branch_id,
+                product_id=obj.product_id,
+                warehouse_id=obj.warehouse_id,
+                quantity__gt=0,
+            ).aggregate(qty=Sum("quantity"), value=Sum(F("quantity") * F("unit_cost")))
+            qty, value = layers["qty"], layers["value"]
+        if qty and qty > 0:
+            avg = (value or Decimal("0")) / qty
             return str(avg.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
         return str(obj.average_cost or Decimal("0.0000"))
 
@@ -610,6 +613,9 @@ class SalesInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         else:
             rows = instance.serials.select_related("serial").all()
         data["serial_numbers"] = [row.serial.serial_number for row in rows]
+        remaining = self.context.get("_returnable_line_quantities", {}).get(instance.pk)
+        if remaining is not None:
+            data["remaining_return_quantity"] = format(remaining, ".3f")
         return data
 
 
@@ -741,6 +747,11 @@ class SalesInvoiceListSerializer(serializers.ListSerializer):
             self._context["_sales_payment_prefetch"] = _payment_map_prefetch(
                 items[0].company, {inv.customer_id for inv in items}
             )
+            request = self.context.get("request")
+            if getattr(request, "query_params", {}).get("include_returnable") == "1":
+                from retail.services import remaining_sales_return_line_quantities
+
+                self._context["_returnable_line_quantities"] = remaining_sales_return_line_quantities(items)
         return super().to_representation(items)
 
 

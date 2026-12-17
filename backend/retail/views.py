@@ -1,5 +1,6 @@
 from django.db import transaction
-from django.db.models import DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum
+from django.db.models import Case, DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum, When
+from django.db.models.lookups import IsNull
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -296,6 +297,28 @@ class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModel
         )
         qs = qs.annotate(
             branch_quantity=Subquery(branch_totals, output_field=DecimalField(max_digits=14, decimal_places=3))
+        )
+        # احسب مجموع طبقات FIFO ضمن نفس استعلام القائمة؛ المخزن الفارغ
+        # يطابق الطبقات القديمة ذات المخزن الفارغ فقط (NULL لا يساوي NULL).
+        layers = (
+            StockCostLayer.objects.filter(
+                company_id=OuterRef("company_id"),
+                branch_id=OuterRef("branch_id"),
+                product_id=OuterRef("product_id"),
+                quantity__gt=0,
+            )
+            .filter(
+                Q(warehouse_id=OuterRef("warehouse_id"))
+                | Q(IsNull(OuterRef("warehouse_id"), True), warehouse_id__isnull=True)
+            )
+            .order_by()
+            .values("product_id")
+            .annotate(qty=Sum("quantity"), value=Sum(F("quantity") * F("unit_cost")))
+        )
+        fallback = Q(average_cost_initialized=False, average_cost__lte=0)
+        qs = qs.annotate(
+            layer_cost_qty=Case(When(fallback, then=Subquery(layers.values("qty")))),
+            layer_cost_value=Case(When(fallback, then=Subquery(layers.values("value")))),
         )
         low = self.request.query_params.get("low_stock")
         if low == "1":

@@ -29,14 +29,15 @@ from tax.services import seed_tax_codes
 
 
 class NonRecoverableTaxWithoutStockLinesTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        create_fiscal_year(self.company, self.today.year)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.code_sched = {c.code: c for c in seed_tax_codes(self.company)}["VAT-5-SCHEDULE"]
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        create_fiscal_year(cls.company, cls.today.year)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.code_sched = {c.code: c for c in seed_tax_codes(cls.company)}["VAT-5-SCHEDULE"]
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف بلا استلام بالفاتورة",
             sku="NONREC-1",
             purchase_price=Decimal("100"),
@@ -44,6 +45,11 @@ class NonRecoverableTaxWithoutStockLinesTests(TestCase):
             cost_method="AVG",
             tracking_mode="BATCH",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _entry(self, invoice):
         return JournalEntry.objects.get(company=self.company, source_type="purchase_invoice", source_id=str(invoice.pk))

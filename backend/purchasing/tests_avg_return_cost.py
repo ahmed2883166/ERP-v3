@@ -25,19 +25,25 @@ from retail.models import Product, Stock
 
 
 class AveragePurchaseReturnCostTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        create_fiscal_year(self.company, self.today.year)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        create_fiscal_year(cls.company, cls.today.year)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف متوسط",
             sku="AVG-RET-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("200"),
             cost_method="AVG",
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _invoice(self, quantity="10", unit_cost="100"):
         invoice = PurchaseInvoice.objects.create(

@@ -34,18 +34,25 @@ from warehouses.models import Warehouse
 
 
 class LandedWarehouseTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        create_fiscal_year(cls.company, cls.today.year)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.wh_a = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="WH-A", name="مخزن أ", is_default=True
+        )
+        cls.wh_b = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="WH-B", name="مخزن ب", is_default=False
+        )
+        cls.seq = 0
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        create_fiscal_year(self.company, self.today.year)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.wh_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="WH-A", name="مخزن أ", is_default=True
-        )
-        self.wh_b = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="WH-B", name="مخزن ب", is_default=False
-        )
-        self.seq = 0
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.supplier.refresh_from_db()
+        self.wh_a.refresh_from_db()
+        self.wh_b.refresh_from_db()
 
     def _product(self, sku, method="FIFO", tracking="NONE"):
         return Product.objects.create(

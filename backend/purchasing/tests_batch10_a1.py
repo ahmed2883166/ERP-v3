@@ -20,10 +20,15 @@ from retail.models import Product, Stock
 
 
 class PurchaseReturnFreePriceTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد سعر حر", opening_balance=0)
+        cls.today = datetime.date.today()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد سعر حر", opening_balance=0)
-        self.today = datetime.date.today()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.supplier.refresh_from_db()
 
     def _gl(self, code):
         agg = (

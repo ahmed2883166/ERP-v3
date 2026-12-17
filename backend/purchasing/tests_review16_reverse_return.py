@@ -23,11 +23,12 @@ from partners.services import create_supplier_with_opening
 
 
 class ReversePurchaseInvoiceWithPostedReturnTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف شراء",
             sku="BUY-1",
             purchase_price=Decimal("50"),
@@ -35,7 +36,12 @@ class ReversePurchaseInvoiceWithPostedReturnTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _buy(self, number, qty, unit_cost="50"):
         invoice = PurchaseInvoice.objects.create(

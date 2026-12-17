@@ -28,20 +28,21 @@ from treasury.models import TreasuryAccount
 
 
 class AdvanceConsumptionJournalReversalTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("20000"),
             opening_balance=Decimal("20000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="ADV14",
             purchase_price=Decimal("50"),
@@ -49,9 +50,14 @@ class AdvanceConsumptionJournalReversalTests(TestCase):
             tax_rate=Decimal("0"),
             cost_method="FIFO",
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _gl2000(self):
         agg = JournalLine.objects.filter(entry__company=self.company, account__code="2000").aggregate(

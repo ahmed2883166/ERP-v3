@@ -37,35 +37,43 @@ def make_company():
 
 
 class ServiceAcceptanceCumulativeGateTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="خدمة صيانة",
             sku="A6-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
             is_service=True,
         )
-        self.today = datetime.date.today()
-        self.order = PurchaseOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.supplier,
-            order_date=self.today,
+        cls.today = datetime.date.today()
+        cls.order = PurchaseOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.supplier,
+            order_date=cls.today,
             status=PurchaseOrder.Status.APPROVED,
         )
-        self.pol = self.order.lines.create(product=self.product, quantity=Decimal("10"), unit_cost=Decimal("100"))
-        self.acc = PurchaseServiceAcceptance.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.supplier,
-            purchase_order=self.order,
-            acceptance_date=self.today,
+        cls.pol = cls.order.lines.create(product=cls.product, quantity=Decimal("10"), unit_cost=Decimal("100"))
+        cls.acc = PurchaseServiceAcceptance.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.supplier,
+            purchase_order=cls.order,
+            acceptance_date=cls.today,
         )
-        self.acc.lines.create(purchase_order_line=self.pol, quantity_accepted=Decimal("5"))
-        accept_service_acceptance(self.acc, user=self.user)
+        cls.acc.lines.create(purchase_order_line=cls.pol, quantity_accepted=Decimal("5"))
+        accept_service_acceptance(cls.acc, user=cls.user)
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.order.refresh_from_db()
+        self.pol.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _invoice(self, quantity):
         invoice = PurchaseInvoice.objects.create(

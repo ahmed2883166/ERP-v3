@@ -134,29 +134,35 @@ class TreasuryTransferAuditTests(TreasuryEventsTestsMixin, TestCase):
 
 
 class ReconciliationAuditTests(TestCase):
-    def setUp(self):
-        self.company, self.user = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.bank = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.bank = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             name="بنك",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(self.company, "1010"),
+            account=get_account(cls.company, "1010"),
             opening_balance=Decimal("1000"),
             current_balance=Decimal("1000"),
         )
         today = datetime.date.today()
-        self.start = datetime.date(today.year, today.month, 1)
-        self.end = datetime.date(today.year, today.month, calendar.monthrange(today.year, today.month)[1])
-        self.recon = create_reconciliation(
-            company=self.company,
-            treasury_account=self.bank,
+        cls.start = datetime.date(today.year, today.month, 1)
+        cls.end = datetime.date(today.year, today.month, calendar.monthrange(today.year, today.month)[1])
+        cls.recon = create_reconciliation(
+            company=cls.company,
+            treasury_account=cls.bank,
             year=today.year,
             month=today.month,
             statement_balance=Decimal("1000"),
-            created_by=self.user,
+            created_by=cls.user,
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.bank.refresh_from_db()
+        self.recon.refresh_from_db()
 
     def test_statement_line_lifecycle_is_logged(self):
         line = add_statement_line(
@@ -201,11 +207,12 @@ class ReconciliationAuditTests(TestCase):
 
 
 class VatReturnAuditTests(TestCase):
-    def setUp(self):
-        self.company, self.user = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
         today = datetime.date.today()
-        self.start = datetime.date(today.year, today.month, 1)
-        self.end = datetime.date(today.year, today.month, calendar.monthrange(today.year, today.month)[1])
+        cls.start = datetime.date(today.year, today.month, 1)
+        cls.end = datetime.date(today.year, today.month, calendar.monthrange(today.year, today.month)[1])
 
     def test_create_and_refresh_are_logged(self):
         vat = create_vat_return(self.company, self.start, self.end, user=self.user)
@@ -221,12 +228,15 @@ class VatReturnAuditTests(TestCase):
 
 
 class StorageLocationAuditTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.warehouse = Warehouse.objects.create(company=cls.company, branch=cls.branch, name="مخزن رئيسي", code="WH1")
+
     def setUp(self):
-        self.company, self.user = make_company()
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.warehouse = Warehouse.objects.create(
-            company=self.company, branch=self.branch, name="مخزن رئيسي", code="WH1"
-        )
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.warehouse.refresh_from_db()
 
     def test_location_creation_is_logged(self):
         location = create_location(company=self.company, warehouse=self.warehouse, code="A1", name="رف", user=self.user)

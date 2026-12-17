@@ -42,22 +42,21 @@ def make_company():
 
 
 class PurchasingSearchTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.qs = f"?company={self.company.pk}"
-        self.sup_a = create_supplier_with_opening(company=self.company, name="مورّد أول", opening_balance=0)
-        self.sup_b = create_supplier_with_opening(company=self.company, name="مورّد ثان", opening_balance=0)
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.qs = f"?company={cls.company.pk}"
+        cls.sup_a = create_supplier_with_opening(company=cls.company, name="مورّد أول", opening_balance=0)
+        cls.sup_b = create_supplier_with_opening(company=cls.company, name="مورّد ثان", opening_balance=0)
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
@@ -66,82 +65,86 @@ class PurchasingSearchTests(TestCase):
         d1 = datetime.date(2026, 1, 10)
         d2 = datetime.date(2026, 2, 15)
         d3 = datetime.date(2026, 3, 20)
-        self.po1 = PurchaseOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_a,
+        cls.po1 = PurchaseOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_a,
             number="PO-001",
             order_date=d1,
             status=PurchaseOrder.Status.DRAFT,
         )
-        self.po2 = PurchaseOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_b,
+        cls.po2 = PurchaseOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_b,
             number="PO-002",
             order_date=d2,
             status=PurchaseOrder.Status.APPROVED,
         )
-        self.pi1 = PurchaseInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_a,
+        cls.pi1 = PurchaseInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_a,
             number="PI-001",
             invoice_date=d1,
             status=PurchaseInvoice.Status.DRAFT,
         )
-        self.pi2 = PurchaseInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_b,
+        cls.pi2 = PurchaseInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_b,
             number="PI-002",
             invoice_date=d2,
             status=PurchaseInvoice.Status.POSTED,
         )
-        self.pi3 = PurchaseInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_a,
+        cls.pi3 = PurchaseInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_a,
             number="PI-003",
             invoice_date=d3,
             status=PurchaseInvoice.Status.POSTED,
         )
-        self.pr1 = PurchaseReturn.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_a,
-            purchase_invoice=self.pi1,
+        cls.pr1 = PurchaseReturn.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_a,
+            purchase_invoice=cls.pi1,
             number="PR-001",
             return_date=d1,
             status=PurchaseReturn.Status.DRAFT,
         )
-        self.pr2 = PurchaseReturn.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_b,
-            purchase_invoice=self.pi2,
+        cls.pr2 = PurchaseReturn.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_b,
+            purchase_invoice=cls.pi2,
             number="PR-002",
             return_date=d2,
             status=PurchaseReturn.Status.POSTED,
         )
-        self.pay1 = SupplierPayment.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_a,
-            treasury_account=self.cash,
+        cls.pay1 = SupplierPayment.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_a,
+            treasury_account=cls.cash,
             number="PAY-001",
             payment_date=d1,
             amount=Decimal("500"),
         )
-        self.pay2 = SupplierPayment.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.sup_b,
-            treasury_account=self.cash,
+        cls.pay2 = SupplierPayment.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.sup_b,
+            treasury_account=cls.cash,
             number="PAY-002",
             payment_date=d2,
             amount=Decimal("700"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _list(self, path):
         resp = self.client.get(path)

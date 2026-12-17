@@ -28,25 +28,30 @@ from .chatter import build_changes, field_label
 
 
 class DocumentChatterTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.company.sales_invoice_approval_required = True
-        self.company.save(update_fields=["sales_invoice_approval_required"])
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(company=self.company, name="شركة النيل", opening_balance=0)
-        self.other_customer = create_customer_with_opening(company=self.company, name="شركة الصفا", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.company.sales_invoice_approval_required = True
+        cls.company.save(update_fields=["sales_invoice_approval_required"])
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.customer = create_customer_with_opening(company=cls.company, name="شركة النيل", opening_balance=0)
+        cls.other_customer = create_customer_with_opening(company=cls.company, name="شركة الصفا", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
-        self.today = str(datetime.date.today())
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("10"))
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
 
     def _create_invoice(self):
         body = {

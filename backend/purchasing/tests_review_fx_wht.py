@@ -25,11 +25,12 @@ from tax.services import withholding_tax_report
 class WithholdingReportReturnsTests(TestCase):
     """البند 18: التقرير يعكس المرتجعات مثل الدفتر."""
 
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="WHT-R",
             purchase_price=Decimal("100"),
@@ -37,7 +38,12 @@ class WithholdingReportReturnsTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("14"),
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _invoice(self):
         invoice = PurchaseInvoice.objects.create(

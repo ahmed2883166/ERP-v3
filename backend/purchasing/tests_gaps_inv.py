@@ -27,21 +27,28 @@ def _journal_amounts(entry):
 
 
 class GoodsReceiptTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد اختبار", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _approved_order(self, qty="10", unit_cost="50"):
         resp = self.client.post(
@@ -268,22 +275,28 @@ class GoodsReceiptTests(TestCase):
 
 
 class BranchPurchasePolicyTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد مسموح", opening_balance=0)
-        self.other_supplier = create_supplier_with_opening(company=self.company, name="مورّد آخر", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد مسموح", opening_balance=0)
+        cls.other_supplier = create_supplier_with_opening(company=cls.company, name="مورّد آخر", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             cost_method="FIFO",
         )
-        self.today = str(datetime.date.today())
+        cls.today = str(datetime.date.today())
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other_supplier.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _order_body(self, supplier):
         return {

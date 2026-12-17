@@ -25,25 +25,26 @@ from .tests import LogisticsBase
 
 
 class TripExpenseBase(LogisticsBase):
-    def setUp(self):
-        super().setUp()
-        settings_row = accounting_settings(self.company)
-        settings_row.trip_expense_account = get_account(self.company, "6100")
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        settings_row = accounting_settings(cls.company)
+        settings_row.trip_expense_account = get_account(cls.company, "6100")
         settings_row.save(update_fields=["trip_expense_account", "updated_at"])
-        self.fuel_account = get_account(self.company, "6100")
-        self.other_account = get_account(self.company, "6000")
-        self.vehicle_obj = Vehicle.objects.get(pk=self.vehicle["id"])
-        self.driver_obj = Driver.objects.get(pk=self.driver["id"])
-        self.customer = Customer.objects.create(company=self.company, name="عميل الرحلات")
-        self.trip = Trip.objects.create(
-            company=self.company,
-            branch=self.branch,
-            vehicle=self.vehicle_obj,
-            driver=self.driver_obj,
-            customer=self.customer,
+        cls.fuel_account = get_account(cls.company, "6100")
+        cls.other_account = get_account(cls.company, "6000")
+        cls.vehicle_obj = Vehicle.objects.get(pk=cls.vehicle["id"])
+        cls.driver_obj = Driver.objects.get(pk=cls.driver["id"])
+        cls.customer = Customer.objects.create(company=cls.company, name="عميل الرحلات")
+        cls.trip = Trip.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            vehicle=cls.vehicle_obj,
+            driver=cls.driver_obj,
+            customer=cls.customer,
             origin="القاهرة",
             destination="الإسكندرية",
-            trip_date=self.today,
+            trip_date=cls.today,
             status=Trip.Status.COMPLETED,
             revenue=Decimal("10000"),
             distance_km=Decimal("500"),
@@ -264,41 +265,48 @@ class TripProfitabilityTests(TripExpenseBase):
 
 
 class TripBranchIsolationTests(TripExpenseBase):
-    def setUp(self):
-        super().setUp()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.treasury2 = TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch2,
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.treasury2 = TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch2,
             name="صندوق الفرع الثاني",
             kind="CASH",
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             opening_balance=Decimal("50000"),
             current_balance=Decimal("50000"),
         )
         vehicle2 = Vehicle.objects.create(
-            company=self.company, branch=self.branch2, owner=self.owner, plate_number="ب ج د 456"
+            company=cls.company, branch=cls.branch2, owner=cls.owner, plate_number="ب ج د 456"
         )
-        self.trip2 = Trip.objects.create(
-            company=self.company,
-            branch=self.branch2,
+        cls.trip2 = Trip.objects.create(
+            company=cls.company,
+            branch=cls.branch2,
             vehicle=vehicle2,
             origin="طنطا",
             destination="القاهرة",
-            trip_date=self.today,
+            trip_date=cls.today,
             revenue=Decimal("4000"),
             distance_km=Decimal("150"),
         )
-        self.limited = User.objects.create_user(
+        cls.limited = User.objects.create_user(
             username="trip_branch_user",
             password="pass1234",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.limited, self.roles["accountant"], self.company, self.branch)
+        assign_role(cls.limited, cls.roles["accountant"], cls.company, cls.branch)
+
+    def setUp(self):
+        super().setUp()
         self.limited_client = APIClient()
         self.limited_client.force_authenticate(user=self.limited)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
+        self.trip2.refresh_from_db()
 
     def test_branch_user_cannot_record_expense_on_other_branch_trip(self):
         resp = self.limited_client.post(

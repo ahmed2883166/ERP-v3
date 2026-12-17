@@ -31,18 +31,17 @@ from treasury.models import TreasuryAccount
 
 
 class ForeignPurchaseReturnSettlementTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
-        self.day1 = self.today - datetime.timedelta(days=4)
-        self.day2 = self.today - datetime.timedelta(days=3)
-        self.day3 = self.today - datetime.timedelta(days=2)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.usd = get_or_create_currency("USD")
+        cls.today = datetime.date.today()
+        cls.day1 = cls.today - datetime.timedelta(days=4)
+        cls.day2 = cls.today - datetime.timedelta(days=3)
+        cls.day3 = cls.today - datetime.timedelta(days=2)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="FX-R",
             purchase_price=Decimal("40"),
@@ -50,14 +49,23 @@ class ForeignPurchaseReturnSettlementTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="صندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("100000"),
         )
-        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day1, rate=Decimal("40"))
+        ExchangeRate.objects.create(company=cls.company, currency=cls.usd, rate_date=cls.day1, rate=Decimal("40"))
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.cash.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
+        self.usd.refresh_from_db()
 
     def _gl(self, code):
         lines = effective_journal_lines(self.company).filter(account=get_account(self.company, code))

@@ -30,14 +30,13 @@ from accounting.services import get_account
 
 
 class FullPurchaseCycleTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد الدورة", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد الدورة", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف الدورة",
             sku="PC-1",
             purchase_price=Decimal("50"),
@@ -45,14 +44,23 @@ class FullPurchaseCycleTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.cash = TreasuryAccount.objects.create(
-            company=self.company,
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _gl(self, code):
         lines = effective_journal_lines(self.company).filter(account__code=code)

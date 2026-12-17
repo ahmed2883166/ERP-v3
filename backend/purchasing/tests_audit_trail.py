@@ -27,22 +27,27 @@ from retail.models import Product
 
 
 class AuditTrailBase(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.approver = make_approver(self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = datetime.date.today()
-        self.today_str = str(self.today)
-        self.supplier = Supplier.objects.create(company=self.company, name="مورد التدقيق")
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.approver = make_approver(cls.company, cls.branch)
+        cls.today = datetime.date.today()
+        cls.today_str = str(cls.today)
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورد التدقيق")
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف تدقيق",
             sku="AUD-1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.approver.refresh_from_db()
 
     # -- أدوات ---------------------------------------------------------
     def events(self, resource_type, object_id, action=None):
@@ -337,22 +342,29 @@ class SupplierQuoteAuditTests(AuditTrailBase):
 
 
 class AwardRfqAuditTests(AuditTrailBase):
-    def setUp(self):
-        super().setUp()
-        self.other_supplier = Supplier.objects.create(company=self.company, name="مورد ثانٍ")
-        self.third_supplier = Supplier.objects.create(company=self.company, name="مورد ثالث")
-        self.rfq = SupplierRFQ.objects.create(
-            company=self.company,
-            branch=self.branch,
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.other_supplier = Supplier.objects.create(company=cls.company, name="مورد ثانٍ")
+        cls.third_supplier = Supplier.objects.create(company=cls.company, name="مورد ثالث")
+        cls.rfq = SupplierRFQ.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             number="RFQ-AUD-1",
             title="طلب ترسية",
-            rfq_date=self.today,
+            rfq_date=cls.today,
             status=SupplierRFQ.Status.QUOTED,
         )
-        self.rfq_line = SupplierRFQLine.objects.create(rfq=self.rfq, product=self.product, quantity=Decimal("10"))
-        self.winner = self._quote(self.supplier, "40", SupplierQuote.Status.SENT)
-        self.loser = self._quote(self.other_supplier, "45", SupplierQuote.Status.SENT)
-        self.draft = self._quote(self.third_supplier, "30", SupplierQuote.Status.DRAFT)
+        cls.rfq_line = SupplierRFQLine.objects.create(rfq=cls.rfq, product=cls.product, quantity=Decimal("10"))
+        cls.winner = cls._quote(cls, cls.supplier, "40", SupplierQuote.Status.SENT)
+        cls.loser = cls._quote(cls, cls.other_supplier, "45", SupplierQuote.Status.SENT)
+        cls.draft = cls._quote(cls, cls.third_supplier, "30", SupplierQuote.Status.DRAFT)
+
+    def setUp(self):
+        super().setUp()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.rfq.refresh_from_db()
+        self.rfq_line.refresh_from_db()
 
     def _quote(self, supplier, price, status):
         quote = SupplierQuote.objects.create(rfq=self.rfq, supplier=supplier, status=status, delivery_days=4)

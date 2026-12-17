@@ -34,15 +34,21 @@ from warehouses.models import Warehouse
 
 
 class LandedCostStackingTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        create_fiscal_year(self.company, self.today.year)
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.wh = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="WH-S", name="مخزن", is_default=True
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        create_fiscal_year(cls.company, cls.today.year)
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.wh = Warehouse.objects.create(
+            company=cls.company, branch=cls.branch, code="WH-S", name="مخزن", is_default=True
         )
-        self.seq = 0
+        cls.seq = 0
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.supplier.refresh_from_db()
+        self.wh.refresh_from_db()
 
     def _product(self, sku, method):
         return Product.objects.create(

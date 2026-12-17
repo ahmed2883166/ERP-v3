@@ -24,19 +24,26 @@ def gl(company, code):
 
 
 class ForeignCurrencyPurchaseTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.usd = get_or_create_currency("USD")
+        cls.today = datetime.date.today()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.product = Product.objects.create(
+            company=cls.company,
             sku="FC-1",
             name="صنف",
             cost_method="FIFO",
             purchase_price=Decimal("400"),
             sale_price=Decimal("500"),
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
+        self.usd.refresh_from_db()
 
     def _fc_invoice(self):
         inv = PurchaseInvoice.objects.create(

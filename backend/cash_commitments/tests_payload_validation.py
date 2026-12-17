@@ -21,33 +21,36 @@ from treasury.models import TreasuryAccount
 
 
 class CommitmentPayloadTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة التزامات")
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.user = User.objects.create_user(
-            username="commit_admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة التزامات")
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.user = User.objects.create_user(
+            username="commit_admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, roles["admin"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.payable = get_account(self.company, "2000")
-        self.treasury = TreasuryAccount.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, cls.branch)
+        cls.payable = get_account(cls.company, "2000")
+        cls.treasury = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الخزينة",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
-        self.body = {
+        cls.body = {
             "type": "OTHER",
             "title": "التزام اختبار",
             "amount": "1500",
-            "currency": self.company.currency_id,
+            "currency": cls.company.currency_id,
             "due_date": str(datetime.date.today()),
-            "payable_account": self.payable.pk,
+            "payable_account": cls.payable.pk,
         }
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _create(self, **overrides):
         body = dict(self.body)

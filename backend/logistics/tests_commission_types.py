@@ -28,32 +28,33 @@ from .models import CommissionType
 
 
 class CommissionBase(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة عمولات نقل")
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        activate_activity(self.company, "logistics")
-        self.roles = seed_default_roles(self.company)
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة عمولات نقل")
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "logistics")
+        cls.roles = seed_default_roles(cls.company)
         for permission in Permission.objects.filter(module__code="logistics"):
-            RolePermission.objects.get_or_create(role=self.roles["accountant"], permission=permission)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.admin = User.objects.create_user(
-            username="admin", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=self.branch
+            RolePermission.objects.get_or_create(role=cls.roles["accountant"], permission=permission)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.admin = User.objects.create_user(
+            username="admin", password="pass1234", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.admin, self.roles["admin"], self.company, self.branch)
+        assign_role(cls.admin, cls.roles["admin"], cls.company, cls.branch)
+        cls.today = datetime.date.today()
+        cls.revenue_account = get_account(cls.company, "4200")  # إيرادات أخرى
+        cls.liability_account = get_account(cls.company, "2320")  # تأمين وادخار محتجَز (خصوم)
+        cls.expense_account = get_account(cls.company, "6100")  # مصروفات النقل والشحن
+        cls.customer_account = get_account(cls.company, "1100")  # ذمم العملاء
+        cls.owner_account = get_account(cls.company, "2000")  # ذمم الموردين (مستحق صاحب العربية)
+        cls.other_company = create_company_with_setup(name="شركة تانية")
+        seed_default_chart(cls.other_company)
+        cls.other_account = get_account(cls.other_company, "4200")
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
-        self.today = datetime.date.today()
-
-        self.revenue_account = get_account(self.company, "4200")  # إيرادات أخرى
-        self.liability_account = get_account(self.company, "2320")  # تأمين وادخار محتجَز (خصوم)
-        self.expense_account = get_account(self.company, "6100")  # مصروفات النقل والشحن
-        self.customer_account = get_account(self.company, "1100")  # ذمم العملاء
-        self.owner_account = get_account(self.company, "2000")  # ذمم الموردين (مستحق صاحب العربية)
-
-        self.other_company = create_company_with_setup(name="شركة تانية")
-        seed_default_chart(self.other_company)
-        self.other_account = get_account(self.other_company, "4200")
 
     def make_type(self, **overrides):
         values = {

@@ -21,11 +21,12 @@ from retail.models import Product, Stock, StockCostLayer
 
 
 class ServiceProductPurchaseTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.goods = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.goods = Product.objects.create(
+            company=cls.company,
             name="بضاعة",
             sku="G-1",
             purchase_price=Decimal("50"),
@@ -33,8 +34,8 @@ class ServiceProductPurchaseTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.service = Product.objects.create(
-            company=self.company,
+        cls.service = Product.objects.create(
+            company=cls.company,
             name="خدمة نقل",
             sku="S-1",
             is_service=True,
@@ -43,7 +44,13 @@ class ServiceProductPurchaseTests(TestCase):
             cost_method="AVG",
             tax_rate=Decimal("0"),
         )
-        self.today = datetime.date.today()
+        cls.today = datetime.date.today()
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.goods.refresh_from_db()
+        self.service.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _invoice(self, number):
         invoice = PurchaseInvoice.objects.create(

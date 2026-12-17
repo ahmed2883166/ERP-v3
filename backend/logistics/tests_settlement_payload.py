@@ -19,28 +19,31 @@ from treasury.models import TreasuryAccount
 
 
 class SettlementPayloadTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة نقل")
-        activate_core_modules(self.company)
-        activate_activity(self.company, "logistics")
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة نقل")
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "logistics")
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
         from core.models import User
 
-        self.user = User.objects.create_user(
-            username="logi_admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+        cls.user = User.objects.create_user(
+            username="logi_admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, roles["admin"], self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.owner = Supplier.objects.create(company=self.company, name="صاحب عربية")
-        seed_default_chart(self.company)
-        self.treasury = TreasuryAccount.objects.create(
-            company=self.company,
+        assign_role(cls.user, roles["admin"], cls.company, cls.branch)
+        cls.owner = Supplier.objects.create(company=cls.company, name="صاحب عربية")
+        seed_default_chart(cls.company)
+        cls.treasury = TreasuryAccount.objects.create(
+            company=cls.company,
             name="الخزينة",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_account(cls.company, "1000"),
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _post(self, url, body):
         return self.client.post(url, body, format="json")

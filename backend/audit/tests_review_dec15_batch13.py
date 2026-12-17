@@ -23,37 +23,37 @@ def make_company():
 
 
 class AuditCompanyWideEventsTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.roles = make_company()
-        self.other_branch = self.company.branches.create(name="فرع ثانٍ")
-        role = Role.objects.create(company=self.company, code="branch-viewer", name_ar="قارئ فرع")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.roles = make_company()
+        cls.other_branch = cls.company.branches.create(name="فرع ثانٍ")
+        role = Role.objects.create(company=cls.company, code="branch-viewer", name_ar="قارئ فرع")
         RolePermission.objects.get_or_create(
             role=role, permission=Permission.objects.get(module__code="audit", action="view")
         )
-        self.user = User.objects.create_user(
-            username="branch-user", password="x123456", company=self.company, branch=self.branch
+        cls.user = User.objects.create_user(
+            username="branch-user", password="x123456", company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, role, self.company, self.branch)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-
+        assign_role(cls.user, role, cls.company, cls.branch)
         AuditLog.objects.create(
-            company=self.company, action="create", resource_type="role", label="دور مدير", branch=None
+            company=cls.company, action="create", resource_type="role", label="دور مدير", branch=None
         )
+        AuditLog.objects.create(company=cls.company, action="backup", resource_type="backup", label="نسخة", branch=None)
+        AuditLog.objects.create(company=cls.company, action="reset", resource_type="reset", label="تصفير", branch=None)
         AuditLog.objects.create(
-            company=self.company, action="backup", resource_type="backup", label="نسخة", branch=None
-        )
-        AuditLog.objects.create(company=self.company, action="reset", resource_type="reset", label="تصفير", branch=None)
-        AuditLog.objects.create(
-            company=self.company, action="update", resource_type="company", label="إعدادات", branch=None
+            company=cls.company, action="update", resource_type="company", label="إعدادات", branch=None
         )
         AuditLog.objects.create(
-            company=self.company,
+            company=cls.company,
             action="post",
             resource_type="sales_invoice",
             label="فاتورة فرعي",
-            branch=self.branch,
+            branch=cls.branch,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def test_branch_user_does_not_see_company_wide_admin_events(self):
         resp = self.client.get("/api/audit/logs/")

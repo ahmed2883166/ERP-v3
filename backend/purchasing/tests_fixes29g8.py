@@ -16,32 +16,42 @@ from retail.models import Product
 
 
 class PurchaseReturnInvoiceMatchTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.supplier = create_supplier_with_opening(company=self.company, name="أحمد", opening_balance=0)
-        self.other_supplier = create_supplier_with_opening(company=self.company, name="محمد", opening_balance=0)
-        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="أحمد", opening_balance=0)
+        cls.other_supplier = create_supplier_with_opening(company=cls.company, name="محمد", opening_balance=0)
+        cls.other_branch = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="G8-1",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
             cost_method="FIFO",
         )
-        self.invoice = PurchaseInvoice.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.supplier,
+        cls.invoice = PurchaseInvoice.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.supplier,
             number="PI-G8",
             invoice_date=datetime.date.today(),
             total=Decimal("10000"),
             # فاتورة مرحّلة: مرتجع الشراء لا يكون على مسودة (دفعة 10: A2).
             status=PurchaseInvoice.Status.POSTED,
         )
-        self.invoice_line = PurchaseInvoiceLine.objects.create(
-            invoice=self.invoice, product=self.product, quantity=Decimal("100"), unit_cost=Decimal("100")
+        cls.invoice_line = PurchaseInvoiceLine.objects.create(
+            invoice=cls.invoice, product=cls.product, quantity=Decimal("100"), unit_cost=Decimal("100")
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.invoice.refresh_from_db()
+        self.invoice_line.refresh_from_db()
+        self.other_branch.refresh_from_db()
+        self.other_supplier.refresh_from_db()
+        self.product.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _return(self, number, supplier=None, branch=None, invoice=None, invoice_line=None):
         pr = PurchaseReturn.objects.create(

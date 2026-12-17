@@ -30,12 +30,18 @@ from retail.models import Product, ProductBatch, ProductSerial, Stock
 
 
 class ReturnTrackingScopeTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = datetime.date.today()
+        create_fiscal_year(cls.company, cls.today.year)
+        cls.supplier_a = create_supplier_with_opening(company=cls.company, name="مورّد أ", opening_balance=0)
+        cls.supplier_b = create_supplier_with_opening(company=cls.company, name="مورّد ب", opening_balance=0)
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.today = datetime.date.today()
-        create_fiscal_year(self.company, self.today.year)
-        self.supplier_a = create_supplier_with_opening(company=self.company, name="مورّد أ", opening_balance=0)
-        self.supplier_b = create_supplier_with_opening(company=self.company, name="مورّد ب", opening_balance=0)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.supplier_a.refresh_from_db()
+        self.supplier_b.refresh_from_db()
 
     def _purchase(self, *, sku, supplier, tag, tracking_mode, batch_number="", serials=None, quantity="4"):
         """فاتورة شراء بإذن استلام لصنف متتبع — تعيد (الفاتورة، بندها)."""

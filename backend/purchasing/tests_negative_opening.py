@@ -23,13 +23,12 @@ from retail.tests import make_approver, submit_and_approve_invoice
 
 
 class NegativeOpeningAdvanceTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.today = str(datetime.date.today())
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.today = str(datetime.date.today())
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
@@ -37,6 +36,12 @@ class NegativeOpeningAdvanceTests(TestCase):
             tax_rate=Decimal("0"),
             cost_method="FIFO",
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
 
     def _gl(self, code):
         agg = JournalLine.objects.filter(

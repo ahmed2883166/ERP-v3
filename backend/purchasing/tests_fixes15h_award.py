@@ -20,26 +20,33 @@ from retail.models import Product
 
 
 class AwardQuoteEligibilityTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.supplier = Supplier.objects.create(company=self.company, name="مورد 1")
-        self.rfq = SupplierRFQ.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورد 1")
+        cls.rfq = SupplierRFQ.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             number="RFQ-1",
             title="طلب اختبار",
             rfq_date=timezone.localdate(),
             status=SupplierRFQ.Status.QUOTED,
         )
-        self.rfq_line = SupplierRFQLine.objects.create(rfq=self.rfq, product=self.product, quantity=Decimal("10"))
+        cls.rfq_line = SupplierRFQLine.objects.create(rfq=cls.rfq, product=cls.product, quantity=Decimal("10"))
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.rfq.refresh_from_db()
+        self.rfq_line.refresh_from_db()
+        self.supplier.refresh_from_db()
 
     def _quote(self, status, valid_until=None):
         quote = SupplierQuote.objects.create(

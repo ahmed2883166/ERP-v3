@@ -20,36 +20,43 @@ def rows(resp):
 
 
 class SupplierQuoteBranchIsolationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.roles = seed_default_roles(self.company)
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.roles = seed_default_roles(cls.company)
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
         # مستخدم محدود بفرع (محاسب فرع ثانٍ) — بلا صلاحية «كل الفروع».
-        self.user = User.objects.create_user(
-            username="acc-quotes", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch2
+        cls.user = User.objects.create_user(
+            username="acc-quotes", password="x", role=User.Role.ACCOUNTANT, company=cls.company, branch=cls.branch2
         )
-        assign_role(self.user, self.roles["accountant"], self.company, self.branch2)
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.admin)
-        self.product = Product.objects.create(
-            company=self.company,
+        assign_role(cls.user, cls.roles["accountant"], cls.company, cls.branch2)
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف عزل",
             sku="BQ1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate="0",
         )
-        self.supplier_main = Supplier.objects.create(company=self.company, name="مورّد الفرع الرئيسي")
-        self.supplier_second = Supplier.objects.create(company=self.company, name="مورّد الفرع الثاني")
-        self.rfq_main, self.line_main = self._rfq(self.branch, "RFQ-M")
-        self.rfq_second, self.line_second = self._rfq(self.branch2, "RFQ-B2")
+        cls.supplier_main = Supplier.objects.create(company=cls.company, name="مورّد الفرع الرئيسي")
+        cls.supplier_second = Supplier.objects.create(company=cls.company, name="مورّد الفرع الثاني")
+        cls.rfq_main, cls.line_main = cls._rfq(cls, cls.branch, "RFQ-M")
+        cls.rfq_second, cls.line_second = cls._rfq(cls, cls.branch2, "RFQ-B2")
         # عرض مورّد في الفرع الرئيسي (بيانات قائمة للاختبار).
-        self.quote_main = SupplierQuote.objects.create(rfq=self.rfq_main, supplier=self.supplier_main, delivery_days=2)
-        SupplierQuoteLine.objects.create(quote=self.quote_main, rfq_line=self.line_main, unit_price=Decimal("40"))
-        self.quote_second = SupplierQuote.objects.create(
-            rfq=self.rfq_second, supplier=self.supplier_second, delivery_days=2
+        cls.quote_main = SupplierQuote.objects.create(rfq=cls.rfq_main, supplier=cls.supplier_main, delivery_days=2)
+        SupplierQuoteLine.objects.create(quote=cls.quote_main, rfq_line=cls.line_main, unit_price=Decimal("40"))
+        cls.quote_second = SupplierQuote.objects.create(
+            rfq=cls.rfq_second, supplier=cls.supplier_second, delivery_days=2
         )
-        SupplierQuoteLine.objects.create(quote=self.quote_second, rfq_line=self.line_second, unit_price=Decimal("45"))
+        SupplierQuoteLine.objects.create(quote=cls.quote_second, rfq_line=cls.line_second, unit_price=Decimal("45"))
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.product.refresh_from_db()
+        self.quote_second.refresh_from_db()
+        self.user.refresh_from_db()
 
     def _rfq(self, branch, number):
         rfq = SupplierRFQ.objects.create(

@@ -21,10 +21,11 @@ from .tests import LogisticsBase
 
 
 class TripProfitabilityTotalsTests(LogisticsBase):
-    def setUp(self):
-        super().setUp()
-        settings_row = accounting_settings(self.company)
-        settings_row.trip_expense_account = get_account(self.company, "6100")
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        settings_row = accounting_settings(cls.company)
+        settings_row.trip_expense_account = get_account(cls.company, "6100")
         settings_row.save(update_fields=["trip_expense_account", "updated_at"])
 
     def test_totals_equal_sum_of_vehicle_rows(self):

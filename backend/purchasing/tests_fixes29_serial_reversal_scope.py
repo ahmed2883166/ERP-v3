@@ -22,14 +22,13 @@ from retail.models import Product, ProductSerial
 
 
 class PurchaseInvoiceSerialReversalTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.supplier = Supplier.objects.create(company=self.company, name="مورد اختبار")
-        self.serial_product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.supplier = Supplier.objects.create(company=cls.company, name="مورد اختبار")
+        cls.serial_product = Product.objects.create(
+            company=cls.company,
             name="صنف سيريال",
             sku="S-REV",
             purchase_price=Decimal("50"),
@@ -37,8 +36,8 @@ class PurchaseInvoiceSerialReversalTests(TestCase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.SERIAL,
         )
-        self.other_product = Product.objects.create(
-            company=self.company,
+        cls.other_product = Product.objects.create(
+            company=cls.company,
             name="صنف آخر",
             sku="S-OTH",
             purchase_price=Decimal("50"),
@@ -46,6 +45,13 @@ class PurchaseInvoiceSerialReversalTests(TestCase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.SERIAL,
         )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
+        self.other_product.refresh_from_db()
 
     def _posted_invoice(self, serials):
         body = {

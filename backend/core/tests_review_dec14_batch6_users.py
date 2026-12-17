@@ -31,20 +31,25 @@ def make_company(name="شركة المستخدمين"):
 class UserBranchGuardTests(TestCase):
     """14: إنشاء مستخدم بلا فرع بحذف الحقل من الطلب."""
 
-    def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        role = Role.objects.create(company=self.company, code="hr_manager", name_ar="مدير موارد بشرية")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        role = Role.objects.create(company=cls.company, code="hr_manager", name_ar="مدير موارد بشرية")
         for code in ("core:manage", "core:view"):
             module_code, action = code.split(":")
             RolePermission.objects.create(
                 role=role, permission=Permission.objects.get(module__code=module_code, action=action)
             )
-        self.manager = User.objects.create_user(
-            username="hr-mgr", password=PASSWORD, role=User.Role.HR, company=self.company, branch=self.branch2
+        cls.manager = User.objects.create_user(
+            username="hr-mgr", password=PASSWORD, role=User.Role.HR, company=cls.company, branch=cls.branch2
         )
-        assign_role(self.manager, role, self.company, self.branch2)
+        assign_role(cls.manager, role, cls.company, cls.branch2)
+
+    def setUp(self):
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.manager.refresh_from_db()
 
     def _create(self, payload):
         return self.client.post(f"/api/core/users/?company={self.company.id}", payload, format="json")
@@ -67,8 +72,11 @@ class UserBranchGuardTests(TestCase):
 class DuplicateEmailTests(TestCase):
     """15: بريد مكرر يربك استعادة كلمة المرور (أول مستخدم عشوائي)."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 

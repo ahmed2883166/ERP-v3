@@ -87,7 +87,7 @@ jobs:
 
   # ————— اختبارات الخلفية: 8 شظايا متوازية، كل تطبيق في شظية واحدة —————
   backend:
-    name: Backend tests ${{ matrix.shard }}/8
+    name: Backend tests ${{ matrix.shard }}/12
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -95,29 +95,41 @@ jobs:
       matrix:
         include:
           - shard: 1
-            # retail
-            apps: "retail cartrade"
+            # accounting (234.5s)
+            apps: "accounting"
           - shard: 2
-            # assets partners budgets services
-            apps: "assets partners budgets services"
+            # modules treasury (40+187.1s)
+            apps: "modules treasury"
           - shard: 3
-            # reports currency contracting cost_centers alerts
-            apps: "reports currency contracting cost_centers alerts"
+            # approvals audit budgets (171.7+19.5+50s)
+            apps: "approvals audit budgets"
           - shard: 4
-            # core permissions integrations approvals import_export
-            apps: "core permissions integrations approvals import_export"
+            # attachments backup procurement retail (40+60+15.4+122.3s)
+            apps: "attachments backup procurement retail cartrade"
           - shard: 5
-            # purchasing logistics audit cash_commitments procurement printing
-            apps: "purchasing logistics audit cash_commitments procurement printing"
+            # foreigntrade notifications partners reports (30+40+60+120s)
+            apps: "foreigntrade notifications partners reports"
           - shard: 6
-            # hr tax cheques attachments price_lists restaurant
-            apps: "hr tax cheques attachments price_lists restaurant"
+            # alerts contracting currency services (30+120+40+60s)
+            apps: "alerts contracting currency services"
           - shard: 7
-            # accounting warehouses treasury petty_cash accruals notifications
-            apps: "accounting warehouses treasury petty_cash accruals notifications"
+            # cost_centers hr price_lists restaurant (40+120+30+60s)
+            apps: "cost_centers hr price_lists restaurant"
           - shard: 8
-            # backup medical reconciliation custody modules foreigntrade
-            apps: "backup medical reconciliation custody modules foreigntrade"
+            # accruals cash_commitments petty_cash printing (60+45.2+118+2.9s)
+            apps: "accruals cash_commitments petty_cash printing"
+          - shard: 9
+            # integrations logistics warehouses (60+46.8+117.2s)
+            apps: "integrations logistics warehouses"
+          - shard: 10
+            # core permissions reconciliation (107+60+60s)
+            apps: "core permissions reconciliation"
+          - shard: 11
+            # assets custody tax (80+60+90s)
+            apps: "assets custody tax"
+          - shard: 12
+            # cheques import_export medical purchasing (90+30+60+63.1s)
+            apps: "cheques import_export medical purchasing"
     services:
       postgres:
         image: postgres:19

@@ -21,21 +21,26 @@ from permissions.services import assign_role, seed_default_roles
 
 
 class DeactivatedUserCredentialTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        roles = seed_default_roles(self.company)
-        self.target = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        roles = seed_default_roles(cls.company)
+        cls.target = User.objects.create_user(
             username="cashier",
             password="<redacted>",
             role=User.Role.SALES,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.target, roles["sales"], self.company, self.branch)
-        self.token = Token.objects.create(user=self.target)
+        assign_role(cls.target, roles["sales"], cls.company, cls.branch)
+        cls.token = Token.objects.create(user=cls.target)
+        cls.url = f"/api/core/users/{cls.target.pk}/"
+
+    def setUp(self):
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
-        self.url = f"/api/core/users/{self.target.pk}/"
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.target.refresh_from_db()
 
     def _me(self, token_key):
         client = APIClient()

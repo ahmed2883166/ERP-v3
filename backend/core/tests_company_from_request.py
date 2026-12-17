@@ -8,14 +8,18 @@ from core.services import create_company_with_setup
 
 
 class CompanyFromRequestTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة أ")
+        cls.other = create_company_with_setup(name="شركة ب")
+        cls.user = User.objects.create_user(username="plain", password="x", company=cls.company)
+        cls.superuser = User.objects.create_user(username="root", password="x", is_superuser=True, company=cls.company)
+        cls.factory = RequestFactory()
+
     def setUp(self):
-        self.company = create_company_with_setup(name="شركة أ")
-        self.other = create_company_with_setup(name="شركة ب")
-        self.user = User.objects.create_user(username="plain", password="x", company=self.company)
-        self.superuser = User.objects.create_user(
-            username="root", password="x", is_superuser=True, company=self.company
-        )
-        self.factory = RequestFactory()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.company.refresh_from_db()
+        self.other.refresh_from_db()
 
     def test_raw_wsgi_request_returns_user_company(self):
         request = self.factory.get("/api/contracting/projects/")

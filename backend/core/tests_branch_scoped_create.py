@@ -36,23 +36,28 @@ def _make_role(company, code, name_ar, pairs):
 
 
 class BranchScopedCreateTests(TestCase):
-    def setUp(self):
-        self.company, self.main_branch, self.admin = make_company()
-        activate_module(self.company, "hr")
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        role = _make_role(self.company, "hr_clerk", "كاتب موارد بشرية", BRANCH_CREATE_PERMISSIONS)
-        self.clerk = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.main_branch, cls.admin = make_company()
+        activate_module(cls.company, "hr")
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        role = _make_role(cls.company, "hr_clerk", "كاتب موارد بشرية", BRANCH_CREATE_PERMISSIONS)
+        cls.clerk = User.objects.create_user(
             username="hr-clerk",
             password="pass12345",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch2,
+            company=cls.company,
+            branch=cls.branch2,
         )
-        assign_role(self.clerk, role, self.company, self.branch2)
+        assign_role(cls.clerk, role, cls.company, cls.branch2)
+
+    def setUp(self):
         self.clerk_client = APIClient()
         self.clerk_client.force_authenticate(user=self.clerk)
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.branch2.refresh_from_db()
 
     def test_branch_user_create_fills_own_branch(self):
         resp = self.clerk_client.post("/api/hr/departments/", {"code": "D1", "name_ar": "قسم أول"}, format="json")

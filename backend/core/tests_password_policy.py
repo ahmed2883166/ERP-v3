@@ -28,17 +28,22 @@ STRONG = "Qasr-Nile-88x"
 class PasswordPolicyChangeTests(TestCase):
     """تغيير المستخدم كلمة مروره بنفسه: POST /api/auth/change-password/"""
 
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.user = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.user = User.objects.create_user(
             username="clerk-policy",
             password="pass12345",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.user.refresh_from_db()
 
     def _change(self, new_password, current="pass12345"):
         return self.client.post(
@@ -90,17 +95,22 @@ class PasswordPolicyChangeTests(TestCase):
 class PasswordPolicyAdminResetTests(TestCase):
     """إعادة تعيين المدير لكلمة مرور مستخدم: POST /api/core/users/<id>/reset-password/"""
 
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.target = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.target = User.objects.create_user(
             username="target-reset",
             password="pass12345",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.target.refresh_from_db()
 
     def test_weak_temporary_password_rejected(self):
         resp = self.client.post(f"/api/core/users/{self.target.pk}/reset-password/", {"password": WEAK}, format="json")
@@ -122,8 +132,11 @@ class PasswordPolicyAdminResetTests(TestCase):
 class PasswordPolicyUserCreateTests(TestCase):
     """إنشاء مستخدم: POST /api/core/users/"""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.admin = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 
@@ -161,17 +174,22 @@ class PasswordPolicyUserCreateTests(TestCase):
 class PasswordPolicyEmailResetTests(TestCase):
     """الاستعادة بالبريد: /api/auth/reset-session/ ثم /api/auth/reset-password/"""
 
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.user = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.user = User.objects.create_user(
             username="mail-reset",
             password="pass12345",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
             email="mail-reset@example.com",
         )
+
+    def setUp(self):
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.user.refresh_from_db()
 
     def _reset_session(self):
         import hashlib

@@ -52,7 +52,9 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         read_only_fields = ["company", "current_balance", "posted_balance"]
 
     def get_current_balance(self, obj):
-        return str(treasury_balance_as_of(obj))
+        # الأرصدة محمّلة مسبقًا للقائمة كلها (قائمة الخزائن) — بلا
+        # استعلامات لكل صف، انظر treasury.services._treasury_balance_prefetch.
+        return str(treasury_balance_as_of(obj, prefetched=self.context.get("_treasury_balance_prefetch")))
 
     def get_posted_balance(self, obj):
         return str(obj.current_balance)

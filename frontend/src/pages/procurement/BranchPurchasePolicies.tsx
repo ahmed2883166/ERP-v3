@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
@@ -35,7 +36,7 @@ export default function BranchPurchasePoliciesPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch, defaultBranch] = useDefaultBranch();
   const [enabled, setEnabled] = useState(true);
   const [allowed, setAllowed] = useState<string[]>([]);
 
@@ -68,7 +69,7 @@ export default function BranchPurchasePoliciesPage() {
         purchasing_enabled: enabled,
         allowed_suppliers: allowed.map(Number),
       });
-      setBranch("");
+      setBranch(defaultBranch);
       setEnabled(true);
       setAllowed([]);
       await reload();

@@ -32,6 +32,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 type Money = string | number | null | undefined;
 
@@ -270,7 +271,7 @@ export function ServiceContractsPage() {
   const navigate = useNavigate();
   const [form, setForm] = useState({
     customer: "",
-    branch: "",
+    branch: resolveDefaultBranch(),
     title: "",
     service_type: "",
     category: "",
@@ -330,7 +331,7 @@ export function ServiceContractsPage() {
     setEditing(null);
     setForm({
       customer: "",
-      branch: "",
+      branch: resolveDefaultBranch(),
       title: "",
       service_type: "",
       category: "",
@@ -799,7 +800,7 @@ export function ServiceOrdersPage() {
   const [form, setForm] = useState({
     contract: "",
     customer: "",
-    branch: "",
+    branch: resolveDefaultBranch(),
     technician: "",
     title: "",
     description: "",
@@ -856,7 +857,7 @@ export function ServiceOrdersPage() {
     setForm({
       contract: "",
       customer: "",
-      branch: "",
+      branch: resolveDefaultBranch(),
       technician: "",
       title: "",
       description: "",

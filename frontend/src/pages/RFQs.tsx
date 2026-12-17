@@ -1,6 +1,7 @@
 // طلبات عروض أسعار الموردين (الحزمة ب): طلب RFQ لعدة موردين، عروض
 // كل مورد، مقارنة مرتبة (السعر ثم مدة التوريد)، وترسية تنشئ أمر شراء.
 import { Fragment, useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -54,7 +55,7 @@ export default function RFQsPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [rfqDate, setRfqDate] = useState(today());
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<RfqLineDraft[]>([{ product: "", quantity: 1 }]);

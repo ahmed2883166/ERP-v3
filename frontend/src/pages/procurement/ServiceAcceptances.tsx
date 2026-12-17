@@ -2,6 +2,7 @@
 // قبل ترحيل فاتورتها. إن وُجد استلام على أمر الشراء فلا تُرحَّل
 // فاتورته إلا باستلام معتمد يغطي كمياتها.
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -46,7 +47,7 @@ export default function ServiceAcceptancesPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [supplier, setSupplier] = useState("");
   const [orderId, setOrderId] = useState("");
   const [accDate, setAccDate] = useState(today());

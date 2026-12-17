@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -64,7 +65,7 @@ export default function SalesOrdersPage() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [customer, setCustomer] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [orderDate, setOrderDate] = useState(today());
   const [priceList, setPriceList] = useState("");
   // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.

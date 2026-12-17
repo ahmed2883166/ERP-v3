@@ -1,6 +1,7 @@
 // طلبات الشراء الداخلية (البند 3): مسودة ← مقدَّم ← مراجَع ←
 // محوَّل إلى طلب عروض أسعار (RFQ) أو أمر شراء.
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
@@ -47,7 +48,7 @@ export default function RequisitionsPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [reqDate, setReqDate] = useState(today());
   const [department, setDepartment] = useState("");
   const [purpose, setPurpose] = useState("");

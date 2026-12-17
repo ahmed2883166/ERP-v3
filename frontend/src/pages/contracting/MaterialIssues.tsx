@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
@@ -37,7 +38,7 @@ export default function MaterialIssuesPage() {
   // المستند المعروض سجله — السجل يُفتح تحت القائمة بنفس نمط شاشة الفواتير.
   const [historyFor, setHistoryFor] = useState<{ id: number; number?: string | null } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch, defaultBranch] = useDefaultBranch();
   const [project, setProject] = useState("");
   const [product, setProduct] = useState("");
   const [quantity, setQuantity] = useState("");
@@ -75,7 +76,7 @@ export default function MaterialIssuesPage() {
         issue_date: issueDate,
         notes: notes || "",
       });
-      setBranch("");
+      setBranch(defaultBranch);
       setProject("");
       setProduct("");
       setQuantity("");

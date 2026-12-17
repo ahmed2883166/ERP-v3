@@ -40,6 +40,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
+import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 const EMP_STATUS_LABELS: Record<string, string> = {
   active: "نشط",
@@ -115,11 +116,10 @@ interface EmpForm {
   device_code: string;
 }
 
-const EMPTY_FORM: EmpForm = {
+const EMPTY_FORM: Omit<EmpForm, "branch"> = {
   code: "",
   full_name_ar: "",
   full_name_en: "",
-  branch: "",
   department: "",
   position: "",
   hire_date: today(),
@@ -158,7 +158,9 @@ export default function EmployeesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
-  const [form, setForm] = useState<EmpForm>(EMPTY_FORM);
+  // شاشة إنشاء: تبدأ بفرع الترويسة بدل حقل فارغ (بند ٩٩).
+  const defaultBranch = resolveDefaultBranch(user?.branch);
+  const [form, setForm] = useState<EmpForm>(() => ({ ...EMPTY_FORM, branch: defaultBranch }));
   const [selected, setSelected] = useState<Employee | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
@@ -283,7 +285,7 @@ export default function EmployeesPage() {
   const startCreate = () => {
     setEditing(null);
     const cur = currencies.data?.find((c) => c.code === companyCurrencyCode);
-    setForm({ ...EMPTY_FORM, currency: cur ? String(cur.id) : "" });
+    setForm({ ...EMPTY_FORM, branch: defaultBranch, currency: cur ? String(cur.id) : "" });
     setFormError(null);
   };
 
@@ -358,7 +360,7 @@ export default function EmployeesPage() {
         body.basic_salary = Number(form.basic_salary);
         await hrApi.employees.create(body);
       }
-      setForm(EMPTY_FORM);
+      setForm({ ...EMPTY_FORM, branch: defaultBranch });
       setEditing(null);
       await refreshEmployees();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.

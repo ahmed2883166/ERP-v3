@@ -1,6 +1,7 @@
 // أذونات التسليم (الحزمة ب): تسليم جزئي أو كامل من أمر بيع — الترحيل
 // يخصم المخزون عبر محرك التكلفة ويقيّد مدين 1210 / دائن 1200.
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -47,7 +48,7 @@ export default function DeliveryNotesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [orderId, setOrderId] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [deliveryDate, setDeliveryDate] = useState(today());
   const [notes, setNotes] = useState("");
   // المخزن الذي تخرج منه البضاعة — بدونه يخرج التسليم من المخزن الافتراضي

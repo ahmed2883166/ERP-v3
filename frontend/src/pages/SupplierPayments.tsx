@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -41,7 +42,7 @@ export default function SupplierPaymentsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [supplier, setSupplier] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [paymentDate, setPaymentDate] = useState(today());
   const [amount, setAmount] = useState("");

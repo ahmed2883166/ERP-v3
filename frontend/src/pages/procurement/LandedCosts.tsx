@@ -2,6 +2,7 @@
 // شحن/تخليص/جمارك تُوزَّع على بنود فاتورة شراء مرحّلة (بنسبة القيمة
 // أو الكمية) فترفع تكلفة المخزون الفعلية (FIFO/المتوسط).
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -49,7 +50,7 @@ export default function LandedCostsPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [invoiceId, setInvoiceId] = useState("");
   const [docDate, setDocDate] = useState(today());
   const [basis, setBasis] = useState("VALUE");

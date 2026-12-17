@@ -2,6 +2,7 @@
 // مرحّل — قبض خزينة مقابل الموردين (2000). المرتجع وحده يخفّض
 // المستحق؛ وهذا هو التدفق النقدي الراجع فعلًا.
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -40,7 +41,7 @@ export default function SupplierRefundsPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [supplier, setSupplier] = useState("");
   const [returnId, setReturnId] = useState("");
   const [method, setMethod] = useState("CASH");

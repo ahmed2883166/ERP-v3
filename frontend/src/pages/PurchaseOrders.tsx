@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -56,7 +57,7 @@ export default function PurchaseOrdersPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [supplier, setSupplier] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [orderDate, setOrderDate] = useState(today());
   const [priceList, setPriceList] = useState("");
   const [notes, setNotes] = useState("");

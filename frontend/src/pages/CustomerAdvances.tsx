@@ -1,4 +1,5 @@
 import { Fragment, useRef, useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -66,7 +67,7 @@ export default function CustomerAdvancesPage() {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [customer, setCustomer] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [treasuryAccount, setTreasuryAccount] = useState("");
   // حساب الدليل (الالتزام) — فارغ = الجذر 2140.
   const [ledgerAccount, setLedgerAccount] = useState("");

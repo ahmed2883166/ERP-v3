@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney } from "../api";
 import { useAuth } from "../auth";
@@ -47,7 +48,7 @@ export function InventoryNrvPanel() {
   const isNew = Boolean(useMatch("/retail/nrv-assessments/new"));
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [product, setProduct] = useState("");
   const [nrv, setNrv] = useState("");
   const [assessmentDate, setAssessmentDate] = useState(today());

@@ -1,5 +1,6 @@
 // المخازن ومواقع التخزين: إنشاء/تعديل مخزن + تعيين الافتراضي + إدارة المواقع الهرمية.
 import { Fragment, useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -39,7 +40,7 @@ export default function WarehousesPage() {
   const [saving, setSaving] = useState(false);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [isTransit, setIsTransit] = useState(false);
   const [isDefault, setIsDefault] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);

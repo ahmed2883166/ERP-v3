@@ -2,6 +2,7 @@
 // العدّ أعمى: العادّ لا يرى الكمية الدفترية) ← إدخال المعدود ←
 // مراجعة الفروق ← اعتماد يرحّل تسوية مخزون عبر المسار القائم.
 import { Fragment, useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -41,7 +42,7 @@ export default function StockCountsPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [countDate, setCountDate] = useState(today());
   const [notes, setNotes] = useState("");
   const [items, setItems] = useState<CountDraft[]>([{ product: "", batch: "" }]);

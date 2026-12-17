@@ -8,6 +8,7 @@ import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch, type Partner } fro
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { TableEmpty } from "../../components/TableEmpty";
+import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 type Row = Record<string, any>;
 
@@ -16,7 +17,7 @@ export function WaybillFromShipmentPage() {
   const companyId = companyIdOf(user);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<Row | null>(null);
-  const [form, setForm] = useState({ shipment: "", owner: "", vehicle: "", owner_price: "", branch: "", notes: "" });
+  const [form, setForm] = useState({ shipment: "", owner: "", vehicle: "", owner_price: "", branch: resolveDefaultBranch(), notes: "" });
 
   const shipments = useLoad<Row[]>(() => apiGet("/logistics/waybills/available-shipments/"), []);
   const suppliers = useLoad<Partner[]>(() => apiGet(`/partners/suppliers/?company=${companyId ?? 0}`), [companyId]);

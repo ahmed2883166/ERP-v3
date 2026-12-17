@@ -1,5 +1,6 @@
 // تحويلات المخازن: نقل كمية + تكلفة بين مخزنين (داخل الفرع أو بين فرعين).
 import { useState, type FormEvent } from "react";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, companyIdOf, type Branch } from "../../api";
 import { useAuth } from "../../auth";
@@ -48,7 +49,7 @@ export default function WarehouseTransfersPage() {
   const [reverseTarget, setReverseTarget] = useState<WarehouseTransfer | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [fromWarehouse, setFromWarehouse] = useState("");
   const [toWarehouse, setToWarehouse] = useState("");
   const [transferDate, setTransferDate] = useState(today());

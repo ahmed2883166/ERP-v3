@@ -17,6 +17,7 @@ import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 interface ProjectForm {
   name: string;
@@ -29,9 +30,8 @@ interface ProjectForm {
   status: string;
 }
 
-const EMPTY_FORM: ProjectForm = {
+const EMPTY_FORM: Omit<ProjectForm, "branch"> = {
   name: "",
-  branch: "",
   client: "",
   location: "",
   start_date: today(),
@@ -53,7 +53,9 @@ export default function ProjectsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<ContractingProject | null>(null);
-  const [form, setForm] = useState<ProjectForm>(EMPTY_FORM);
+  // شاشة إنشاء: تبدأ بفرع الترويسة بدل حقل فارغ (بند ٩٩).
+  const defaultBranch = resolveDefaultBranch();
+  const [form, setForm] = useState<ProjectForm>(() => ({ ...EMPTY_FORM, branch: defaultBranch }));
 
   const projects = useLoad<ContractingProject[]>(
     () => contractingApi.projects.list(companyId ?? 0),
@@ -69,7 +71,7 @@ export default function ProjectsPage() {
 
   const startCreate = () => {
     setEditing(null);
-    setForm(EMPTY_FORM);
+    setForm({ ...EMPTY_FORM, branch: defaultBranch });
     setFormError(null);
   };
 
@@ -107,7 +109,7 @@ export default function ProjectsPage() {
       };
       if (editing) await contractingApi.projects.update(editing.id, body);
       else await contractingApi.projects.create(body);
-      setForm(EMPTY_FORM);
+      setForm({ ...EMPTY_FORM, branch: defaultBranch });
       setEditing(null);
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.

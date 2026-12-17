@@ -25,6 +25,7 @@ import { DateInput } from "../../components/DateInput";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 interface BillingLineDraft {
   boq_item: string;
@@ -76,7 +77,8 @@ export default function BillingsPage() {
   }, [companyId, projectClient]);
 
   // Collect form
-  const [collectBranch, setCollectBranch] = useState("");
+  // فرع التحصيل يبدأ بفرع الترويسة بدل حقل فارغ (بند ٩٩).
+  const [collectBranch, setCollectBranch] = useState(() => resolveDefaultBranch());
   const [collectTreasury, setCollectTreasury] = useState("");
   const [collectDate, setCollectDate] = useState(today());
   const [collectAmount, setCollectAmount] = useState("");

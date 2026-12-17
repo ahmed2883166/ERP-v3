@@ -875,22 +875,41 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # بصافي خصم المنبع؛ المربوطة بفاتورة خصمها المساعد أصلًا من
     # مستحقها. مرتجع الخزينة ردّ نقدًا ولم يمس 1100 فلا يدخل —
     # بنفس شروط customer_outstanding وكشف العميل.
-    from retail.services import sales_return_net_amount
+    from retail.services import entry_active_as_of, sales_return_net_amount
 
-    returns = (
+    # المرتجع المعكوس كان فعّالًا قبل تاريخ عكسه: استبعاده من كل تاريخ
+    # كان يفصل الأعمار عن الدفتر بمبلغ المرتجع في التواريخ السابقة
+    # للعكس (بند ٣/٣). نضيف المعكوس بنفس منطق مرتجعات الفواتير المربوطة
+    # في _carrying_prefetch: فعّال حتى تاريخ العكس ثم يسقط.
+    unlinked_returns = list(
         SalesReturn.objects.filter(
             company=company,
-            status=SalesReturn.Status.POSTED,
+            status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
             return_date__lte=as_of_date,
             sales_invoice__isnull=True,
             treasury_account__isnull=True,
             **({"branch": branch} if branch is not None else {}),
         )
-        .filter(journal_entry__status="POSTED")
-        .select_related("sales_invoice")
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
         .order_by("return_date", "id")
     )
-    for ret in returns:
+    reversed_present = any(
+        ret.status == SalesReturn.Status.REVERSED
+        or (ret.journal_entry_id and ret.journal_entry.status == JournalEntry.Status.REVERSED)
+        for ret in unlinked_returns
+    )
+    return_flips = (
+        journal_reversal_flips([ret.journal_entry_id for ret in unlinked_returns]) if reversed_present else {}
+    )
+    for ret in unlinked_returns:
+        if not entry_active_as_of(
+            ret.journal_entry_id,
+            return_flips,
+            as_of_date,
+            entry_status=ret.journal_entry.status if ret.journal_entry_id else None,
+        ):
+            continue
         _allocate(ret.customer_id, sales_return_net_amount(ret))
 
     # التحصيلات استهلكها مساعد القيمة الدفترية أصلًا (مخصصة على

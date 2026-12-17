@@ -1560,6 +1560,36 @@ def _validate_independent_return_prices(pr, lines, resolved_invoice_lines) -> No
             )
 
 
+def _return_line_invoice(lines, resolved_invoice_lines):
+    """فاتورة الشراء التي تحكم عملة المرتجع حين لا تُربط على رأسه.
+
+    المرتجع قد يُربط ببنود فاتورة أجنبية دون ربط رأسه بها، فكان يُحسب
+    بسعر صرف ١: 2000 تُخفَّض بمبلغ بعملة الفاتورة (400) بدل قيمته
+    بالأساسي (20,000) ويبقى الباقي معلّقًا على المورّد. الربط البندي
+    بفاتورة واحدة يعطي العملة وسعر الصرف والقيمة الدفترية نفسها التي
+    يعطيها الربط على الرأس.
+
+    بنود من فاتورتين مختلفتين: المحلي يبقى كما كان (بلا عملة)، والأجنبي
+    يُرفض — القيمة الدفترية وسعر الصرف يُحسبان لفاتورة واحدة، فمرتجع
+    واحد على فاتورتين أجنبيتين لا يوصّل رقمًا صحيحًا لأي منهما.
+    """
+    invoices = {}
+    for line in lines:
+        invoice_line = resolved_invoice_lines.get(line.pk)
+        if invoice_line is not None:
+            invoices[invoice_line.invoice_id] = invoice_line.invoice
+    if not invoices:
+        return None
+    if len(invoices) == 1:
+        return next(iter(invoices.values()))
+    if any(inv.currency_id is not None for inv in invoices.values()):
+        raise ValueError(
+            "مرتجع ببنود من أكثر من فاتورة شراء بعملة أجنبية غير مدعوم — "
+            "أنشئ مرتجعًا لكل فاتورة، أو اربط رأس المرتجع بفاتورته."
+        )
+    return None
+
+
 @transaction.atomic
 def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """ترحيل مرتجع مورّد: خصم المخزون وتخفيض الذمم بسعر الفاتورة.
@@ -1638,6 +1668,11 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # مرتجع فاتورة أجنبية: بنود المرتجع بعملة الفاتورة؛ الإجماليات
     # بالأساسي بسعر صرف الفاتورة الأصلي، والذمة تُخفَّض بقيمتها
     # الدفترية (الأصلي + إعادة التقييم التراكمية) والفرق عملة محقق.
+    invoice = pr.purchase_invoice if pr.purchase_invoice_id else None
+    if invoice is None:
+        invoice = _return_line_invoice(lines, resolved_invoice_lines)
+    # سعر الصرف من قيد الفاتورة لا من حقل متغيّر (باتش المانعين)، والمستند
+    # يُستنتج من بنوده لو المرتجع بلا فاتورة صريحة (بند ٣).
     is_fc = bool(invoice is not None and invoice.currency_id not in (None, pr.company.currency_id))
     rate = posted_invoice_exchange_rate(invoice) if is_fc else Decimal("1")
     totals_fc = compute_totals(lines)

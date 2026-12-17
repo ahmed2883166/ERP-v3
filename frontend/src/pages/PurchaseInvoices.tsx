@@ -214,13 +214,28 @@ export default function PurchaseInvoicesPage() {
     // فرع الفاتورة = فرع أمر الشراء (تفريغه كان يترك الفاتورة على فرع
     // المستخدم، وقد يختلف عن فرع الأمر).
     setBranch(po.branch ? String(po.branch) : defaultBranch);
+    // بضاعة استُلمت بإذن مرحّل ولم تُفوتر: الفاتورة تُربط بالإذن، فالاستلام
+    // تم فعلًا ولا يُستلم ثانيةً (الخدمة ترفض فاتورة مباشرة على مستلم بإذن).
+    const coveringGrn = (goodsReceipts.data ?? []).find(
+      (g) =>
+        String(g.purchase_order) === orderId &&
+        (g.lines ?? []).some((l) => Number(l.uninvoiced_quantity) > 0),
+    );
+    if (coveringGrn) {
+      pickGoodsReceipt(String(coveringGrn.id));
+      return;
+    }
     setLines(
       (po.lines ?? [])
         .map((l) => ({
           l,
-          remaining: Number(l.quantity) - Number(l.received_quantity ?? 0),
+          // المتبقي للفوترة = كمية الأمر − المفوتر، لا − المستلم: بضاعة
+          // استُلمت بإذن ولم تُفوتر بعد كان «كمية − مستلم» صفرًا فلا تُفوتر.
+          remaining: Number(
+            l.uninvoiced_quantity ?? Number(l.quantity) - Number(l.received_quantity ?? 0),
+          ),
         }))
-        // ما استُلم بالكامل لا يُفوتَر ثانية: كان يُعبّأ بالكمية الكاملة.
+        // ما فوتر بالكامل لا يُفوتَر ثانية.
         .filter(({ remaining }) => remaining > 0)
         .map(({ l, remaining }) => ({
           product: String(l.product),
@@ -229,7 +244,7 @@ export default function PurchaseInvoicesPage() {
           tax_rate: Number(l.tax_rate),
           discount_amount: 0,
           link: l.id ?? null,
-          linkLabel: `متبقي ${formatQty(remaining)} من ${formatQty(Number(l.quantity))}`,
+          linkLabel: `متبقي للفوترة ${formatQty(remaining)} من ${formatQty(Number(l.quantity))}`,
         })),
     );
   };

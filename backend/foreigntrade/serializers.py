@@ -1,0 +1,337 @@
+"""مسلسلات الاستيراد والتصدير — الشركة من الطلب، والفرع داخل نطاق المستخدم."""
+
+from decimal import Decimal
+
+from rest_framework import serializers
+
+from core.permissions import default_branch_for_create
+from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
+
+from .models import (
+    CustomsDeclaration,
+    LetterOfCredit,
+    Shipment,
+    ShipmentCost,
+    ShipmentLine,
+    ShipmentSale,
+    ShipmentSaleLine,
+)
+
+
+def _company(serializer, attrs):
+    if serializer.instance is not None:
+        return serializer.instance.company
+    if attrs.get("company") is not None:
+        return attrs["company"]
+    request = serializer.context.get("request")
+    return getattr(getattr(request, "user", None), "company", None)
+
+
+def _non_negative(**kwargs):
+    return serializers.DecimalField(
+        required=False,
+        min_value=Decimal("0"),
+        error_messages={"min_value": "القيمة لا تكون سالبة."},
+        **kwargs,
+    )
+
+
+class ShipmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    unit_price = _non_negative(max_digits=16, decimal_places=2)
+    quantity = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=3,
+        required=False,
+        min_value=Decimal("0.001"),
+        error_messages={"min_value": "كمية البند يجب أن تكون أكبر من صفر."},
+    )
+    sold_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    remaining_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+
+    class Meta:
+        model = ShipmentLine
+        fields = [
+            "id",
+            "shipment",
+            "product",
+            "product_name",
+            "description",
+            "quantity",
+            "unit_price",
+            "line_total_fc",
+            "line_total_egp",
+            "allocated_cost",
+            "landed_unit_cost",
+            "landed_total",
+            "sold_quantity",
+            "remaining_quantity",
+        ]
+        read_only_fields = [
+            "line_total_fc",
+            "line_total_egp",
+            "allocated_cost",
+            "landed_unit_cost",
+            "landed_total",
+        ]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        shipment = attrs.get("shipment", getattr(self.instance, "shipment", None))
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        if shipment is None:
+            raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        if shipment.received_at is not None:
+            raise serializers.ValidationError("بنود شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
+        if shipment.status != Shipment.Status.DRAFT:
+            raise serializers.ValidationError("بنود الشحنة تُعدّل في المسودة فقط.")
+        if product is not None and product.company_id != shipment.company_id:
+            raise serializers.ValidationError({"product": "الصنف يجب أن يتبع نفس شركة الشحنة."})
+        return attrs
+
+    def create(self, validated_data):
+        line = super().create(validated_data)
+        line.recalculate(save=True)
+        return line
+
+    def update(self, instance, validated_data):
+        line = super().update(instance, validated_data)
+        line.recalculate(save=True)
+        return line
+
+
+class ShipmentCostSerializer(serializers.ModelSerializer):
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    amount = _non_negative(max_digits=16, decimal_places=2)
+
+    class Meta:
+        model = ShipmentCost
+        fields = ["id", "shipment", "kind", "kind_display", "amount", "reference", "note"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        shipment = attrs.get("shipment", getattr(self.instance, "shipment", None))
+        if shipment is None:
+            raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        if shipment.received_at is not None:
+            raise serializers.ValidationError("تكاليف شحنة مستلمة لا تُعدّل — صحّح بتسوية مخزون.")
+        if shipment.status != Shipment.Status.DRAFT:
+            raise serializers.ValidationError("بنود التكلفة تُعدّل في المسودة فقط.")
+        return attrs
+
+
+class ShipmentSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    currency_code = serializers.CharField(source="currency.code", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    direction_display = serializers.CharField(source="get_direction_display", read_only=True)
+    allocation_method_display = serializers.CharField(source="get_allocation_method_display", read_only=True)
+    goods_value = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    costs_total = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    customs_duty = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    landed_total = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    total_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    lines_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Shipment
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "number",
+            "direction",
+            "direction_display",
+            "supplier",
+            "supplier_name",
+            "reference",
+            "origin_country",
+            "arrival_port",
+            "bill_of_lading_no",
+            "shipping_date",
+            "arrival_date",
+            "currency",
+            "currency_code",
+            "exchange_rate",
+            "allocation_method",
+            "allocation_method_display",
+            "warehouse",
+            "warehouse_name",
+            "status",
+            "status_display",
+            "notes",
+            "goods_value",
+            "costs_total",
+            "customs_duty",
+            "landed_total",
+            "total_quantity",
+            "lines_count",
+            "received_at",
+            "journal_entry",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["number", "status", "received_at", "journal_entry", "created_at", "updated_at"]
+
+    def get_lines_count(self, obj):
+        return obj.lines.count()
+
+    def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
+        company = _company(self, attrs)
+        supplier = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        rate = attrs.get("exchange_rate", getattr(self.instance, "exchange_rate", None))
+        if company is not None:
+            if supplier is not None and supplier.company_id != company.pk:
+                raise serializers.ValidationError({"supplier": "المورّد يجب أن يتبع نفس الشركة."})
+            if branch is not None and branch.company_id != company.pk:
+                raise serializers.ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
+            if warehouse is not None and warehouse.company_id != company.pk:
+                raise serializers.ValidationError({"warehouse": "المخزن يجب أن يتبع نفس الشركة."})
+        if rate is not None and rate <= 0:
+            raise serializers.ValidationError({"exchange_rate": "سعر الصرف يجب أن يكون أكبر من صفر."})
+        shipping = attrs.get("shipping_date", getattr(self.instance, "shipping_date", None))
+        arrival = attrs.get("arrival_date", getattr(self.instance, "arrival_date", None))
+        if shipping and arrival and arrival < shipping:
+            raise serializers.ValidationError({"arrival_date": "تاريخ الوصول لا يسبق تاريخ الشحن."})
+        if self.instance is not None:
+            if self.instance.received_at is not None:
+                locked = {"supplier", "branch", "currency", "exchange_rate", "direction"}
+                if locked & set(attrs):
+                    raise serializers.ValidationError("شحنة مستلمة: لا تعديل في بيانات الشراء بعد الاستلام.")
+            if self.instance.status == Shipment.Status.CANCELLED and attrs:
+                raise serializers.ValidationError("شحنة ملغاة لا تُعدّل.")
+        return attrs
+
+
+class LetterOfCreditSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    shipment_number = serializers.CharField(source="shipment.display_number", read_only=True)
+    currency_code = serializers.CharField(source="currency.code", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    amount = _non_negative(max_digits=16, decimal_places=2)
+
+    class Meta:
+        model = LetterOfCredit
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "number",
+            "bank_name",
+            "supplier",
+            "supplier_name",
+            "shipment",
+            "shipment_number",
+            "currency",
+            "currency_code",
+            "amount",
+            "open_date",
+            "expiry_date",
+            "status",
+            "status_display",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
+        company = _company(self, attrs)
+        number = (attrs.get("number", getattr(self.instance, "number", "")) or "").strip()
+        if not number:
+            raise serializers.ValidationError({"number": "رقم الاعتماد مطلوب."})
+        supplier = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        shipment = attrs.get("shipment", getattr(self.instance, "shipment", None))
+        if company is not None:
+            if supplier is not None and supplier.company_id != company.pk:
+                raise serializers.ValidationError({"supplier": "المورّد يجب أن يتبع نفس الشركة."})
+            if shipment is not None and shipment.company_id != company.pk:
+                raise serializers.ValidationError({"shipment": "الشحنة يجب أن تتبع نفس الشركة."})
+        opened = attrs.get("open_date", getattr(self.instance, "open_date", None))
+        expiry = attrs.get("expiry_date", getattr(self.instance, "expiry_date", None))
+        if opened and expiry and expiry < opened:
+            raise serializers.ValidationError({"expiry_date": "تاريخ الانتهاء يسبق تاريخ الفتح."})
+        return attrs
+
+
+class CustomsDeclarationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    shipment_number = serializers.CharField(source="shipment.display_number", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    duty_difference = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    declared_value = _non_negative(max_digits=16, decimal_places=2)
+    duty_amount = _non_negative(max_digits=16, decimal_places=2)
+    vat_amount = _non_negative(max_digits=16, decimal_places=2)
+    paid_duty = _non_negative(max_digits=16, decimal_places=2)
+    paid_vat = _non_negative(max_digits=16, decimal_places=2)
+
+    class Meta:
+        model = CustomsDeclaration
+        fields = [
+            "id",
+            "shipment",
+            "shipment_number",
+            "declaration_no",
+            "customs_office",
+            "declaration_date",
+            "declared_value",
+            "duty_amount",
+            "vat_amount",
+            "paid_duty",
+            "paid_vat",
+            "duty_difference",
+            "status",
+            "status_display",
+            "journal_entry",
+            "posted_at",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["status", "journal_entry", "posted_at", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        shipment = attrs.get("shipment", getattr(self.instance, "shipment", None))
+        if shipment is None:
+            raise serializers.ValidationError({"shipment": "اختر الشحنة."})
+        if shipment.received_at is not None:
+            raise serializers.ValidationError("البيان الجمركي يُنشأ ويُعتمد قبل استلام الشحنة.")
+        if self.instance is not None and self.instance.status == CustomsDeclaration.Status.POSTED:
+            raise serializers.ValidationError("بيان مرحّل لا يُعدّل — اعكس القيد أولًا.")
+        return attrs
+
+
+class ShipmentSaleLineSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="shipment_line.product.name", read_only=True)
+
+    class Meta:
+        model = ShipmentSaleLine
+        fields = ["id", "shipment_line", "product_name", "quantity", "landed_unit_cost", "cost_total"]
+        read_only_fields = fields
+
+
+class ShipmentSaleSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.display_number", read_only=True)
+    invoice_total = serializers.DecimalField(source="invoice.total", max_digits=16, decimal_places=2, read_only=True)
+    invoice_status = serializers.CharField(source="invoice.status", read_only=True)
+    lines = ShipmentSaleLineSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = ShipmentSale
+        fields = [
+            "id",
+            "shipment",
+            "invoice",
+            "invoice_number",
+            "invoice_total",
+            "invoice_status",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = fields

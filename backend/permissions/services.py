@@ -34,6 +34,7 @@ PER_MODULE_ACTIONS = {
     "logistics": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "medical": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "contracting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    "foreigntrade": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "assets": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     # العهدة والاستحقاقات والشيكات والنثريات والالتزامات بلا حذف مباشر
     # (واجهاتها get/post/patch فقط): delete المزروعة فيها لا تفتح شيئًا ولا

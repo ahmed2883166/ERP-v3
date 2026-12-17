@@ -1486,7 +1486,14 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
             entry__status=JournalEntry.Status.POSTED,
         )
         book_value += sum((row.amount for row in prior_adjustments), Decimal("0"))
-        if fc_balance == 0 and book_value == 0:
+        ledger_balance = available_balance_as_of(account, as_of)
+        unrevalued_base = (ledger_balance - book_value).quantize(Decimal("0.01"))
+        # التخطي لا يكون إلا لخزينة فارغة تمامًا. إسقاط الصف بمجرد أن
+        # الرصيد الأجنبي والقيمة الدفترية صفرًا كان يُخفي خزينة رصيدها
+        # كله افتتاحي (أو بالعملة الأساسية): رصيد الأستاذ موجود، وجزؤه
+        # غير المُعاد تقييمه لا يدخل الإجمالي، فتنكسر معادلة
+        # الأستاذ = المُعاد تقييمه + غير المُعاد تقييمه.
+        if fc_balance == 0 and book_value == 0 and unrevalued_base == 0:
             continue
         # الجزء الذي لا يحمل مبلغًا أجنبيًا محفوظًا (رصيد افتتاحي أو حركة
         # بالعملة الأساسية أو تحويل على الحساب الأجنبي) مُستبعد من طرفي
@@ -1494,8 +1501,6 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
         # لكن استبعاده بصمت كان يترك فرقًا بين رصيد الأستاذ والقيمة
         # الدفترية بلا تفسير في أي تقرير. يُعرض هنا صريحًا ليتساوى
         # الأستاذ مع: القيمة المُعاد تقييمها + الجزء غير المُعاد تقييمه.
-        ledger_balance = available_balance_as_of(account, as_of)
-        unrevalued_base = (ledger_balance - book_value).quantize(Decimal("0.01"))
         rate = None
         if rate_by_currency and account.currency_id in rate_by_currency:
             rate = _money(rate_by_currency[account.currency_id])

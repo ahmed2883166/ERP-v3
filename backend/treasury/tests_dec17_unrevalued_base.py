@@ -60,6 +60,28 @@ class UnrevaluedBaseTests(TestCase):
         )
         return post_treasury_fx(doc, created_by=self.user)
 
+    def test_foreign_account_with_only_opening_balance_is_not_skipped(self):
+        """خزينة أجنبية رصيدها كله افتتاحي: تُعرض ولا تُسقَط من الإجمالي."""
+        post_treasury_opening(self.usd_account, user=self.user, entry_date=JAN_05)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=JAN_31, rate=Decimal("55"))
+
+        summary = unrealized_fx_summary(self.company, JAN_31)
+        row = next(r for r in summary["rows"] if r["treasury_account_id"] == self.usd_account.pk)
+
+        # لا مستندات أجنبية: لا رصيد أجنبي ولا قيمة دفترية، فكل شيء غير مُعاد تقييمه.
+        self.assertEqual(row["fc_balance"], "0")
+        self.assertEqual(row["book_value"], "0")
+        self.assertEqual(row["revalued"], "0.00")
+        self.assertEqual(row["difference"], "0.00")
+        self.assertEqual(row["ledger_balance"], "5000.00")
+        self.assertEqual(row["unrevalued_base"], "5000.00")
+        self.assertEqual(summary["total_unrevalued_base"], "5000.00")
+        # المعادلة: الأستاذ = المُعاد تقييمه + غير المُعاد تقييمه.
+        self.assertEqual(
+            Decimal(row["ledger_balance"]),
+            Decimal(row["revalued"]) + Decimal(row["unrevalued_base"]),
+        )
+
     def test_opening_balance_on_foreign_account_is_reported_not_lost(self):
         post_treasury_opening(self.usd_account, user=self.user, entry_date=JAN_05)
         self._receipt("100", "50", JAN_10)

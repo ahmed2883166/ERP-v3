@@ -22,6 +22,21 @@ COMPANY_WIDE_RESOURCES = frozenset(
         "restore",
         "reset",
         "company",
+        # إعدادات على مستوى الشركة كلها: تغييرها قرار إدارة لا حركة فرع،
+        # وكانت تمرّ للفرعي بقاعدة الصف بلا فرع (كشف إعدادات المحاسبة،
+        # ومسار وجهة النسخ، والمستخدمين وسياسة الدخول، والسنة المالية،
+        # والموديولات/الأنشطة المفعّلة، وسياسة اعتماد الخصم، وجداول
+        # الضرائب والتأمينات).
+        "accounting_settings",
+        "backup_settings",
+        "user",
+        "login_security",
+        "fiscal_year",
+        "company_module",
+        "company_activity",
+        "discount_approval_policy",
+        "tax_settings",
+        "insurance_settings",
     }
 )
 
@@ -49,6 +64,15 @@ class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         "list": ("audit", "view"),
         "retrieve": ("audit", "view"),
     }
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        from permissions.services import user_has_permission
+
+        company = getattr(self.request.user, "company", None)
+        # اسم ملف النسخة وتفاصيلها (مسار الوجهة الثانية) لصاحب backup:manage.
+        context["backup_manage"] = bool(company and user_has_permission(self.request.user, company, "backup", "manage"))
+        return context
 
     def get_queryset(self):
         qs = super().get_queryset()

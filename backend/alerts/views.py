@@ -20,10 +20,29 @@ from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin, branch_f
 
 from .models import TaxFilingRecord, TaxFilingSetting
 from .serializers import TaxFilingRecordSerializer, TaxFilingSettingSerializer
+from permissions.services import user_has_permission
+
 from .services import collect_alerts, tax_due_periods
 
 READ = ("alerts", "view")
 MANAGE = ("alerts", "manage")
+
+BACKUP_ERROR_MASK = "فشلت النسخة الاحتياطية — التفاصيل في سجل التدقيق."
+
+
+def _mask_backup_errors(data):
+    """نص خطأ النسخ الخام (فيه مسار الوجهة الثانية) لمستخدم بلا backup:manage.
+
+    الكاش لكل (شركة، فرع) لا لكل مستخدم، فالحجب هنا عند التسليم لا عند
+    البناء: النسخة المخزّنة تبقى كما هي، وكل طالب يُحجب حسب صلاحيته.
+    """
+    return {
+        **data,
+        "alerts": [
+            {**alert, "detail": BACKUP_ERROR_MASK} if alert.get("kind") == "backup_failed" else alert
+            for alert in data["alerts"]
+        ],
+    }
 
 
 class AlertsView(APIView):
@@ -51,6 +70,8 @@ class AlertsView(APIView):
         if data is None:
             data = collect_alerts(company, branch)
             cache.set(key, data, ALERTS_TTL)
+        if not user_has_permission(request.user, company, "backup", "manage"):
+            data = _mask_backup_errors(data)
         return Response(data)
 
 

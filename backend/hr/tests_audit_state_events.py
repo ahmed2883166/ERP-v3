@@ -72,7 +72,8 @@ class SalaryAuditTests(HrTestBase):
         record_insurance_event(
             employee,
             action="enroll",
-            event_date=datetime.date(2027, 1, 1),
+            # تاريخ ماضٍ: الحدث المستقبلي لا يغيّر ملف الموظف اليوم (بند 4/6).
+            event_date=datetime.date(2025, 1, 1),
             insurance_wage=Decimal("30000"),
             actor=self.user,
         )

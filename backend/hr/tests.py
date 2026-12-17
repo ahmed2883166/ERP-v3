@@ -448,7 +448,9 @@ class PayrollCycleTests(HrTestBase):
         loan_id = resp.data["id"]
         resp = self.client.post(
             f"/api/hr/employee-loans/{loan_id}/disburse/",
-            {"treasury_account": self.cash.pk},
+            # تاريخ الصرف = تاريخ الإصدار: لا صرف قبل الإصدار، والـ12 قسط
+            # تبدأ 2027-01-01 فيُخصم قسط يناير في دورته كما كان.
+            {"treasury_account": self.cash.pk, "disbursement_date": "2027-01-01"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)

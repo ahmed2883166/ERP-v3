@@ -360,7 +360,9 @@ class FamilyInsuranceBenefitsTests(HrTestBase):
             {
                 "employee": emp.pk,
                 "action": "wage_change",
-                "event_date": "2027-01-15",
+                # تاريخ ماضٍ: تعديل أجر التأمين يسري في تاريخه لا قبلها،
+                # والحدث المستقبلي يُحفظ ولا يغيّر ملف الموظف اليوم (بند 4/6).
+                "event_date": "2026-06-15",
                 "insurance_wage_snapshot": "35000",
             },
             format="json",

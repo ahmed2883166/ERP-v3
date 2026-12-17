@@ -84,7 +84,9 @@ class PayrollReconciliationTests(HrTestBase):
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("6000"),
         )
-        disburse_loan(loan, self.cash, actor=self.user)
+        # تاريخ الصرف = تاريخ الإصدار: القاعدة تمنع الصرف قبله، والجدول
+        # والأقساط تبقى على نفس الخط الزمني (أول قسط في يناير).
+        disburse_loan(loan, self.cash, actor=self.user, disbursement_date=loan.issue_date)
         self.assertEqual(self._gl("1150"), Decimal("6000.00"))
 
         cycle_id = self._cycle()

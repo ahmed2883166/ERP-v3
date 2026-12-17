@@ -33,6 +33,9 @@ class EtaDecimalPayloadTests(SimpleTestCase):
             subtotal=Decimal("100.005"),
             tax_total=Decimal("14.00"),
             total=Decimal("114.01"),
+            # الموديل الحقيقي فيه exchange_rate (يُقرأ في build_eta_payload)؛
+            # البديل في الاختبار لازم يطابقه وإلا الحقل الناقص يبان خطأ كود.
+            exchange_rate=Decimal("1"),
         )
         invoice.lines.select_related.return_value.all.return_value = [line]
         record = SimpleNamespace(seller_tax_number="123", buyer_tax_number="")

@@ -329,16 +329,6 @@ class DepartmentViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, vie
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
-    def perform_create(self, serializer):
-        """إدارة بلا فرع = هيكل الشركة كلها: إنشاؤها يحتاج صلاحية كل الفروع.
-
-        الإدارة المركزية مرتبطة بوظائف وموظفين من كل الفروع، فمن لا يرى
-        إلا فرعه لا ينشئ كيانًا يعمل عليه بقية الفروع.
-        """
-        if serializer.validated_data.get("branch") is None:
-            assert_company_wide_hr_config(self, "إنشاء", "إدارة على مستوى الشركة")
-        super().perform_create(serializer)
-
     def perform_destroy(self, instance):
         """حذف إدارة مركزية (بلا فرع) يحتاج صلاحية كل الفروع، كتعديلها."""
         if instance.branch_id is None:

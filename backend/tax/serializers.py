@@ -91,6 +91,7 @@ class VatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "opening_balance",
             "output_tax",
             "input_tax",
+            "other_movements",
             "adjustment",
             "adjustment_reason",
             "net_payable",

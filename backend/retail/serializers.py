@@ -1007,6 +1007,56 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         if not user_has_permission_in_request(request, company, "retail", "approve"):
             raise serializers.ValidationError({"lines": reason})
 
+    def _assert_document_discount_allowed(
+        self, discount_input, lines_data, *, company, customer, price_list, invoice_date
+    ):
+        """خصم الفاتورة الكبير يخضع لنفس بوابة خصم البند: نفس الحد ونفس الصلاحية.
+
+        الخصم كان يُنقل من السطر إلى الترويسة فيمرّ بلا اعتماد (فاتورة 100
+        بخصم مستند 90 تُحفظ بإجمالي 10)، ورسالة رفض خصم البند نفسها كانت
+        تدلّ على هذا الباب. البوابة واحدة في المكانين.
+        """
+        if discount_input in (None, ""):
+            return
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated:
+            return
+        try:
+            discount_value = Decimal(str(discount_input or 0))
+        except (TypeError, ValueError, ArithmeticError):
+            return
+        if discount_value <= 0:
+            return
+        gross = Decimal("0")
+        for line in lines_data:
+            price = line.get("unit_price")
+            if price is None:
+                price = (
+                    _price_from_list(
+                        company,
+                        customer,
+                        price_list,
+                        line["product"],
+                        invoice_date,
+                        quantity=line.get("quantity"),
+                    )
+                    or 0
+                )
+            gross += Decimal(str(line.get("quantity") or 0)) * Decimal(str(price))
+        limit_pct = _max_line_discount_pct(company)
+        if gross <= 0 or discount_value <= (gross * limit_pct / Decimal("100")):
+            return
+        if not user_has_permission_in_request(request, company, "retail", "approve"):
+            raise serializers.ValidationError(
+                {
+                    "discount_total": (
+                        f"خصم فاتورة يتجاوز {limit_pct.normalize():f}% من قيمتها يحتاج صلاحية الاعتماد "
+                        "(retail:approve) — نفس حد خصم البند."
+                    )
+                }
+            )
+
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
         payments_data = validated_data.pop("payments", [])
@@ -1033,6 +1083,14 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         # (خصم صريح يلغي خصم العميل، ويمكن تعديله بعدها من الصفحة).
         auto_discount = "discount_total" not in validated_data
         discount_input = validated_data.pop("discount_total", None)
+        self._assert_document_discount_allowed(
+            discount_input,
+            lines_data,
+            company=validated_data["company"],
+            customer=validated_data.get("customer"),
+            price_list=validated_data.get("price_list"),
+            invoice_date=validated_data["invoice_date"],
+        )
         # عملة أجنبية بلا سعر صريح: سعر الصرف الفعّال في تاريخ الفاتورة،
         # وإن لم يوجد يُرفض الإنشاء (لا سعر خاطئ بصمت).
         currency = validated_data.get("currency")
@@ -1199,6 +1257,19 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         customer_changed = "customer" in validated_data and validated_data["customer"] != instance.customer
         # الخصم المُدخل بعملة الفاتورة — يُحفظ في discount_total_fc.
         discount_input = validated_data.pop("discount_total", None)
+        self._assert_document_discount_allowed(
+            discount_input,
+            lines_data
+            if lines_data is not None
+            else [
+                {"product": line.product, "quantity": line.quantity, "unit_price": line.unit_price}
+                for line in instance.lines.all()
+            ],
+            company=instance.company,
+            customer=validated_data.get("customer", instance.customer),
+            price_list=validated_data.get("price_list", instance.price_list),
+            invoice_date=validated_data.get("invoice_date", instance.invoice_date),
+        )
         # تغيير العملة أو التاريخ بلا سعر صريح: سعر الصرف الفعّال،
         # وإن لم يوجد يُرفض التعديل.
         new_currency = validated_data.get("currency", instance.currency)

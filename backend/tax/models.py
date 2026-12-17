@@ -174,6 +174,12 @@ class VatReturn(models.Model):
     opening_balance = models.DecimalField("الرصيد الافتتاحي", max_digits=15, decimal_places=2, default=Decimal("0"))
     output_tax = models.DecimalField("ضريبة المخرجات", max_digits=15, decimal_places=2, default=Decimal("0"))
     input_tax = models.DecimalField("ضريبة المدخلات", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # حركات 2100 داخل الفترة التي لا تفسّرها الفواتير ولا قيود الإقرار
+    # (قيود يدوية: تسويات ضريبية). تُحسب من الدفتر وقت التقديم فتصفّر
+    # التسويةُ الحسابَ كاملًا، ويظهر مصدرها صريحًا في الإقرار.
+    other_movements = models.DecimalField(
+        "حركات أخرى على 2100 داخل الفترة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
     # تسوية يدوية موجبة/سالبة مع سبب — تُسجَّل في سجل التدقيق عند التقديم.
     adjustment = models.DecimalField("تسوية", max_digits=15, decimal_places=2, default=Decimal("0"))
     adjustment_reason = models.CharField("سبب التسوية", max_length=300, blank=True)

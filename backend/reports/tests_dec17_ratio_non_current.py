@@ -18,8 +18,14 @@ from reports.services import balance_sheet, financial_ratios
 class RatioNonCurrentLiabilitiesTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        # التصنيف صار من حقل term لا من الاسم (١٧ ديسمبر): القرض الطويل
+        # الأجل يُوسم صراحة غير متداول، والاسم وحده لم يعد يحكم.
         ChartOfAccount.objects.create(
-            company=self.company, code="2400", name_ar="قروض بنكية طويلة الأجل", kind=ChartOfAccount.Kind.LIABILITY
+            company=self.company,
+            code="2400",
+            name_ar="قروض بنكية طويلة الأجل",
+            kind=ChartOfAccount.Kind.LIABILITY,
+            term=ChartOfAccount.Term.NON_CURRENT,
         )
         self.date_from = datetime.date(2026, 1, 1)
         self.date_to = datetime.date(2026, 1, 31)

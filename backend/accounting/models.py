@@ -45,6 +45,17 @@ class ChartOfAccount(models.Model):
     # دورُه رقابي يُسجَّل تحذيرًا في سجل التدقيق (انظر post_journal).
     control_role = models.CharField("الدور الرقابي", max_length=64, blank=True, default="")
 
+    class Term(models.TextChoices):
+        INHERIT = "", "يورث من الحساب الأب"
+        CURRENT = "current", "متداول"
+        NON_CURRENT = "non_current", "غير متداول"
+
+    # التصنيف الزمني (متداول/غير متداول): يحكم فصل الخصوم في النسب
+    # المالية (النسبة الجارية والسريعة والمديونية) وفي تصنيف التدفقات
+    # التمويلية. الفراغ يعني الوراثة من الأب، والجذر بلا تصنيف متداول —
+    # فما يُستحق خلال سنة هو الأصل، وما خالفه يُوسم صراحة.
+    term = models.CharField("التصنيف الزمني", max_length=16, choices=Term.choices, blank=True, default="")
+
     class Meta:
         verbose_name = "حساب"
         verbose_name_plural = "دليل الحسابات"

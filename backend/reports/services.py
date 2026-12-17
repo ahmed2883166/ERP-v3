@@ -170,7 +170,10 @@ def _account_section_map(company):
     """
     from accounting.models import ChartOfAccount
 
+    from accounting.services import resolve_account_terms
+
     accounts = list(ChartOfAccount.objects.filter(company=company).values("code", "parent__code", "name_ar", "kind"))
+    terms = resolve_account_terms(company)
     parent_of = {a["code"]: a["parent__code"] for a in accounts}
     section_of = {}
     for a in accounts:
@@ -184,7 +187,9 @@ def _account_section_map(company):
             section_of[code] = "investing"
         elif chain & FINANCING_CODES or chain & FINANCING_LIABILITY_CODES:
             section_of[code] = "financing"
-        elif a["kind"] == "liability" and "قرض" in (a["name_ar"] or ""):
+        elif a["kind"] == "liability" and terms.get(code) == "non_current":
+            # قرض طويل الأجل تمويلي: سحبه وسداد أصله ليسا تشغيليين.
+            # التصنيف من الحقل (متداول/غير متداول) لا من الاسم.
             section_of[code] = "financing"
         else:
             section_of[code] = "operating"
@@ -3141,7 +3146,9 @@ def _ratio_components(company, date_from, date_to, branch=None):
     _accounts = list(_CoA.objects.filter(company=company).values("code", "parent__code", "kind", "name_ar"))
     _parents = {a["code"]: a["parent__code"] for a in _accounts}
     _kinds = {a["code"]: a["kind"] for a in _accounts}
-    _names = {a["code"]: a["name_ar"] for a in _accounts}
+    from accounting.services import resolve_account_terms as _resolve_terms
+
+    _terms = _resolve_terms(company)
 
     def _is_current_asset(code):
         if _kinds.get(code) != "asset":
@@ -3154,24 +3161,16 @@ def _ratio_components(company, date_from, date_to, branch=None):
         return True
 
     def _is_non_current_liability(code):
-        """خصم غير متداول: التزام طويل الأجل — حساب التزام اسمه «قرض» أو
-        تابع لحساب قرض (بنفس تصنيف التدفقات التمويلية). كل خصم آخر
-        متداول، فالنسبة الجارية تبقى معناها: ما يُستحق خلال سنة.
+        """خصم غير متداول: حساب التزام مصنّفه «غير متداول».
 
-        التصنيف بالاسم **مؤقت (١٧ ديسمبر ٢٠٢٦)**: دليل الحسابات
-        (ChartOfAccount) لا يحمل حقل تصنيف (متداول/غير متداول) ولا نوع
-        التزام، ولا يُصنَّف بكود الحساب لأن الترقيم يختلف من شركة لأخرى.
-        حين يُضاف حقل تصنيف للحساب يُقرأ منه هنا بدل الاسم."""
+        التصنيف من حقل `ChartOfAccount.term` (متداول/غير متداول، يورث من
+        الأب) لا من الاسم: «قرض قصير الأجل» كان يُقرأ غير متداول لمجرد
+        وجود «قرض» في اسمه، وقرض طويل الأجل باسم آخر كان يُقرأ متداولًا.
+        كل خصم بلا تصنيف متداول، فالنسبة الجارية تبقى معناها: ما يُستحق
+        خلال سنة."""
         if _kinds.get(code) != "liability":
             return False
-        node, seen = code, set()
-        while node and node not in seen:
-            name = _names.get(node) or ""
-            if "قرض" in name or "قروض" in name:
-                return True
-            seen.add(node)
-            node = _parents.get(node)
-        return False
+        return _terms.get(code) == "non_current"
 
     def _root_and_descendants(roots, balances):
         """مجموع أرصدة جذور وحساباتها التابعة في أي عمق (مثل 1101 تحت

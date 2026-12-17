@@ -59,6 +59,14 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             kind = attrs.get("kind", getattr(self.instance, "kind", None))
             if parent is not None and kind and parent.kind != kind:
                 raise serializers.ValidationError({"kind": "نوع الحساب الفرعي لازم يطابق نوع الحساب الأب."})
+        # التصنيف الزمني (متداول/غير متداول) يخص حسابات الميزانية وحدها:
+        # تصنيف حساب إيراد أو مصروف غير متداول لا معنى له ويُلبس التقارير.
+        term = attrs.get("term", getattr(self.instance, "term", ""))
+        kind_now = attrs.get("kind", getattr(self.instance, "kind", None))
+        if term and kind_now not in ("asset", "liability"):
+            raise serializers.ValidationError(
+                {"term": "التصنيف الزمني (متداول/غير متداول) لحسابات الأصول والخصوم فقط."}
+            )
         return attrs
 
     def validate_parent(self, value):
@@ -77,7 +85,7 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     class Meta:
         model = ChartOfAccount
-        fields = ["id", "company", "code", "name_ar", "name_en", "kind", "parent", "is_active"]
+        fields = ["id", "company", "code", "name_ar", "name_en", "kind", "parent", "is_active", "term"]
         read_only_fields = ["company"]
 
 

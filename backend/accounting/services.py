@@ -428,6 +428,31 @@ def seed_default_chart(company: Company):
     return ChartOfAccount.objects.filter(company=company)
 
 
+def resolve_account_terms(company) -> dict:
+    """التصنيف الزمني الفعّال لكل حساب: «current» أو «non_current».
+
+    الحقل على الحساب يورث من الأب (الفراغ = يورث)، والجذر بلا تصنيف
+    متداول. التصنيف بالحقل لا بالاسم: حساب «قرض قصير الأجل» كان يُقرأ
+    غير متداول لمجرد أن في اسمه «قرض»، وقرض طويل الأجل باسم آخر كان
+    يُقرأ متداولًا.
+    """
+    rows = list(ChartOfAccount.objects.filter(company=company).values("code", "parent__code", "term"))
+    parent_of = {r["code"]: r["parent__code"] for r in rows}
+    own = {r["code"]: (r["term"] or "") for r in rows}
+    resolved = {}
+    for code in own:
+        node, seen = code, set()
+        term = ""
+        while node and node not in seen:
+            if own.get(node):
+                term = own[node]
+                break
+            seen.add(node)
+            node = parent_of.get(node)
+        resolved[code] = term or "current"
+    return resolved
+
+
 def get_account(company: Company, code: str) -> ChartOfAccount:
     """حساب بالكود — يرفع خطأ واضحًا إن لم يوجد."""
     try:

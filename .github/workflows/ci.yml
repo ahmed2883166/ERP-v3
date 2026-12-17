@@ -96,7 +96,7 @@ jobs:
         include:
           - shard: 1
             # retail
-            apps: "retail"
+            apps: "retail cartrade"
           - shard: 2
             # assets partners budgets services
             apps: "assets partners budgets services"

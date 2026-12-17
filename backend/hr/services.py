@@ -2815,6 +2815,23 @@ def _half_then_full_months(years) -> Decimal:
     return min(years, Decimal("5")) * Decimal("0.5") + max(years - Decimal("5"), Decimal("0"))
 
 
+def company_retirement_age(company) -> int:
+    """سن التقاعد المعتمد في قواعد الشركة السارية (60 أو 61).
+
+    السن قرار لكل شركة في مجموعة قواعدها؛ الرجوع لرقم ثابت كان يتجاهل
+    ما يضبطه العميل ويحسب المكافأة على سن غير سنه. بلا قواعد مسجّلة
+    يبقى الافتراضي 60 (نفس افتراضي PayrollRuleSet).
+    """
+    from .models import PayrollRuleSet
+
+    rule_set = (
+        PayrollRuleSet.objects.filter(company_id=getattr(company, "pk", company), is_active=True)
+        .order_by("-effective_from", "-id")
+        .first()
+    )
+    return int(rule_set.retirement_age) if rule_set is not None else 60
+
+
 def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> dict:
     """مكافأة نهاية الخدمة حسب دولة الشركة وسبب الانتهاء، على آخر راتب.
 
@@ -2825,11 +2842,12 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
 
     مصر (قانون العمل 14/2025): لا مكافأة عامة لكل انتهاء. الاستقالة
     وانتهاء العقد: لا مكافأة قانونية. المعاش: م172 — نصف/شهر كامل
-    عن مدة العمل بعد سن الستين فقط (تحتاج تاريخ ميلاد). إنهاء صاحب
+    عن مدة العمل بعد سن التقاعد المعتمد في قواعد الشركة فقط (تحتاج
+    تاريخ ميلاد). إنهاء صاحب
     العمل لعقد محدد المدة زادت مدته على 5 سنوات: م154 — شهر عن كل
     سنة. تعويض الإنهاء غير المشروع (م165) ومهلة الإخطار ليسا
     مكافأة ولا يدخلان هنا. بلا سبب (تقدير/استحقاق سنوي): السعودية
-    بالمكافأة الكاملة، ومصر باستحقاق ما بعد الستين فقط.
+    بالمكافأة الكاملة، ومصر باستحقاق ما بعد سن التقاعد فقط.
 
     سجل فقط — لا ترحّل قيدًا ولا تصرف تلقائيًا.
     """
@@ -2866,21 +2884,28 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
     elif reason == "termination":
         months = Decimal("0")
         rule = "مصر قانون 14/2025: لا مكافأة عامة؛ تعويض الإنهاء غير المشروع (م165) ومهلة الإخطار خارج المكافأة"
-    else:  # retirement أو تقدير بلا سبب: استحقاق ما بعد الستين (م172)
+    else:  # retirement أو تقدير بلا سبب: استحقاق ما بعد سن التقاعد (م172)
         birth = employee.birth_date
         if isinstance(birth, str):
             birth = date.fromisoformat(birth)
+        retirement_age = company_retirement_age(employee.company)
         if birth is None:
             months = Decimal("0")
-            rule = "مصر قانون 14/2025 م172: المكافأة عن مدة ما بعد الستين فقط — تاريخ الميلاد غير مسجل"
+            rule = (
+                "مصر قانون 14/2025 م172: المكافأة عن مدة ما بعد سن التقاعد فقط "
+                f"({retirement_age} سنة حسب قواعد الشركة) — تاريخ الميلاد غير مسجل"
+            )
         else:
             try:
-                sixtieth = birth.replace(year=birth.year + 60)
+                retired_on = birth.replace(year=birth.year + retirement_age)
             except ValueError:
-                sixtieth = birth.replace(year=birth.year + 60, day=28)
-            post60_years = _service_years(max(hire, sixtieth), end_date)
-            months = _half_then_full_months(post60_years)
-            rule = "مصر قانون 14/2025 م172: نصف شهر لأول 5 سنوات بعد الستين ثم شهر كامل"
+                retired_on = birth.replace(year=birth.year + retirement_age, day=28)
+            post_retirement_years = _service_years(max(hire, retired_on), end_date)
+            months = _half_then_full_months(post_retirement_years)
+            rule = (
+                f"مصر قانون 14/2025 م172: نصف شهر لأول 5 سنوات بعد سن التقاعد "
+                f"({retirement_age} سنة حسب قواعد الشركة) ثم شهر كامل"
+            )
     salary = Decimal(str(salary if salary is not None else (employee.basic_salary or "0")))
     amount = (salary * months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return {

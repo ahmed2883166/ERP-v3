@@ -512,6 +512,21 @@ def _month_end(year: int, month: int) -> date:
     return date(year, month, calendar.monthrange(year, month)[1])
 
 
+def _assert_not_future_month(year: int, month: int, *, label: str = "") -> None:
+    """يرفض شهرًا لم يأتِ بعد (أبعد من شهر اليوم) في العمليات المؤرخة بالشهر.
+
+    التاريخ الفعلي للمستند آخر يوم في شهره؛ ترحيله قبل بداية الشهر يعني
+    قيدًا بتاريخ مستقبلي يؤثر في أرصدة لم تحدث. شهر اليوم الحالي مسموح:
+    قسطه واقع في هذا الشهر وإن كان تاريخ القيد آخر يومه.
+    """
+    today = timezone.localdate()
+    if (year, month) > (today.year, today.month):
+        raise ValidationError(
+            f"شهر {year}-{month:02d} لم يأتِ بعد — {label or 'العملية'} تتم في شهرها، "
+            "ولا تُرحَّل بتاريخ مستقبلي. اختر الشهر الجاري أو شهرًا سابقًا."
+        )
+
+
 def _validate_year_month(year, month) -> tuple[int, int]:
     """تحقق صريح من السنة والشهر قبل أي استهلاك.
 
@@ -551,6 +566,10 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
     if locked.status == Prepayment.Status.COMPLETED:
         raise ValidationError("المصروف المقدم مكتمل الاستهلاك بالفعل.")
     year, month = _validate_year_month(year, month)
+    # شهر مستقبلي مرفوض: الاستهلاك واقع في شهره، وترحيله قبل بدايته يرحّل
+    # قيدًا بتاريخ لم يأتِ بعد ويخفض المتبقي عن غير حقه. شهر التشغيل
+    # الحالي مسموح (تاريخ قيده آخر الشهر — استحقاق شهره لا المستقبل).
+    _assert_not_future_month(year, month, label="استهلاك المصروف المقدم")
     # حتى لو سُجّل المقدم قديمًا ببداية سابقة لتاريخ التسجيل: لا قسط
     # لشهر قبل شهر record_date (القيد يسبق حركة الدفع).
     if (year, month) < (locked.record_date.year, locked.record_date.month):
@@ -622,6 +641,8 @@ def run_amortization(company, year, month, user=None, *, branch=None):
     داخل النطاق كما في القوائم.
     """
     year, month = _validate_year_month(year, month)
+    # تشغيل شهر مستقبلي مرفوض من أصله: كل أقساطه ستُرحّل بتاريخ لم يأتِ بعد.
+    _assert_not_future_month(year, month, label="تشغيل استهلاك المصروفات المقدمة")
     prepayments = Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE)
     if branch is not None:
         prepayments = prepayments.filter(Q(treasury_account__branch=branch) | Q(treasury_account__branch__isnull=True))

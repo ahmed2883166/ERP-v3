@@ -22,32 +22,35 @@ ORDERS_URL = "/api/restaurant/orders/"
 
 
 class RestaurantOrderIntegrityTests(TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         company = create_company_with_setup(name="شركة المطعم ٤")
         seed_default_chart(company)
         activate_core_modules(company)
         activate_activity(company, "restaurant")
         roles = seed_default_roles(company)
-        self.branch = company.branches.filter(is_main=True).first()
-        self.company = company
-        self.user = User.objects.create_user(
+        cls.branch = company.branches.filter(is_main=True).first()
+        cls.company = company
+        cls.user = User.objects.create_user(
             username="rst_integrity_admin",
             password="x",
             role=User.Role.ADMIN,
             company=company,
-            branch=self.branch,
+            branch=cls.branch,
         )
-        assign_role(self.user, roles["admin"], company, self.branch)
+        assign_role(cls.user, roles["admin"], company, cls.branch)
         TreasuryAccount.objects.create(
             company=company,
             name="خزينة المطعم",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(company, "1000"),
-            branch=self.branch,
+            branch=cls.branch,
         )
+        cls.audit = AuditLog.objects.filter(resource_type="restaurant_order")
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.audit = AuditLog.objects.filter(resource_type="restaurant_order")
 
     def _paid_order(self, table="31"):
         resp = self.client.post(

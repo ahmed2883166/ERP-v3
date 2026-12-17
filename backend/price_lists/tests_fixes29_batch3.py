@@ -12,17 +12,18 @@ from retail.tests import make_company
 
 
 class PriceListValidationTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="PL-1",
             purchase_price=Decimal("10"),
             sale_price=Decimal("20"),
             tax_rate=Decimal("0"),
         )
-        self.list = PriceList.objects.create(company=self.company, name="قائمة", kind=PriceList.Kind.SALE)
+        cls.list = PriceList.objects.create(company=cls.company, name="قائمة", kind=PriceList.Kind.SALE)
 
     def _request(self):
         request = RequestFactory().post("/api/price_lists/lists/")
@@ -86,22 +87,23 @@ class PriceListValidationTests(TestCase):
 
 
 class PriceResolutionQuantityTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="PL-2",
             purchase_price=Decimal("10"),
             sale_price=Decimal("20"),
             tax_rate=Decimal("0"),
         )
-        self.list = PriceList.objects.create(company=self.company, name="قائمة", kind=PriceList.Kind.SALE)
+        cls.list = PriceList.objects.create(company=cls.company, name="قائمة", kind=PriceList.Kind.SALE)
         PriceListLine.objects.create(
-            price_list=self.list, product=self.product, price=Decimal("100"), min_quantity=Decimal("1")
+            price_list=cls.list, product=cls.product, price=Decimal("100"), min_quantity=Decimal("1")
         )
         PriceListLine.objects.create(
-            price_list=self.list, product=self.product, price=Decimal("90"), min_quantity=Decimal("10")
+            price_list=cls.list, product=cls.product, price=Decimal("90"), min_quantity=Decimal("10")
         )
 
     def test_quantity_zero_uses_the_zero_band_not_one(self):

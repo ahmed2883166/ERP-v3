@@ -10,11 +10,12 @@ from modules.tests import make_company
 
 
 class ScheduledPriceLineTests(TestCase):
-    def setUp(self):
-        self.company, self.user = make_company()
-        self.list = PriceList.objects.create(company=self.company, name="قائمة البيع")
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company()
+        cls.list = PriceList.objects.create(company=cls.company, name="قائمة البيع")
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف",
             sku="PL-1",
             purchase_price=Decimal("10"),

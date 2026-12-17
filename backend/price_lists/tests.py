@@ -12,25 +12,26 @@ from retail.tests import make_company
 
 
 class PriceListTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.product = Product.objects.create(
-            company=self.company,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.sale_default = PriceList.objects.create(
-            company=self.company,
+        cls.sale_default = PriceList.objects.create(
+            company=cls.company,
             name="بيع افتراضية",
             kind=PriceList.Kind.SALE,
             is_default=True,
         )
         PriceListLine.objects.create(
-            price_list=self.sale_default,
-            product=self.product,
+            price_list=cls.sale_default,
+            product=cls.product,
             price=Decimal("90"),
         )
 
@@ -117,26 +118,30 @@ class PriceListTests(TestCase):
 
 
 class PriceListApiTests(TestCase):
-    def setUp(self):
-        from rest_framework.test import APIClient
+    @classmethod
+    def setUpTestData(cls):
 
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف أ",
             sku="A1",
             purchase_price=Decimal("50"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.plist = PriceList.objects.create(
-            company=self.company,
+        cls.plist = PriceList.objects.create(
+            company=cls.company,
             name="بيع",
             kind=PriceList.Kind.SALE,
             is_default=True,
         )
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def test_add_and_delete_line_via_api(self):
         resp = self.client.post(
@@ -226,39 +231,43 @@ class ResolvePriceForInvoiceScreenTests(TestCase):
     وبمعرّف العميل، فيرجع نفس السعر الذي يحسبه الترحيل.
     """
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from partners.models import Customer
-        from rest_framework.test import APIClient
 
-        self.company, self.branch, self.user = make_company()
-        self.client = APIClient()
-        self.client.force_authenticate(user=self.user)
-        self.product = Product.objects.create(
-            company=self.company,
+        cls.company, cls.branch, cls.user = make_company()
+        cls.product = Product.objects.create(
+            company=cls.company,
             name="صنف خاص",
             sku="SP1",
             purchase_price=Decimal("40"),
             sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
-        self.default_list = PriceList.objects.create(
-            company=self.company,
+        cls.default_list = PriceList.objects.create(
+            company=cls.company,
             name="بيع افتراضية",
             kind=PriceList.Kind.SALE,
             is_default=True,
         )
-        PriceListLine.objects.create(price_list=self.default_list, product=self.product, price=Decimal("90"))
-        self.customer_list = PriceList.objects.create(
-            company=self.company,
+        PriceListLine.objects.create(price_list=cls.default_list, product=cls.product, price=Decimal("90"))
+        cls.customer_list = PriceList.objects.create(
+            company=cls.company,
             name="قائمة العميل",
             kind=PriceList.Kind.SALE,
         )
-        PriceListLine.objects.create(price_list=self.customer_list, product=self.product, price=Decimal("75"))
-        self.customer = Customer.objects.create(
-            company=self.company,
+        PriceListLine.objects.create(price_list=cls.customer_list, product=cls.product, price=Decimal("75"))
+        cls.customer = Customer.objects.create(
+            company=cls.company,
             name="عميل بسعر خاص",
-            price_list=self.customer_list,
+            price_list=cls.customer_list,
         )
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
 
     def _resolve(self, query):
         return self.client.get(f"/api/price_lists/price-lists/resolve/?kind=SALE&product={self.product.pk}&{query}")

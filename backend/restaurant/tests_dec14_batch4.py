@@ -16,39 +16,42 @@ from treasury.models import TreasuryAccount
 
 
 class PaidOrderBranchTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name="شركة المطعم ٢")
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        activate_activity(self.company, "restaurant")
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.admin = User.objects.create_user(
-            username="admin-rest2", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة المطعم ٢")
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        activate_activity(cls.company, "restaurant")
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.admin = User.objects.create_user(
+            username="admin-rest2", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.admin, roles["admin"], self.company, self.branch)
+        assign_role(cls.admin, roles["admin"], cls.company, cls.branch)
         seed_permissions()
-        role = Role.objects.create(company=self.company, code="rest-pay", name_ar="طلبات مدفوعة", description="")
+        role = Role.objects.create(company=cls.company, code="rest-pay", name_ar="طلبات مدفوعة", description="")
         for permission in Permission.objects.filter(module__code="restaurant"):
             RolePermission.objects.create(role=role, permission=permission)
-        self.user = User.objects.create_user(
-            username="rest-pay", password="x", role=User.Role.SALES, company=self.company, branch=self.branch
+        cls.user = User.objects.create_user(
+            username="rest-pay", password="x", role=User.Role.SALES, company=cls.company, branch=cls.branch
         )
-        assign_role(self.user, role, self.company, self.branch)
+        assign_role(cls.user, role, cls.company, cls.branch)
+        TreasuryAccount.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            name="صندوق المطعم",
+            kind="CASH",
+            account=get_account(cls.company, "1000"),
+            opening_balance=Decimal("10000"),
+            current_balance=Decimal("10000"),
+        )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.admin_client = APIClient()
         self.admin_client.force_authenticate(user=self.admin)
-        TreasuryAccount.objects.create(
-            company=self.company,
-            branch=self.branch,
-            name="صندوق المطعم",
-            kind="CASH",
-            account=get_account(self.company, "1000"),
-            opening_balance=Decimal("10000"),
-            current_balance=Decimal("10000"),
-        )
 
     def test_paid_order_cannot_move_branch(self):
         resp = self.client.post(

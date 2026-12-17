@@ -124,6 +124,7 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             "purchasing/rfqs/new": "/api/purchasing/rfqs/",
             "purchasing/supplier-advances/new": "/api/purchasing/supplier-advances/",
             "reconciliation/new": "/api/reconciliation/reconciliations/",
+            "restaurant/orders/new": "/api/restaurant/orders/",
             "retail/adjustments/new": "/api/retail/adjustments/",
             "retail/customer-advances/new": "/api/retail/customer-advances/",
             "retail/delivery-notes/new": "/api/retail/delivery-notes/",

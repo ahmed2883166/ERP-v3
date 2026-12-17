@@ -73,7 +73,7 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const activities = useLoad<Activity[]>(() => apiGet<Activity[]>("/modules/activities/"), []);
+  const activities = useLoad<Activity[]>(() => apiGet<Activity[]>("/modules/activities/"), [], "/modules/activities/");
   const candidates = useLoad<EligibleManager[]>(
     () => apiGet<EligibleManager[]>("/core/companies/eligible-managers/"),
     [],
@@ -313,7 +313,7 @@ export default function CompaniesPage() {
   const { hasPerm, hasCompanyPerm } = usePermissions();
   const canEditCompany = Boolean(user?.is_superuser) || (hasPerm("core:manage") && hasCompanyPerm("core:manage"));
   const companyId = companyIdOf(user);
-  const companies = useLoad<Company[]>(() => apiGet<Company[]>("/core/companies/"), []);
+  const companies = useLoad<Company[]>(() => apiGet<Company[]>("/core/companies/"), [], "/core/companies/");
   const branches = useLoad<Branch[]>(
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
     [companyId],

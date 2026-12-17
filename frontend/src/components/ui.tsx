@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, type LinkProps } from "react-router-dom";
-import { apiDelete, apiGet, apiPatch, apiPost } from "../api";
+import { apiDelete, apiGet, apiPatch, apiPost, peekApiCache } from "../api";
 import { humanizeError } from "../errors";
 import { canCreateAt } from "../createPerm";
 import { usePermissions } from "../permissions";
@@ -310,17 +310,62 @@ export function onLoadError(listener: LoadErrorListener): () => void {
   };
 }
 
-export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
-  const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(true);
+/**
+ * cachePath: مسار apiGet الذي يقرأه هذا التحميل (اختياري).
+ *
+ * إن كان في الكاش قيمة صالحة له تبدأ الشاشة بها بلا وميض تحميل — الكاش
+ * المركزي (apiGet) يحتفظ بالقراءات 20 ثانية، لكن الشاشة كانت تبدأ دائمًا
+ * بـdata=null/loading=true فتُظهر هيكل التحميل ثم نفس البيانات فورًا
+ * (بند ٩٧). سياسة الكاش نفسها لم تتغيّر: لا عمر جديد ولا تفريغ جديد.
+ */
+/**
+ * رسالة واحدة لكل حالات «لا صلاحية» و«فشل تحميل» (بند ١٠٢).
+ *
+ * كانت أربعة أشكال لنفس المعنى: تنبيه أحمر بعد التوجيه، تحذير أصفر في
+ * حارس المسارات، نص عادي في النسخ الاحتياطي، ونص خافت في الاستيراد —
+ * فيظن المستخدم أن كل واحدة مشكلة مختلفة. اللون يحمل الدلالة وحدها:
+ * warning = ممنوع أو ناقص الصلاحية، danger = فشل حقيقي.
+ */
+export function Notice({
+  tone = "warning",
+  children,
+  action,
+}: {
+  tone?: "warning" | "danger";
+  children: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <div
+      className={tone === "danger" ? "error-box" : "alert alert-warning"}
+      role="alert"
+      style={{ marginBottom: "0.9rem" }}
+    >
+      <div>{children}</div>
+      {action}
+    </div>
+  );
+}
+
+export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = [], cachePath?: string | null) {
+  const cached = () => (cachePath ? peekApiCache<T>(cachePath) : undefined);
+  const [data, setData] = useState<T | null>(() => {
+    const hit = cached();
+    return hit === undefined ? null : hit;
+  });
+  const [loading, setLoading] = useState(() => cached() === undefined);
   const [error, setError] = useState<string | null>(null);
   // إعادة المحاولة بنفس الطلب: زر «إعادة المحاولة» في LoadError.
   const [nonce, setNonce] = useState(0);
   const retry = useCallback(() => setNonce((n) => n + 1), []);
   // eslint-disable-next-line react-hooks/exhaustive-deps
+  // أول تحميل: الحالة الابتدائية كافية (كاش أو تحميل). من التحميل الثاني
+  // (تغيّر deps) نُظهر التحميل لأن المعروض يخص طلبًا سابقًا.
+  const firstRun = useRef(true);
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    if (!firstRun.current) setLoading(true);
+    firstRun.current = false;
     loader()
       .then((d) => {
         if (alive) {

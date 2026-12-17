@@ -66,7 +66,7 @@ export default function PriceListsPage() {
     companyId,
     debouncedSearch,
     kind,
-  ]);
+  ], listUrl());
   const reload = async () => {
     lists.setData(await apiGet<PriceList[]>(listUrl()));
   };

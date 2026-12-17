@@ -43,7 +43,8 @@ function fmtCount(value: number | null | undefined): string {
 export default function PayslipsPage() {
   const { user } = useAuth();
   const { hasPerm, loading: permLoading } = usePermissions();
-  const canView = hasPerm("hr:view");
+  // بيانات الرواتب صلاحية مستقلة: hr:view_payroll لا hr:view (بند ١٠١).
+  const canView = hasPerm("hr:view_payroll");
   const companyId = companyIdOf(user);
 
   const [cycleId, setCycleId] = useState<number | null>(null);

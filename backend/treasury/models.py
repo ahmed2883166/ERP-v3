@@ -162,6 +162,18 @@ class TreasuryTransaction(models.Model):
         verbose_name="القيد",
         related_name="treasury_transaction",
     )
+    # مركز تكلفة الحركة (بند ٨٧): يُسند إلى سطر الحساب المقابل فقط إن كان
+    # حساب مصروفات تحليلية (6xxx) — نفس نطاق التقرير التحليلي في
+    # `post_journal`. حركة على مورد/عميل/أصل تبقى بلا مركز على القيد
+    # (ويُحفظ على المستند للعرض) بدل إسقاطه على سطر غير مصروف.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="treasury_transactions",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

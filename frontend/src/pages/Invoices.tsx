@@ -8,9 +8,11 @@ import {
   apiPost,
   apiPostNoBody,
   companyIdOf,
+  costCentersApi,
   fmtMoney,
   resolvePrice,
   type Branch,
+  type CostCenter,
   type Invoice,
   type Partner,
   type PaymentTerm,
@@ -156,6 +158,9 @@ export default function InvoicesPage() {
   const [whtRate, setWhtRate] = useState("");
   // قائمة أسعار (الحزمة ب): السعر يُحلّ منها عند اختيار المنتج.
   const [priceList, setPriceList] = useState("");
+  // مركز التكلفة (بند ٨٧): اختياري في الفاتورة، والخادم يفرضه إذا كانت
+  // الشركة تعمل بمراكز تكلفة إلزامية — فالحقل لازم يكون في الشاشة.
+  const [costCenter, setCostCenter] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([
     { product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
   ]);
@@ -229,6 +234,10 @@ export default function InvoicesPage() {
       apiGet<PriceList[]>(
         `/price_lists/price-lists/?company=${companyId}&kind=SALE`,
       ),
+    [companyId],
+  );
+  const costCenters = useLoad<CostCenter[]>(
+    () => costCentersApi.list(companyId ?? 0),
     [companyId],
   );
   const batches = useLoad<ProductBatch[]>(
@@ -376,6 +385,7 @@ export default function InvoicesPage() {
         // الخادم يرفض خصم المنبع على النقدي/البنكي؛ لا نرسله أصلًا.
         wht_rate: paymentMethod === "CREDIT" && whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
+        cost_center: costCenter ? Number(costCenter) : null,
         notes: notes.trim() || null,
         adjustments: adjustmentSelection.payload,
         lines: validLines.map((l) => ({
@@ -741,6 +751,22 @@ export default function InvoicesPage() {
                       {pl.target_display ? ` — ${pl.target_display}` : ""}
                     </option>
                   ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>مركز التكلفة</span>
+                <select
+                  value={costCenter}
+                  onChange={(e) => setCostCenter(e.target.value)}
+                >
+                  <option value="">— بدون مركز —</option>
+                  {(costCenters.data ?? [])
+                    .filter((c) => c.is_active)
+                    .map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.code} — {c.name}
+                      </option>
+                    ))}
                 </select>
               </label>
               <label className="field">

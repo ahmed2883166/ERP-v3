@@ -50,6 +50,10 @@ EFFECTIVE_STATUSES = (JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED)
 # قيود نظامية تاريخها داخل فترة إقرار مقدَّم بطبيعتها ولا تغيّر
 # أرقام الإقرار: تسويته نفسها، الإقفال، السنة المالية، الافتتاحي،
 # وإعادة التقييم. ما عداها يُمنع داخل فترة مقدَّمة (انظر post_journal).
+# مصادر قيود فاتورة البيع ومرتجعها: مركز التكلفة يُقبل على سطورها
+# الإيرادية (4xxx) والتكلفية (5xxx) لقياس الهامش لكل مركز.
+SALES_COST_CENTER_SOURCES = ("sales_invoice", "sales_return")
+
 FILED_PERIOD_EXEMPT_SOURCES = frozenset(
     {"vat_settlement", "vat_adjustment", "closing", "fiscal_year", "opening_entry", "revaluation"}
 )
@@ -1188,16 +1192,34 @@ def post_journal(
         elif isinstance(cost_center, CostCenter) and cost_center.company_id != company.pk:
             raise ValueError("مركز التكلفة لا ينتمي إلى هذه الشركة.")
         if cost_center is not None and check_cost_center:
-            # نطاق التقرير التحليلي نفسه (analytical_expenses): مصروفات
-            # 6xxx. سطر بمركز على حساب آخر لا يظهر في التقرير أبدًا،
-            # فقبوله يعني مركزًا يبدو مسندًا ولا يُحتسب — يُرفض صراحةً.
-            if account.kind != ChartOfAccount.Kind.EXPENSE or not account.code.startswith("6"):
+            # نطاق التقرير التحليلي نفسه: مصروفات 6xxx لكل المستندات.
+            # وفاتورة البيع/مرتجعها وحدهم يوسّعان النطاق إلى جنبَي قائمة
+            # الدخل — الإيراد (4xxx) وتكلفة المبيعات (5xxx) — ليُحسب
+            # الهامش لكل مركز تكلفة، لا المصروف وحده.
+            expense_line = account.kind == ChartOfAccount.Kind.EXPENSE and account.code.startswith("6")
+            income_statement_side = source_type in SALES_COST_CENTER_SOURCES and account.code.startswith(("4", "5"))
+            if not (expense_line or income_statement_side):
                 raise ValueError(
-                    f"مركز التكلفة يُسند إلى سطور حسابات المصروفات التحليلية (6xxx) فقط — "
-                    f"الحساب {account.code} ليس من حسابات المصروفات."
+                    f"مركز التكلفة يُسند إلى سطور المصروفات التحليلية (6xxx)، ولجنبَي قائمة الدخل "
+                    f"(4xxx/5xxx) في فاتورة البيع ومرتجعها فقط — الحساب {account.code} خارج النطاق."
                 )
             if not cost_center.is_active:
                 raise ValueError(f"مركز التكلفة {cost_center.code} معطّل — لا يُرحَّل عليه قيد جديد.")
+        elif check_cost_center and source_type == "":
+            # إعداد الشركة «مركز التكلفة إلزامي على المصروف» كان يفرضه على
+            # المستندات فقط؛ القيد اليدوي على 6xxx بلا مركز كان يمرّ
+            # والإعداد مفعّل، فيبقى الإعداد بلا أثر على القيود اليدوية.
+            from cost_centers.services import require_cost_center
+
+            if (
+                require_cost_center(company)
+                and account.kind == ChartOfAccount.Kind.EXPENSE
+                and account.code.startswith("6")
+            ):
+                raise ValueError(
+                    f"مركز التكلفة مطلوب — الشركة تُلزم بمركز تكلفة على المصروف، "
+                    f"والحساب {account.code} حساب مصروف تحليلي."
+                )
         line_branch = raw.get("branch", branch)
         if line_branch is not None and not isinstance(line_branch, Branch):
             if isinstance(line_branch, int) and not isinstance(line_branch, bool):

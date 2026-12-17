@@ -5051,8 +5051,18 @@ def analytical_expenses(company, date_from, date_to, cost_center=None, branch=No
     lines = (
         effective_journal_lines(company)
         .filter(
-            account__kind=ChartOfAccount.Kind.EXPENSE,
-            account__code__startswith="6",
+            Q(account__kind=ChartOfAccount.Kind.EXPENSE, account__code__startswith="6")
+            # جنبا قائمة الدخل في فاتورة البيع/مرتجعها: الإيراد (4xxx)
+            # وتكلفة المبيعات (5xxx) — بهما يصير لكل مركز تكلفة هامش
+            # (إيراد − تكلفة) لا مصروف فقط.
+            | Q(
+                entry__source_type__in=("sales_invoice", "sales_return"),
+                account__code__startswith="4",
+            )
+            | Q(
+                entry__source_type__in=("sales_invoice", "sales_return"),
+                account__code__startswith="5",
+            ),
             entry__entry_date__gte=date_from,
             entry__entry_date__lte=date_to,
         )
@@ -5071,8 +5081,19 @@ def analytical_expenses(company, date_from, date_to, cost_center=None, branch=No
                 "center": line.cost_center,
                 "accounts": {},
                 "total": Decimal("0"),
+                "revenue": Decimal("0"),
+                "cost": Decimal("0"),
             },
         )
+        code = line.account.code
+        # جنبا قائمة الدخل يُجمعان منفصلين عن المصروفات: الإيراد دائن
+        # (موجب)، التكلفة مدينة (موجبة)، والهامش = الإيراد − التكلفة.
+        if code.startswith("4"):
+            bucket["revenue"] += (line.credit - line.debit).quantize(CENT, rounding=ROUND_HALF_UP)
+            continue
+        if code.startswith("5"):
+            bucket["cost"] += (line.debit - line.credit).quantize(CENT, rounding=ROUND_HALF_UP)
+            continue
         net = (line.debit - line.credit).quantize(CENT, rounding=ROUND_HALF_UP)
         acc = bucket["accounts"].setdefault(
             line.account.code,
@@ -5097,6 +5118,9 @@ def analytical_expenses(company, date_from, date_to, cost_center=None, branch=No
                 "code": center.code if center else None,
                 "name": center.name if center else "بدون مركز تكلفة",
                 "total": _money(bucket["total"]),
+                "revenue": _money(bucket["revenue"]),
+                "cost": _money(bucket["cost"]),
+                "margin": _money(bucket["revenue"] - bucket["cost"]),
                 "accounts": [
                     {"code": a["code"], "name": a["name"], "amount": _money(a["amount"])}
                     for a in sorted(bucket["accounts"].values(), key=lambda x: x["code"])

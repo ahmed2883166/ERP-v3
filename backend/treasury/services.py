@@ -375,6 +375,7 @@ def post_treasury_transaction(
     branch=None,
     journal_source_type=None,
     journal_source_id=None,
+    cost_center=None,
 ) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
@@ -446,6 +447,7 @@ def post_treasury_transaction(
         description=description,
         counterpart_account=counterpart,
         created_by=created_by,
+        cost_center=cost_center,
     )
     posted = _execute_treasury_posting(
         txn,
@@ -564,6 +566,20 @@ def _execute_treasury_posting(
     else:
         lines = list(counterpart_lines or [{"account": counterpart, "debit": amount, "credit": Decimal("0")}])
         lines.append({"account": locked.account, "debit": Decimal("0"), "credit": amount})
+    # مركز تكلفة الحركة يُسند إلى سطر الحساب المقابل وحده، وفقط إن كان
+    # حساب مصروفات تحليلية (6xxx) — نطاق التقرير التحليلي نفسه؛ أي سطر
+    # آخر يُرفض في post_journal فيسقط القيد كله (بند ٨٧). متحفظ: لو مش
+    # متأكد إنه مصروف، ما ياخدش المركز.
+    if txn.cost_center_id:
+        from accounting.models import ChartOfAccount
+
+        for line in lines:
+            account = line.get("account")
+            code = getattr(account, "code", None)
+            kind_attr = getattr(account, "kind", None)
+            if code and str(code).startswith("6") and kind_attr == ChartOfAccount.Kind.EXPENSE:
+                line["cost_center"] = txn.cost_center
+                break
 
     confirmed_negative = None
     # الفحص على رصيد الأستاذ حتى تاريخ الحركة نفسها لا حتى اليوم: صرف

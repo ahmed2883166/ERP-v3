@@ -6,6 +6,9 @@ from .models import TaxFilingRecord, TaxFilingSetting
 
 
 class TaxFilingSettingSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # مدى صريح على مستوى الواجهة: رسالة 400 مفهومة بدل قلم صامت في الحساب.
+    due_day = serializers.IntegerField(min_value=1, max_value=28, required=False)
+
     class Meta:
         model = TaxFilingSetting
         fields = ["id", "company", "frequency", "due_day", "enabled", "updated_at"]

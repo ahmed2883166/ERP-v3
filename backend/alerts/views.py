@@ -104,8 +104,15 @@ class TaxFilingSettingViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScope
     }
 
     def perform_create(self, serializer):
+        from rest_framework.exceptions import ValidationError
+
         self.assert_company_wide_write("إنشاء تقويم ضريبي")
-        setting = serializer.save(company=self.get_company())
+        company = self.get_company()
+        # إعداد واحد لكل شركة (OneToOne): الصف الثاني كان يرمي IntegrityError
+        # ويخرج 500 في الإنتاج (تقرير 16 ديسمبر، البند ٩٤).
+        if company is not None and TaxFilingSetting.objects.filter(company=company).exists():
+            raise ValidationError({"detail": "يوجد تقويم ضريبي لهذه الشركة بالفعل — عدّله بدل إنشاء تقويم ثانٍ."})
+        setting = serializer.save(company=company)
         self.log_audit("create", setting)
 
     def perform_update(self, serializer):

@@ -6,6 +6,7 @@
 """
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 
@@ -27,7 +28,13 @@ class TaxFilingSetting(models.Model):
         related_name="tax_filing_setting",
     )
     frequency = models.CharField("الدورية", max_length=16, choices=Frequency.choices, default=Frequency.MONTHLY)
-    due_day = models.PositiveIntegerField("يوم الاستحقاق من شهر الاستحقاق", default=15)
+    # الحد 1..28: الحساب كان يقلم أي قيمة أعلى إلى 28 بصمت، فيُحفظ 31 ويُستعمل 28
+    # (تقرير 16 ديسمبر، البند ٩٤). الآن تُرفض القيمة خارج المدى برسالة واضحة.
+    due_day = models.PositiveIntegerField(
+        "يوم الاستحقاق من شهر الاستحقاق",
+        default=15,
+        validators=[MinValueValidator(1), MaxValueValidator(28)],
+    )
     enabled = models.BooleanField("مفعّل", default=True)
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 

@@ -315,7 +315,10 @@ class TaxSettingsCacheTests(TestCase):
     def test_delete_clears_cached_periods(self):
         setting_id = self._periods()["setting"]["id"]
         resp = self.client.put(
-            f"/api/alerts/tax-settings/save/{self.qs}", {"frequency": "annual", "due_day": 30}, format="json"
+            # 28: أقصى يوم استحقاق مسموح (البند ٩٤) — القيمة هنا لاختبار الكاش لا للحد.
+            f"/api/alerts/tax-settings/save/{self.qs}",
+            {"frequency": "annual", "due_day": 28},
+            format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         # إعادة تخزين الفترات بالإعداد السنوي ثم حذف الإعداد.

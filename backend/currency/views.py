@@ -103,11 +103,28 @@ class ExchangeRateViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mo
         self._log_rate_change("create", instance)
 
     def perform_update(self, serializer):
+        from rest_framework import serializers as drf_serializers
+
+        from .services import assert_exchange_rate_editable
+
+        # سعر اعتمدت عليه إعادة تقييم أو مطابقة مكتملة تاريخي لا يُعدّل.
+        try:
+            assert_exchange_rate_editable(serializer.instance)
+        except ValueError as exc:
+            raise drf_serializers.ValidationError(str(exc)) from None
         before = audit_values(serializer.instance, self.audit_fields)
         instance = serializer.save()
         self._log_rate_change("update", instance, before=before)
 
     def perform_destroy(self, instance):
+        from rest_framework import serializers as drf_serializers
+
+        from .services import assert_exchange_rate_editable
+
+        try:
+            assert_exchange_rate_editable(instance, deleting=True)
+        except ValueError as exc:
+            raise drf_serializers.ValidationError(str(exc)) from None
         self._log_rate_change("delete", instance)
         instance.delete()
 

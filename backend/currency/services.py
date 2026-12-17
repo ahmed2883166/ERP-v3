@@ -49,6 +49,60 @@ def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def exchange_rate_usage(rate) -> dict:
+    """هل اعتمد شيء مُرحّل على سعر الصرف هذا؟
+
+    - إعادة تقييم عملة مرحّلة بتاريخ ≥ تاريخ السعر: السعر هو أساسها،
+      فتعديله يجعل المعاينة التالية تحسب فرقًا تصحيحيًا غير مقصود.
+    - مطابقة بنكية مكتملة لحساب بعملة السعر في شهر ≥ شهر السعر: تحويل
+      الافتتاحي يُقرأ من جدول الأسعار وقت العرض، فتعديله يغيّر لقطة
+      مكتملة بأثر رجعي.
+    """
+    from reconciliation.models import BankReconciliation
+
+    from .models import FxInvoiceRevaluation
+
+    revaluations = FxInvoiceRevaluation.objects.filter(
+        company=rate.company,
+        currency=rate.currency,
+        status=FxInvoiceRevaluation.Status.POSTED,
+        as_of_date__gte=rate.rate_date,
+    ).count()
+    reconciliations = (
+        BankReconciliation.objects.filter(
+            company=rate.company,
+            status=BankReconciliation.Status.COMPLETED,
+            treasury_account__currency=rate.currency,
+        )
+        .filter(Q(year__gt=rate.rate_date.year) | Q(year=rate.rate_date.year, month__gte=rate.rate_date.month))
+        .count()
+    )
+    return {"revaluations": revaluations, "reconciliations": reconciliations}
+
+
+def assert_exchange_rate_editable(rate, *, deleting=False):
+    """سعر صرف اعتمدت عليه إعادة تقييم أو مطابقة مكتملة لا يُعدّل ولا يُحذف.
+
+    السعر تاريخي: كل ما حُسب به صار لقطة معتمدة. تعديله بأثر رجعي يغيّر
+    تحويلات لاحقة ومطابقات مكتملة بلا قيد ولا أثر ظاهر. البديل الصحيح
+    إدخال سعر جديد بتاريخ لاحق، لا تعديل القديم.
+    """
+    usage = exchange_rate_usage(rate)
+    if not (usage["revaluations"] or usage["reconciliations"]):
+        return
+    parts = []
+    if usage["revaluations"]:
+        parts.append(f"{usage['revaluations']} إعادة تقييم عملة مرحّلة")
+    if usage["reconciliations"]:
+        parts.append(f"{usage['reconciliations']} مطابقة بنكية مكتملة")
+    where = " و".join(parts)
+    verb = "لا يُحذف" if deleting else "لا يُعدّل"
+    raise ValueError(
+        f"سعر صرف {rate.currency.code} بتاريخ {fmt_date_ar(rate.rate_date)} اعتمدت عليه {where} — {verb} بأثر رجعي: "
+        "التعديل يغيّر تحويلات ومطابقات معتمدة بلا قيد. أدخل سعرًا جديدًا بتاريخ لاحق بدل تعديل القديم."
+    )
+
+
 def get_rate_for_date(company: Company, currency: Currency, on_date):
     """سعر الصرف الفعّال في تاريخ: أحدث سعر بتاريخ ≤ التاريخ، أو None."""
     if currency.pk == company.currency_id:

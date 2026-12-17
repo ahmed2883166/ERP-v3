@@ -777,14 +777,17 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     بفرعها؛ الرصيد الافتتاحي على مستوى الشركة بلا فرع فيُستبعد من
     أعمار فرع واحد ويظهر في «كل الفروع» فقط.
     """
+    from retail.services import _invoice_active_as_of_q
+
     invoices = list(
         SalesInvoice.objects.filter(
             company=company,
-            status=SalesInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
             **({"branch": branch} if branch is not None else {}),
         )
+        .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
         .select_related("customer")
+        .distinct()
         .order_by("invoice_date", "id")
     )
     # الأرصدة بالقيمة الدفترية (لا بالنقد): مساعد القيمة الدفترية
@@ -1245,14 +1248,17 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     الرصيد الافتتاحي أولًا (أقدم دين)؛ والرصيد الافتتاحي المتبقي يُدرج
     في شريحة 90+ يومًا. المتأخر = أرصدة فواتير تجاوزت تاريخ استحقاقها.
     """
+    from purchasing.services import _invoice_active_as_of_q as _purchase_invoice_active_as_of_q
+
     invoices = list(
         PurchaseInvoice.objects.filter(
             company=company,
-            status=PurchaseInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
             **({"branch": branch} if branch is not None else {}),
         )
+        .filter(_purchase_invoice_active_as_of_q(PurchaseInvoice, as_of_date))
         .select_related("supplier")
+        .distinct()
         .order_by("invoice_date", "id")
     )
     # الأرصدة بالقيمة الدفترية (لا بالنقد) — مرآة ar_aging: مساعد

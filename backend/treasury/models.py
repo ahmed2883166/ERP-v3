@@ -303,6 +303,10 @@ class TreasuryTransfer(models.Model):
         related_name="transfers_in",
     )
     amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
+    # تحويل بين حسابين بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان،
+    # فالمبلغ الأساسي وحده لا يمكن تقييمه بعدها بسعر الإقفال (IAS 21).
+    amount_fc = models.DecimalField("المبلغ الأجنبي", max_digits=15, decimal_places=2, null=True, blank=True)
+    exchange_rate = models.DecimalField("سعر الصرف", max_digits=18, decimal_places=6, null=True, blank=True)
     transfer_date = models.DateField("التاريخ")
     description = models.CharField("البيان", max_length=500, blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)

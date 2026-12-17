@@ -1061,9 +1061,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         # الاشتراك، وأمر الاشتراك بلا مبلغ ثابت تُفوتر أجرة ساعاته صراحةً.
         # استثناء الأجرة لكل أوامر الاشتراك كان يعرض 0 بينما الفاتورة
         # تدرج الساعات — تقرير يخالف الفوترة.
-        service_charge_billed = (
-            (not monthly) or (order.amount or Decimal("0")) <= 0 or order.bill_outside_subscription
-        )
+        service_charge_billed = (not monthly) or (order.amount or Decimal("0")) <= 0 or order.bill_outside_subscription
         estimated = order_billable_amount(order, include_service=service_charge_billed)
         unbilled_total += estimated
         unbilled.append(

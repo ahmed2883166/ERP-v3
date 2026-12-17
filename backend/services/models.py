@@ -268,9 +268,7 @@ class ServiceOrder(models.Model):
     )
     # خارج نطاق الاشتراك: التزام أداء منفصل يُفوتر بقيمته فوق قيمة الاشتراك.
     # مغلقة افتراضيًا: الاشتراك يغطي الخدمة فلا فوترة مزدوجة (قرار ١٦/١٢).
-    bill_outside_subscription = models.BooleanField(
-        "خارج نطاق الاشتراك — يُفوتر بقيمته منفصلًا", default=False
-    )
+    bill_outside_subscription = models.BooleanField("خارج نطاق الاشتراك — يُفوتر بقيمته منفصلًا", default=False)
     billed_amount = models.DecimalField("المبلغ المفوتر قبل الضريبة", **MONEY, default=Decimal("0"))
     invoiced_at = models.DateTimeField("وقت الفوترة", null=True, blank=True)
     created_by = models.ForeignKey(

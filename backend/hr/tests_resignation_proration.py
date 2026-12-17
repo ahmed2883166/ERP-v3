@@ -10,7 +10,7 @@ from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from hr.models import Employee, EndOfServiceSettlement, PayrollComponent, PayrollResult
-from hr.services import seed_default_components, seed_default_ruleset
+from hr.services import seed_default_components, seed_default_ruleset, seed_egypt_tax_table
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
@@ -39,6 +39,10 @@ class MidMonthResignationTests(TestCase):
         create_fiscal_year(self.company, 2027)
         seed_default_ruleset(self.company)
         seed_default_components(self.company)
+        # جدول ضريبة الدخل يُبذر بهجرة بيانات مرة واحدة، وأي TransactionTestCase
+        # قبله في نفس التشغيل يفرّغ القاعدة فلا يُعاد البذر. الاختبار يحتاج
+        # الإصدار الساري لاحتساب الضريبة، فيبذره بنفسه (get_or_create آمن).
+        seed_egypt_tax_table()
         self.cash = TreasuryAccount.objects.create(
             company=self.company,
             branch=branch,

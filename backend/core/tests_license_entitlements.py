@@ -50,11 +50,9 @@ def _claims(**extra) -> dict:
 class LicenseEntitlementTests(TestCase):
     @classmethod
     def setUpClass(cls):
-        super().setUpClass()
+        # item CI: المفتاح والحارس قبل super() — نفس سبب الشارد: setUpTestData
+        # يقرأ cls.public_pem، وفشله يترك override_settings مُفعّلًا للشارد كله.
         cls.private, cls.public_pem = _new_keypair()
-
-    @classmethod
-    def setUpTestData(cls):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.license_path = Path(cls._tmp.name) / "license" / "license.json"
         cls._patch = override_settings(
@@ -65,11 +63,14 @@ class LicenseEntitlementTests(TestCase):
         cls._patch.enable()
         cls._pem = entitlements.PUBLIC_KEY_PEM
         entitlements.PUBLIC_KEY_PEM = cls.public_pem
+        cls.addClassCleanup(cls._restore_license_env)
+        super().setUpClass()
 
-    def tearDown(self):
-        entitlements.PUBLIC_KEY_PEM = self._pem
-        self._patch.disable()
-        self._tmp.cleanup()
+    @classmethod
+    def _restore_license_env(cls):
+        entitlements.PUBLIC_KEY_PEM = cls._pem
+        cls._patch.disable()
+        cls._tmp.cleanup()
 
     def _setup_payload(self, activities=None, **company):
         body = {

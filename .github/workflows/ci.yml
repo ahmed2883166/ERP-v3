@@ -116,8 +116,8 @@ jobs:
             # accounting warehouses treasury petty_cash accruals notifications
             apps: "accounting warehouses treasury petty_cash accruals notifications"
           - shard: 8
-            # backup medical reconciliation custody modules
-            apps: "backup medical reconciliation custody modules"
+            # backup medical reconciliation custody modules foreigntrade
+            apps: "backup medical reconciliation custody modules foreigntrade"
     services:
       postgres:
         image: postgres:19

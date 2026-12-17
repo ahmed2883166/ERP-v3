@@ -508,6 +508,23 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             for cell in row:
                 cell.number_format = "#,##0.00"
         buffer = io.BytesIO()
+        # تصدير الموظفين يحمل رواتبهم: حدث تدقيق واحد للطلب كله (من نزّل،
+        # ومتى، وكام صفًا، وفي أي نطاق) — مثل تصدير import_export وملف البنك.
+        from audit.services import log_action
+
+        log_action(
+            user=request.user,
+            company=self.get_company(),
+            action="export",
+            resource_type="employee_export",
+            label=f"تصدير {queryset.count()} موظفًا إلى Excel",
+            branch=self.get_active_branch(),
+            details={
+                "rows": queryset.count(),
+                "search": request.query_params.get("search", ""),
+                "status": request.query_params.get("status", ""),
+            },
+        )
         workbook.save(buffer)
         response = HttpResponse(
             buffer.getvalue(),

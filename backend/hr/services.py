@@ -3520,6 +3520,10 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
     لا تُلغى سلفة بدأ خصمها: قسط مسدد جزئيًا أو كليًا (أو مربوط بدورة
     مرتبات) يعني أن المرتب خُصم فعلًا، فإلغاء السلفة يمحو دينًا خُصم من
     أجر الموظف. تُسوّى في هذه الحالة بالمسار العادي (سداد/تسوية).
+
+    سلفة عُكست حركتها من قبل من شاشة الخزينة (قبل منع ذلك) النقد رجع
+    وقيدها انعكس فعلًا: يُكمل الإلغاء بلا عكس ثانٍ — يوسم الأقساط ملغاة
+    ويغلق السلفة، فلا تبقى معلقة بمستحق قائم وحالة نشطة.
     """
     from treasury.services import reverse_treasury_transaction
 
@@ -3543,12 +3547,22 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
         raise ValidationError(
             "لا يمكن إلغاء صرف سلفة بدأ خصم أقساطها — سُوِّ السلفة بالمسار العادي (سداد/تسوية) بدل إلغاء الصرف."
         )
-    reverse_treasury_transaction(
-        loan.disbursement_transaction,
-        created_by=actor,
-        confirm_negative_treasury=confirm_negative_treasury,
-        from_document=True,
-    )
+    disbursement = loan.disbursement_transaction
+    entry = disbursement.journal_entry if disbursement.journal_entry_id else None
+    # نفس شرطي reverse_treasury_transaction: قيد غير مرحّل أو قيد عكس قائم
+    # يعني أن النقد رجع بالفعل، فلا عكس ثانٍ.
+    already_reversed = entry is None or entry.status != "POSTED"
+    if not already_reversed:
+        already_reversed = JournalEntry.objects.filter(
+            company=loan.company, source_type="treasury_reversal", source_id=str(disbursement.pk)
+        ).exists()
+    if not already_reversed:
+        reverse_treasury_transaction(
+            disbursement,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            from_document=True,
+        )
     # الأقساط تُوسم ملغاة ولا تُمسح: المحاسب لازم يشوف أن السلفة كان لها
     # خطة سداد أُلغيت مع الصرف. استعلامات الخصم تقرأ DUE/PARTIAL وحدها،
     # فالقسط الملغى لا يُخصم ولا يدخل في الرصيد.
@@ -3563,7 +3577,11 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
         resource_type="employee_loan",
         object_id=loan.pk,
         label=f"إلغاء صرف سلفة {loan.reference}",
-        details={"principal": str(loan.principal), "employee": loan.employee_id},
+        details={
+            "principal": str(loan.principal),
+            "employee": loan.employee_id,
+            "treasury_reversal": "already_reversed" if already_reversed else "reversed",
+        },
     )
     return loan
 

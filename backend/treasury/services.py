@@ -995,6 +995,13 @@ _document_relations_cache = None
 # الدفع): طلب المطعم المدفوع يبقى PAID مربوطًا بحركة معكوسة.
 _DOCUMENTS_BLOCKED_WITHOUT_REVERSAL_PATH = frozenset({"restaurant.restaurantorder"})
 
+# مستندات لها مسار إلغاء من شاشتها لكنه لا يُسمّى reversal* في الحقول،
+# فيفوته اكتشاف الحارس الآلي. سلفة الموظف: `cancel_loan_disbursement`
+# يعكس حركة الصرف وقيدها وأقساطها ويغلق السلفة معًا — فعكس حركتها من
+# الخزينة يرد النقد ويترك السلفة نشطة بمستحق، وإلغاء الصرف بعدها يجد
+# الحركة معكوسة فيُرفض، فتبقى معلقة بلا إصلاح.
+_DOCUMENTS_WITH_OWN_CANCEL_PATH = frozenset({"hr.employeeloan"})
+
 
 def _document_has_own_reversal_path(model):
     """هل للمستند مسار عكس خاص به؟ (حقل reversal* في نموذجه).
@@ -1003,6 +1010,8 @@ def _document_has_own_reversal_path(model):
     المستخدم؛ مستند بلا مسار عكس تُترك حركته تُعكس من الخزينة كما كانت.
     """
     if model._meta.label_lower in _DOCUMENTS_BLOCKED_WITHOUT_REVERSAL_PATH:
+        return True
+    if model._meta.label_lower in _DOCUMENTS_WITH_OWN_CANCEL_PATH:
         return True
     return any("reversal" in f.name for f in model._meta.get_fields())
 

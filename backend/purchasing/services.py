@@ -1985,6 +1985,18 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         raise ValueError("لا يمكن عكس مرتجع غير مرحّل.")
     if not pr.journal_entry_id:
         raise ValueError("المرتجع بلا قيد.")
+    # استرداد نقدي مرحّل على المرتجع: الاسترداد قبض من المورّد ما دفعه، وعكس
+    # المرتجع وحده يعيد إثبات الذمة دائنة بمبلغ استُردّ فعلًا — مستحق مكرر
+    # للمورّد (2000 دائن 100,000 بعد أن صفّره الاسترداد). يُعكس الاسترداد
+    # أولًا، فيعود المستحق مدينًا، ثم يُعكس المرتجع.
+    from procurement.models import SupplierRefund
+
+    posted_refund = pr.refunds.filter(status=SupplierRefund.Status.POSTED).first()
+    if posted_refund is not None:
+        raise ValueError(
+            f"المرتجع {pr.number} عليه استرداد نقدي مرحّل ({posted_refund.display_number}) — "
+            "اعكس الاسترداد أولًا ثم اعكس المرتجع، وإلا عاد مستحق للمورّد بمبلغ استُردّ فعلًا."
+        )
     from retail.costing import restore_stock
 
     # يوم العكس نفسه: الحركة والقيود في الفترة نفسها.

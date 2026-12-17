@@ -256,11 +256,37 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     )
 
 
+def _invoice_posted_rate(invoice: SalesInvoice) -> Decimal | None:
+    """سعر الصرف الذي رُحّلت به الفاتورة، مقروءًا من قيدها لا من حقلها.
+
+    `exchange_rate` على الفاتورة حقل قابل للتعديل بعد الترحيل (تحديث سعر
+    العملة، تصحيح يدوي)، وقراءته لاحقًا عند المرتجع أو التسوية تُقيّم
+    المستند بسعر لم يُقيَّد به البيع فينفصل المستند عن الدليل. سطر المدينين
+    (1100) في قيد الفاتورة يحمل المبلغين بالأساسي والأجنبي معًا، فنسبتهما
+    هي السعر المرحّل نفسه — بلا اعتماد على أي حقل متغيّر.
+    """
+    entry = invoice.journal_entry if invoice.journal_entry_id else None
+    if entry is None:
+        return None
+    line = entry.lines.filter(account__code="1100").first()
+    if line is None:
+        return None
+    base = (line.debit or Decimal("0")) - (line.credit or Decimal("0"))
+    foreign = (line.debit_fc or Decimal("0")) - (line.credit_fc or Decimal("0"))
+    if base <= 0 or foreign <= 0:
+        return None
+    return (base / foreign).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
+
 def _invoice_exchange_rate(invoice: SalesInvoice) -> Decimal:
-    """سعر تحويل مبالغ الفاتورة (ومنها بنود الإضافة/الخصم) للأساسي."""
+    """سعر تحويل مبالغ الفاتورة (ومنها بنود الإضافة/الخصم) للأساسي.
+
+    بعد الترحيل يُقرأ السعر من القيد (السعر الذي قُيّدت به فعلًا)؛ قبله من
+    حقل الفاتورة.
+    """
     if invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
         return Decimal("1")
-    return Decimal(str(invoice.exchange_rate or "1"))
+    return _invoice_posted_rate(invoice) or Decimal(str(invoice.exchange_rate or "1"))
 
 
 def _converted_adjustment_total(adjustments, attr: str, rate: Decimal) -> Decimal:
@@ -3172,10 +3198,11 @@ def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
         sales_return.tax_total = tax_total + adj_tax
         sales_return.total = sales_return.subtotal - discount_total + sales_return.tax_total
         return sales_return
-    from currency.services import posted_invoice_exchange_rate, split_invoice_totals
+    from currency.services import split_invoice_totals
 
     invoice = sales_return.sales_invoice
-    rate = posted_invoice_exchange_rate(invoice)
+    # سعر الصرف المرحّل من قيد الفاتورة (باتش المرتجع الأجنبي + المانعين).
+    rate = _invoice_exchange_rate(invoice)
     sales_return.exchange_rate = rate
     sales_return.subtotal_fc = (subtotal + adj_total).quantize(CENT, rounding=ROUND_HALF_UP)
     sales_return.discount_total_fc = discount_total

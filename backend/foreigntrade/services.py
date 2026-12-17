@@ -339,19 +339,21 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
             lines.append({"account": accrued, "debit": debit_accrued, "credit": Decimal("0")})
         if credit_accrued:
             lines.append({"account": accrued, "debit": Decimal("0"), "credit": credit_accrued})
-        if not lines:
-            raise ValueError("البيان الجمركي بلا مبالغ — أدخل الضريبة أو فرق الرسم قبل الترحيل.")
-
-        entry = post_journal(
-            company=company,
-            entry_date=declaration.declaration_date or timezone.localdate(),
-            description=f"بيان جمركي {declaration.declaration_no or declaration.shipment.display_number}",
-            lines=lines,
-            source_type="foreigntrade_customs",
-            source_id=str(declaration.pk),
-            created_by=actor,
-            branch=declaration.shipment.branch,
-        )
+        # بيان بلا مبالغ (إعفاء كامل): مستند فسح لا مستند مالي — لا شيء
+        # يُقيّد، لكنه يُعتمد ويُغلق بلا قيد. رفضُه كان يُبقي الشحنة ببيان
+        # مسودة إلى الأبد، واستلامها يرفض بيانًا مسودة.
+        entry = None
+        if lines:
+            entry = post_journal(
+                company=company,
+                entry_date=declaration.declaration_date or timezone.localdate(),
+                description=f"بيان جمركي {declaration.declaration_no or declaration.shipment.display_number}",
+                lines=lines,
+                source_type="foreigntrade_customs",
+                source_id=str(declaration.pk),
+                created_by=actor,
+                branch=declaration.shipment.branch,
+            )
         declaration.status = CustomsDeclaration.Status.POSTED
         declaration.journal_entry = entry
         declaration.posted_at = timezone.now()
@@ -364,7 +366,11 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
             "trade_customs_declaration",
             declaration,
             f"بيان جمركي {declaration.declaration_no or declaration.shipment.display_number}",
-            {"event": "trade_customs_posted", "journal_entry": entry.pk, "difference": str(difference)},
+            {
+                "event": "trade_customs_posted",
+                "journal_entry": entry.pk if entry is not None else None,
+                "difference": str(difference),
+            },
         )
         return declaration
 
@@ -420,16 +426,35 @@ def create_invoice_from_shipment(
         unit_price = row.get("unit_price")
         if unit_price is None or Decimal(str(unit_price)) <= 0:
             raise ValueError(f"حدد سعر بيع صحيحًا للصنف «{line.product.name}».")
-        invoice_lines.append(
-            {
-                "product": line.product,
-                "quantity": quantity,
-                "unit_price": Decimal(str(unit_price)),
-                "description": (line.description or line.product.name)[:255],
-                "tax_rate": Decimal(str(row.get("tax_rate") or 0)),
-                "discount_amount": Decimal("0"),
-            }
-        )
+        # الشحنة قد تحمل الصنف نفسه في أكثر من سطر (تشغيلتان بسعر شراء أو
+        # رسوم مختلفة)، والفاتورة تحمل كل صنف مرة واحدة (قيد
+        # uniq_invoice_product): سطور الصنف الواحد بالسعر ونسبة الضريبة
+        # نفسيهما تُجمع كمياتها في سطر واحد، وسعران مختلفان لصنف واحد في
+        # فاتورة واحدة يُرفضان برسالة مفهومة لا بانفجار قيد التفرّد.
+        key = (line.product_id, Decimal(str(unit_price)), Decimal(str(row.get("tax_rate") or 0)))
+        existing = next((item for item in invoice_lines if item[0] == line.product_id), None)
+        if existing is not None and existing[1] != key:
+            raise ValueError(
+                f"الصنف «{line.product.name}» مطلوب بسعرين مختلفين في فاتورة واحدة — "
+                "اجمع الكمية بسعر واحد أو أصدر فاتورتين."
+            )
+        if existing is not None:
+            existing[2]["quantity"] += quantity
+        else:
+            invoice_lines.append(
+                (
+                    line.product_id,
+                    key,
+                    {
+                        "product": line.product,
+                        "quantity": quantity,
+                        "unit_price": Decimal(str(unit_price)),
+                        "description": (line.description or line.product.name)[:255],
+                        "tax_rate": Decimal(str(row.get("tax_rate") or 0)),
+                        "discount_amount": Decimal("0"),
+                    },
+                )
+            )
         sale_snapshots.append(
             {
                 "shipment_line": line,
@@ -449,7 +474,7 @@ def create_invoice_from_shipment(
             "discount_total": Decimal("0"),
             "notes": notes or f"بيع من شحنة {shipment.display_number}",
             "created_by": actor,
-            "lines": invoice_lines,
+            "lines": [payload for _product_id, _key, payload in invoice_lines],
         }
     )
     sale = ShipmentSale.objects.create(shipment=shipment, invoice=invoice, created_by=actor)

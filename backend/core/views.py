@@ -1110,11 +1110,13 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # الفرع وحدة تنظيم للشركة كلها: إنشاؤه وتعديله وحذفه يمسّ عمل كل
         # الفروع، فلا تكفيه صلاحية core:create/edit/delete وحدها.
         assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة الفروع")
-        try:
-            entitlements.assert_can_add_branch(self.get_company(), user=self.request.user)
-        except entitlements.EntitlementError as exc:
-            raise PermissionDenied(str(exc))
-        branch = serializer.save(company=self.get_company())
+        # العدّ والإنشاء في قفل واحد: طلبان متوازيان كانا يتجاوزان حد الترخيص.
+        with entitlements.limit_lock(self.get_company()):
+            try:
+                entitlements.assert_can_add_branch(self.get_company(), user=self.request.user)
+            except entitlements.EntitlementError as exc:
+                raise PermissionDenied(str(exc))
+            branch = serializer.save(company=self.get_company())
         _log_admin_change(
             self.request,
             action="create",
@@ -1207,11 +1209,13 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         return UserSerializer
 
     def perform_create(self, serializer):
-        try:
-            entitlements.assert_can_add_user(self.get_company(), user=self.request.user)
-        except entitlements.EntitlementError as exc:
-            raise PermissionDenied(str(exc))
-        user = serializer.save(company=self.get_company())
+        # العدّ والإنشاء في قفل واحد: طلبان متوازيان كانا يتجاوزان حد الترخيص.
+        with entitlements.limit_lock(self.get_company()):
+            try:
+                entitlements.assert_can_add_user(self.get_company(), user=self.request.user)
+            except entitlements.EntitlementError as exc:
+                raise PermissionDenied(str(exc))
+            user = serializer.save(company=self.get_company())
         _log_admin_change(
             self.request,
             action="create",
@@ -1730,6 +1734,22 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
 
 CSP_REPORT_MAX_BYTES = 16384
+# مسار عام بلا مصادقة: بلا حد لكل طلب ولكل IP يملأ أي عابر القاعدة.
+CSP_REPORT_MAX_BODIES = 20
+CSP_REPORT_RATE_LIMIT = 60
+CSP_REPORT_RATE_WINDOW_SECONDS = 60
+# حقول التقرير الخام التي تُحفظ كما هي، وباقي المفاتيح يُسقط.
+CSP_REPORT_RAW_MAX_KEYS = 20
+CSP_REPORT_RAW_MAX_CHARS = 512
+
+
+def _bounded_raw(body):
+    """تقرير خام محدود الحجم: مفاتيح معدودة وقيم نصية مقصوصة."""
+    bounded = {}
+    for key, value in list(body.items())[:CSP_REPORT_RAW_MAX_KEYS]:
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            bounded[str(key)[:64]] = str(value)[:CSP_REPORT_RAW_MAX_CHARS] if isinstance(value, str) else value
+    return bounded
 
 
 def _csp_report_fields(body):
@@ -1775,12 +1795,22 @@ def csp_report(request):
             if isinstance(item, dict) and isinstance(item.get("body"), dict):
                 bodies.append(item["body"])
     user_agent = (request.META.get("HTTP_USER_AGENT") or "")[:255]
+    # حد لكل IP قبل التخزين: المسار عام، فتقرير متكرر من مصدر واحد لا يستهلك
+    # مساحة القاعدة. تجاوز الحد لا يُخزَّن ولا يغيّر الرد (204 دائمًا).
+    over_limit = False
+    try:
+        from core.login_security import hit_rate_limit
+
+        client_ip = (request.META.get("REMOTE_ADDR") or "").strip() or "unknown"
+        over_limit = hit_rate_limit(f"csp:{client_ip}", CSP_REPORT_RATE_LIMIT, CSP_REPORT_RATE_WINDOW_SECONDS)
+    except Exception:  # pragma: no cover - مخزن العدّاد ساقط: نسجّل بلا حد
+        logging.getLogger("erp.csp").exception("تعذّر فحص حد تقارير CSP")
     rows = []
-    for body in bodies:
+    for body in bodies[:CSP_REPORT_MAX_BODIES] if not over_limit else []:
         fields = _csp_report_fields(body)
         if fields is None:
             continue
-        rows.append(CspReport(user_agent=user_agent, raw=body, **fields))
+        rows.append(CspReport(user_agent=user_agent, raw=_bounded_raw(body), **fields))
     if rows:
         try:
             CspReport.objects.bulk_create(rows)

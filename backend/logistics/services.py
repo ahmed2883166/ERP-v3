@@ -2554,7 +2554,10 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         entry = group[0].sales_invoice.journal_entry
         if entry is None or not journal_entry_is_effective(entry):
             continue
-        total = _entry_amount(entry, ("4",))
+        # الإيراد في 4xxx دائن، و_entry_amount يعيد (مدين − دائن): يُقلب
+        # الإشارة هنا وإلا ظهر الإيراد سالبًا وربح البوليصة سالبًا رغم أن
+        # الدفتر سليم.
+        total = money(-_entry_amount(entry, ("4",)))
         weights = [max(money(compute_waybill_amounts(wb)["client_total"]), ZERO) for wb in group]
         weight_total = sum(weights, ZERO)
         for waybill, weight in zip(group, weights):
@@ -2569,7 +2572,8 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         ledger_revenue = invoice_revenue.get(waybill.pk, ZERO)
         ledger_cost = ZERO
         if waybill.cost_recognition_journal_id and journal_entry_is_effective(waybill.cost_recognition_journal):
-            ledger_cost = money(-_entry_amount(waybill.cost_recognition_journal, ("5", "6")))
+            # التكلفة في 5xxx/6xxx مدينًا: الإشارة كما هي من (مدين − دائن).
+            ledger_cost = _entry_amount(waybill.cost_recognition_journal, ("5", "6"))
         ledger_profit = money(ledger_revenue - ledger_cost)
         document_profit = money(amounts["profit_amount"])
         rows.append(

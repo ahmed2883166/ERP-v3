@@ -6,7 +6,6 @@
 """
 
 import datetime
-from decimal import Decimal
 
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -35,14 +34,19 @@ class FrozenClockDepreciationGuardTests(AssetsTestBase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertFalse(AssetDepreciation.objects.filter(asset_id=asset["id"]).exists())
 
-    def test_current_month_still_posts(self):
+    def test_current_month_is_refused_before_month_end(self):
+        # البند ٥/٣ من مراجعة ١٧ ديسمبر: الشهر الحالي لا يُهلَك قبل نهايته
+        # (كان يمر هنا، فيُقيَّد قسط الشهر كاملًا بتاريخ لم يقع).
         self._fund(self.cash)
         asset = self._create_asset(cost="120000", life=12)
         self._acquire_cash(asset["id"])
-        # أصل 120,000 على 12 شهرًا بدأ 2027-01: تشغيل 2027-03 يستحق
-        # ثلاثة أقساط (10,000 × 3) — الشهر الحالي يمر كما كان.
-        data = self._run(FROZEN_TODAY.year, FROZEN_TODAY.month)
-        self.assertEqual(Decimal(data["total_amount"]), Decimal("30000"))
+        resp = self.client.post(
+            f"/api/assets/depreciation-runs/?company={self.company.id}",
+            {"year": FROZEN_TODAY.year, "month": FROZEN_TODAY.month},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(AssetDepreciation.objects.filter(asset_id=asset["id"]).exists())
 
 
 class RealClockDepreciationGuardTests(TestCase):

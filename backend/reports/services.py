@@ -4123,7 +4123,7 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
         else:
             subtotal += net
     return {
-        "count": len(entry_ids),
+        "count": len(in_period),
         "orders": len({row["restaurant_order"] for row in rows if row["restaurant_order"]}),
         "returns": len({row["restaurant_order_return"] for row in rows if row["restaurant_order_return"]}),
         "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),

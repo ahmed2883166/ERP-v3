@@ -176,6 +176,10 @@ class Employee(CompanyScopedModel):
     # مشفَّر عند التخزين (Fernet — انظر core/fields.py): القيمة في قاعدة
     # البيانات نص مشفر ببادئة "enc:v1:"، وتُفك عند القراءة تلقائيًا.
     national_id = EncryptedCharField("الرقم القومي / الهوية", max_length=40, blank=True)
+    # بصمة بحث للرقم القومي (HMAC-SHA256): التشفير غير حتمي فلا يُبحث في
+    # العمود المشفّر. تُملأ من national_id عند الحفظ، والبحث يطابقها تامًّا
+    # بلا فك تشفير أي صف.
+    national_id_bidx = models.CharField("بصمة الرقم القومي", max_length=64, blank=True, db_index=True, editable=False)
     is_insured = models.BooleanField("خاضع للتأمينات", default=False)
     is_gosi_new_law = models.BooleanField(
         "مشمول بالنظام الجديد لـ GOSI (أول تسجيل في 3 يوليو 2024 أو بعده)",
@@ -275,6 +279,11 @@ class Employee(CompanyScopedModel):
         ]
 
     def save(self, *args, **kwargs):
+        from core.fields import blind_index
+
+        # البصمة تُشتق من القيمة الصريحة في كل حفظ: لا تبقى قديمة بعد تعديل
+        # الرقم، ولا تُحسب في أي مسار كتابة آخر.
+        self.national_id_bidx = blind_index(self.national_id)
         if not self.currency_id and self.company_id:
             self.currency_id = self.company.currency_id
         if self.pk:

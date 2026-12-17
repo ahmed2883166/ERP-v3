@@ -454,12 +454,13 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 | Q(phone__icontains=term)
             )
             # الرقم القومي مشفَّر عند التخزين (Fernet — core/fields.py):
-            # icontains على العمود يقارن النص المشفر فيرجع صفرًا دائمًا.
-            # المطابقة على القيمة المفكوكة داخل نطاق المستخدم نفسه.
+            # icontains على العمود يقارن النص المشفر فيرجع صفرًا دائمًا، وكان
+            # البديل فك تشفير كل صفوف الشركة في كل بحث. الآن مطابقة تامة على
+            # بصمة الرقم (national_id_bidx) — صفر فك تشفير في البحث.
             if any(char.isdigit() for char in term):
-                matches |= Q(
-                    pk__in=[pk for pk, value in qs.values_list("pk", "national_id") if value and term in str(value)]
-                )
+                from core.fields import blind_index
+
+                matches |= Q(national_id_bidx=blind_index(term))
             qs = qs.filter(matches)
         return qs
 
@@ -619,7 +620,18 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 return Response(
                     {"detail": "صيغة تاريخ نهاية الخدمة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST
                 )
-        return Response(end_of_service_amount(employee, end_date=end_date, reason=request.query_params.get("reason")))
+        # الأجر الأخير = الأساسي + البدلات الثابتة (لا الأساسي وحده).
+        from .services import last_wage_for_eos
+
+        target = end_date or timezone.localdate()
+        return Response(
+            end_of_service_amount(
+                employee,
+                end_date=end_date,
+                salary=last_wage_for_eos(employee, target),
+                reason=request.query_params.get("reason"),
+            )
+        )
 
     @_service_error
     @action(detail=True, methods=["get"], url_path="annual-ledger")

@@ -555,12 +555,32 @@ def branch_scope_from_request(request):
 
 
 def permissions_for_request(request, company):
-    """صلاحيات الطلب — تُحسب مرة واحدة لكل طلب بالفرع النشط."""
+    """صلاحيات الطلب — تُحسب مرة واحدة لكل طلب بالفرع النشط.
+
+    كانت تُحسب مرة لكل فحص: مسار واحد يمرّ على حراس عدة (الصف الواحد
+    والفرع والشركة) فيُعاد بناء مجموعة الصلاحيات — بأدوارها واستعلاماتها —
+    في كل مرة. تُخزَّن الآن لكل (طلب، شركة) بعد حسابها مرة.
+    """
     scope = getattr(request, "_permission_branch_scope", UNSET_BRANCH)
     if scope is UNSET_BRANCH:
         scope = branch_scope_from_request(request)
         request._permission_branch_scope = scope
-    return get_user_permissions(request.user, company, scope)
+    cache = getattr(request, "_permission_cache", None)
+    if cache is None:
+        cache = {}
+        request._permission_cache = cache
+    key = (getattr(company, "pk", None), id(scope) if not hasattr(scope, "pk") else scope.pk)
+    if key in cache:
+        return cache[key]
+    permissions = get_user_permissions(request.user, company, scope)
+    cache[key] = permissions
+    return permissions
+
+
+def invalidate_request_permissions(request):
+    """إبطال المخزون بعد تغيير أدوار داخل الطلب نفسه."""
+    if request is not None and hasattr(request, "_permission_cache"):
+        request._permission_cache = {}
 
 
 def user_has_permission_in_request(request, company, module_code: str, action: str) -> bool:

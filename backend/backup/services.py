@@ -797,6 +797,20 @@ def validate_backup(path):
             return False, str(exc)
     if not p.exists():
         return False, "ملف النسخة غير موجود."
+    # التحقق والاستعادة كانا يختلفان: validate_backup يقبل نسخة غير مشفرة
+    # ثم ترفضها الاستعادة في plain_backup بعد استهلاك رمز الاستعادة وحذف
+    # الملف المحجوز. نرفضها هنا بنفس سبب الرفض وبلا استهلاك شيء.
+    if not getattr(settings, "BACKUP_ALLOW_UNENCRYPTED_RESTORE", False):
+        try:
+            with open(p, "rb") as f:
+                looks_like_dump = f.read(len(BACKUP_MAGIC)) == BACKUP_MAGIC
+        except OSError:
+            looks_like_dump = False
+        if looks_like_dump:
+            return False, (
+                "هذه نسخة قديمة غير مشفرة، والإعدادات ترفض استعادة النسخ غير المشفرة "
+                "(BACKUP_ALLOW_UNENCRYPTED_RESTORE=false)."
+            )
     if p.stat().st_size == 0:
         return False, "ملف النسخة فارغ."
     try:
@@ -1263,6 +1277,9 @@ def confirm_restore(user, token, password, confirmation):
     try:
         # بلا شركة عن قصد: القاعدة الجديدة قد لا تحمل الشركة أو المستخدم
         # نفسيهما، فسطر التدقيق يُحفظ بلا مفتاح خارجي ولا يُفشل الاستعادة.
+        # الفاعل يُحفظ في التفاصيل لا في المفتاح الخارجي: القاعدة الجديدة قد
+        # لا تحمل المستخدم نفسه، لكن حدث «اكتملت الاستعادة» بلا فاعل لا
+        # يُحاسب أحدًا — فمن بدأ الاستعادة يُثبت هنا بالمعرّف والاسم.
         log_action(
             user=None,
             company=None,
@@ -1274,6 +1291,8 @@ def confirm_restore(user, token, password, confirmation):
                 "database": result["database"],
                 "previous_database": result["previous_database"],
                 "company_id": company_id,
+                "actor_id": getattr(user, "pk", None),
+                "actor_username": getattr(user, "username", ""),
             },
         )
     except Exception:

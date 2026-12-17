@@ -1,0 +1,124 @@
+from rest_framework import serializers
+from core.serializers import CompanyScopedRelatedFieldsMixin
+from partners.models import Customer, Supplier
+from tax.models import TaxCode
+from treasury.models import TreasuryAccount
+from .models import Vehicle, VehicleExpense, VehicleReservation
+
+
+class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    purchase_cost = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    landed_cost_total = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    total_cost = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = Vehicle
+        fields = "__all__"
+        read_only_fields = [
+            "id",
+            "company",
+            "status",
+            "purchase_invoice_line",
+            "sale_invoice_line",
+            "created_by",
+            "created_at",
+            "updated_at",
+            "purchase_cost",
+            "landed_cost_total",
+            "total_cost",
+        ]
+
+    def validate_product(self, p):
+        if p.tracking_mode != "SERIAL":
+            raise serializers.ValidationError("صنف العربية يجب أن يكون متتبعًا بالسيريال.")
+        return p
+
+    def validate(self, attrs):
+        if (
+            self.instance
+            and self.instance.status == Vehicle.Status.SOLD
+            and any(
+                k in attrs for k in ["product", "chassis_number", "make", "model_name", "year", "color", "odometer_km"]
+            )
+        ):
+            raise serializers.ValidationError("لا تُعدَّل عربية مباعة.")
+        return super().validate(attrs)
+
+
+class VehicleExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    display_number = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = VehicleExpense
+        fields = "__all__"
+        read_only_fields = [
+            "id",
+            "company",
+            "branch",
+            "number",
+            "display_number",
+            "status",
+            "landed_cost_document",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class VehicleReservationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    display_number = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = VehicleReservation
+        fields = "__all__"
+        read_only_fields = [
+            "id",
+            "company",
+            "branch",
+            "number",
+            "display_number",
+            "status",
+            "journal_entry",
+            "treasury_transaction",
+            "reversal_entry",
+            "reversal_transaction",
+            "deposit_application_entry",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class ReceiveSerializer(serializers.Serializer):
+    supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False, allow_null=True)
+    supplier_name = serializers.CharField(required=False, allow_blank=True)
+    supplier_phone = serializers.CharField(required=False, allow_blank=True)
+    supplier_national_id = serializers.CharField(required=False, allow_blank=True)
+    purchase_date = serializers.DateField()
+    unit_cost = serializers.DecimalField(max_digits=18, decimal_places=2)
+    tax_code = serializers.PrimaryKeyRelatedField(queryset=TaxCode.objects.all(), required=False, allow_null=True)
+    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+
+    def validate(self, attrs):
+        if not attrs.get("supplier") and not (attrs.get("supplier_name") or "").strip():
+            raise serializers.ValidationError({"supplier": "حدّد موردًا أو اكتب اسم بائع العربية."})
+        return attrs
+
+
+class SellSerializer(serializers.Serializer):
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
+    sale_price = serializers.DecimalField(max_digits=18, decimal_places=2)
+    sale_date = serializers.DateField()
+    payment_method = serializers.ChoiceField(choices=["CASH", "CREDIT", "CHEQUES"], default="CASH")
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    tax_code = serializers.PrimaryKeyRelatedField(queryset=TaxCode.objects.all(), required=False, allow_null=True)
+    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+
+
+class ReserveSerializer(serializers.Serializer):
+    customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
+    deposit_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    reserved_until = serializers.DateField()
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())

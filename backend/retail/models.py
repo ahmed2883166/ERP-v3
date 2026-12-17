@@ -220,6 +220,14 @@ class Product(models.Model):
             account = getattr(self, field, None)
             if account and account.company_id != self.company_id:
                 raise ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
+        # نسبة الضريبة يُورثها كل بند فاتورة من الصنف، فسالبها يخصم ضريبة
+        # من 2100. المسلسل يفحصها، و`full_clean()` هنا يغطي المسارات التي
+        # تتجاوزه (الاستيراد، الإدارة، أي كتابة خدمية) — بند ٢/١٣.
+        from core.validation import line_tax_rate_error
+
+        tax_error = line_tax_rate_error(self.tax_rate)
+        if tax_error:
+            raise ValidationError({"tax_rate": tax_error})
 
 
 class Stock(models.Model):
@@ -790,6 +798,10 @@ class SalesPayment(models.Model):
     method = models.CharField("الطريقة", max_length=8, choices=Method.choices, default=Method.CASH)
     amount = models.DecimalField("المبلغ", **MONEY)
     payment_date = models.DateField("تاريخ الدفع", default=timezone.localdate)
+    # وقت تسجيل القبض: `payment_date` تاريخ يوم فقط، ومطابقة وردية
+    # نقطة البيع تحتاج وقت الحركة داخل الوردية (فاتورة أُنشئت قبل الوردية
+    # ورقمت وقُبضت داخلها، وورديتان في يوم واحد) — بند ٢/٩.
+    created_at = models.DateTimeField("وقت القبض", auto_now_add=True, null=True)
 
     class Meta:
         verbose_name = "دفعة فاتورة"

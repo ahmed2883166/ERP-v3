@@ -233,6 +233,11 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         وتحويل منتج إلى «خدمة» يُخرجه من التقييم ورصيده باقٍ في الدفتر،
         وإدخال تتبع تشغيلة/سيريال على مخزون قائم يتركه بلا تشغيلة.
         التغيير مسموح على منتج بلا مخزون ولا طبقات.
+
+        التكلفة المعيارية نفسها تكلفةٌ دفترية: قيمة المخزون القائم
+        تُقرأ منها، فتعديلها (أو تعديل سعر الشراء وهو بديلها عند صفرها)
+        على صنف تقييمه معياري يعيد تقييم الرصيد بلا قيد مقابل في 1200
+        — بند ٢/٦.
         """
         product = self.instance
         has_stock = (
@@ -263,6 +268,45 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
                     )
                 }
             )
+        self._guard_standard_cost(attrs)
+
+    def _guard_standard_cost(self, attrs):
+        """التكلفة المعيارية وسعر الشراء بديلها: لا يتغيران على صنف قائم.
+
+        القيمة الدفترية للرصيد تُحسب من التكلفة المعيارية (أو من سعر
+        الشراء إن كانت المعيارية صفرًا)، فتعديلها بلا قيد يجعل دفتر
+        المخزون غير مطابق لـ1200: منتج معياري بتكلفة 100 ومخزون 10
+        قيمته 1,000، وبعد تغييرها إلى 10 تصير قيمته 100 ورصيد 1200 باقٍ
+        1,000 (بند ٢/٦). التقييم بطريقة أخرى (FIFO/AVG) لا يقرأ هذين
+        الحقلين، فلا يُحظر التعديل فيهما.
+        """
+        from .costing import resolve_cost_method
+
+        product = self.instance
+        company = product.company
+        if resolve_cost_method(company, product) != "STD":
+            return
+        if "cost_method" in attrs and attrs["cost_method"] != product.cost_method:
+            # تغيير الطريقة نفسه محجوز فوق؛ لا فحص معياري إضافي.
+            return
+        standard_changed = "standard_cost" in attrs and attrs["standard_cost"] != product.standard_cost
+        # سعر الشراء هو التكلفة الفعلية عندما تكون المعيارية صفرًا.
+        price_is_cost = not product.standard_cost or product.standard_cost <= 0
+        purchase_changed = (
+            price_is_cost and "purchase_price" in attrs and attrs["purchase_price"] != product.purchase_price
+        )
+        if not (standard_changed or purchase_changed):
+            return
+        field = "standard_cost" if standard_changed else "purchase_price"
+        raise serializers.ValidationError(
+            {
+                field: (
+                    "لا يمكن تغيير التكلفة المعيارية لصنف له مخزون قائم — قيمة المخزون في 1200 "
+                    "محسوبة بالتكلفة الحالية، فتغييرها يعيد تقييم الرصيد بلا قيد. "
+                    "صفّر مخزون الصنف أو أنشئ صنفًا جديدًا بالتكلفة الجديدة."
+                )
+            }
+        )
 
     def validate_tax_rate(self, value):
         # نسبة الصنف هي الافتراضي الذي يورثه كل بند فاتورة، فسالبها أو

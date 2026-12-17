@@ -540,10 +540,20 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                         )
                         _add_batch_quantity(dest, qty, batch.unit_cost)
             elif tracking == Product.TrackingMode.SERIAL:
+                # عدد السيريال لازم يساوي كمية البند: المسلسل يحرسه، لكن
+                # المسار الخدمي المباشر (استدعاء post_warehouse_transfer)
+                # كان يمرّر أي عدد فينقل سيريالات أكثر أو أقل من الكمية
+                # الدفترية. الفحص هنا يغلق المسارين (بند محتمل في مراجعة ١٦/١٢).
+                serials = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
+                if len(set(serials)) != len(serials) or Decimal(len(serials)) != Decimal(str(line.quantity)):
+                    raise ValueError(
+                        f"عدد السيريال ({len(serials)}) لا يساوي كمية البند ({line.quantity}) "
+                        f"من {line.product.name} — صحّح العدد أو الكمية قبل الترحيل."
+                    )
                 move_serials(
                     to_branch=transfer.to_warehouse.branch,
                     from_branch=transfer.from_warehouse.branch,
-                    serial_numbers=list(line.serial_numbers or []),
+                    serial_numbers=serials,
                     company=transfer.company,
                     product=line.product,
                 )

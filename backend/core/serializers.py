@@ -315,6 +315,7 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "activities",
             "prevent_self_approval",
             "sales_invoice_approval_required",
+            "default_cost_method",
             "insurance_wage_policy",
             "insurance_review_month",
             "logo",
@@ -330,6 +331,7 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         self._reject_direct_activities_write()
         self._validate_self_approval(attrs)
         self._validate_frozen_base_settings(attrs)
+        self._validate_default_cost_method(attrs)
         return attrs
 
     def _reject_direct_activities_write(self):
@@ -348,6 +350,40 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
                 )
             }
         )
+
+    def _validate_default_cost_method(self, attrs):
+        """طريقة التقييم الافتراضية للشركة لا تتغير وأمامها مخزون وارث لها.
+
+        الصنف بلا طريقة خاصة يورث طريقة الشركة لحظة كل حركة، فتغييرها
+        يعيد تقييم رصيده القائم بالطريقة الجديدة بلا قيد مقابل في 1200:
+        صنف على افتراضي FIFO ومخزونه 10×100 قيمته 1,000، ويصير 100 لو
+        صار الافتراضي STD بتكلفة معيارية 10 (بند ٢/٦). الأصناف ذات
+        الطريقة الخاصة لا تتأثر، فيكفي تعديلها أولًا إن أردت التغيير.
+        """
+        instance = self.instance
+        if instance is None or instance.pk is None or "default_cost_method" not in attrs:
+            return
+        if attrs["default_cost_method"] == instance.default_cost_method:
+            return
+        from django.db.models import Q
+
+        from retail.models import Product, Stock, StockCostLayer
+
+        inherited = Product.objects.filter(company=instance).filter(Q(cost_method__isnull=True) | Q(cost_method=""))
+        has_stock = (
+            Stock.objects.filter(product__in=inherited).exclude(quantity=0).exists()
+            or StockCostLayer.objects.filter(product__in=inherited, quantity__gt=0).exists()
+        )
+        if has_stock:
+            raise serializers.ValidationError(
+                {
+                    "default_cost_method": (
+                        "لا يمكن تغيير طريقة التقييم الافتراضية وأمامها أصناف بلا طريقة خاصة لها مخزون قائم — "
+                        "دفتر مخزونها بُني بالطريقة الحالية وقيمته هي رصيد 1200. "
+                        "اضبط طريقة الصنف صراحةً أو صفّر مخزونه أولًا."
+                    )
+                }
+            )
 
     def _validate_frozen_base_settings(self, attrs):
         """العملة الأساسية وبلد الشركة يتجمّدان بعد أول قيد مرحّل.

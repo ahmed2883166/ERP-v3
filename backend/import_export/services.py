@@ -26,6 +26,7 @@ from openpyxl import Workbook, load_workbook
 from hr.models import Department, Employee, JobPosition
 from partners.models import Customer, Supplier
 from retail.models import Category, Product
+from core.validation import line_tax_rate_error
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 MAX_ROWS = 5000
@@ -374,6 +375,21 @@ def _validate_rows(entity_key, company, mapping, rows, *, branch):
         if row_errors:
             errors.extend(row_errors)
             continue
+        # تحقق قيم المنتج قبل الإنشاء: نسبة الضريبة السالبة (أو فوق 100%)
+        # كانت تُحفظ كما هي فيورثها كل بند فاتورة فيخصم ضريبة من 2100،
+        # والسعر السالب كان يصل لقيد قاعدة البيانات فينفجر الاستيراد بخطأ
+        # 500 بدل صف مرفوض برسالته — بند ٢/١٣.
+        if entity_key == "products":
+            tax_error = line_tax_rate_error(parsed.get("tax_rate"))
+            if tax_error:
+                row_errors.append({"row": row_no, "field": "tax_rate", "message": tax_error})
+            for price_key, price_label in (("purchase_price", "سعر الشراء"), ("sale_price", "سعر البيع")):
+                price_value = parsed.get(price_key)
+                if price_value is not None and price_value < 0:
+                    row_errors.append({"row": row_no, "field": price_key, "message": f"{price_label} لا يكون سالبًا."})
+            if row_errors:
+                errors.extend(row_errors)
+                continue
         # التكرار داخل الملف نفسه
         if unique_key:
             unique_val = parsed.get(unique_key)

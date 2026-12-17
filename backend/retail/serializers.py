@@ -1132,13 +1132,18 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
 
     @staticmethod
     def _linked_documents(invoice):
-        """المستندات التي بُنيت عليها الفاتورة (بوالص/أوامر خدمة)."""
+        """المستندات التي بُنيت عليها الفاتورة (بوالص/أوامر خدمة/دورة اشتراك)."""
         labels = []
         if invoice.pk is not None:
             if invoice.waybills.exists():
                 labels.append("بوالص نقل")
             if invoice.service_orders.exists():
                 labels.append("أوامر خدمة")
+            # دورة اشتراك خدمة: الفاتورة المسودة تُبنى من الدورة وحدها بلا
+            # أوامر، فكانت تفلت من الحارس ويُعدَّل عميلها/بنودها بينما
+            # الدورة ما زالت تقول مبلغها — إيراد وذمم لا تطابق العقد.
+            if getattr(invoice, "service_billing_cycle", None) is not None:
+                labels.append("دورات اشتراك خدمة")
         return labels
 
     @transaction.atomic
@@ -1158,12 +1163,25 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
         # إنشائها من المستندات.
         linked = self._linked_documents(instance)
         if linked:
-            frozen = {"customer", "lines", "currency", "invoice_date"}.intersection(validated_data)
-            if frozen or lines_data is not None:
+            # الشروط المالية للفاتورة المرتبطة لقطات من مستندها المصدر:
+            # خصم يدوي أو فرع آخر أو سعر صرف أو خصم منبع على المسودة يفصل
+            # الإيراد عن المستند (بوليصة 10,000/صاحب عربية 9,000 بخصم 9,000
+            # تُرحَّل بربح دفتر −8,000 وعكس إيراد غير مفوتر كامل).
+            frozen = {
+                "customer",
+                "lines",
+                "currency",
+                "invoice_date",
+                "branch",
+                "exchange_rate",
+                "discount_total",
+            }.intersection(validated_data)
+            if frozen or lines_data is not None or adjustments_data is not None:
                 raise serializers.ValidationError(
                     "الفاتورة منشأة من "
                     + " و".join(linked)
-                    + " — لا يمكن تعديل عميلها أو بنودها أو عملتها أو تاريخها. ألغِها وأنشئها من جديد من المستند."
+                    + " — لا يمكن تعديل عميلها أو بنودها أو عملتها أو تاريخها أو فرعها أو خصمها"
+                    " أو سعر صرفها أو بنود إضافتها. ألغِها وأنشئها من جديد من المستند."
                 )
         if lines_data is not None:
             self._assert_price_change_allowed(

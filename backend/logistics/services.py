@@ -56,6 +56,7 @@ from accounting.services import (
 from audit.services import log_action
 from core.clock import today as clock_today
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
+from core.posting_dates import assert_not_future
 from core.permissions import assert_treasury_in_branch
 from core.services import assert_not_self_approval, next_number
 from retail.models import Product, SalesInvoice, SalesReturn
@@ -69,6 +70,7 @@ from .models import (
     OwnerAdvance,
     OwnerAgreement,
     OwnerClaim,
+    OwnerClaimSettlement,
     OwnerSettlement,
     OwnerSettlementLine,
     RoutePrice,
@@ -973,6 +975,156 @@ def reverse_owner_claim(claim_id, *, company, actor=None):
     return claim
 
 
+@transaction.atomic
+def settle_owner_claim(
+    claim_id,
+    *,
+    company,
+    method,
+    amount,
+    settlement_date=None,
+    treasury_account=None,
+    invoice=None,
+    write_off=False,
+    notes="",
+    actor=None,
+) -> OwnerClaimSettlement:
+    """تسوية مطالبة مستحقة للشركة المشحون لها — تقفل ٢١٢٠ بخصم أو صرف.
+
+    المطالبة الموجّهة للشركة تُرحَّل دائنة ٢١٢٠ بلا مسار إقفال فيبقى الالتزام
+    مفتوحًا للأبد (بند ٣/٥). القيد الفريد على المطالبة يمنع الإقفال مرتين،
+    والمطالبة تُغلق (SETTLED) فقط حين يصفر رصيدها، وأي فرق بين مبلغ
+    المطالبة والمسدَّد يُرحَّل على الفروقات (٤٢٠٠) صراحةً.
+    """
+    amount = money(amount)
+    settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية المطالبة")
+    claim = (
+        OwnerClaim.objects.select_for_update(of=("self",))
+        .select_related("company", "owner", "waybill")
+        .get(pk=claim_id, company=company)
+    )
+    if claim.destination != OwnerClaim.Destination.SHIPPER:
+        raise ValueError("التسوية تخص المطالبات المستحقة للشركة المشحون لها (٢١٢٠) فقط.")
+    if claim.status not in (OwnerClaim.Status.APPROVED, OwnerClaim.Status.PARTIAL):
+        raise ValueError("لا يمكن تسوية مطالبة غير معتمدة أو مقفلة أو معكوسة.")
+    if OwnerClaimSettlement.objects.filter(claim=claim).exists():
+        raise ValueError("المطالبة لها مستند تسوية بالفعل — لا إقفال مرتين.")
+    if amount <= 0:
+        raise ValueError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
+    remaining = claim.remaining
+    if remaining <= 0:
+        raise ValueError("لا رصيد متبقيًا على المطالبة.")
+    if amount > remaining:
+        raise ValueError(f"مبلغ التسوية ({amount}) يتجاوز رصيد المطالبة ({remaining}).")
+    difference = remaining - amount
+    if difference > 0 and not write_off:
+        raise ValueError(
+            f"المبلغ أقل من رصيد المطالبة بـ{difference} — مرّر write_off لتسجيل الفرق على حساب الفروقات (٤٢٠٠)."
+        )
+    liability = get_or_create_account(company, "2120")
+    settlement = OwnerClaimSettlement(
+        company=company,
+        branch=claim.branch,
+        claim=claim,
+        owner=claim.owner,
+        method=method,
+        amount=amount,
+        write_off=difference if write_off else Decimal("0"),
+        settlement_date=settlement_date,
+        notes=notes or "",
+        created_by=actor,
+    )
+    if method == OwnerClaimSettlement.Method.DISCOUNT:
+        if invoice is None:
+            raise ValueError("اختر فاتورة نقل للخصم عليها.")
+        invoice = SalesInvoice.objects.select_for_update(of=("self",)).get(pk=invoice.pk, company=company)
+        if invoice.status != SalesInvoice.Status.POSTED:
+            raise ValueError("فاتورة الخصم يجب أن تكون مرحّلة.")
+        shipper_id = claim.waybill.shipper_id if claim.waybill_id else None
+        if shipper_id is None:
+            raise ValueError("المطالبة غير مربوطة ببوليصة — لا يُعرف المشحون له لخصم الفاتورة عليه.")
+        if invoice.customer_id != shipper_id:
+            raise ValueError("فاتورة الخصم ليست للشركة المشحون لها في المطالبة.")
+        settlement.branch = invoice.branch or settlement.branch
+        settlement.sales_invoice = invoice
+        lines = [
+            {"account": liability, "debit": amount + settlement.write_off, "credit": Decimal("0")},
+            {"account": get_or_create_account(company, "1100"), "debit": Decimal("0"), "credit": amount},
+        ]
+        if settlement.write_off > 0:
+            lines.append(
+                {
+                    "account": get_or_create_account(company, "4200"),
+                    "debit": Decimal("0"),
+                    "credit": settlement.write_off,
+                }
+            )
+        settlement.journal_entry = post_journal(
+            company=company,
+            entry_date=settlement_date,
+            description=f"تسوية مطالبة صاحب العربية {claim.owner.name} بخصم على فاتورة {invoice.number or invoice.pk}",
+            lines=lines,
+            source_type="owner_claim_settlement",
+            source_id=str(claim.pk),
+            created_by=actor,
+            branch=settlement.branch,
+        )
+    elif method == OwnerClaimSettlement.Method.TREASURY:
+        if treasury_account is None:
+            raise ValueError("اختر حساب الخزينة للصرف منه.")
+        assert_treasury_in_branch(treasury_account, claim.branch)
+        settlement.treasury_account = treasury_account
+        transaction = post_treasury_transaction(
+            company=company,
+            treasury_account=treasury_account,
+            kind="PAYMENT",
+            amount=amount,
+            transaction_date=settlement_date,
+            description=f"تسوية مطالبة صاحب العربية {claim.owner.name}: {claim.reason}"[:255],
+            counterpart_account=liability,
+            created_by=actor,
+            branch=claim.branch,
+            journal_source_type="owner_claim_settlement",
+            journal_source_id=str(claim.pk),
+        )
+        settlement.treasury_transaction = transaction
+        settlement.journal_entry = transaction.journal_entry
+        if settlement.write_off > 0:
+            post_journal(
+                company=company,
+                entry_date=settlement_date,
+                description=f"فرق تسوية مطالبة صاحب العربية {claim.owner.name} على الفروقات",
+                lines=[
+                    {"account": liability, "debit": settlement.write_off, "credit": Decimal("0")},
+                    {
+                        "account": get_or_create_account(company, "4200"),
+                        "debit": Decimal("0"),
+                        "credit": settlement.write_off,
+                    },
+                ],
+                source_type="owner_claim_settlement_writeoff",
+                source_id=str(claim.pk),
+                created_by=actor,
+                branch=claim.branch,
+            )
+    else:
+        raise ValueError("طريقة التسوية غير معروفة — خصم على فاتورة أو صرف من الخزينة.")
+    settlement.save()
+    claim.amount_applied = claim.amount
+    claim.status = OwnerClaim.Status.SETTLED if claim.remaining <= 0 else OwnerClaim.Status.PARTIAL
+    claim.save(update_fields=["amount_applied", "status", "updated_at"])
+    _log(
+        actor,
+        company,
+        "settle",
+        "owner_claim",
+        claim,
+        str(amount),
+        {"owner": claim.owner_id, "method": method, "settlement": settlement.pk},
+    )
+    return settlement
+
+
 def _treasury_for(company, treasury_account_id, *, required=True):
     if not treasury_account_id:
         if required:
@@ -991,6 +1143,7 @@ def issue_driver_custody(
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ العهدة يجب أن يكون أكبر من صفر.")
+    custody_date = assert_not_future(custody_date, label="تاريخ عهدة السائق")
     if driver.company_id != company.pk or owner.company_id != company.pk:
         raise ValueError("السائق وصاحب العربية يجب أن يتبعا نفس الشركة.")
     if driver.owner_id and driver.owner_id != owner.pk:
@@ -1069,6 +1222,7 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ الدفعة المقدمة يجب أن يكون أكبر من صفر.")
+    advance_date = assert_not_future(advance_date, label="تاريخ الدفعة المقدمة لصاحب العربية")
     assert_treasury_in_branch(treasury_account, branch)
     advance = OwnerAdvance.objects.create(
         company=company,
@@ -1163,7 +1317,7 @@ def create_owner_settlement(
     actor=None,
 ):
     """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي."""
-    settlement_date = settlement_date or timezone.localdate()
+    settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية صاحب العربية")
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
         raise ValueError("اختر بوليصة واحدة على الأقل للتسوية.")
@@ -1418,6 +1572,7 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
+    release_date = assert_not_future(release_date, label="تاريخ صرف التأمين/الادخار")
     assert_treasury_in_branch(treasury_account, branch)
     # RISK-013: نفس قفل صاحب العربية الموحّد — العمليات المتزامنة
     # تتسلسل والثانية ترى الرصيد بعد الأولى فيُرفض ما يتجاوز المتبقي.

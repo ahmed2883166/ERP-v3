@@ -29,6 +29,7 @@ from core.permissions import (
 )
 from partners.models import Supplier
 from reports.exporting import export_response
+from retail.models import SalesInvoice
 from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
 
@@ -91,6 +92,7 @@ from .services import (
     reverse_driver_custody,
     reverse_insurance_release,
     reverse_owner_advance,
+    settle_owner_claim,
     reverse_owner_claim,
     reverse_owner_settlement,
     reverse_trip_expense,
@@ -582,7 +584,13 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     serializer_class = OwnerClaimSerializer
     filter_backends = [SearchFilter]
     search_fields = ["owner__name", "waybill__number", "waybill__shipper__name", "reason"]
-    permission_map = {**BASE, "approve": APPROVE, "reject": APPROVE, "reverse": REVERSE}
+    permission_map = {
+        **BASE,
+        "approve": APPROVE,
+        "reject": APPROVE,
+        "reverse": REVERSE,
+        "settle": APPROVE,
+    }
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -620,6 +628,52 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     def reverse(self, request, pk=None):
         claim = reverse_owner_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(claim).data)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def settle(self, request, pk=None):
+        """تسوية المطالبة المستحقة للشركة: خصم على فاتورة نقل أو صرف من الخزينة."""
+        company = self.get_company()
+        claim = self.get_object()
+        invoice = None
+        if request.data.get("sales_invoice"):
+            invoice = SalesInvoice.objects.filter(pk=request.data.get("sales_invoice"), company=company).first()
+            if invoice is None:
+                raise DRFValidationError({"sales_invoice": "الفاتورة غير موجودة في هذه الشركة."})
+        treasury = None
+        if request.data.get("treasury_account"):
+            treasury = TreasuryAccount.objects.filter(
+                pk=request.data.get("treasury_account"), company=company, is_active=True
+            ).first()
+            if treasury is None:
+                raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود أو غير نشط."})
+        settlement = settle_owner_claim(
+            claim.pk,
+            company=company,
+            method=request.data.get("method"),
+            amount=request.data.get("amount"),
+            settlement_date=request.data.get("settlement_date"),
+            treasury_account=treasury,
+            invoice=invoice,
+            write_off=bool(request.data.get("write_off")),
+            notes=request.data.get("notes") or "",
+            actor=request.user,
+        )
+        claim.refresh_from_db()
+        return Response(
+            {
+                "id": settlement.pk,
+                "claim": claim.pk,
+                "claim_status": claim.status,
+                "method": settlement.method,
+                "amount": str(settlement.amount),
+                "write_off": str(settlement.write_off),
+                "journal_entry": settlement.journal_entry_id,
+                "treasury_transaction": settlement.treasury_transaction_id,
+                "sales_invoice": settlement.sales_invoice_id,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class DriverCustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):

@@ -6,6 +6,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.mixins import AuditLogMixin
 from core.permissions import (
     CompanyScopedMixin,
     CompanyWideWriteMixin,
@@ -28,12 +29,15 @@ READ = ("printing", "view")
 MANAGE = ("printing", "manage")
 
 
-class PrintTemplateSettingViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class PrintTemplateSettingViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """قالب الطباعة إعداد لكل شركة بلا فرع: تغييره من فرع واحد يغيّر أوراق
     كل الفروع، فلا تكفيه صلاحية printing:manage (تقرير 16 ديسمبر، ٦/٥)."""
 
     queryset = PrintTemplateSetting.objects.order_by("pk")
     serializer_class = PrintTemplateSettingSerializer
+    # تغيير القالب يغيّر أوراق كل الفروع: حدث تدقيق إلزامي (16 ديسمبر، ٦/٩).
+    audit_resource_type = "print_template_setting"
+    audit_fields = ("doc_type", "template")
     settings_action = "تعديل قوالب الطباعة"
     permission_map = {
         "list": READ,

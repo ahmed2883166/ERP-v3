@@ -6,6 +6,7 @@ from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from audit.mixins import AuditLogMixin
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, fill_branch
@@ -41,8 +42,19 @@ from .services import (
 )
 
 
-class _ProcurementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class _ProcurementViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """أساس مشترك: حذف مسودة فقط + ترجمة ValueError إلى 400."""
+
+    @property
+    def audit_fields(self):
+        """حقول المُسلسل القابلة للكتابة — لا قائمة يدوية تصدأ مع كل حقل جديد."""
+        serializer = self.get_serializer()
+        return tuple(name for name, field in serializer.fields.items() if not field.read_only)
+
+    def audit_label(self, instance):
+        """وسم المستند: رقمه إن وُجد، وإلا «مسودة #<المعرّف>»."""
+        number = getattr(instance, "number", "") or ""
+        return number or f"مسودة #{instance.pk}"
 
     def perform_destroy(self, instance):
         if getattr(instance, "status", None) != "DRAFT":
@@ -58,6 +70,7 @@ class _ProcurementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
 
 
 class PurchaseRequisitionViewSet(_ProcurementViewSet):
+    audit_resource_type = "purchase_requisition"
     queryset = PurchaseRequisition.objects.select_related("branch", "requester", "reviewer").prefetch_related(
         "lines__product"
     )
@@ -140,6 +153,7 @@ class PurchaseRequisitionViewSet(_ProcurementViewSet):
 
 
 class LandedCostViewSet(_ProcurementViewSet):
+    audit_resource_type = "landed_cost"
     queryset = LandedCostDocument.objects.select_related(
         "branch",
         "purchase_invoice",
@@ -191,6 +205,7 @@ class LandedCostViewSet(_ProcurementViewSet):
 
 
 class CustomerRefundViewSet(_ProcurementViewSet):
+    audit_resource_type = "customer_refund"
     queryset = CustomerRefund.objects.select_related(
         "branch", "customer", "receipt", "treasury_account", "treasury_transaction__journal_entry"
     )
@@ -239,6 +254,7 @@ class CustomerRefundViewSet(_ProcurementViewSet):
 
 
 class SupplierRefundViewSet(_ProcurementViewSet):
+    audit_resource_type = "supplier_refund"
     queryset = SupplierRefund.objects.select_related(
         "branch", "supplier", "purchase_return", "treasury_account", "treasury_transaction__journal_entry"
     )
@@ -287,6 +303,7 @@ class SupplierRefundViewSet(_ProcurementViewSet):
 
 
 class PurchaseServiceAcceptanceViewSet(_ProcurementViewSet):
+    audit_resource_type = "service_acceptance"
     queryset = PurchaseServiceAcceptance.objects.select_related(
         "branch",
         "supplier",

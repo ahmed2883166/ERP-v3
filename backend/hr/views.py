@@ -1247,6 +1247,9 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
             disbursement_date=request.data.get("disbursement_date") or None,
             branch=branch_from_request(request),
         )
+        # الخدمة تعيد قراءة السلفة بقفل صف؛ نسخة الـview قديمة — بدون التحديث
+        # يرجّع الرد سلفة كأنها لم تُصرف (disbursement_transaction فارغ ورصيد صفر).
+        loan.refresh_from_db()
         return Response(
             {
                 "treasury_transaction_id": txn.pk,

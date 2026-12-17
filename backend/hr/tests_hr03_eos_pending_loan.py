@@ -8,26 +8,34 @@
 import datetime
 from decimal import Decimal
 
-from hr.models import EmployeeLoan
+from hr.models import EmployeeLoan, PayrollCycle
 from hr.services import disburse_loan
 from hr.tests import HrTestBase
 
 
 class EosWithPostedPayrollLoanTests(HrTestBase):
     def _employee_with_disbursed_loan(self):
-        employee = self._employee(code="E001", basic="30000", insurance_wage="30000", hire="2024-01-01")
+        employee = self._employee(code="E001", basic="30000", insurance_wage="30000", hire="2022-01-01")
         self._fund("100000")
         loan = EmployeeLoan.objects.create(
             employee=employee,
             company=self.company,
             reference="L-EOS",
-            issue_date=datetime.date(2026, 12, 1),
+            issue_date=datetime.date(2024, 12, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("6000"),
         )
-        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        # تاريخ الصرف = تاريخ الإصدار: بدونه يُؤرَّخ جدول الأقساط بتاريخ
+        # اليوم فيسقط خارج الدورة المختبَرة (يناير 2025).
+        disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            confirm_negative_treasury=True,
+            disbursement_date=loan.issue_date,
+        )
         return employee, loan
 
     def _create_eos(self, employee):
@@ -35,7 +43,7 @@ class EosWithPostedPayrollLoanTests(HrTestBase):
             "/api/hr/eos-settlements/",
             {
                 "employee": employee.pk,
-                "termination_date": "2027-03-01",
+                "termination_date": "2025-03-01",
                 "reason": "resignation",
                 "unused_leave_days": "60",
             },
@@ -51,13 +59,15 @@ class EosWithPostedPayrollLoanTests(HrTestBase):
         self.assertIn("قسط سلفة", str(resp.data))
         # صرف الدورة يرفع الحظر: القسط صار مسددًا والرصيد المتبقي وحده يُخصم.
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
+            format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         resp = self._create_eos(employee)
         self.assertEqual(resp.status_code, 201, resp.content)
-        # الدورة (يناير 2027) تستحق فيها دفعتان: قسط الصرف 2026-12-01 وقسط
-        # 2027-01-01 (قاعدة الاستحقاق المتأخر: كل قسط استحق حتى نهاية الدورة
+        # الدورة (يناير 2025) تستحق فيها دفعتان: قسط الصرف 2024-12-01 وقسط
+        # 2025-01-01 (قاعدة الاستحقاق المتأخر: كل قسط استحق حتى نهاية الدورة
         # يُخصم في أول دورة تالية). فبعد الصرف يبقى 6000 - 2000 = 4000.
         self.assertEqual(Decimal(resp.data["loan_deduction"]), Decimal("4000.00"))
 

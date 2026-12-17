@@ -18,7 +18,7 @@ def _settle(client, cash, cycle_id, amount):
             "cycle": cycle_id,
             "treasury_account": cash.pk,
             "amount": str(amount),
-            "settlement_date": "2027-02-06",
+            "settlement_date": "2025-02-06",
             "description": "تسوية التزام",
         },
         format="json",
@@ -61,7 +61,7 @@ class PayrollLiabilityDoublePayTests(HrTestBase):
             {
                 "treasury_account": self.cash.pk,
                 "amount": "10000",
-                "settlement_date": "2027-02-06",
+                "settlement_date": "2025-02-06",
                 "description": "تسوية التزام غير مربوطة",
             },
             format="json",
@@ -71,7 +71,9 @@ class PayrollLiabilityDoublePayTests(HrTestBase):
         self.cash.refresh_from_db()
         cash_before = self.cash.current_balance
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
+            format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.cash.refresh_from_db()
@@ -82,7 +84,9 @@ class PayrollLiabilityDoublePayTests(HrTestBase):
         self._fund("100000")
         self.assertEqual(available_liability_balance(self.company), net)
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
+            format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(available_liability_balance(self.company), Decimal("0.00"))

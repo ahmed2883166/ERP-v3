@@ -2152,6 +2152,8 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             treasury_account_id,
             actor=request.user,
             branch_scope=_document_branch(request, self.get_company()),
+            # تاريخ الصرف الفعلي؛ بلا إرسال يُؤرخ الصرف باليوم.
+            payment_date=request.data.get("payment_date") or None,
         )
         return Response(result)
 

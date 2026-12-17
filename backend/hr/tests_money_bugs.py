@@ -36,7 +36,7 @@ from hr.models import EndOfServiceSettlement
 from hr.tests import HrTestBase
 from treasury.models import TreasuryTransaction
 
-FEB_2027 = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
+FEB_2025 = (datetime.date(2025, 2, 1), datetime.date(2025, 2, 28))
 
 
 class PayrollDoublePaymentTests(HrTestBase):
@@ -58,7 +58,7 @@ class PayrollDoublePaymentTests(HrTestBase):
             {
                 "treasury_account": self.cash.pk,
                 "amount": str(net),
-                "settlement_date": "2027-02-05",
+                "settlement_date": "2025-02-05",
                 "cycle": cycle_id,
             },
             format="json",
@@ -82,7 +82,7 @@ class PayrollDoublePaymentTests(HrTestBase):
             {
                 "treasury_account": self.cash.pk,
                 "amount": str(net),
-                "settlement_date": "2027-02-05",
+                "settlement_date": "2025-02-05",
             },
             format="json",
         )
@@ -92,7 +92,7 @@ class PayrollDoublePaymentTests(HrTestBase):
 
         resp = self.client.post(
             f"/api/hr/payroll-cycles/{cycle_id}/pay/",
-            {"treasury_account": self.cash.pk},
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -116,7 +116,7 @@ class EosDraftRecalcTests(HrTestBase):
             "/api/hr/eos-settlements/",
             {
                 "employee": employee.pk,
-                "termination_date": "2027-02-28",
+                "termination_date": "2025-02-28",
                 "reason": "retirement",
                 "unused_leave_days": "0",
             },
@@ -163,12 +163,12 @@ class EosDraftRecalcTests(HrTestBase):
         draft = self._draft(employee)
         resp = self.client.patch(
             f"/api/hr/eos-settlements/{draft['id']}/",
-            {"termination_date": "2027-03-31"},
+            {"termination_date": "2025-03-31"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         settlement = EndOfServiceSettlement.objects.get(pk=draft["id"])
-        self.assertEqual(settlement.termination_date, datetime.date(2027, 3, 31))
+        self.assertEqual(settlement.termination_date, datetime.date(2025, 3, 31))
         self._assert_matches_recalculation(settlement, employee)
 
     def test_unused_leave_days_and_employee_change_recompute(self):
@@ -229,7 +229,7 @@ class DisbursedLoanLockTests(HrTestBase):
             "employee": employee,
             "company": self.company,
             "reference": "L-LOCK",
-            "issue_date": datetime.date(2027, 1, 1),
+            "issue_date": datetime.date(2025, 1, 1),
             "principal": Decimal("6000"),
             "installment_count": 6,
             "installment_amount": Decimal("1000"),
@@ -256,7 +256,7 @@ class DisbursedLoanLockTests(HrTestBase):
             ({"principal": "9000"}, "principal"),
             ({"installment_amount": "1500"}, "installment_amount"),
             ({"installment_count": 4}, "installment_count"),
-            ({"issue_date": "2027-01-15"}, "issue_date"),
+            ({"issue_date": "2025-01-15"}, "issue_date"),
             ({"receivable_account": other_account.pk}, "receivable_account"),
         ):
             resp = self.client.patch(f"/api/hr/employee-loans/{loan.pk}/", payload, format="json")
@@ -278,7 +278,7 @@ class MissedInstallmentCarryTests(HrTestBase):
             employee=employee,
             company=self.company,
             reference="L-CARRY",
-            issue_date=datetime.date(2027, 1, 1),
+            issue_date=datetime.date(2025, 1, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
@@ -288,7 +288,7 @@ class MissedInstallmentCarryTests(HrTestBase):
             loan,
             self.cash,
             actor=self.user,
-            disbursement_date=datetime.date(2027, 1, 1),
+            disbursement_date=datetime.date(2025, 1, 1),
             confirm_negative_treasury=True,
         )
         return loan
@@ -304,8 +304,8 @@ class MissedInstallmentCarryTests(HrTestBase):
         LeaveRequest.objects.create(
             employee=employee,
             kind=LeaveRequest.Kind.UNPAID,
-            start_date=datetime.date(2027, 1, 1),
-            end_date=datetime.date(2027, 1, 31),
+            start_date=datetime.date(2025, 1, 1),
+            end_date=datetime.date(2025, 1, 31),
             days=Decimal("31"),
             status=LeaveRequest.Status.APPROVED,
         )
@@ -316,14 +316,14 @@ class MissedInstallmentCarryTests(HrTestBase):
         self.assertEqual(self._loan_lines(january).count(), 0)
         self.assertEqual(PayrollResult.objects.get(cycle_id=january, employee=employee).net_pay, Decimal("0.00"))
 
-        february = self._cycle(period=FEB_2027, payment="2027-03-05")
+        february = self._cycle(period=FEB_2025, payment="2025-03-05")
         calculate_payroll_cycle(february, actor=self.user)
         lines = self._loan_lines(february)
         # قسط يناير الفائت + قسط فبراير = 2000.
         self.assertEqual(len(lines), 2, list(lines.values_list("code_snapshot", "amount")))
         self.assertEqual(sum(line.amount for line in lines), Decimal("2000.00"))
         self.assertIn(
-            "2027-01-01",
+            "2025-01-01",
             {line.calculation_snapshot["due_date"] for line in lines},
             "قسط يناير الفائت لم يُحمَّل على دورة فبراير",
         )
@@ -335,8 +335,8 @@ class MissedInstallmentCarryTests(HrTestBase):
         LeaveRequest.objects.create(
             employee=employee,
             kind=LeaveRequest.Kind.UNPAID,
-            start_date=datetime.date(2027, 1, 1),
-            end_date=datetime.date(2027, 1, 16),
+            start_date=datetime.date(2025, 1, 1),
+            end_date=datetime.date(2025, 1, 16),
             days=Decimal("16"),
             status=LeaveRequest.Status.APPROVED,
         )
@@ -358,7 +358,7 @@ class EosPostedUnpaidLoanCycleTests(HrTestBase):
             employee=employee,
             company=self.company,
             reference="L-EOS",
-            issue_date=datetime.date(2027, 1, 1),
+            issue_date=datetime.date(2025, 1, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
@@ -368,14 +368,14 @@ class EosPostedUnpaidLoanCycleTests(HrTestBase):
             loan,
             self.cash,
             actor=self.user,
-            disbursement_date=datetime.date(2027, 1, 1),
+            disbursement_date=datetime.date(2025, 1, 1),
             confirm_negative_treasury=True,
         )
         # مسودة نهاية خدمة قبل ترحيل الدورة (مسموحة وقتها).
         employee.refresh_from_db()
         settlement = create_eos_settlement(
             employee,
-            termination_date=datetime.date(2027, 2, 28),
+            termination_date=datetime.date(2025, 2, 28),
             unused_leave_days=Decimal("0"),
             actor=self.user,
         )
@@ -385,7 +385,7 @@ class EosPostedUnpaidLoanCycleTests(HrTestBase):
 
         resp = self.client.post(
             "/api/hr/eos-settlements/",
-            {"employee": employee.pk, "termination_date": "2027-02-28", "unused_leave_days": "0"},
+            {"employee": employee.pk, "termination_date": "2025-02-28", "unused_leave_days": "0"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -409,7 +409,7 @@ class EosLoanAccountTests(HrTestBase):
             employee=employee,
             company=self.company,
             reference="L-ACC",
-            issue_date=datetime.date(2027, 1, 1),
+            issue_date=datetime.date(2025, 1, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
@@ -420,13 +420,13 @@ class EosLoanAccountTests(HrTestBase):
             loan,
             self.cash,
             actor=self.user,
-            disbursement_date=datetime.date(2027, 1, 1),
+            disbursement_date=datetime.date(2025, 1, 1),
             confirm_negative_treasury=True,
         )
         employee.refresh_from_db()
         settlement = create_eos_settlement(
             employee,
-            termination_date=datetime.date(2027, 2, 28),
+            termination_date=datetime.date(2025, 2, 28),
             reason="retirement",
             unused_leave_days=Decimal("0"),
             actor=self.user,
@@ -452,8 +452,8 @@ class PayrollCycleLockTests(HrTestBase):
         cycle_id = self._cycle()
         self._run_cycle_to(cycle_id, "posted")
         for payload, field in (
-            ({"period_end": "2027-01-30"}, "period_end"),
-            ({"payment_date": "2027-02-10"}, "payment_date"),
+            ({"period_end": "2025-01-30"}, "period_end"),
+            ({"payment_date": "2025-02-10"}, "payment_date"),
             ({"rule_set": None}, "rule_set"),
         ):
             resp = self.client.patch(f"/api/hr/payroll-cycles/{cycle_id}/", payload, format="json")
@@ -466,7 +466,7 @@ class PayrollCycleLockTests(HrTestBase):
         self._run_cycle_to(cycle_id, "calculated")
         resp = self.client.patch(
             f"/api/hr/payroll-cycles/{cycle_id}/",
-            {"payment_date": "2027-02-10"},
+            {"payment_date": "2025-02-10"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -519,7 +519,7 @@ class RecruitmentOfferGuardTests(HrTestBase):
         create_recruitment_offer(
             candidate.pk,
             salary=Decimal("8000"),
-            start_date=datetime.date(2027, 1, 1),
+            start_date=datetime.date(2025, 1, 1),
             branch=self.branch,
             actor=self.user,
         )
@@ -527,7 +527,7 @@ class RecruitmentOfferGuardTests(HrTestBase):
             create_recruitment_offer(
                 candidate.pk,
                 salary=Decimal("9000"),
-                start_date=datetime.date(2027, 1, 1),
+                start_date=datetime.date(2025, 1, 1),
                 branch=self.branch,
                 actor=self.user,
             )
@@ -538,7 +538,7 @@ class RecruitmentOfferGuardTests(HrTestBase):
         first = create_recruitment_offer(
             candidate.pk,
             salary=Decimal("8000"),
-            start_date=datetime.date(2027, 1, 1),
+            start_date=datetime.date(2025, 1, 1),
             branch=self.branch,
             actor=self.user,
         )
@@ -548,7 +548,7 @@ class RecruitmentOfferGuardTests(HrTestBase):
         stale = RecruitmentOffer.objects.create(
             candidate=candidate,
             salary=Decimal("9000"),
-            start_date=datetime.date(2027, 1, 1),
+            start_date=datetime.date(2025, 1, 1),
             branch=self.branch,
             status=RecruitmentOffer.Status.SENT,
         )

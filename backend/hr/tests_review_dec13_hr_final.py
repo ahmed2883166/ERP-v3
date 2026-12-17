@@ -1,4 +1,4 @@
-"""بنود مراجعة 2026-12-13 — القسم الخامس، HR: الباقي (18، 20، 21، 22، 29–31، 33، 36، 38–40)."""
+"""بنود مراجعة 2024-12-13 — القسم الخامس، HR: الباقي (18، 20، 21، 22، 29–31، 33، 36، 38–40)."""
 
 import datetime
 from decimal import Decimal
@@ -21,7 +21,7 @@ from hr.models import (
 from hr.services import _open_insurance_debt, approve_bonus_run
 from hr.tests import HrTestBase
 
-JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
+JAN_2027 = (datetime.date(2025, 1, 1), datetime.date(2025, 1, 31))
 
 
 class LiabilitySettlementGuardTests(HrTestBase):
@@ -37,7 +37,7 @@ class LiabilitySettlementGuardTests(HrTestBase):
             {
                 "treasury_account": self.cash.pk,
                 "amount": "5000",
-                "settlement_date": "2027-02-06",
+                "settlement_date": "2025-02-06",
                 "description": "تسوية",
             },
             format="json",
@@ -110,8 +110,8 @@ class ApprovedLeaveDeleteTests(HrTestBase):
         leave = LeaveRequest.objects.create(
             employee=employee,
             kind=LeaveRequest.Kind.ANNUAL,
-            start_date=datetime.date(2027, 1, 5),
-            end_date=datetime.date(2027, 1, 7),
+            start_date=datetime.date(2025, 1, 5),
+            end_date=datetime.date(2025, 1, 7),
             days=Decimal("3"),
             status=LeaveRequest.Status.APPROVED,
         )
@@ -126,8 +126,8 @@ class ApprovedLeaveDeleteTests(HrTestBase):
         leave = LeaveRequest.objects.create(
             employee=employee,
             kind=LeaveRequest.Kind.ANNUAL,
-            start_date=datetime.date(2027, 3, 5),
-            end_date=datetime.date(2027, 3, 7),
+            start_date=datetime.date(2025, 3, 5),
+            end_date=datetime.date(2025, 3, 7),
             days=Decimal("3"),
             status=LeaveRequest.Status.APPROVED,
         )
@@ -174,7 +174,7 @@ class ComponentProrationTests(HrTestBase):
             employee=employee,
             component=allowance,
             value=Decimal("3000"),
-            effective_from=datetime.date(2027, 1, 16),
+            effective_from=datetime.date(2025, 1, 16),
         )
         cycle = self._run_cycle_to(self._cycle(), "calculated")
         line = cycle.results.get(employee=employee).lines.get(code_snapshot="HOUSING")
@@ -202,7 +202,7 @@ class DuplicateStatutoryComponentTests(HrTestBase):
                 "employee": employee.pk,
                 "component": second.pk,
                 "value": "0",
-                "effective_from": "2027-01-01",
+                "effective_from": "2025-01-01",
             },
             format="json",
         )
@@ -236,7 +236,7 @@ class NegativeValueGuardTests(HrTestBase):
             "/api/hr/employee-disciplinary/",
             {
                 "employee": employee.pk,
-                "action_date": "2027-01-10",
+                "action_date": "2025-01-10",
                 "action": "خصم",
                 "description": "جزاء",
                 "deduction_amount": "-100",
@@ -251,7 +251,7 @@ class NegativeValueGuardTests(HrTestBase):
             "/api/hr/attendance/",
             {
                 "employee": employee.pk,
-                "work_date": "2027-01-10",
+                "work_date": "2025-01-10",
                 "status": "present",
                 "overtime_hours": "1000",
             },
@@ -279,7 +279,7 @@ class InsuranceDebtByEmployeeTests(HrTestBase):
         second = self._employee(code="E-B")
         entry = post_journal(
             company=self.company,
-            entry_date=datetime.date(2027, 1, 31),
+            entry_date=datetime.date(2025, 1, 31),
             description="مديونية تأمينات",
             lines=[
                 {"account": get_account(self.company, "1156"), "debit": Decimal("1200"), "credit": Decimal("0")},
@@ -319,7 +319,7 @@ class OfferAcceptanceGuardTests(HrTestBase):
         return RecruitmentOffer.objects.create(
             candidate=candidate,
             salary=Decimal("10000"),
-            start_date=datetime.date(2027, 2, 1),
+            start_date=datetime.date(2025, 2, 1),
             branch=self.branch,
             expires_on=expires_on,
             status=RecruitmentOffer.Status.SENT,
@@ -328,7 +328,7 @@ class OfferAcceptanceGuardTests(HrTestBase):
     def test_expired_offer_cannot_be_accepted(self):
         from hr.services import decide_recruitment_offer
 
-        offer = self._offer(expires_on=datetime.date(2026, 1, 1))
+        offer = self._offer(expires_on=datetime.date(2024, 1, 1))
         with self.assertRaises(Exception) as ctx:
             decide_recruitment_offer(offer.pk, accept=True, actor=self.user)
         self.assertIn("انتهت صلاحية", str(ctx.exception))
@@ -362,14 +362,14 @@ class LeaveSpanningYearTests(HrTestBase):
 
     def test_leave_spanning_year_end_is_approved_per_year_share(self):
         employee = self._employee()
-        # 15 يوم عمل من 20 ديسمبر إلى 10 يناير: 10 أيام في 2026 و5 في 2027.
+        # 15 يوم عمل من 20 ديسمبر إلى 10 يناير: 10 أيام في 2024 و5 في 2025.
         resp = self.client.post(
             "/api/hr/leave-requests/",
             {
                 "employee": employee.pk,
                 "kind": "annual",
-                "start_date": "2026-12-20",
-                "end_date": "2027-01-10",
+                "start_date": "2024-12-20",
+                "end_date": "2025-01-10",
                 "days": "15",
             },
             format="json",
@@ -386,8 +386,8 @@ class LeaveSpanningYearTests(HrTestBase):
             {
                 "employee": employee.pk,
                 "kind": "unpaid",
-                "start_date": "2027-01-03",
-                "end_date": "2027-02-01",
+                "start_date": "2025-01-03",
+                "end_date": "2025-02-01",
                 "days": "40",
             },
             format="json",
@@ -403,7 +403,7 @@ class InsuranceEventGuardTests(HrTestBase):
         event = EmployeeInsuranceEvent.objects.create(
             employee=employee,
             action="start",
-            event_date=datetime.date(2027, 1, 5),
+            event_date=datetime.date(2025, 1, 5),
             insurance_wage_snapshot=Decimal("30000"),
         )
         resp = self.client.patch(f"/api/hr/employee-insurance-events/{event.pk}/", {"action": "stop"}, format="json")
@@ -432,7 +432,7 @@ class BonusRunBranchLinesTests(HrTestBase):
             code="E-OUT",
             full_name_ar="موظف فرع آخر",
             branch=other,
-            hire_date=datetime.date(2026, 1, 1),
+            hire_date=datetime.date(2024, 1, 1),
             basic_salary=Decimal("10000"),
             currency=self.company.currency,
         )

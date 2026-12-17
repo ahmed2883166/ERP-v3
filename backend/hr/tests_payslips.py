@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 
 from audit.models import AuditLog
 from core.models import Branch, User
-from hr.models import Employee, EmployeeLoan, LoanInstallment, PayrollResult
+from hr.models import Employee, EmployeeLoan, LoanInstallment, PayrollCycle, PayrollResult
 from hr.payslips import (
     BANK_HEADERS,
     REFERENCE_EMPTY,
@@ -147,13 +147,13 @@ class PayslipDataTests(HrTestBase):
             employee=employee,
             company=self.company,
             reference="L-1",
-            issue_date=datetime.date(2026, 12, 1),
+            issue_date=datetime.date(2024, 12, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("6000"),
         )
-        LoanInstallment.objects.create(loan=loan, due_date=datetime.date(2027, 1, 15), amount=Decimal("1000"))
+        LoanInstallment.objects.create(loan=loan, due_date=datetime.date(2025, 1, 15), amount=Decimal("1000"))
         cycle_id = self._cycle()
         self._run_cycle_to(cycle_id, "calculated")
         resp = self.client.get(f"/api/hr/payroll-cycles/{cycle_id}/payslips/")
@@ -169,18 +169,20 @@ class PayslipDataTests(HrTestBase):
             employee=employee,
             company=self.company,
             reference="L-2",
-            issue_date=datetime.date(2026, 12, 1),
+            issue_date=datetime.date(2024, 12, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("6000"),
         )
-        LoanInstallment.objects.create(loan=loan, due_date=datetime.date(2027, 1, 15), amount=Decimal("1000"))
+        LoanInstallment.objects.create(loan=loan, due_date=datetime.date(2025, 1, 15), amount=Decimal("1000"))
         self._fund("500000")
         cycle_id = self._cycle()
         self._run_cycle_to(cycle_id, "posted")
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
+            format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         loan.refresh_from_db()
@@ -343,7 +345,7 @@ class PayslipScopeAndPermissionTests(HrTestBase):
             code="E900",
             full_name_ar="موظف فرع آخر",
             branch=other_branch,
-            hire_date=datetime.date(2026, 1, 1),
+            hire_date=datetime.date(2024, 1, 1),
             basic_salary=Decimal("11000"),
             currency=self.company.currency,
         )

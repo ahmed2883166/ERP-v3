@@ -8,7 +8,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 
 from accounting.services import get_account
 from core.models import Branch, User
-from hr.models import PayrollResult
+from hr.models import PayrollCycle, PayrollResult
 from hr.tests import HrTestBase
 from permissions.models import Permission, Role, RolePermission
 from permissions.services import assign_role
@@ -46,13 +46,18 @@ class PayrollPayBranchScopeTests(HrTestBase):
             treasury_account=other_cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("200000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2025, 1, 1),
             description="تمويل فرع آخر",
         )
         limited = _branch_limited_user(self, "limited", self.branch)
         self.client.force_authenticate(user=limited)
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": other_cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {
+                "treasury_account": other_cash.pk,
+                "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date),
+            },
+            format="json",
         )
         # الصرف مرفوض: مستخدم محدود بفرع لا يشغّل دورة الشركة أصلًا (403)،
         # وحتى لو مرّ فالخدمة ترفض حساب خزينة فرع آخر — ولا حركة على الخزينة.

@@ -13,7 +13,7 @@ class SalarySegmentsTests(HrTestBase):
     def _history(self, employee, day, new_salary, previous="20000"):
         return EmployeeSalaryHistory.objects.create(
             employee=employee,
-            effective_date=datetime.date(2027, 1, day),
+            effective_date=datetime.date(2025, 1, day),
             previous_salary=D(previous),
             new_salary=D(new_salary),
             change_type=EmployeeSalaryHistory.ChangeType.ADJUSTMENT,

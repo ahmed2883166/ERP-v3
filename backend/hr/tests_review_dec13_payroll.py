@@ -1,4 +1,4 @@
-"""بنود مراجعة 2026-12-13 — القسم الخامس، HR مرتبات (المجموعة الثانية).
+"""بنود مراجعة 2024-12-13 — القسم الخامس، HR مرتبات (المجموعة الثانية).
 
 27 مكافأة تُدفع مرتين، 28 مكافأة تُؤكَّد بلا دفع، 32 فرع بصافي صفر،
 34 قرارا زيادة بنفس تاريخ السريان، 35 قفل بلا معاملة.
@@ -16,13 +16,14 @@ from hr.models import (
     Employee,
     EmployeeComponent,
     PayrollComponent,
+    PayrollCycle,
     SalaryIncreaseDecision,
 )
 from hr.services import approve_salary_increase, change_employee_salary
 from hr.services import salary_for_date
 from hr.tests import HrTestBase
 
-JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
+JAN_2025 = (datetime.date(2025, 1, 1), datetime.date(2025, 1, 31))
 
 
 class BonusDoublePayTests(HrTestBase):
@@ -112,7 +113,7 @@ class BonusConfirmedWithoutPaymentTests(HrTestBase):
         self.assertEqual(line.included_cycle_id, cycle_id)
 
         # الموظف استقال قبل بداية الفترة: خرج من الاحتساب، والسطر يجب ألا يبقى محجوزًا.
-        employee.termination_date = datetime.date(2026, 12, 1)
+        employee.termination_date = datetime.date(2024, 12, 1)
         employee.status = Employee.Status.RESIGNED
         employee.save(update_fields=("termination_date", "status"))
         resp = self.client.post(f"/api/hr/payroll-cycles/{cycle_id}/calculate/", {}, format="json")
@@ -128,13 +129,13 @@ class ZeroNetBranchTests(HrTestBase):
 
     def test_zero_net_branch_does_not_block_the_others(self):
         other = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self._employee(code="E-A", basic="30000", hire="2026-01-01")
+        self._employee(code="E-A", basic="30000", hire="2024-01-01")
         employee_b = Employee.objects.create(
             company=self.company,
             code="E-B",
             full_name_ar="موظف فرع ثانٍ",
             branch=other,
-            hire_date=datetime.date(2026, 1, 1),
+            hire_date=datetime.date(2024, 1, 1),
             basic_salary=Decimal("3000"),
             currency=self.company.currency,
             is_insured=False,
@@ -152,7 +153,7 @@ class ZeroNetBranchTests(HrTestBase):
             employee=employee_b,
             component=deduction,
             value=Decimal("3000"),
-            effective_from=datetime.date(2026, 1, 1),
+            effective_from=datetime.date(2024, 1, 1),
         )
 
         cycle_id = self._cycle()
@@ -162,7 +163,9 @@ class ZeroNetBranchTests(HrTestBase):
 
         self._fund("500000")
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
+            format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         payments = resp.data["payments"]
@@ -202,7 +205,7 @@ class SameMonthIncreaseTests(HrTestBase):
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{first}/apply/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         employee = Employee.objects.get(company=self.company, code="E001")
-        # السريان يناير 2027 مستقبلي: الزيادة في السجل التاريخي وحده
+        # السريان يناير 2027 مستقبلي (بعد تاريخ اليوم): الزيادة في السجل التاريخي وحده
         # (مراجعة 15/12 — بند D4).
         self.assertEqual(employee.basic_salary, Decimal("10000.00"))
         self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 1)), Decimal("11000.00"))

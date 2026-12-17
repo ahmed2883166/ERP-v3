@@ -20,7 +20,7 @@ from hr.services import (
     post_eos_settlement,
     reverse_eos_settlement,
 )
-from hr.tests import HrTestBase
+from hr.tests import HrTestBase, baseline_weekday
 
 
 class EosReversalSnapshotTests(HrTestBase):
@@ -28,28 +28,28 @@ class EosReversalSnapshotTests(HrTestBase):
         # 4) التاريخان مسجلان أصلًا قبل التسوية — العكس يعيدهما لا يصفّرهما.
         emp = self._employee(code="E001", basic="30000", hire="2022-01-01")
         emp.birth_date = datetime.date(1962, 1, 1)  # خدمة بعد الستين: مكافأة م172 موجبة
-        emp.termination_date = datetime.date(2026, 6, 30)
-        emp.pension_date = datetime.date(2026, 6, 15)
+        emp.termination_date = datetime.date(2024, 6, 30)
+        emp.pension_date = datetime.date(2024, 6, 15)
         emp.save(update_fields=("birth_date", "termination_date", "pension_date"))
         emp.refresh_from_db()
         settlement = create_eos_settlement(
             emp,
-            termination_date=datetime.date(2027, 1, 1),
+            termination_date=datetime.date(2025, 1, 1),
             reason="retirement",
             unused_leave_days=Decimal("0"),
             actor=self.user,
         )
         post_eos_settlement(settlement.pk, actor=self.user)
         emp.refresh_from_db()
-        self.assertEqual(emp.termination_date, datetime.date(2027, 1, 1))
-        self.assertEqual(emp.pension_date, datetime.date(2027, 1, 1))
+        self.assertEqual(emp.termination_date, datetime.date(2025, 1, 1))
+        self.assertEqual(emp.pension_date, datetime.date(2025, 1, 1))
         settlement.refresh_from_db()
-        self.assertEqual(settlement.previous_termination_date, datetime.date(2026, 6, 30))
-        self.assertEqual(settlement.previous_pension_date, datetime.date(2026, 6, 15))
+        self.assertEqual(settlement.previous_termination_date, datetime.date(2024, 6, 30))
+        self.assertEqual(settlement.previous_pension_date, datetime.date(2024, 6, 15))
         reverse_eos_settlement(settlement.pk, actor=self.user)
         emp.refresh_from_db()
-        self.assertEqual(emp.termination_date, datetime.date(2026, 6, 30))
-        self.assertEqual(emp.pension_date, datetime.date(2026, 6, 15))
+        self.assertEqual(emp.termination_date, datetime.date(2024, 6, 30))
+        self.assertEqual(emp.pension_date, datetime.date(2024, 6, 15))
         self.assertEqual(emp.status, "active")
 
 
@@ -62,14 +62,14 @@ class LoanInstallmentTests(HrTestBase):
             employee=emp,
             company=self.company,
             reference="L-ND",
-            issue_date=datetime.date(2027, 1, 1),
+            issue_date=datetime.date(2025, 1, 1),
             principal=Decimal("10000"),
             installment_count=3,
             installment_amount=Decimal("3333.33"),
             outstanding_balance=Decimal("10000"),
         )
-        # تاريخ الصرف صريح: سلفة مجدولة إصدارها 2027-01-01 لا تُصرف اليوم.
-        _txn, created = disburse_loan(loan, self.cash, actor=self.user, disbursement_date=datetime.date(2027, 1, 1))
+        # تاريخ الصرف صريح: سلفة مجدولة إصدارها 2025-01-01 لا تُصرف اليوم.
+        _txn, created = disburse_loan(loan, self.cash, actor=self.user, disbursement_date=datetime.date(2025, 1, 1))
         amounts = [row.amount for row in created]
         self.assertEqual(amounts, [Decimal("3333.33"), Decimal("3333.33"), Decimal("3333.34")])
         self.assertEqual(sum(amounts), Decimal("10000.00"))
@@ -81,7 +81,7 @@ class LoanInstallmentTests(HrTestBase):
             employee=emp,
             company=self.company,
             reference="L-OVER",
-            issue_date=datetime.date(2027, 1, 1),
+            issue_date=datetime.date(2025, 1, 1),
             principal=Decimal("1000"),
             installment_count=3,
             installment_amount=Decimal("600"),
@@ -100,13 +100,13 @@ class LoanInstallmentTests(HrTestBase):
             employee=emp,
             company=self.company,
             reference="L-CAP",
-            issue_date=datetime.date(2026, 12, 1),
+            issue_date=datetime.date(2024, 12, 1),
             principal=Decimal("2000"),
             installment_count=2,
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("400"),
         )
-        for due in (datetime.date(2027, 1, 10), datetime.date(2027, 1, 20)):
+        for due in (datetime.date(2025, 1, 10), datetime.date(2025, 1, 20)):
             LoanInstallment.objects.create(loan=loan, due_date=due, amount=Decimal("1000"))
         cycle_id = self._cycle()
         cycle = self._run_cycle_to(cycle_id, "calculated")
@@ -136,12 +136,12 @@ class OvertimeFridayAttendanceTests(HrTestBase):
         self._assign(emp, "FRI", PayrollComponent.Method.FRIDAY_DOUBLE_DAY, "0")
         records = [
             # (date, status, overtime, friday_worked)
-            (datetime.date(2027, 1, 4), "present", "2", False),  # إثنين حضور: إضافي يُدفع
-            (datetime.date(2027, 1, 5), "absent", "5", True),  # غياب: لا إضافي ولا جمعة
-            (datetime.date(2027, 1, 8), "present", "1", True),  # جمعة حضور: يُدفعان
-            (datetime.date(2027, 1, 11), "present", "4", False),  # إجازة معتمدة: لا إضافي
-            (datetime.date(2027, 1, 12), "leave", "2", False),  # حالة إجازة: لا إضافي
-            (datetime.date(2027, 1, 15), "holiday", "3", True),  # عطلة جمعة: لا بدل
+            (baseline_weekday(datetime.date(2027, 1, 4)), "present", "2", False),  # إثنين حضور: إضافي يُدفع
+            (baseline_weekday(datetime.date(2027, 1, 5)), "absent", "5", True),  # غياب: لا إضافي ولا جمعة
+            (baseline_weekday(datetime.date(2027, 1, 8)), "present", "1", True),  # جمعة حضور: يُدفعان
+            (baseline_weekday(datetime.date(2027, 1, 11)), "present", "4", False),  # إجازة معتمدة: لا إضافي
+            (baseline_weekday(datetime.date(2027, 1, 12)), "leave", "2", False),  # حالة إجازة: لا إضافي
+            (baseline_weekday(datetime.date(2027, 1, 15)), "holiday", "3", True),  # عطلة جمعة: لا بدل
         ]
         for work_date, status, overtime, friday in records:
             AttendanceRecord.objects.create(
@@ -154,8 +154,8 @@ class OvertimeFridayAttendanceTests(HrTestBase):
         LeaveRequest.objects.create(
             employee=emp,
             kind="annual",
-            start_date=datetime.date(2027, 1, 11),
-            end_date=datetime.date(2027, 1, 11),
+            start_date=baseline_weekday(datetime.date(2027, 1, 11)),
+            end_date=baseline_weekday(datetime.date(2027, 1, 11)),
             days=Decimal("1"),
             status=LeaveRequest.Status.APPROVED,
         )
@@ -170,7 +170,7 @@ class OvertimeFridayAttendanceTests(HrTestBase):
         emp = self._employee()
         record = AttendanceRecord(
             employee=emp,
-            work_date=datetime.date(2027, 1, 5),
+            work_date=baseline_weekday(datetime.date(2027, 1, 5)),
             status=AttendanceRecord.Status.ABSENT,
             overtime_hours=Decimal("5"),
         )
@@ -178,7 +178,7 @@ class OvertimeFridayAttendanceTests(HrTestBase):
             record.full_clean()
         friday_on_tuesday = AttendanceRecord(
             employee=emp,
-            work_date=datetime.date(2027, 1, 5),
+            work_date=baseline_weekday(datetime.date(2027, 1, 5)),
             status=AttendanceRecord.Status.PRESENT,
             friday_worked=True,
         )

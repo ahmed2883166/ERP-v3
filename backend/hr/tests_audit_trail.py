@@ -31,23 +31,23 @@ class PayrollCycleAuditTests(_AuditAssertions):
         self.assertIsNotNone(created, "إنشاء دورة المرتبات بلا حدث تدقيق")
         self.assertEqual(created.user, self.user)
         self.assertEqual(created.company, self.company)
-        self.assertEqual(created.details["snapshot"]["payment_date"], "2027-02-05")
+        self.assertEqual(created.details["snapshot"]["payment_date"], "2025-02-05")
 
         resp = self.client.patch(
             f"/api/hr/payroll-cycles/{cycle_id}/",
-            {"payment_date": "2027-02-10"},
+            {"payment_date": "2025-02-10"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         entry = self._entries("payroll_cycle", "update", cycle_id).first()
         self.assertIsNotNone(entry, "تعديل بيانات الدورة بلا حدث تدقيق")
         self.assertEqual(entry.user, self.user)
-        self.assertEqual(self._changes(entry)["payment_date"], ("2027-02-05", "2027-02-10"))
+        self.assertEqual(self._changes(entry)["payment_date"], ("2025-02-05", "2025-02-10"))
 
         # حفظ بلا تغيير فعلي لا يضيف حدثًا.
         resp = self.client.patch(
             f"/api/hr/payroll-cycles/{cycle_id}/",
-            {"payment_date": "2027-02-10"},
+            {"payment_date": "2025-02-10"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -91,7 +91,7 @@ class AttendanceAuditTests(_AuditAssertions):
         employee = self._employee()
         resp = self.client.post(
             "/api/hr/attendance/",
-            {"employee": employee.pk, "work_date": "2027-01-05", "status": "present", "worked_hours": "8"},
+            {"employee": employee.pk, "work_date": "2025-01-05", "status": "present", "worked_hours": "8"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -121,11 +121,11 @@ class AttendanceAuditTests(_AuditAssertions):
         self.assertEqual(entry.user, self.user)
         self.assertEqual(entry.company, self.company)
         self.assertEqual(entry.details["snapshot"]["status"], "unpaid_leave")
-        self.assertEqual(entry.details["snapshot"]["work_date"], "2027-01-05")
+        self.assertEqual(entry.details["snapshot"]["work_date"], "2025-01-05")
 
 
 class LeaveRequestAuditTests(_AuditAssertions):
-    def _leave(self, start="2027-01-10", end="2027-01-12", days="3"):
+    def _leave(self, start="2025-01-10", end="2025-01-12", days="3"):
         resp = self.client.post(
             "/api/hr/leave-requests/",
             {
@@ -170,7 +170,7 @@ class LeaveRequestAuditTests(_AuditAssertions):
         self.assertEqual(approved.details["to_status"], "approved")
         self.assertEqual(approved.details["snapshot"]["status"], "approved")
 
-        rejected_id = self._leave(start="2027-01-20", end="2027-01-21", days="2")
+        rejected_id = self._leave(start="2025-01-20", end="2025-01-21", days="2")
         resp = self.client.post(f"/api/hr/leave-requests/{rejected_id}/reject/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         rejected = self._entries("leave_request", "reject", rejected_id).first()
@@ -178,10 +178,10 @@ class LeaveRequestAuditTests(_AuditAssertions):
         self.assertEqual(rejected.user, self.user)
         self.assertEqual(rejected.details["to_status"], "rejected")
 
-        deleted_id = self._leave(start="2027-01-25", end="2027-01-26", days="2")
+        deleted_id = self._leave(start="2025-01-25", end="2025-01-26", days="2")
         resp = self.client.delete(f"/api/hr/leave-requests/{deleted_id}/")
         self.assertEqual(resp.status_code, 204, resp.content)
         deleted = self._entries("leave_request", "delete", deleted_id).first()
         self.assertIsNotNone(deleted, "حذف طلب الإجازة بلا حدث تدقيق")
         self.assertEqual(deleted.user, self.user)
-        self.assertEqual(deleted.details["snapshot"]["start_date"], "2027-01-25")
+        self.assertEqual(deleted.details["snapshot"]["start_date"], "2025-01-25")

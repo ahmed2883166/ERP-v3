@@ -1,6 +1,6 @@
 """ضريبة المكافأة: فرق سنوي في شهر الصرف، ولا مساس بوعاء التأمين.
 
-قرار أحمد (16/12/2026):
+قرار أحمد (16/12/2024):
 - المكافأة لا تدخل أجر الاشتراك مطلقًا؛ وعاء التأمين = الأجر التأميني +
   البنود المعلّم عليها فقط.
 - المكافأة لا تُضاف للوعاء الشهري ثم تُضرب × 12 (كانت تُضخَّم كأنها تُصرف
@@ -15,7 +15,7 @@ from hr.models import PayrollComponent, PayrollResult
 from hr.services import calculate_payroll_cycle
 from hr.tests import HrTestBase
 
-FEB_2027 = ("2027-02-01", "2027-02-28")
+FEB_2027 = ("2025-02-01", "2025-02-28")
 
 
 class BonusTaxTests(HrTestBase):
@@ -64,7 +64,7 @@ class BonusTaxTests(HrTestBase):
 
         component = self._bonus_component()
         self._bonus_run(component, employee, "5000")
-        bonus_cycle = self._cycle(period=FEB_2027, payment="2027-03-05")
+        bonus_cycle = self._cycle(period=FEB_2027, payment="2025-03-05")
         calculate_payroll_cycle(bonus_cycle, actor=self.user)
         with_bonus = self._amounts(bonus_cycle, employee)
 
@@ -79,7 +79,7 @@ class BonusTaxTests(HrTestBase):
 
         component = self._bonus_component(code="BONUS-INS", insurance_flag=True)
         self._bonus_run(component, employee, "5000")
-        bonus_cycle = self._cycle(period=FEB_2027, payment="2027-03-05")
+        bonus_cycle = self._cycle(period=FEB_2027, payment="2025-03-05")
         calculate_payroll_cycle(bonus_cycle, actor=self.user)
         with_bonus = self._amounts(bonus_cycle, employee)
 
@@ -135,7 +135,7 @@ class BonusTaxTests(HrTestBase):
         self.assertEqual(jan_amounts["TAX-BONUS"], Decimal("42704.00"), jan_amounts)
 
         self._bonus_run(component, employee, "200000", title="مكافأة فبراير")
-        february = self._cycle(period=FEB_2027, payment="2027-03-05")
+        february = self._cycle(period=FEB_2027, payment="2025-03-05")
         calculate_payroll_cycle(february, actor=self.user)
         feb_amounts = self._amounts(february, employee)
         self.assertEqual(feb_amounts["TAX-BONUS"], Decimal("47704.00"), feb_amounts)

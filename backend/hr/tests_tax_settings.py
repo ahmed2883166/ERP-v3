@@ -36,7 +36,7 @@ class TaxSettingsApiTests(HrTestBase):
 
     def test_company_version_is_created_and_preferred_by_the_engine(self):
         resp = self._post(
-            valid_from="2026-01-01",
+            valid_from="2024-01-01",
             annual_personal_exemption="0",
             bracket_groups=BRACKETS_10,
         )
@@ -56,10 +56,10 @@ class TaxSettingsApiTests(HrTestBase):
         self.assertEqual(amounts["TAX"], Decimal("2816.25"), amounts)
 
     def test_overlapping_company_version_is_refused(self):
-        first = self._post(valid_from="2027-01-01", annual_personal_exemption="0", bracket_groups=BRACKETS_10)
+        first = self._post(valid_from="2025-01-01", annual_personal_exemption="0", bracket_groups=BRACKETS_10)
         self.assertEqual(first.status_code, 201, first.content)
         second = self._post(
-            valid_from="2027-06-01",
+            valid_from="2025-06-01",
             annual_personal_exemption="0",
             bracket_groups=BRACKETS_10,
         )
@@ -68,7 +68,7 @@ class TaxSettingsApiTests(HrTestBase):
 
     def test_brackets_must_end_with_an_open_bracket(self):
         resp = self._post(
-            valid_from="2027-01-01",
+            valid_from="2025-01-01",
             annual_personal_exemption="0",
             bracket_groups=[{"income_max": None, "brackets": [{"up_to": "40000", "rate": "0"}]}],
         )
@@ -77,7 +77,7 @@ class TaxSettingsApiTests(HrTestBase):
 
     def test_rate_above_hundred_is_refused(self):
         resp = self._post(
-            valid_from="2027-01-01",
+            valid_from="2025-01-01",
             annual_personal_exemption="0",
             bracket_groups=[{"income_max": None, "brackets": [{"up_to": None, "rate": "120"}]}],
         )
@@ -95,7 +95,7 @@ class TaxSettingsApiTests(HrTestBase):
         self.assertIn("عام", str(resp.data))
 
     def test_company_version_used_by_a_cycle_is_locked(self):
-        created = self._post(valid_from="2027-01-01", annual_personal_exemption="0", bracket_groups=BRACKETS_10)
+        created = self._post(valid_from="2025-01-01", annual_personal_exemption="0", bracket_groups=BRACKETS_10)
         cycle_id = self._cycle()
         calculate_payroll_cycle(cycle_id, actor=self.user)
         resp = self.client.patch(
@@ -109,7 +109,7 @@ class TaxSettingsApiTests(HrTestBase):
     def test_preview_returns_monthly_tax_from_the_engine(self):
         employee = self._employee(code="E902", basic="30000", insured=True, insurance_wage="30000")
         self._cycle()
-        resp = self.client.get(f"/api/hr/tax-settings/?employee={employee.pk}&on=2027-01-31")
+        resp = self.client.get(f"/api/hr/tax-settings/?employee={employee.pk}&on=2025-01-31")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["scope"], "global")
         self.assertEqual(resp.data["monthly_tax"], "4690.73")

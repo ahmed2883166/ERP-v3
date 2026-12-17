@@ -104,15 +104,15 @@ class SalaryHistoryTests(HrTestBase):
             basic="10000",
             insured=False,
             insurance_wage="0",
-            hire="2026-01-01",
+            hire="2024-01-01",
         )
-        change_employee_salary(employee, "12000", datetime.date(2027, 2, 1), "raise")
+        change_employee_salary(employee, "12000", datetime.date(2025, 2, 1), "raise")
 
         january_id = self._cycle()
         january = self._run_cycle_to(january_id, "calculated")
         february_id = self._cycle(
-            period=(datetime.date(2027, 2, 1), datetime.date(2027, 2, 28)),
-            payment="2027-03-05",
+            period=(datetime.date(2025, 2, 1), datetime.date(2025, 2, 28)),
+            payment="2025-03-05",
         )
         february = self._run_cycle_to(february_id, "calculated")
 

@@ -33,6 +33,7 @@ from accounting.services import (
 from audit.services import log_action
 from core.clock import today as clock_today
 from core.models import FiscalYear
+from core.posting_dates import assert_not_future
 from core.services import assert_not_self_approval
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -1701,11 +1702,22 @@ def post_payroll_cycle(cycle_id, actor=None):
 
 
 @transaction.atomic
-def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=None):
-    """صرف صافي مرتبات الدورة من الخزينة — يرفض إن لم يكفِ الرصيد."""
+def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=None, payment_date=None):
+    """صرف صافي مرتبات الدورة من الخزينة — يرفض إن لم يكفِ الرصيد.
+
+    `payment_date` هو تاريخ الصرف الفعلي (افتراضيًا اليوم) لا تاريخ الدورة
+    المجدول: القيد هنا ٢٢٠٠ ← الخزينة، أي حركة نقد، والنقد يتحرك يوم ما
+    يتحرك لا يوم ما كان مجدولًا. الدفع قبل التاريخ المجدول مشروع، والتاريخ
+    المستقبلي مرفوض (حارس core.posting_dates).
+    """
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("يجب ترحيل استحقاق المرتبات محاسبيًا قبل الصرف.")
+    # تاريخ الصرف الفعلي: اليوم افتراضيًا، والمستقبلي مرفوض.
+    try:
+        payment_date = assert_not_future(payment_date or timezone.localdate(), label="تاريخ صرف المرتبات")
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
     postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
     # إعادة الصرف مسموحة بعد عكس كامل للصرف السابق (كل فرع له عكس)؛
     # صرف قائم بلا عكس يمنع الصرف المزدوج.
@@ -1772,7 +1784,7 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=amount,
-            transaction_date=cycle.payment_date,
+            transaction_date=payment_date,
             description=f"صرف مرتبات دورة {cycle.pk} — {posting.branch.name}",
             counterpart_account=accounts["payable"],
             created_by=actor,
@@ -1819,7 +1831,7 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
                 if installment.paid_amount >= installment.amount
                 else LoanInstallment.Status.PARTIAL
             )
-            installment.paid_date = cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
+            installment.paid_date = payment_date if installment.status == LoanInstallment.Status.PAID else None
             installment.payroll_cycle = cycle
             installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
             loan = installment.loan

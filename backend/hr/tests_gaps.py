@@ -405,15 +405,15 @@ class AnnualLedgerTests(HrTestBase):
         self._run_cycle_to(jan, "posted")
         self.client.post(
             "/api/hr/employee-bonuses/",
-            {"employee": emp.pk, "bonus_date": "2027-03-01", "amount": "2000", "reason": "أداء"},
+            {"employee": emp.pk, "bonus_date": "2025-03-01", "amount": "2000", "reason": "أداء"},
             format="json",
         )
         self.client.post(
             "/api/hr/employee-disciplinary/",
-            {"employee": emp.pk, "action_date": "2027-03-02", "action": "warning", "description": "تأخير"},
+            {"employee": emp.pk, "action_date": "2025-03-02", "action": "warning", "description": "تأخير"},
             format="json",
         )
-        resp = self.client.get(f"/api/hr/employees/{emp.pk}/annual-ledger/?year=2027")
+        resp = self.client.get(f"/api/hr/employees/{emp.pk}/annual-ledger/?year=2025")
         self.assertEqual(resp.status_code, 200, resp.content)
         data = resp.data
         self.assertEqual(len(data["monthly_payroll"]), 1)

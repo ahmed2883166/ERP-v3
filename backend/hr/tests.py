@@ -25,7 +25,28 @@ from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
-JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
+
+def shift_years_back(value, years=2):
+    """نفس تاريخ خط الأساس قبل سنتين: يحفظ الشهر واليوم والمسافات بينه."""
+    try:
+        return value.replace(year=value.year - years)
+    except ValueError:  # 29 فبراير في سنة غير كبيسة
+        return value.replace(year=value.year - years, day=28)
+
+
+def baseline_weekday(value, years=2):
+    """تاريخ خط الأساس قبل سنتين مع الحفاظ على يوم الأسبوع.
+
+    الحضور والإضافي وضعف يوم الجمعة يعتمدون على يوم الأسبوع لا على رقم
+    اليوم، فالإزاحة السنوية وحدها تنقله من إثنين إلى سبت."""
+    shifted = shift_years_back(value, years)
+    delta = (value.weekday() - shifted.weekday()) % 7
+    if delta > 3:
+        delta -= 7
+    return shifted + datetime.timedelta(days=delta)
+
+
+JAN_2025 = (datetime.date(2025, 1, 1), datetime.date(2025, 1, 31))
 
 
 def make_company(country="EG", currency="EGP", username="admin"):
@@ -66,8 +87,11 @@ class HrTestBase(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company, cls.branch, cls.user, cls.roles = make_company()
-        # دورات الاختبار في يناير 2027 — تحتاج سنة مالية 2027 بفتراتها.
-        create_fiscal_year(cls.company, 2027)
+        # دورات المرتبات في الاختبارات تمتد بين 2024 و2027 (خط الأساس
+        # القديم ما زال مستخدمًا في اختبارات لم تُنقل) — كل سنة مالية
+        # بفتراتها مفتوحة حتى لا يسقط أي ترحيل على «لا توجد فترة مفتوحة».
+        for year in (2024, 2025, 2026, 2027):
+            create_fiscal_year(cls.company, year)
         # معتمِد مختلف عن منشئ الدورة (لا يعتمد المنشئ دورته بنفسه).
         cls.approver = make_user(cls.company, cls.branch, "approver", "admin", cls.roles)
         cls.cash = TreasuryAccount.objects.create(
@@ -77,12 +101,17 @@ class HrTestBase(TestCase):
             account=get_account(cls.company, "1000"),
         )
         cls.ruleset = PayrollRuleSet.objects.get(company=cls.company)
+        # قواعد الرواتب لازم تغطي فترة السيناريو (يناير 2023): القاعدة
+        # المزروعة تبدأ من تاريخ إنشاء الشركة، فتوسيعها جزء من نقل السيناريو
+        # إلى الماضي لا تغيير في السلوك المختبَر.
+        cls.ruleset.effective_from = datetime.date(2023, 1, 1)
+        cls.ruleset.save(update_fields=["effective_from"])
 
     def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
-    def _employee(self, code="E001", basic="30000", insured=True, insurance_wage="30000", hire="2026-01-01"):
+    def _employee(self, code="E001", basic="30000", insured=True, insurance_wage="30000", hire="2024-01-01"):
         employee = Employee.objects.create(
             company=self.company,
             code=code,
@@ -104,11 +133,15 @@ class HrTestBase(TestCase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal(amount),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2025, 1, 1),
             description="تمويل الصندوق",
         )
 
-    def _cycle(self, period=JAN_2027, payment="2027-02-05"):
+    def _cycle(self, period=JAN_2025, payment=None):
+        # تاريخ الصرف الافتراضي بعد نهاية الفترة بخمسة أيام، مش تاريخًا
+        # ثابتًا: اختبارات كثيرة تنشئ دورات بفترات مختلفة، وتاريخ صرف
+        # ثابت يخالف قيد قاعدة البيانات (الصرف بعد نهاية الفترة).
+        payment = payment or str(period[1] + datetime.timedelta(days=5))
         body = {
             "period_start": str(period[0]),
             "period_end": str(period[1]),
@@ -154,7 +187,7 @@ class EmployeeApiTests(HrTestBase):
             "code": "E100",
             "full_name_ar": "أحمد محمد",
             "branch": self.branch.pk,
-            "hire_date": "2026-01-01",
+            "hire_date": "2024-01-01",
             "basic_salary": "25000",
             "currency": self.company.currency.pk,
             "is_insured": True,
@@ -171,7 +204,7 @@ class EmployeeApiTests(HrTestBase):
             "code": "E101",
             "full_name_ar": "موظف غير مؤمن",
             "branch": self.branch.pk,
-            "hire_date": "2026-01-01",
+            "hire_date": "2024-01-01",
             "basic_salary": "25000",
             "currency": self.company.currency.pk,
             "is_insured": False,
@@ -280,7 +313,7 @@ class PayrollCycleTests(HrTestBase):
         # الصرف يتوقف بتحذير الرصيد السالب عند عدم كفاية الرصيد، ثم ينجح بعد التمويل.
         resp = self.client.post(
             f"/api/hr/payroll-cycles/{cycle_id}/pay/",
-            {"treasury_account": self.cash.pk},
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
             format="json",
         )
         self.assertEqual(resp.status_code, 409, resp.content)
@@ -288,7 +321,7 @@ class PayrollCycleTests(HrTestBase):
         self._fund()
         resp = self.client.post(
             f"/api/hr/payroll-cycles/{cycle_id}/pay/",
-            {"treasury_account": self.cash.pk},
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -331,7 +364,9 @@ class PayrollCycleTests(HrTestBase):
         self.assertEqual(JournalEntry.objects.filter(source_type="payroll", source_id=str(cycle.pk)).count(), 1)
         self._fund("100000")
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
+            format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["payments"]), 1)
@@ -360,15 +395,15 @@ class PayrollCycleTests(HrTestBase):
         self._employee()
         # مجموعة القواعد الافتراضية بقت تبدأ من أول السنة المالية (لا من اليوم)،
         # فنجعلها سارية بعد الدورة صراحةً حتى يبقى الشرط المُختبَر قائمًا:
-        # دورة يناير 2026 قبل سريان القواعد — تُرفض عند الإنشاء (fixes19).
-        self.ruleset.effective_from = datetime.date(2026, 12, 1)
+        # دورة يناير 2024 قبل سريان القواعد — تُرفض عند الإنشاء (fixes19).
+        self.ruleset.effective_from = datetime.date(2024, 12, 1)
         self.ruleset.save(update_fields=["effective_from"])
         resp = self.client.post(
             "/api/hr/payroll-cycles/",
             {
-                "period_start": "2026-01-01",
-                "period_end": "2026-01-31",
-                "payment_date": "2026-02-05",
+                "period_start": "2024-01-01",
+                "period_end": "2024-01-31",
+                "payment_date": "2024-02-05",
                 "rule_set": self.ruleset.pk,
             },
             format="json",
@@ -383,8 +418,8 @@ class PayrollCycleTests(HrTestBase):
             {
                 "employee": employee.pk,
                 "kind": "unpaid",
-                "start_date": "2027-01-10",
-                "end_date": "2027-01-11",
+                "start_date": "2025-01-10",
+                "end_date": "2025-01-11",
                 "days": 2,
                 "reason": "إجازة بدون راتب",
             },
@@ -421,7 +456,7 @@ class PayrollCycleTests(HrTestBase):
             "/api/hr/attendance/",
             {
                 "employee": employee.pk,
-                "work_date": "2027-01-15",
+                "work_date": "2025-01-15",
                 "status": "present",
                 "worked_hours": "8",
             },
@@ -437,7 +472,7 @@ class PayrollCycleTests(HrTestBase):
             {
                 "employee": employee.pk,
                 "reference": "LOAN-001",
-                "issue_date": "2027-01-01",
+                "issue_date": "2025-01-01",
                 "principal": "12000",
                 "installment_count": 12,
                 "installment_amount": "1000",
@@ -449,8 +484,8 @@ class PayrollCycleTests(HrTestBase):
         resp = self.client.post(
             f"/api/hr/employee-loans/{loan_id}/disburse/",
             # تاريخ الصرف = تاريخ الإصدار: لا صرف قبل الإصدار، والـ12 قسط
-            # تبدأ 2027-01-01 فيُخصم قسط يناير في دورته كما كان.
-            {"treasury_account": self.cash.pk, "disbursement_date": "2027-01-01"},
+            # تبدأ 2025-01-01 فيُخصم قسط يناير في دورته كما كان.
+            {"treasury_account": self.cash.pk, "disbursement_date": "2025-01-01"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -491,7 +526,7 @@ class SettlementTests(HrTestBase):
             {
                 "treasury_account": self.cash.pk,
                 "amount": "10000",
-                "settlement_date": "2027-02-06",
+                "settlement_date": "2025-02-06",
                 "description": "تسوية جزئية",
             },
             format="json",
@@ -507,7 +542,7 @@ class SettlementTests(HrTestBase):
             {
                 "treasury_account": self.cash.pk,
                 "amount": "20000",
-                "settlement_date": "2027-02-06",
+                "settlement_date": "2025-02-06",
             },
             format="json",
         )
@@ -530,7 +565,7 @@ class RuleSetTests(HrTestBase):
             {
                 "country": "EG",
                 "name": "قواعد متداخلة",
-                "effective_from": "2026-06-01",
+                "effective_from": "2024-06-01",
                 "effective_to": None,
                 "configuration": {
                     "insurance": {
@@ -553,7 +588,7 @@ class RuleSetTests(HrTestBase):
             {
                 "country": "EG",
                 "name": "قواعد بضريبة مضمّنة",
-                "effective_from": "2027-01-01",
+                "effective_from": "2025-01-01",
                 "effective_to": None,
                 "configuration": {"tax": {"annual_personal_exemption": "20000"}},
                 "retirement_age": 60,
@@ -582,7 +617,7 @@ class RuleSetTests(HrTestBase):
             {
                 "country": "SA",
                 "name": "قواعد سعودية بضريبة",
-                "effective_from": "2027-01-01",
+                "effective_from": "2025-01-01",
                 "effective_to": None,
                 "configuration": {"tax": {"annual_personal_exemption": "0"}},
                 "retirement_age": 60,
@@ -604,7 +639,7 @@ class PermissionTests(HrTestBase):
                 "code": "E200",
                 "full_name_ar": "موظف HR",
                 "branch": self.branch.pk,
-                "hire_date": "2026-01-01",
+                "hire_date": "2024-01-01",
                 "basic_salary": "20000",
                 "currency": self.company.currency.pk,
                 "is_insured": True,
@@ -625,7 +660,7 @@ class PermissionTests(HrTestBase):
                 "code": "E201",
                 "full_name_ar": "موظف",
                 "branch": self.branch.pk,
-                "hire_date": "2026-01-01",
+                "hire_date": "2024-01-01",
                 "basic_salary": "20000",
                 "currency": self.company.currency.pk,
             },

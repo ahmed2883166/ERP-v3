@@ -14,8 +14,8 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from hr.models import AttendanceRecord, PayrollCycle
 from hr.tests import HrTestBase
 
-POSTED_DAY = datetime.date(2027, 1, 15)  # داخل دورة يناير 2027
-OUTSIDE_DAY = datetime.date(2026, 6, 10)  # خارج أي دورة
+POSTED_DAY = datetime.date(2025, 1, 15)  # داخل دورة يناير 2025
+OUTSIDE_DAY = datetime.date(2024, 6, 10)  # خارج أي دورة
 
 
 class AttendancePostedCycleGuardTests(HrTestBase):
@@ -92,7 +92,7 @@ class AttendancePostedCycleGuardTests(HrTestBase):
         self.assertFalse(AttendanceRecord.objects.filter(employee=late_employee).exists())
         # ولا يُسمح أيضًا بحذف سجل قديم لذلك الموظف في اليوم المقفل.
         record = AttendanceRecord.objects.create(
-            employee=employee, work_date=datetime.date(2026, 12, 31), status=AttendanceRecord.Status.PRESENT
+            employee=employee, work_date=datetime.date(2024, 12, 31), status=AttendanceRecord.Status.PRESENT
         )
         resp = self.client.patch(f"/api/hr/attendance/{record.pk}/", {"work_date": str(POSTED_DAY)}, format="json")
         self._assert_locked(resp)

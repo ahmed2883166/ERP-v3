@@ -8,28 +8,32 @@ from accounting.models import JournalLine
 from core.models import Branch
 from hr.models import EmployeeLoan, LeaveRequest, PayrollCycle
 from hr.services import accumulated_annual_leave, available_liability_balance, disburse_loan
-from hr.tests import HrTestBase
+from hr.tests import HrTestBase, baseline_weekday
 
 
 class HrScenarioTests(HrTestBase):
     def test_eos_accumulated_leave_multi_year_bug013(self):
-        emp = self._employee(code="E001", basic="30000", hire="2024-01-01")
+        emp = self._employee(code="E001", basic="30000", hire="2022-01-01")
+        # الإجازة خمسة أيام بلا جمعة في وسطها: خط الأساس كان سبتًا 2025-03-01
+        # إلى أربعاء 2025-03-05 (خمسة أيام عمل كلها)، والنقل السنوي وحده
+        # كان يُدخل الجمعة فيُسقط يومًا من الرصيد المستخدم.
+        leave_start = baseline_weekday(datetime.date(2025, 3, 1))
         LeaveRequest.objects.create(
             employee=emp,
             kind="annual",
-            start_date=datetime.date(2025, 3, 1),
-            end_date=datetime.date(2025, 3, 5),
+            start_date=leave_start,
+            end_date=leave_start + datetime.timedelta(days=4),
             days=Decimal("5"),
             status=LeaveRequest.Status.APPROVED,
         )
         # سنتا خدمة × 21 − 5 مستخدمة = 37 يومًا متراكمًا.
         self.assertEqual(
-            accumulated_annual_leave(emp, end_date=datetime.date(2026, 1, 1)),
+            accumulated_annual_leave(emp, end_date=datetime.date(2024, 1, 1)),
             Decimal("37.00"),
         )
         resp = self.client.post(
             "/api/hr/eos-settlements/",
-            {"employee": emp.pk, "termination_date": "2026-01-01", "reason": "resignation"},
+            {"employee": emp.pk, "termination_date": "2024-01-01", "reason": "resignation"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -45,7 +49,7 @@ class HrScenarioTests(HrTestBase):
             employee=emp,
             company=self.company,
             reference="L-PART",
-            issue_date=datetime.date(2026, 12, 1),
+            issue_date=datetime.date(2024, 12, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
@@ -59,7 +63,7 @@ class HrScenarioTests(HrTestBase):
             "/api/hr/eos-settlements/",
             {
                 "employee": emp.pk,
-                "termination_date": "2027-01-01",
+                "termination_date": "2025-01-01",
                 "reason": "retirement",
                 "unused_leave_days": "0",
             },
@@ -91,7 +95,9 @@ class HrScenarioTests(HrTestBase):
         net_total = sum((r.net_pay for r in cycle.results.all()), Decimal("0"))
         self._fund("100000")
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
+            format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["payments"]), 2)
@@ -122,7 +128,7 @@ class HrScenarioTests(HrTestBase):
                 {
                     "treasury_account": self.cash.pk,
                     "amount": amount,
-                    "settlement_date": "2027-02-06",
+                    "settlement_date": "2025-02-06",
                 },
                 format="json",
             )
@@ -172,6 +178,8 @@ class HrScenarioTests(HrTestBase):
         self.assertEqual(self.cash.current_balance, Decimal("100000") - net_total)
         # صرف ثانٍ بلا عكس ما زال مرفوضًا (الدورة مدفوعة).
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk, "payment_date": str(PayrollCycle.objects.get(pk=cycle_id).payment_date)},
+            format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)

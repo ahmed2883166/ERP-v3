@@ -315,7 +315,7 @@ class PayrollCycleFreezeTests(HrTestBase):
         self._run_cycle_to(cycle_id, "calculated")
         resp = self.client.patch(
             f"/api/hr/payroll-cycles/{cycle_id}/",
-            {"period_start": "2027-02-01", "period_end": "2027-02-28"},
+            {"period_start": "2025-02-01", "period_end": "2025-02-28"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -325,7 +325,7 @@ class PayrollCycleFreezeTests(HrTestBase):
         self._employee(code="E001", basic="30000")
         cycle_id = self._cycle()
         self._run_cycle_to(cycle_id, "calculated")
-        resp = self.client.patch(f"/api/hr/payroll-cycles/{cycle_id}/", {"payment_date": "2027-03-05"}, format="json")
+        resp = self.client.patch(f"/api/hr/payroll-cycles/{cycle_id}/", {"payment_date": "2025-02-05"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_overlapping_cycle_is_refused(self):
@@ -335,9 +335,9 @@ class PayrollCycleFreezeTests(HrTestBase):
         resp = self.client.post(
             "/api/hr/payroll-cycles/",
             {
-                "period_start": "2027-01-15",
-                "period_end": "2027-02-14",
-                "payment_date": "2027-02-20",
+                "period_start": "2025-01-15",
+                "period_end": "2025-02-14",
+                "payment_date": "2025-02-20",
                 "rule_set": self.ruleset.pk,
             },
             format="json",
@@ -349,7 +349,7 @@ class PayrollCycleFreezeTests(HrTestBase):
         cycle_id = self._cycle()
         resp = self.client.patch(
             f"/api/hr/payroll-cycles/{cycle_id}/",
-            {"period_start": "2027-01-02", "period_end": "2027-01-30"},
+            {"period_start": "2025-01-02", "period_end": "2025-01-30"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)

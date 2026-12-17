@@ -33,8 +33,8 @@ class UnpaidLeaveScopeTests(HrTestBase):
 
     def test_historical_request_does_not_override_current_unpaid_status(self):
         employee = self._employee(code="E900", basic="30000", insured=False, insurance_wage="0")
-        # طلب معتمد في نوفمبر 2026 — لا يغطي دورة يناير 2027 إطلاقًا.
-        self._approved_unpaid(employee, datetime.date(2026, 11, 1), datetime.date(2026, 11, 30))
+        # طلب معتمد في نوفمبر 2024 — لا يغطي دورة يناير 2025 إطلاقًا.
+        self._approved_unpaid(employee, datetime.date(2024, 11, 1), datetime.date(2024, 11, 30))
         # الحالة الحالية: إجازة بدون راتب، ولا طلب يغطي الدورة الحالية.
         employee.status = Employee.Status.UNPAID_LEAVE
         employee.save(update_fields=["status"])
@@ -47,13 +47,13 @@ class UnpaidLeaveScopeTests(HrTestBase):
             basic.amount,
             Decimal("0.00"),
             f"الراتب الأساسي اتصرف {basic.amount} رغم أن الموظف في إجازة بدون راتب "
-            f"طول دورة يناير 2027؛ الفحص التقط طلبًا تاريخيًا (نوفمبر 2026) بدل فترة الدورة.",
+            f"طول دورة يناير 2025؛ الفحص التقط طلبًا تاريخيًا (نوفمبر 2024) بدل فترة الدورة.",
         )
 
     def test_unpaid_leave_inside_period_still_prorates(self):
         # ضبط للسلوك الصحيح القائم: إجازة بدون راتب داخل الدورة بتروّق الراتب.
         employee = self._employee(code="E901", basic="30000", insured=False, insurance_wage="0")
-        self._approved_unpaid(employee, datetime.date(2027, 1, 10), datetime.date(2027, 1, 14))
+        self._approved_unpaid(employee, datetime.date(2025, 1, 10), datetime.date(2025, 1, 14))
 
         cycle_id = self._cycle()
         calculate_payroll_cycle(cycle_id, actor=self.user)
@@ -67,7 +67,7 @@ class UnpaidLeaveScopeTests(HrTestBase):
         # ضبط للاتجاه المعاكس: طلب قديم معتمد، والحالة الحالية نشط، ومفيش
         # إجازة في الدورة — الراتب كامل. الإصلاح مايمنعش راتب العائد.
         employee = self._employee(code="E902", basic="30000", insured=False, insurance_wage="0")
-        self._approved_unpaid(employee, datetime.date(2026, 11, 1), datetime.date(2026, 11, 30))
+        self._approved_unpaid(employee, datetime.date(2024, 11, 1), datetime.date(2024, 11, 30))
 
         cycle_id = self._cycle()
         calculate_payroll_cycle(cycle_id, actor=self.user)

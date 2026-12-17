@@ -233,6 +233,7 @@ const PrepaidPage = lazy(() => import("./pages/accruals").then((m) => ({ default
 const AlertsPage = lazy(() => import("./pages/alerts").then((m) => ({ default: m.AlertsPage })));
 const AuditLogPage = lazy(() => import("./pages/audit/AuditLog"));
 const BackupPage = lazy(() => import("./pages/backup/Backup"));
+const CompanyBackupsPage = lazy(() => import("./pages/backup/CompanyBackups"));
 const CustodyPage = lazy(() => import("./pages/custody").then((m) => ({ default: m.CustodyPage })));
 const CostCentersPage = lazy(() => import("./pages/cost_centers").then((m) => ({ default: m.CostCentersPage })));
 const ImportExportPage = lazy(() => import("./pages/import_export").then((m) => ({ default: m.ImportExportPage })));
@@ -1092,6 +1093,10 @@ export default function App() {
                   <Route path="/assets/physical-counts/new" element={<AssetsPhysicalCountsPage />} />
                   <Route path="/audit-log" element={<RequirePerm perm="audit:view"><AuditLogPage /></RequirePerm>} />
                   <Route path="/backup" element={<RequirePerm perm="backup:view"><BackupPage /></RequirePerm>} />
+                  <Route
+                    path="/backup/company"
+                    element={<RequirePerm perm="backup:manage"><CompanyBackupsPage /></RequirePerm>}
+                  />
                   <Route path="/reconciliation" element={<ReconciliationPage />} />
                   <Route path="/reconciliation/new" element={<ReconciliationPage />} />
                   <Route path="/cheques" element={<ChequesPage />} />

@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 from accounting.services import seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
-from modules.services import activate_activity, activate_core_modules
+from modules.services import activate_activity, activate_core_modules, deactivate_module
 from partners.services import create_supplier_with_opening
 from permissions.services import assign_role, seed_default_roles
 from price_lists.models import PriceList, PriceListLine
@@ -58,7 +58,7 @@ class PurchaseOrderTierPriceTests(TestCase):
             price_list=self.price_list, product=self.product, price=Decimal("90"), min_quantity=Decimal("10")
         )
 
-    def test_order_line_uses_quantity_tier(self):
+    def _order(self):
         resp = self.client.post(
             "/api/purchasing/orders/",
             {
@@ -70,6 +70,15 @@ class PurchaseOrderTierPriceTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        order = PurchaseOrder.objects.get(pk=resp.data["id"])
+        return PurchaseOrder.objects.get(pk=resp.data["id"])
+
+    def test_order_line_uses_quantity_tier(self):
+        order = self._order()
         self.assertEqual(order.lines.get().unit_cost, Decimal("90"))
         self.assertEqual(order.total, Decimal("900"))
+
+    def test_order_falls_back_to_product_cost_when_price_lists_disabled(self):
+        deactivate_module(self.company, "price_lists")
+        order = self._order()
+        self.assertEqual(order.lines.get().unit_cost, self.product.purchase_price)
+        self.assertEqual(order.total, Decimal("1000"))

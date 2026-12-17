@@ -10,9 +10,11 @@
 from decimal import Decimal
 
 from django.db.models import F, Q
+from django.utils import timezone
+
+from modules.services import get_active_modules
 
 from .models import PriceList, PriceListLine
-from django.utils import timezone
 
 
 def _valid_on(qs, on_date):
@@ -66,6 +68,10 @@ def resolve_price(*, company, kind, product, price_list=None, partner=None, on_d
 
     kind: "SALE" أو "PURCHASE". partner: عميل أو مورّد له price_list.
     """
+    # إيقاف الموديول يوقف استخدام القوائم في المستندات أيضًا، لا الشاشات فقط.
+    if not get_active_modules(company).filter(code="price_lists").exists():
+        return None
+
     candidates = []
     if price_list is not None:
         candidates.append(price_list)

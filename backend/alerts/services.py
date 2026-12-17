@@ -36,6 +36,7 @@ def _periods_for_setting(setting, today):
     يعيد قائمة {period_key, period_start, period_end, due_date}.
     """
     periods = []
+    # توافق مع الإعدادات القديمة المحفوظة قبل فرض نطاق 1..28.
     due_day = min(max(setting.due_day, 1), 28)
     if setting.frequency == "monthly":
         # آخر 6 أشهر مكتملة (الشهر الحالي لم ينتهِ بعد).

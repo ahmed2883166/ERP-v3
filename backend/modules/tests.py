@@ -127,6 +127,22 @@ class ActivationTests(TestCase):
         deactivate_module(self.company, "retail")
         self.assertFalse(CompanyModule.objects.get(company=self.company, module__code="retail").is_active)
 
+    def test_direct_activation_rejects_unavailable_module(self):
+        Module.objects.filter(code="price_lists").update(is_available=False)
+
+        with self.assertRaisesRegex(ValueError, "غير متاح.*price_lists"):
+            activate_module(self.company, "price_lists")
+        self.assertFalse(CompanyModule.objects.filter(company=self.company, module__code="price_lists").exists())
+
+    def test_direct_activation_rejects_unavailable_dependency(self):
+        Module.objects.filter(code="retail").update(is_available=False)
+
+        with self.assertRaisesRegex(ValueError, "غير متاح.*retail"):
+            activate_module(self.company, "price_lists")
+        self.assertFalse(
+            CompanyModule.objects.filter(company=self.company, module__code__in=["price_lists", "retail"]).exists()
+        )
+
     def test_available_api_lists_restaurant(self):
         resp = self.client.get("/api/modules/available/")
         self.assertEqual(resp.status_code, 200)

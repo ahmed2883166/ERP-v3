@@ -7,6 +7,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import get_account
+from modules.services import deactivate_module
 from partners.services import create_customer_with_opening
 from price_lists.models import PriceList, PriceListLine
 from retail.models import Product
@@ -68,6 +69,12 @@ class InvoiceQuantityTierPriceTests(TestCase):
         response = self._invoice(10)
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(Decimal(str(response.data["lines"][0]["unit_price"])), Decimal("90.00"))
+
+    def test_invoice_falls_back_to_product_price_when_price_lists_disabled(self):
+        deactivate_module(self.company, "price_lists")
+        response = self._invoice(10)
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Decimal(str(response.data["lines"][0]["unit_price"])), self.product.sale_price)
 
     def test_single_unit_keeps_the_base_tier(self):
         response = self._invoice(1)

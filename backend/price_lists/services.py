@@ -65,7 +65,14 @@ def resolve_price(*, company, kind, product, price_list=None, partner=None, on_d
     """سعر الوحدة من قوائم الأسعار حسب ترتيب الحلّ — أو None.
 
     kind: "SALE" أو "PURCHASE". partner: عميل أو مورّد له price_list.
+
+    موديول قوائم الأسعار الموقوف لا يسعّر: تعطيل الموديول كان يوقف الشاشات
+    وحدها ويُبقي التسعير شغّالًا من الخلف (تقرير 16 ديسمبر، البند ٨٨).
     """
+    from modules.services import is_module_active
+
+    if not is_module_active(company, "price_lists"):
+        return None
     candidates = []
     if price_list is not None:
         candidates.append(price_list)

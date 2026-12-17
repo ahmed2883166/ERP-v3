@@ -57,6 +57,10 @@ def sync_registry(**kwargs):
             },
         )
 
+    # موديول حُذف من السجل لم يبق متاحًا: الصف القديم كان يظل is_available=True
+    # فتُعرض شاشاته وتُفعّل موديولاته (تقرير 16 ديسمبر، البند ٨٨).
+    Module.objects.exclude(code__in=[entry["code"] for entry in REGISTRY]).update(is_available=False)
+
     # موديولات النواة مفعّلة دائمًا لكل شركة — فعّل أي موديول نواة جديد
     # (مثل backup) للشركات القائمة التي أُنشئت قبله؛ الشركات الجديدة
     # تُفعَّل عند إنشائها عبر activate_core_modules. بلا هذا كانت قائمة
@@ -85,6 +89,10 @@ def _activate_with_deps(company, module, _seen=None):
     _seen = _seen or set()
     if module.code in _seen:
         return
+    # موديول غير متاح (is_available=False) لا يُفعّل: التفعيل المباشر كان
+    # يتخطى الفحص الذي تفرضه مسارات النشاط والنواة (تقرير 16 ديسمبر، البند ٨٨).
+    if not module.is_available:
+        raise ValueError(f"الموديول غير متاح: {module.code}")
     # موديول نشاط غير مرخّص لا يُفعّل — التفعيل المباشر للموديول طريق
     # آخر لفتح نشاط خارج الترخيص غير مسار «تفعيل النشاط».
     if module.activity_id:

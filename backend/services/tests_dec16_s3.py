@@ -112,7 +112,10 @@ class UnconsumedMaterialGuardTests(ServicesBase):
         )
         self.activate_contract(contract["id"])
         product = self.make_product(sku="PART-LEGACY", sale="500")
-        order = self.make_order(contract=contract["id"], customer=None, branch=None, amount="1000")
+        # أمر بلا مبلغ ثابت (أجرة ساعات): لا يُفوتر عند التسليم، فيبقى DONE
+        # ويصل لدورة العقد — وهي الحالة التي يحرسها هذا الاختبار. الأمر
+        # بمبلغ ثابت يُفوتر عند التسليم (قرار ٤٤) فلا يصل للدورة أصلًا.
+        order = self.make_order(contract=contract["id"], customer=None, branch=None, amount="0", hourly_rate="100")
         material = self.add_material(order["id"], product, quantity="1")
         self.run_order_to_done(order["id"])
         ServiceWorkOrderMaterial.objects.filter(pk=material["id"]).update(consumed=False)

@@ -680,7 +680,7 @@ export function TripProfitabilityPage() {
             />
           </Card>
 
-          <Card title="ربحية كل رحلة">
+          <Card title={`ربحية كل رحلة — ${String(report.data?.by_trip_basis ?? "")}`}>
             <DataTable
               columns={BY_TRIP_COLUMNS}
               rows={byTrip}
@@ -689,7 +689,7 @@ export function TripProfitabilityPage() {
             />
           </Card>
 
-          <Card title="تكلفة الكيلومتر لكل عربية">
+          <Card title={`تكلفة الكيلومتر لكل عربية — ${String(report.data?.by_vehicle_basis ?? "")}`}>
             <DataTable
               columns={BY_VEHICLE_COLUMNS}
               rows={byVehicle}
@@ -699,6 +699,9 @@ export function TripProfitabilityPage() {
             <p className="muted">
               تكلفة الكيلومتر = المصروفات المرحّلة ÷ المسافة المسجّلة على رحلات العربية في الفترة. العربية بلا مسافة تظهر
               بلا تكلفة/كم حتى تُسجَّل مسافتها.
+            </p>
+            <p className="muted">
+              {`مطابقة الأساسين: ربح الرحلات ${money((report.data?.reconciliation as Row)?.trips_profit ?? 0)} — ربح العربيات ${money((report.data?.reconciliation as Row)?.vehicles_profit ?? 0)} — الفرق ${money((report.data?.reconciliation as Row)?.difference ?? 0)}. ${String((report.data?.reconciliation as Row)?.note ?? "")}`}
             </p>
           </Card>
         </>

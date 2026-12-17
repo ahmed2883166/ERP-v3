@@ -19,7 +19,9 @@ class CancelContractWithDoneOrderTests(ServicesBase):
         super().setUp()
         self.contract = self.make_contract(billing_mode="MONTHLY", price="1000")
         self.activate_contract(self.contract["id"])
-        self.order = self.make_order(contract=self.contract["id"], amount="500")
+        # بلا مبلغ ثابت: يبقى DONE غير مفوتر (الأمر الثابت يُفوتر عند
+        # التسليم — قرار ٤٤) فالاختبار يخص حالة الأمر غير المفوتر.
+        self.order = self.make_order(contract=self.contract["id"], amount="0", hourly_rate="100")
         self.run_order_to_done(self.order["id"])
 
     def test_cancel_refuses_when_done_order_is_unbilled(self):

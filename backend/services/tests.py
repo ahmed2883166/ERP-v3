@@ -352,10 +352,12 @@ class SubscriptionTests(ServicesBase):
         cycle = resp.data
         self.assertEqual(cycle["amount"], "3000.00")
         self.assertEqual(cycle["invoice_status"], "DRAFT")
-        self.assertEqual(cycle["invoice_total"], "3080.00")
+        # الأمر بمبلغ ثابت تحت الاشتراك يُفوتر عند التسليم (قرار ٤٤):
+        # 999 مبلغًا ثابتًا + 80 خامة، فلا تدخله دورة العقد.
+        self.assertEqual(cycle["invoice_total"], "3000.00")
         order_obj = ServiceOrder.objects.get(pk=order["id"])
         self.assertEqual(order_obj.status, ServiceOrder.Status.INVOICED)
-        self.assertEqual(order_obj.billed_amount, Decimal("80.00"))
+        self.assertEqual(order_obj.billed_amount, Decimal("1079.00"))
 
         resp = self.client.post(
             f"/api/services/contracts/{contract['id']}/generate-cycle/",
@@ -365,7 +367,9 @@ class SubscriptionTests(ServicesBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["id"], cycle["id"])
         self.assertEqual(ServiceBillingCycle.objects.filter(contract_id=contract["id"]).count(), 1)
-        self.assertEqual(SalesInvoice.objects.filter(customer=self.customer).count(), 1)
+        # فاتورتان: فاتورة الأمر عند التسليم (999 + 80) وفاتورة دورة الشهر
+        # (3000) — لا دورة ثانية لنفس الشهر.
+        self.assertEqual(SalesInvoice.objects.filter(customer=self.customer).count(), 2)
 
     def test_monthly_cycle_invoices_hourly_labor(self):
         contract = self.make_contract(

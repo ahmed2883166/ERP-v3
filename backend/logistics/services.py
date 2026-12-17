@@ -178,12 +178,18 @@ def compute_waybill_amounts(waybill) -> dict:
         commission = ZERO
         base_entitlement = owner_price
         profit = money(client_price - owner_price)
-    # مصروف علينا يُدفع لصاحب العربية وينقص الربح.
-    profit = money(profit - extras["USER"])
+    # مصروف علينا يُدفع لصاحب العربية وينقص الربح، ومصروف على صاحب العربية
+    # يزيده: هو لم يدخل مستحقه الإجمالي (owner_gross)، فيُخصم من مستحقه في
+    # التسوية ويُخفَّض به المصروف المسجّل في الدفتر (دائن 6100). رقم الربح
+    # المعروض كان يُسقطه فيقل عن صافي القيد — والعرض يمشي زي الدفتر.
+    profit = money(profit - extras["USER"] + extras["OWNER"])
     owner_gross = money(base_entitlement + extras["CLIENT"] + extras["USER"])
     client_total = money(client_price + extras["CLIENT"])
-    if client_total != money(owner_gross + profit):
-        raise ValueError("حساب البوليصة غير متوازن: إجمالي الشركة لا يساوي مستحق صاحب العربية + الربح.")
+    # ما يدفعه العميل + ما يتحمله صاحب العربية = مستحقه + ربحنا.
+    if money(client_total + extras["OWNER"]) != money(owner_gross + profit):
+        raise ValueError(
+            "حساب البوليصة غير متوازن: إجمالي الشركة مع مصروف صاحب العربية لا يساوي مستحق صاحب العربية + الربح."
+        )
     additions_subtotal = money(extras["CLIENT"] + extras["OWNER"] + extras["USER"])
     return {
         "additions_subtotal": additions_subtotal,
@@ -2603,6 +2609,13 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
     # كان يُسقط ذلك المصروف فتظهر الإجماليات أقل من مجموع العربيات
     # (فرق 1,000 في مراجعة 14/12). جدول الرحلات يبقى يعرض كل مصروفات
     # رحلته كما هو موثّق أعلاه.
+    # أساسان مختلفان جنب بعض يحتاجان تسمية ومطابقة: جدول الرحلات يجمع كل
+    # مصاريف الرحلة (حتى ما وقع خارج الفترة) فلا تظهر رحلة بربح ناقص،
+    # وجدول العربيات يجمع مصاريف الفترة وحدها فلا يختفي مصروف بلا رحلة.
+    # الفرق بين المجموعين = مصاريف رحلات هذه الفترة الواقعة خارجها ناقص
+    # مصاريف رحلات خارج الفترة الواقعة داخلها.
+    trips_profit_total = money(sum((Decimal(row["profit"]) for row in by_trip), ZERO))
+    vehicles_profit_total = money(sum((Decimal(row["profit"]) for row in by_vehicle), ZERO))
     total_revenue = money(sum((Decimal(row["revenue"]) for row in by_vehicle), ZERO))
     total_expenses = money(sum((Decimal(row["expenses_total"]) for row in by_vehicle), ZERO))
     total_distance = sum((Decimal(row["distance_km"]) for row in by_vehicle), ZERO)
@@ -2622,6 +2635,18 @@ def trip_profitability_report(company, *, branch=None, date_from=None, date_to=N
         },
         "by_trip": by_trip,
         "by_vehicle": by_vehicle,
+        "by_trip_basis": "كل مصاريف الرحلة — حتى ما وقع منها خارج الفترة",
+        "by_vehicle_basis": "مصاريف الفترة وحدها — بتاريخ المصروف",
+        "reconciliation": {
+            "trips_profit": str(trips_profit_total),
+            "vehicles_profit": str(vehicles_profit_total),
+            "difference": str(money(trips_profit_total - vehicles_profit_total)),
+            "note": (
+                "الفرق بين الجدولين ليس خطأ: جدول الرحلات يحسب كل مصاريف رحلات "
+                "الفترة ولو تجاوزت الفترة، وجدول العربيات يحسب مصاريف الفترة وحدها "
+                "ولو كانت لرحلة خارجها."
+            ),
+        },
     }
 
 

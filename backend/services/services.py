@@ -300,7 +300,71 @@ def complete_order(order_id, *, actual_hours=None, completion_notes=None, actor=
     order.completed_at = timezone.now()
     order.save(update_fields=["actual_hours", "completion_notes", "status", "completed_at", "updated_at"])
     _log(actor, order.company, "complete", "service_order", order, order.title)
+    # أمر بمبلغ ثابت تحت اشتراك شهري: يُفوتر مرة واحدة عند التسليم.
+    _invoice_fixed_order_at_delivery(order, actor=actor)
     return order
+
+
+def _invoice_fixed_order_at_delivery(order, actor=None):
+    """أمر بمبلغ ثابت تحت اشتراك شهري: يُفوتر **مرة واحدة عند التسليم**.
+
+    دورة العقد تغطي قيمة الاشتراك وحدها، وأمر الاشتراك لا يُفوتر منفردًا
+    (`create_invoice_from_orders` يرفضه)، فمبلغ الأمر الثابت كان يبقى خارج
+    أي فاتورة للأبد — إيراد خدمة قُدّمت ولم تُعترف بها. الاعتراف بالإيراد
+    عند تقديم الخدمة: فاتورة مسودة تُنشأ لحظة الإنجاز.
+
+    الحارس المزدوج ضد التفويت مرتين:
+    - علم على الأمر: `sales_invoice` + `invoiced_at` — أمر موسوم مفوتر
+      لا يدخل هنا ولا في دورة العقد (الدورة تصفّي `sales_invoice__isnull`).
+    - العلاقة نفسها: فاتورة الأمر عمود واحد على صف الأمر، فلا يمكن أن
+      يشير أمر إلى فاتورتين مهما أُعيد الإرسال أو تزامن الطلبان.
+    """
+    if order.sales_invoice_id is not None or order.contract_id is None:
+        return None
+    if order.contract.billing_mode != ServiceContract.BillingMode.MONTHLY:
+        return None
+    if (order.amount or Decimal("0")) <= 0:
+        return None
+    if order.customer_id is None or order.branch_id is None:
+        # بلا عميل أو فرع لا فاتورة: يبقى المبلغ ظاهرًا في تقرير المال
+        # المعلّق حتى تُستكمل بيانات الأمر.
+        return None
+    product = _service_product(order.company)
+    lines = [
+        {
+            "product": product,
+            "quantity": Decimal("1"),
+            "unit_price": _money(order.amount),
+            "description": order.title[:255],
+            "tax_rate": order.tax_rate,
+            "discount_amount": Decimal("0"),
+        }
+    ]
+    lines.extend(_material_invoice_lines(order, product))
+    invoice = _create_sales_invoice(
+        company=order.company,
+        branch=order.branch,
+        customer=order.customer,
+        invoice_date=timezone.localdate(),
+        notes=f"أمر شغل — {order.title} (مبلغ ثابت ضمن اشتراك شهري)",
+        lines=lines,
+        actor=actor,
+    )
+    order.status = ServiceOrder.Status.INVOICED
+    order.sales_invoice = invoice
+    order.billed_amount = order_billable_amount(order)
+    order.invoiced_at = timezone.now()
+    order.save(update_fields=["status", "sales_invoice", "billed_amount", "invoiced_at", "updated_at"])
+    _log(
+        actor,
+        order.company,
+        "invoice",
+        "service_order",
+        order,
+        invoice.number,
+        {"invoice": invoice.pk, "at_delivery": True},
+    )
+    return invoice
 
 
 @transaction.atomic
@@ -1108,7 +1172,8 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "unbilled_done": unbilled,
         "unbilled_total": str(_money(unbilled_total)),
         "fixed_under_subscription_label": (
-            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر — الاشتراك يغطي الخدمة فلا تدخل أي فاتورة"
+            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر بعد — تُفوتر عند التسليم، "
+            "وما يظهر هنا أمر تعذّرت فوترته (بلا عميل أو فرع مثلًا)"
         ),
         "fixed_under_subscription": fixed_under_subscription,
         "fixed_under_subscription_total": str(_money(fixed_under_subscription_total)),

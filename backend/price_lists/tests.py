@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
+from modules.services import activate_module, deactivate_module
 from price_lists.models import PriceList, PriceListLine
 from price_lists.services import price_from_list, resolve_price
 from retail.models import Product
@@ -200,6 +201,23 @@ class PriceListApiTests(TestCase):
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0].product_id, self.product.pk)
         self.assertEqual(lines[0].price, Decimal("90"))
+
+    def test_disabling_module_stops_default_explicit_and_partner_pricing(self):
+        from partners.models import Customer
+
+        PriceListLine.objects.create(price_list=self.plist, product=self.product, price=Decimal("33"))
+        customer = Customer.objects.create(company=self.company, name="عميل بقائمة", price_list=self.plist)
+        pricing = {"company": self.company, "kind": "SALE", "product": self.product}
+        self.assertEqual(resolve_price(**pricing), Decimal("33"))
+
+        deactivate_module(self.company, "price_lists")
+        self.assertEqual(self.client.get("/api/price_lists/price-lists/").status_code, 403)
+        for source in ({}, {"price_list": self.plist}, {"partner": customer}):
+            with self.subTest(source=source):
+                self.assertIsNone(resolve_price(**pricing, **source))
+
+        activate_module(self.company, "price_lists")
+        self.assertEqual(resolve_price(**pricing), Decimal("33"))
 
     def test_resolve_endpoint(self):
         PriceListLine.objects.create(price_list=self.plist, product=self.product, price=Decimal("77"))

@@ -1,0 +1,20 @@
+import django.core.validators
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+    dependencies = [
+        ("alerts", "0001_initial"),
+    ]
+
+    operations = [
+        migrations.AlterField(
+            model_name="taxfilingsetting",
+            name="due_day",
+            field=models.PositiveIntegerField(
+                default=15,
+                validators=[django.core.validators.MinValueValidator(1), django.core.validators.MaxValueValidator(28)],
+                verbose_name="يوم الاستحقاق من شهر الاستحقاق",
+            ),
+        ),
+    ]

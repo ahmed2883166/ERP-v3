@@ -6,6 +6,7 @@
 
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -103,10 +104,22 @@ class TaxFilingSettingViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScope
         "save": MANAGE,
     }
 
-    def perform_create(self, serializer):
+    def create(self, request, *args, **kwargs):
         self.assert_company_wide_write("إنشاء تقويم ضريبي")
-        setting = serializer.save(company=self.get_company())
+        return super().create(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        # OneToOne + get_or_create يعالجان الطلب المكرر حتى مع الإنشاء المتزامن.
+        setting, created = TaxFilingSetting.objects.get_or_create(
+            company=self.get_company(), defaults=serializer.validated_data
+        )
+        if not created:
+            raise ValidationError(
+                {"detail": "يوجد إعداد تقويم ضريبي لهذه الشركة بالفعل. عدّل الإعداد الحالي بدلًا من إنشاء آخر."}
+            )
+        serializer.instance = setting
         self.log_audit("create", setting)
+        cache.delete(tax_periods_cache_key(setting.company_id))
 
     def perform_update(self, serializer):
         """تعديل الإعداد يغيّر الفترات المستحقة، فلا تبقى نسخة قديمة مخزّنة."""
@@ -129,18 +142,19 @@ class TaxFilingSettingViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScope
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        from .models import TaxFilingSetting
-
         self.assert_company_wide_write("حفظ التقويم الضريبي")
-        setting, created = TaxFilingSetting.objects.get_or_create(company=company)
-        before = None if created else audit_values(setting, self.audit_fields)
-        serializer = self.get_serializer(setting, data=request.data, partial=True)
+        serializer = self.get_serializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        setting = serializer.save()
+        setting, created = TaxFilingSetting.objects.get_or_create(company=company, defaults=serializer.validated_data)
+        before = None
+        if not created:
+            before = audit_values(setting, self.audit_fields)
+            serializer.instance = setting
+            setting = serializer.save()
         self.log_audit("create" if created else "update", setting, before=before)
         # تغيّر التقويم فيبطل حساب الفترات المخزّن.
         cache.delete(tax_periods_cache_key(company.pk))
-        return Response(serializer.data)
+        return Response(self.get_serializer(setting).data)
 
     @action(detail=False, methods=["get"], url_path="due-periods")
     def due_periods(self, request):

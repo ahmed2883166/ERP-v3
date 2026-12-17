@@ -9,6 +9,7 @@ from rest_framework.test import APIClient
 
 from accounting.services import get_account, post_journal, seed_default_chart
 from accruals.services import record_accrual
+from alerts.models import TaxFilingSetting
 from alerts.services import collect_alerts, tax_due_periods
 from core.cache_utils import alerts_cache_key, tax_periods_cache_key
 from assets.models import Asset, AssetCategory
@@ -315,7 +316,7 @@ class TaxSettingsCacheTests(TestCase):
     def test_delete_clears_cached_periods(self):
         setting_id = self._periods()["setting"]["id"]
         resp = self.client.put(
-            f"/api/alerts/tax-settings/save/{self.qs}", {"frequency": "annual", "due_day": 30}, format="json"
+            f"/api/alerts/tax-settings/save/{self.qs}", {"frequency": "annual", "due_day": 28}, format="json"
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         # إعادة تخزين الفترات بالإعداد السنوي ثم حذف الإعداد.
@@ -329,6 +330,47 @@ class TaxSettingsCacheTests(TestCase):
         after = self._periods()
         self.assertEqual(after["setting"]["frequency"], "monthly")
         self.assertEqual(after["setting"]["due_day"], 15)
+
+
+class TaxSettingsValidationTests(TestCase):
+    def setUp(self):
+        self.company, _, user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=user)
+        self.url = "/api/alerts/tax-settings/"
+        self.qs = f"?company={self.company.pk}"
+
+    def test_duplicate_create_explains_how_to_edit_existing_calendar(self):
+        first = self.client.post(f"{self.url}{self.qs}", {"due_day": 1}, format="json")
+        self.assertEqual(first.status_code, 201, first.content)
+        self.assertEqual(first.data["due_day"], 1)
+
+        second = self.client.post(f"{self.url}{self.qs}", {"due_day": 28}, format="json")
+        self.assertEqual(second.status_code, 400, second.content)
+        self.assertIn("عدّل الإعداد الحالي", second.data["detail"])
+        self.assertEqual(TaxFilingSetting.objects.get(company=self.company).due_day, 1)
+
+        saved = self.client.put(f"{self.url}save/{self.qs}", {"due_day": 28}, format="json")
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(saved.data["id"], first.data["id"])
+        self.assertEqual(saved.data["due_day"], 28)
+
+    def test_invalid_due_day_on_create_or_save_does_not_create_default_row(self):
+        for method, path in ((self.client.post, self.url), (self.client.put, f"{self.url}save/")):
+            for day in (0, 29):
+                with self.subTest(path=path, day=day):
+                    response = method(f"{path}{self.qs}", {"due_day": day}, format="json")
+                    self.assertEqual(response.status_code, 400, response.content)
+                    self.assertIn("due_day", response.data)
+                    self.assertFalse(TaxFilingSetting.objects.filter(company=self.company).exists())
+
+    def test_invalid_due_day_on_update_keeps_existing_value(self):
+        setting = TaxFilingSetting.objects.create(company=self.company, due_day=15)
+        response = self.client.patch(f"{self.url}{setting.pk}/{self.qs}", {"due_day": 31}, format="json")
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("due_day", response.data)
+        setting.refresh_from_db()
+        self.assertEqual(setting.due_day, 15)
 
 
 class BranchScopedAlertsTests(TestCase):

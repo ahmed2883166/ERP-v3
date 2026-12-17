@@ -85,6 +85,8 @@ def _activate_with_deps(company, module, _seen=None):
     _seen = _seen or set()
     if module.code in _seen:
         return
+    if not module.is_available:
+        raise ValueError(f"الموديول غير متاح: {module.name_ar} ({module.code})")
     # موديول نشاط غير مرخّص لا يُفعّل — التفعيل المباشر للموديول طريق
     # آخر لفتح نشاط خارج الترخيص غير مسار «تفعيل النشاط».
     if module.activity_id:
@@ -104,7 +106,7 @@ def _activate_with_deps(company, module, _seen=None):
 @transaction.atomic
 def activate_module(company, code: str):
     """تفعيل موديول لشركة (مع اعتماداته). يرفع ValueError للكود غير المعروف
-    أو للموديول الذي يخص بلدًا غير بلد الشركة."""
+    أو للموديول غير المتاح أو الذي يخص بلدًا غير بلد الشركة."""
     module = Module.objects.filter(code=code).first()
     if module is None:
         raise ValueError(f"موديول غير معروف: {code}")

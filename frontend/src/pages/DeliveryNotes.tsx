@@ -79,7 +79,7 @@ export default function DeliveryNotesPage() {
     companyId,
     debouncedSearch,
     status,
-  ]);
+  ], listUrl());
   const reload = async () => {
     list.setData(await apiGet<DeliveryNote[]>(listUrl()));
   };

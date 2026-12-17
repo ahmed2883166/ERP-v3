@@ -44,7 +44,7 @@ export default function PurchaseAnalyticsPage() {
     tab,
     dateFrom,
     dateTo,
-  ]);
+  ], url);
 
   // ورقة واحدة بثلاثة أقسام: تُجلب الأقسام الثلاثة عند الطباعة فقط.
   const [printData, setPrintData] = useState<{

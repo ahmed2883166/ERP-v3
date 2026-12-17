@@ -29,6 +29,7 @@ import {
   KNOWN_ROUTES,
   moduleForPath,
   navSearchMatches,
+  pathNeedsViewPayroll,
 } from "./nav";
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
@@ -214,7 +215,7 @@ const WithholdingPage = lazy(() => import("./pages/tax").then((m) => ({ default:
 const TaxCodesPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.TaxCodesPage })));
 const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").then((m) => ({ default: m.OpeningEntryPage })));
 const UserPanelPage = lazy(() => import("./pages/UserPanel"));
-import { Loading, onLoadError } from "./components/ui";
+import { Loading, Notice, onLoadError } from "./components/ui";
 import ForcePasswordChange from "./pages/ForcePasswordChange";
 import ForceMfaEnrollment from "./pages/ForceMfaEnrollment";
 
@@ -319,15 +320,22 @@ function RoutePermissionGate({
       </div>
     );
   }
-  if (!module) return <>{children}</>;
+  // شاشات المرتبات صلاحية عرض مستقلة (hr:view_payroll) في الخادم، وحارس
+  // المسارات كان يفحص hr:view وحدها فيفتحها لمن ترد بياناتها 403 (بند ١٠١).
+  const needed = pathNeedsViewPayroll(location.pathname)
+    ? "hr:view_payroll"
+    : module
+      ? `${module}:view`
+      : null;
+  if (!needed) return <>{children}</>;
   // أثناء تحميل الصلاحيات كانت الشاشة تُعرض كاملة فتومض بيانات وأزرار.
   if (loading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
-  if (!hasPerm(`${module}:view`)) {
+  if (!hasPerm(needed)) {
     return (
       <div className="page">
-        <div className="alert alert-warning">
-          لا تملك صلاحية عرض هذه الشاشة ({module}:view) — اطلبها من مدير الصلاحيات.
-        </div>
+        <Notice tone="warning">
+          لا تملك صلاحية عرض هذه الشاشة ({needed}) — اطلبها من مدير الصلاحيات.
+        </Notice>
       </div>
     );
   }
@@ -345,20 +353,22 @@ function DeniedNotice() {
   const deniedPerm = (location.state as { deniedPerm?: string } | null)?.deniedPerm;
   if (!deniedPerm) return null;
   return (
-    <div className="error-box" role="alert" style={{ marginBottom: "0.9rem" }}>
-      <div>
-        ليس لديك صلاحية فتح هذه الشاشة ({deniedPerm}) — رجعت إلى لوحة التحكم.
-        اطلب الصلاحية من مدير النظام إن كنت تحتاجها.
-      </div>
-      <button
-        type="button"
-        className="btn btn-sm btn-outline-secondary"
-        style={{ marginTop: "0.4rem" }}
-        onClick={() => navigate(location.pathname, { replace: true, state: null })}
-      >
-        إخفاء
-      </button>
-    </div>
+    <Notice
+      tone="danger"
+      action={
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-secondary"
+          style={{ marginTop: "0.4rem" }}
+          onClick={() => navigate(location.pathname, { replace: true, state: null })}
+        >
+          إخفاء
+        </button>
+      }
+    >
+      ليس لديك صلاحية فتح هذه الشاشة ({deniedPerm}) — رجعت إلى لوحة التحكم. اطلب الصلاحية من
+      مدير النظام إن كنت تحتاجها.
+    </Notice>
   );
 }
 
@@ -378,6 +388,9 @@ function Shell({ children }: { children: ReactNode }) {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [branchError, setBranchError] = useState<string | null>(null);
+  // فشل تحميل القوائم/الفروع كان صامتًا: تُفرَّغ القائمة فيظهر «لا توجد
+  // نتائج مطابقة» بدل السبب (بند ١٠٢).
+  const [headerError, setHeaderError] = useState<string | null>(null);
   const [navSearch, setNavSearch] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
@@ -397,12 +410,19 @@ function Shell({ children }: { children: ReactNode }) {
       .then((list) => {
         setMenus(list);
         setMenusError(null);
+        setHeaderError((prev) =>
+          prev === "تعذّر تحميل قائمة الشاشات — تحقق من الاتصال ثم حدّث الصفحة."
+            ? null
+            : prev,
+        );
       })
       .catch((err: unknown) => {
         setMenus([]);
         setMenusError(
           err instanceof Error ? err.message : "تعذّر تحميل القوائم",
         );
+        // سبب واضح في الترويسة فوق تحذير الحارس — ولا يلغي menusError (بند ١٠٢).
+        setHeaderError("تعذّر تحميل قائمة الشاشات — تحقق من الاتصال ثم حدّث الصفحة.");
       })
       .finally(() => setMenusLoaded(true));
     apiGet<Company[]>(`/core/companies/`)
@@ -431,7 +451,10 @@ function Shell({ children }: { children: ReactNode }) {
           setActiveBranch(fallback);
         }
       })
-      .catch(() => setBranches([]));
+      .catch(() => {
+        setBranches([]);
+        setHeaderError((prev) => prev ?? "تعذّر تحميل الفروع — الفرع النشط غير معروف الآن.");
+      });
   }, [companyId, user]);
 
   // Hide menu items the user cannot view, and any item whose route does
@@ -832,6 +855,7 @@ function Shell({ children }: { children: ReactNode }) {
           </div>
         </header>
         <main className="content">
+          {headerError && <Notice tone="warning">{headerError}</Notice>}
           <DeniedNotice />
           {loadNotice && (
             <div className="error-box" role="alert" style={{ marginBottom: "0.9rem" }}>

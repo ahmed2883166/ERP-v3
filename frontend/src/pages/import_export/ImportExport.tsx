@@ -12,7 +12,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, Notice, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
 
 /**
@@ -374,9 +374,9 @@ export default function ImportExportPage() {
       {permLoading && <Loading label="جارٍ التحقق من الصلاحيات…" />}
       {!permLoading && !canCreate && (
         <Card title="الاستيراد">
-          <p className="muted">
+          <Notice tone="warning">
             ليس لديك صلاحية الاستيراد — يمكنك التصدير وتنزيل القوالب فقط.
-          </p>
+          </Notice>
         </Card>
       )}
     </div>

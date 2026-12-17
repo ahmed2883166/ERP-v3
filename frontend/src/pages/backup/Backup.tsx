@@ -24,6 +24,7 @@ import {
   Card,
   ErrorBox,
   Loading,
+  Notice,
   PageHeader,
   StatusBadge,
   useLoad,
@@ -323,7 +324,7 @@ export default function BackupPage() {
           subtitle="نسخة كاملة من قاعدة البيانات، واستعادتها، وتصفير البرنامج"
         />
         <Card>
-          <p>ليس لديك صلاحية عرض النسخ الاحتياطي.</p>
+          <Notice tone="warning">ليس لديك صلاحية عرض النسخ الاحتياطي.</Notice>
         </Card>
       </div>
     );

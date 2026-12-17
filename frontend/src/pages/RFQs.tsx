@@ -85,7 +85,7 @@ export default function RFQsPage() {
     companyId,
     debouncedSearch,
     status,
-  ]);
+  ], listUrl());
   const reload = async () => {
     list.setData(await apiGet<SupplierRFQ[]>(listUrl()));
   };

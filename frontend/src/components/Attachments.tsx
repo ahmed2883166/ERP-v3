@@ -45,7 +45,7 @@ export function AttachmentsCard({
     companyId,
     model,
     objectId,
-  ]);
+  ], url);
   const reload = async () => {
     list.setData(await apiGet<Attachment[]>(url));
   };

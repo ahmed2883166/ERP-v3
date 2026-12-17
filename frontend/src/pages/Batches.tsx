@@ -44,7 +44,7 @@ export default function BatchesPage() {
     product,
     branch,
     expiring,
-  ]);
+  ], batchesUrl());
 
   const serialsUrl = () => {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
@@ -60,7 +60,7 @@ export default function BatchesPage() {
     branch,
     serialStatus,
     debouncedSerial,
-  ]);
+  ], serialsUrl());
 
   return (
     <div>

@@ -59,7 +59,7 @@ export default function WarehousesPage() {
     companyId,
     debouncedSearch,
     branchFilter,
-  ]);
+  ], listUrl());
   const reload = async () => {
     warehouses.setData(await apiGet<Warehouse[]>(listUrl()));
   };

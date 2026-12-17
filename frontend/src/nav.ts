@@ -555,6 +555,16 @@ export function moduleForPath(path: string, menus: MenuItem[]): string | null {
   return best ? best.module : null;
 }
 
+// شاشات بيانات المرتبات: الخادم يشترط لها hr:view_payroll لا hr:view
+// (hr/views.py: HR_PAYROLL_READ). القائمة والحارس المركزي يستخدمان نفس
+// القاعدة، فلا يظهر بند يرد 403 ولا يُحجب مسار عن صاحبه (بند ١٠١).
+const VIEW_PAYROLL_PATHS = ["/hr/payroll", "/hr/payslips", "/hr/rules"];
+
+export function pathNeedsViewPayroll(path: string): boolean {
+  const clean = path.replace(/\/+$/, "") || "/";
+  return VIEW_PAYROLL_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`));
+}
+
 export function isMenuVisible(
   m: MenuItem,
   hasPerm: (code: string) => boolean,
@@ -563,6 +573,7 @@ export function isMenuVisible(
     return hasPerm("core:manage") || hasPerm("modules:view");
   // صفحة المستخدمين للإدارة فقط (core:manage) — لا تظهر لغير المدير.
   if (m.key === "users") return hasPerm("core:manage");
+  if (pathNeedsViewPayroll(m.path)) return hasPerm("hr:view_payroll");
   if (m.module) return hasPerm(`${m.module}:view`);
   return true;
 }

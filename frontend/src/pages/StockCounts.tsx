@@ -67,7 +67,7 @@ export default function StockCountsPage() {
     companyId,
     debouncedSearch,
     status,
-  ]);
+  ], listUrl());
   const reload = async () => {
     list.setData(await apiGet<StockCountSession[]>(listUrl()));
   };

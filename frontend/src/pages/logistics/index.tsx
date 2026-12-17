@@ -27,6 +27,7 @@ import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { TableEmpty } from "../../components/TableEmpty";
+import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 type Row = Record<string, any>;
 const today = () => todayISO();
@@ -248,7 +249,7 @@ export function WaybillsPage() {
   const [invoiceIds, setInvoiceIds] = useState<number[]>([]);
   const [invoiceAdjState, setInvoiceAdjState] = useState<{ src: Row[]; map: Record<number, { checked: boolean; amount: string }> }>({ src: EMPTY_ROWS, map: {} });
   const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null);
-  const [form, setForm] = useState<Row>({ branch: "", shipper: "", owner: "", vehicle: "", driver: "", origin: "", destination: "", pickup_date: today(), cargo_description: "", pieces: "", weight: "", volume: "", client_price: "", owner_price: "", pricing_mode: "SPREAD", commission_rate: "0", tax_rate: "0", notes: "" });
+  const [form, setForm] = useState<Row>({ branch: resolveDefaultBranch(), shipper: "", owner: "", vehicle: "", driver: "", origin: "", destination: "", pickup_date: today(), cargo_description: "", pieces: "", weight: "", volume: "", client_price: "", owner_price: "", pricing_mode: "SPREAD", commission_rate: "0", tax_rate: "0", notes: "" });
   const [addition, setAddition] = useState<Row>({ kind: "ROAD_SCALE", description: "ميزان طريق", amount: "", bearer: "CLIENT", charge_date: today(), paid_by: "DRIVER", reimburse_to: "OWNER_DRIVER", notes: "" });
   const [receipt, setReceipt] = useState<File | null>(null);
   const query = useMemo(() => {
@@ -500,7 +501,7 @@ export function RoutePricesPage() {
   const prices = useLoad<Row[]>(() => apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`), [common.companyId]);
   const profiles = useLoad<Row[]>(() => apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`), [common.companyId]);
   const agreements = useLoad<Row[]>(() => apiGet(`/logistics/owner-agreements/?company=${common.companyId ?? 0}`), [common.companyId]);
-  const [price, setPrice] = useState<Row>({ branch: "", shipper: "", from_city: "", to_city: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" });
+  const [price, setPrice] = useState<Row>({ branch: resolveDefaultBranch(), shipper: "", from_city: "", to_city: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" });
   const [profile, setProfile] = useState<Row>({ customer: "", delegate: "", notes: "" });
   const [agreement, setAgreement] = useState<Row>({ owner: "", withholding_type: "INSURANCE", withholding_rate: "0", withholding_fixed: "0", release_month: "12", release_day: "31", notes: "" });
   // معرّف السجل الجاري تعديله لكل نموذج: null = إضافة جديدة.
@@ -566,7 +567,7 @@ export function RoutePricesPage() {
       <Field label="نوع العربية" value={price.vehicle_type} onChange={(v) => setPrice({ ...price, vehicle_type: v })} /><Field label="السعر" required type="number" value={price.price} onChange={(v) => setPrice({ ...price, price: v })} />
       <DateField label="ساري من" value={price.effective_from} onChange={(v) => setPrice({ ...price, effective_from: v })} /><DateField label="ساري إلى" value={price.effective_to} onChange={(v) => setPrice({ ...price, effective_to: v })} />
       <button type="submit" className="btn btn-primary" disabled={priceEdit !== null ? !canEdit : !canCreate}>{priceEdit !== null ? "حفظ التعديل" : "حفظ السعر"}</button>
-      {priceEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setPriceEdit(null); setPrice({ branch: "", shipper: "", from_city: "", to_city: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" }); }}>إلغاء التعديل</button>}
+      {priceEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setPriceEdit(null); setPrice({ branch: resolveDefaultBranch(), shipper: "", from_city: "", to_city: "", vehicle_type: "", price: "", effective_from: today(), effective_to: "", notes: "" }); }}>إلغاء التعديل</button>}
     </form></Card>
     <Card title="أسعار الخطوط"><div className="table-wrap"><table className="table"><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th>{canEdit && <th></th>}</tr></thead><tbody>{(prices.data ?? []).map((p) => <tr key={p.id}><td className="nowrap"><strong>{p.shipper_name}</strong></td><td>{(p.from_city_name || p.origin) || "—"} ← {(p.to_city_name || p.destination) || "—"}</td><td>{p.vehicle_type || "الكل"}</td><td className="num">{money(p.price)}</td><td>{fmtDateDMY(p.effective_from)}</td><td>{p.effective_to ? fmtDateDMY(p.effective_to) : "مفتوح"}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startPriceEdit(p)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
     <Card title={profileEdit !== null ? "تعديل مندوب الشركة" : "مندوب كل شركة"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/shipper-profiles/", { customer: Number(profile.customer), delegate: profile.delegate ? Number(profile.delegate) : null, notes: profile.notes }, "تم حفظ مندوب الشركة", async () => profiles.setData(await apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`)), profileEdit)}>
@@ -588,7 +589,7 @@ export function RoutePricesPage() {
 }
 
 export function OwnerSettlementsPage() {
-  const common=useCommon(); const [owner,setOwner]=useState(""); const [treasury,setTreasury]=useState(""); const [branch,setBranch]=useState("");
+  const common=useCommon(); const [owner,setOwner]=useState(""); const [treasury,setTreasury]=useState(""); const [branch,setBranch]=useState(() => resolveDefaultBranch());
   const [waybillIds,setWaybillIds]=useState<number[]>([]); const [claimIds,setClaimIds]=useState<number[]>([]); const [custodyIds,setCustodyIds]=useState<number[]>([]); const [advanceIds,setAdvanceIds]=useState<number[]>([]);
   const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null);
   const { hasPerm } = usePermissions();
@@ -701,7 +702,7 @@ export function ClaimsPage() {
   const query=`company=${common.companyId ?? 0}${debounced?`&search=${encodeURIComponent(debounced)}`:""}${status?`&status=${status}`:""}`;
   const list=useLoad<Row[]>(()=>apiGet(`/logistics/claims/?${query}`),[query]);
   const waybills=useLoad<Row[]>(()=>apiGet(`/logistics/waybills/?company=${common.companyId ?? 0}`),[common.companyId]);
-  const [form,setForm]=useState<Row>({branch:"",waybill:"",owner:"",kind:"SHORTAGE",amount:"",reason:"",deduction_source:"SETTLEMENT",destination:"SHIPPER",claim_date:today()});
+  const [form,setForm]=useState<Row>({branch:resolveDefaultBranch(),waybill:"",owner:"",kind:"SHORTAGE",amount:"",reason:"",deduction_source:"SETTLEMENT",destination:"SHIPPER",claim_date:today()});
   const run=async(fn:()=>Promise<unknown>,msg:string)=>{setError(null);try{await fn();setNotice(msg);list.setData(await apiGet(`/logistics/claims/?${query}`));}catch(e){setError(e instanceof Error?e.message:"تعذّرت العملية");}};
   // رسالة الرفض (اعكس التسوية أو صرف التأمين أولًا) تُعرض كما وردت من الخلفية.
   const reverseClaim=async()=>{
@@ -759,8 +760,8 @@ export function VehiclesDriversPage() {
   const canEdit = hasPerm("logistics:edit");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [vehicle, setVehicle] = useState<Row>({ owner: "", branch: "", plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" });
-  const [driver, setDriver] = useState<Row>({ owner: "", vehicle: "", branch: "", name: "", phone: "", license_number: "", is_active: true });
+  const [vehicle, setVehicle] = useState<Row>({ owner: "", branch: resolveDefaultBranch(), plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" });
+  const [driver, setDriver] = useState<Row>({ owner: "", vehicle: "", branch: resolveDefaultBranch(), name: "", phone: "", license_number: "", is_active: true });
   // تعديل عربية أو سائق قائم: كانت الشاشة إنشاءً فقط فلا تُصحَّح لوحة أو هاتف.
   const [vehicleEdit, setVehicleEdit] = useState<number | null>(null);
   const [driverEdit, setDriverEdit] = useState<number | null>(null);
@@ -836,7 +837,7 @@ export function VehiclesDriversPage() {
       <Field label="عداد آخر صيانة (كم)" type="number" step="0.1" value={vehicle.last_maintenance_km} onChange={(v) => setVehicle({ ...vehicle, last_maintenance_km: v })} />
       <label>حالة العربية<select value={vehicle.status} onChange={(e) => setVehicle({ ...vehicle, status: e.target.value })}><option value="ACTIVE">نشطة</option><option value="MAINTENANCE">في الصيانة</option><option value="INACTIVE">متوقفة</option></select></label>
       <button type="submit" className="btn btn-primary" disabled={vehicleEdit !== null ? !canEdit : !canCreate}>{vehicleEdit !== null ? "حفظ التعديل" : "حفظ العربية"}</button>
-      {vehicleEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setVehicleEdit(null); setVehicle({ owner: "", branch: "", plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" }); }}>إلغاء التعديل</button>}
+      {vehicleEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setVehicleEdit(null); setVehicle({ owner: "", branch: resolveDefaultBranch(), plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" }); }}>إلغاء التعديل</button>}
     </form>
       <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th>{canEdit && <th></th>}</tr></thead><tbody>{(common.vehicles.data ?? []).map((v) => <tr key={v.id}><td className="nowrap">{v.plate_number}</td><td>{v.owner_name || "—"}</td><td>{v.vehicle_type || "—"}</td><td>{v.model || "—"}</td><td>{v.odometer_km ?? "—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km ?? 0) > 0 ? Number(v.last_maintenance_km ?? 0) + Number(v.maintenance_interval_km) : "—"}</td><td>{VEHICLE_STATUS_LABELS[String(v.status)] ?? v.status}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startVehicleEdit(v)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
     <Card title={driverEdit !== null ? "تعديل سائق" : "سائق جديد"}><form className="form-grid" onSubmit={(e) => { e.preventDefault(); if (driverEdit !== null ? !canEdit : !canCreate) return; void run(() => (driverEdit === null ? apiPost("/logistics/drivers/", driverPayload()) : apiPatch(`/logistics/drivers/${driverEdit}/`, driverPayload())), driverEdit === null ? "تم حفظ السائق" : "تم حفظ تعديل السائق"); }}>
@@ -846,7 +847,7 @@ export function VehiclesDriversPage() {
       <Field label="اسم السائق" required value={driver.name} onChange={(v) => setDriver({ ...driver, name: v })} /><Field label="الهاتف" value={driver.phone} onChange={(v) => setDriver({ ...driver, phone: v })} /><Field label="رقم الرخصة" value={driver.license_number} onChange={(v) => setDriver({ ...driver, license_number: v })} />
       <label><input type="checkbox" checked={Boolean(driver.is_active)} onChange={(e) => setDriver({ ...driver, is_active: e.target.checked })} /> نشط</label>
       <button type="submit" className="btn btn-primary" disabled={driverEdit !== null ? !canEdit : !canCreate}>{driverEdit !== null ? "حفظ التعديل" : "حفظ السائق"}</button>
-      {driverEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setDriverEdit(null); setDriver({ owner: "", vehicle: "", branch: "", name: "", phone: "", license_number: "", is_active: true }); }}>إلغاء التعديل</button>}
+      {driverEdit !== null && <button type="button" className="btn btn-outline-secondary" onClick={() => { setDriverEdit(null); setDriver({ owner: "", vehicle: "", branch: resolveDefaultBranch(), name: "", phone: "", license_number: "", is_active: true }); }}>إلغاء التعديل</button>}
     </form>
       <div className="table-wrap"><table className="table"><thead><tr><th>السائق</th><th>صاحب العربية</th><th>العربية</th><th>الهاتف</th><th>رصيد العهدة</th>{canEdit && <th></th>}</tr></thead><tbody>{(common.drivers.data ?? []).map((d) => <tr key={d.id}><td>{d.name}</td><td>{d.owner_name || "—"}</td><td>{d.vehicle_plate || "—"}</td><td>{d.phone || "—"}</td><td className="num">{money(d.custody_balance)}</td>{canEdit && <td><button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startDriverEdit(d)}>تعديل</button></td>}</tr>)}</tbody></table></div></Card>
   </div>;

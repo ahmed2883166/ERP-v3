@@ -24,6 +24,7 @@ import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
+import { resolveDefaultBranch } from "../hooks/useDefaultBranch";
 
 // تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
 // عابر «في الطريق» ثم تأكيد استلام الوجهة كليًا أو جزئيًا؛ النقص
@@ -92,7 +93,8 @@ export default function TransfersPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [fromBranch, setFromBranch] = useState("");
+  // فرع المصدر يبدأ بفرع الترويسة؛ الوجهة يختارها المستخدم (بند ٩٩).
+  const [fromBranch, setFromBranch] = useState(() => resolveDefaultBranch(user?.branch));
   const [toBranch, setToBranch] = useState("");
   const [transferDate, setTransferDate] = useState(today());
   // المخزن داخل الفرع: التحويل داخل نفس الفرع مسموح فقط بين مخزنين مختلفين،

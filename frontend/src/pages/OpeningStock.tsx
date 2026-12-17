@@ -7,6 +7,7 @@ import { Card, ErrorBox, PageHeader, useLoad } from "../components/ui";
 import { todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
+import { resolveDefaultBranch } from "../hooks/useDefaultBranch";
 
 // رصيد المخزون الافتتاحي — شاشة مستقلة (كانت ملتصقة أسفل شاشة الأرصدة).
 type OpeningStockRow = {
@@ -50,7 +51,8 @@ export default function OpeningStockPage() {
     [companyId],
   );
   const [opForm, setOpForm] = useState({
-    branch: "",
+    // شاشة إنشاء: تبدأ بفرع الترويسة بدل حقل فارغ (بند ٩٩).
+    branch: resolveDefaultBranch(user?.branch),
     warehouse: "",
     product: "",
     quantity: "",

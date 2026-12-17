@@ -69,6 +69,13 @@ const FILTER_SCREENS = new Set([
   "permissions.tsx",
 ]);
 
+// شكل تصريح الفرع الفارغ: مسافة بعد الفاصلة أو لا، ومع نوع صريح أو بلا،
+// وبعلامتي تنصيص. الشكل المضغوط `const [branch,setBranch]=useState("")`
+// كان بيفلت من فحص أضيق (بند ٩٩ — كشفه مراجعة ٩٩ب).
+const EMPTY_BRANCH_DECL =
+  /const \[branch\s*,\s*setBranch\]\s*=\s*useState\s*(<[^>]*>)?\s*\(\s*['"]\s*['"]\s*\)/;
+const EMPTY_BRANCH_RESET = /setBranch\s*\(\s*['"]\s*['"]\s*\)/;
+
 function pageEntries(): [string, string][] {
   return Object.entries(PAGES).map(([key, src]) => [
     key.replace("../pages/", ""),
@@ -80,7 +87,7 @@ describe("فحص ساكن: كل شاشة إنشاء فيها حقل فرع تس�
   it("لا شاشة إنشاء تبدأ بفرع فارغ", () => {
     const offenders = pageEntries()
       .filter(([rel]) => !FILTER_SCREENS.has(rel))
-      .filter(([, src]) => /const \[branch, setBranch\]/.test(src))
+      .filter(([, src]) => EMPTY_BRANCH_DECL.test(src))
       .filter(([, src]) => !/useDefaultBranch\(\)/.test(src))
       .map(([rel]) => rel);
     expect(offenders).toEqual([]);
@@ -89,9 +96,19 @@ describe("فحص ساكن: كل شاشة إنشاء فيها حقل فرع تس�
   it("لا شاشة إنشاء تفرّغ الفرع عند «جديد»", () => {
     const offenders = pageEntries()
       .filter(([rel]) => !FILTER_SCREENS.has(rel))
-      .filter(([, src]) => /setBranch\(""\)/.test(src))
+      .filter(([, src]) => EMPTY_BRANCH_RESET.test(src))
       .map(([rel]) => rel);
     expect(offenders).toEqual([]);
+  });
+
+  it("يمسك الشكل المضغوط بلا مسافة وبلا نوع", () => {
+    expect(EMPTY_BRANCH_DECL.test('const [branch,setBranch]=useState("");')).toBe(true);
+    expect(EMPTY_BRANCH_DECL.test("const [branch, setBranch] = useState('');")).toBe(true);
+    expect(EMPTY_BRANCH_DECL.test('const [branch, setBranch] = useState<string>("");')).toBe(true);
+    expect(EMPTY_BRANCH_DECL.test('const [branch, setBranch] = useDefaultBranch();')).toBe(false);
+    expect(EMPTY_BRANCH_RESET.test('setBranch("");')).toBe(true);
+    expect(EMPTY_BRANCH_RESET.test("setBranch('');")).toBe(true);
+    expect(EMPTY_BRANCH_RESET.test("setBranch(defaultBranch);")).toBe(false);
   });
 
   it("الفحص شايف الشاشات فعلًا (مش بيعدّي على قائمة فاضية)", () => {

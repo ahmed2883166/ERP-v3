@@ -27,6 +27,7 @@ import {
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 interface VisitForm {
   branch: string;
@@ -43,8 +44,7 @@ interface VisitForm {
   notes: string;
 }
 
-const EMPTY_FORM: VisitForm = {
-  branch: "",
+const EMPTY_FORM: Omit<VisitForm, "branch"> = {
   patient: "",
   appointment: "",
   doctor: "",
@@ -74,7 +74,9 @@ export default function VisitsPage() {
   const navigate = useNavigate();
   const [detailError, setDetailError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState<VisitForm>(EMPTY_FORM);
+  // شاشة إنشاء: تبدأ بفرع الترويسة بدل حقل فارغ (بند ٩٩).
+  const defaultBranch = resolveDefaultBranch();
+  const [form, setForm] = useState<VisitForm>(() => ({ ...EMPTY_FORM, branch: defaultBranch }));
   const [selected, setSelected] = useState<MedicalVisit | null>(null);
   const [examFee, setExamFee] = useState("200");
   const [search, setSearch] = useState("");

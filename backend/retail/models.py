@@ -1135,6 +1135,11 @@ class SalesReturn(NumberedDocumentMixin, models.Model):
     adjustments_detail = models.JSONField("تفصيل البنود المرنة المعكوسة", default=list, blank=True)
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    # الجزء المردود نقدًا من الخزينة عند الترحيل (NULL للمرتجعات القديمة).
+    # سقفه ما حُصّل فعلًا على الفاتورة الأصلية، والباقي يخفّض 1100: رد نقد
+    # لفاتورة لم تُحصّل كان يخرج نقدًا ويترك الذمة كما هي — العميل مطالب
+    # بالثمن والشركة ردّت ثمن بضاعة ما قبضتش تمنها.
+    refund_cash_amount = models.DecimalField("المردود نقدًا عند الترحيل", **MONEY, null=True, blank=True)
     # مرتجع فاتورة بعملة أجنبية: لقطة سعر صرف الفاتورة وإجماليات المرتجع
     # بعملة الفاتورة. تُملأ لمرتجعات الفواتير الأجنبية فقط، وتبقى NULL
     # للمرتجعات القديمة ومرتجعات العملة الأساسية (منطقها كما هو: كل

@@ -875,7 +875,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # بصافي خصم المنبع؛ المربوطة بفاتورة خصمها المساعد أصلًا من
     # مستحقها. مرتجع الخزينة ردّ نقدًا ولم يمس 1100 فلا يدخل —
     # بنفس شروط customer_outstanding وكشف العميل.
-    from retail.services import entry_active_as_of, sales_return_net_amount
+    from retail.services import entry_active_as_of, sales_return_ar_amount
 
     # المرتجع المعكوس كان فعّالًا قبل تاريخ عكسه: استبعاده من كل تاريخ
     # كان يفصل الأعمار عن الدفتر بمبلغ المرتجع في التواريخ السابقة
@@ -887,7 +887,6 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
             return_date__lte=as_of_date,
             sales_invoice__isnull=True,
-            treasury_account__isnull=True,
             **({"branch": branch} if branch is not None else {}),
         )
         .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
@@ -910,7 +909,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             entry_status=ret.journal_entry.status if ret.journal_entry_id else None,
         ):
             continue
-        _allocate(ret.customer_id, sales_return_net_amount(ret))
+        _allocate(ret.customer_id, sales_return_ar_amount(ret))
 
     # التحصيلات استهلكها مساعد القيمة الدفترية أصلًا (مخصصة على
     # فواتيرها + تجمع FIFO بعد الرصيد الافتتاحي، ومصفّاة بفرعها
@@ -4489,6 +4488,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             return record.settled_base
         return record.amount
 
+    from retail.services import sales_return_ar_amount
+
     def _return_net(ret):
         invoice = getattr(ret, "sales_invoice", None) or getattr(ret, "purchase_invoice", None)
         rate = getattr(invoice, "wht_rate", None) if invoice is not None else None
@@ -4529,7 +4530,6 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 company=company,
                 customer=partner,
                 status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
-                treasury_account__isnull=True,
                 **({"branch": branch} if branch is not None else {}),
             )
             .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
@@ -4582,7 +4582,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     doc_flips,
                     ret.journal_entry_id,
                     ret.return_date,
-                    -_return_net(ret),
+                    -sales_return_ar_amount(ret),
                     "مرتجع مبيعات",
                     "عكس مرتجع مبيعات",
                 )
@@ -4808,7 +4808,12 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     )
         for ret in returns:
             for move_date, delta, label in _moves(
-                doc_flips, ret.journal_entry_id, ret.return_date, -_return_net(ret), "مرتجع مبيعات", "عكس مرتجع مبيعات"
+                doc_flips,
+                ret.journal_entry_id,
+                ret.return_date,
+                -sales_return_ar_amount(ret),
+                "مرتجع مبيعات",
+                "عكس مرتجع مبيعات",
             ):
                 if date_from <= move_date <= date_to:
                     # العميل مدين بالفاتورة ودائن بالمرتجع/التحصيل:

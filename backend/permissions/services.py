@@ -21,7 +21,9 @@ PER_MODULE_ACTIONS = {
     # من /modules/my-menus/ بـmodule="modules"، وحارس المسارات في الواجهة
     # يفحص `${module}:view` — فحذف modules:view يقفل الشاشة على الجميع.
     # (نفس سبب بقاء integrations:view أدناه.)
-    "modules": ["view", "manage"],
+    # manage حُذفت (هجرة 0020): لا مسار يفحصها — الشاشة محمية بـcore:manage،
+    # وحارس المسارات في الواجهة يفحص core:manage أو modules:view.
+    "modules": ["view"],
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
     # view_payroll: شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12).

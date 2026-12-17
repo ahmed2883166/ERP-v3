@@ -16,7 +16,7 @@ from core.cache_utils import (
     alerts_cache_key,
     tax_periods_cache_key,
 )
-from core.permissions import CompanyScopedMixin, branch_from_request
+from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin, branch_from_request
 
 from .models import TaxFilingRecord, TaxFilingSetting
 from .serializers import TaxFilingRecordSerializer, TaxFilingSettingSerializer
@@ -54,9 +54,17 @@ class AlertsView(APIView):
         return Response(data)
 
 
-class TaxFilingSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class TaxFilingSettingViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """إعداد التقويم الضريبي: صف واحد لكل شركة، بلا فرع.
+
+    تغييره من مستخدم فرعي يغيّر مواعيد إقرارات الشركة كلها، فلا تكفيه
+    صلاحية alerts:manage وحدها — نفس قاعدة الكيانات بلا فرع
+    (تقرير 16 ديسمبر، البند ٦/٥). القراءة تبقى كما هي.
+    """
+
     queryset = TaxFilingSetting.objects.all()
     serializer_class = TaxFilingSettingSerializer
+    settings_action = "تعديل التقويم الضريبي"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -70,15 +78,18 @@ class TaxFilingSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def perform_create(self, serializer):
+        self.assert_company_wide_write("إنشاء تقويم ضريبي")
         serializer.save(company=self.get_company())
 
     def perform_update(self, serializer):
         """تعديل الإعداد يغيّر الفترات المستحقة، فلا تبقى نسخة قديمة مخزّنة."""
+        self.assert_company_wide_write("تعديل التقويم الضريبي")
         setting = serializer.save()
         cache.delete(tax_periods_cache_key(setting.company_id))
 
     def perform_destroy(self, instance):
         # مفتاح الشركة يُحفظ قبل الحذف لأن الصف يختفي بعده.
+        self.assert_company_wide_write("حذف تقويم ضريبي")
         company_id = instance.company_id
         super().perform_destroy(instance)
         cache.delete(tax_periods_cache_key(company_id))
@@ -91,6 +102,7 @@ class TaxFilingSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         from .models import TaxFilingSetting
 
+        self.assert_company_wide_write("حفظ التقويم الضريبي")
         setting, _ = TaxFilingSetting.objects.get_or_create(company=company)
         serializer = self.get_serializer(setting, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -124,6 +136,8 @@ class TaxFilingSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        # تقديم إقرار يخص الشركة كلها: يسجّل التزامًا ضريبيًا واحدًا لها.
+        self.assert_company_wide_write("تسجيل تقديم إقرار ضريبي")
         period_key = request.data.get("period_key")
         if not period_key:
             return Response({"detail": "أدخل مفتاح الفترة."}, status=status.HTTP_400_BAD_REQUEST)

@@ -7,7 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
 from permissions.services import user_has_permission_in_request
 
 from .models import Customer, PaymentTerm, Supplier
@@ -63,10 +63,18 @@ def _confirmed(value):
     return True if value else None
 
 
-class PaymentTermViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PaymentTermViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """شروط السداد مرجع واحد للشركة كلها بلا فرع.
+
+    الشرط الافتراضي يُطبَّق على استحقاق فواتير كل الشركاء، فإضافة شرط أو
+    تغيير الافتراضي من فرع واحد يغيّر عمل كل الفروع — لا تكفيه صلاحية
+    partners:edit (تقرير 16 ديسمبر، ٦/٥).
+    """
+
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = PaymentTerm.objects.all()
     serializer_class = PaymentTermSerializer
+    settings_action = "تعديل شروط السداد"
     permission_map = {
         "list": ("partners", "view"),
         "retrieve": ("partners", "view"),

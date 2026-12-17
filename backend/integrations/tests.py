@@ -14,6 +14,7 @@ from core.testing import unique_company_name
 from hr.models import AttendanceRecord, Employee
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_customer_with_opening
+from permissions.models import Permission, Role, RolePermission
 from permissions.services import assign_role, seed_default_roles
 from retail.models import Product, SalesInvoice, Stock
 from treasury.models import TreasuryAccount
@@ -134,6 +135,14 @@ class EInvoiceReadinessTests(TestCase):
 class ZakatTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.approver = make_company(country="SA", currency="SAR")
+        # اعتماد إقرار الزكاة فعل على مستوى الشركة: الحارس على approve يشترط
+        # core:branch_all (assert_company_wide_admin) لأن الإقرار التزام على
+        # الشركة كلها لا على فرع. المحاسب الافتراضي لا يملكها، فتُمنح لدوره
+        # في شركة هذا الاختبار وحده. السداد يبقى بنطاق الفرع ولا يتأثر.
+        RolePermission.objects.get_or_create(
+            role=Role.objects.get(company=self.company, code="accountant"),
+            permission=Permission.objects.get(module__code="core", action="branch_all"),
+        )
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.cash = TreasuryAccount.objects.create(

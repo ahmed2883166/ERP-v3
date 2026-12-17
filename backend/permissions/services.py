@@ -16,6 +16,11 @@ from .models import Permission, Role, RolePermission, UserRole
 # الإجراءات المتاحة لكل موديول
 PER_MODULE_ACTIONS = {
     "core": ["view", "create", "edit", "delete", "manage", "branch_all"],
+    # modules: **لا تُحذف** ولو لم يفحصها الخادم. الخادم يحمي شاشتها بـ
+    # core:manage (assert_company_wide_admin)، لكن بند القائمة /modules يرجع
+    # من /modules/my-menus/ بـmodule="modules"، وحارس المسارات في الواجهة
+    # يفحص `${module}:view` — فحذف modules:view يقفل الشاشة على الجميع.
+    # (نفس سبب بقاء integrations:view أدناه.)
     "modules": ["view", "manage"],
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
@@ -30,8 +35,11 @@ PER_MODULE_ACTIONS = {
     "medical": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "contracting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "assets": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
-    "custody": ["view", "create", "edit", "delete", "post", "reverse"],
-    "accruals": ["view", "create", "edit", "delete", "post", "reverse"],
+    # العهدة والاستحقاقات والشيكات والنثريات والالتزامات بلا حذف مباشر
+    # (واجهاتها get/post/patch فقط): delete المزروعة فيها لا تفتح شيئًا ولا
+    # تمنع شيئًا (تقرير 16 ديسمبر، ٦/١٩). الإلغاء يجري بالعكس لا بالحذف.
+    "custody": ["view", "create", "edit", "post", "reverse"],
+    "accruals": ["view", "create", "edit", "post", "reverse"],
     "cost_centers": ["view", "create", "edit", "delete"],
     "audit": ["view"],
     # ثلاث صلاحيات منفصلة (قرار 16/12): رؤية الشاشة/القائمة، التحميل، الاستعادة.
@@ -40,19 +48,25 @@ PER_MODULE_ACTIONS = {
     "alerts": ["view", "manage"],
     "notifications": ["view", "manage"],
     "reconciliation": ["view", "create", "edit", "delete", "post"],
-    "cheques": ["view", "create", "edit", "delete", "post", "reverse"],
+    "cheques": ["view", "create", "edit", "post", "reverse"],
     "import_export": ["view", "create"],
     "currency": ["view", "manage"],
     "budgets": ["view", "manage"],
     "tax": ["view", "manage"],
-    "integrations": ["view", "manage"],
+    # integrations:view لازم تبقى مزروعة — ليست بوابة الخادم (واجهاته تعلن
+    # صلاحيات tax/hr) لكنها بوابة الواجهة: بنود /integrations/* ترجع من
+    # /modules/my-menus/ بـmodule="integrations"، والواجهة تفحص
+    # `${module}:view` في nav.ts وApp.tsx. حذف الصف كان يقفل الفاتورة
+    # الإلكترونية والزكاة والبصمة على الجميع حتى السوبر أدمن.
+    # integrations:manage لا يفحصها أي مسار في الخادم ولا في الواجهة.
+    "integrations": ["view"],
     "price_lists": ["view", "create", "edit", "delete"],
     "attachments": ["view", "create", "delete"],
     # permissions:manage = إسناد/سحب الأدوار — صلاحية الإسناد المنفصلة عن
     # core:manage التي تدير المستخدمين أنفسهم. create/edit/delete لا تكفي.
     "permissions": ["view", "create", "edit", "delete", "manage"],
-    "petty_cash": ["view", "create", "edit", "delete", "post", "reverse"],
-    "cash_commitments": ["view", "create", "edit", "delete", "post", "reverse"],
+    "petty_cash": ["view", "create", "edit", "post", "reverse"],
+    "cash_commitments": ["view", "create", "edit", "post", "reverse"],
     "procurement": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "warehouses": ["view", "create", "edit", "delete", "post"],
     "approvals": ["view", "create", "edit", "delete", "approve"],

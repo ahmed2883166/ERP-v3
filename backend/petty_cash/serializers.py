@@ -96,6 +96,7 @@ class PettyCashCustodianHandoverSerializer(CompanyScopedRelatedFieldsMixin, seri
             "counted_amount",
             "expected_amount",
             "difference",
+            "adjustment_journal",
             "notes",
             "created_at",
         ]

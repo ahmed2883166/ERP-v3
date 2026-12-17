@@ -138,11 +138,18 @@ class PettyCashFund(models.Model):
 
     @property
     def adjustments_total(self) -> Decimal:
-        """مجموع فروقات الجرد (موجب = زيادة، سالب = عجز)."""
+        """مجموع فروقات الجرد والتسليم (موجب = زيادة، سالب = عجز).
+
+        فرق التسليم بين أمينين يُرحَّل ويخصم من رصيد الصندوق كما يخصمه
+        الجرد: بلا ضمّه كان الإغلاق يردّ للخزينة رصيدًا أكبر من النقد
+        الموجود والعجز يختفي من حساب الصندوق.
+        """
         cached = getattr(self, "_adjustments_total", None)
         if cached is not None:
             return Decimal(cached)
-        return self.counts.aggregate(total=Sum("difference"))["total"] or Decimal("0")
+        counts = self.counts.aggregate(total=Sum("difference"))["total"] or Decimal("0")
+        handovers = self.handovers.aggregate(total=Sum("difference"))["total"] or Decimal("0")
+        return counts + handovers
 
     @property
     def funded_total(self) -> Decimal:
@@ -185,6 +192,9 @@ class PettyCashFund(models.Model):
         total += self.counts.filter(count_date__lte=as_of_date).aggregate(total=Sum("difference"))["total"] or Decimal(
             "0"
         )
+        total += self.handovers.filter(handover_date__lte=as_of_date).aggregate(total=Sum("difference"))[
+            "total"
+        ] or Decimal("0")
         return total
 
     @property
@@ -420,6 +430,16 @@ class PettyCashCustodianHandover(models.Model):
     counted_amount = models.DecimalField("النقد المعدود عند التسليم", **MONEY)
     expected_amount = models.DecimalField("الرصيد المتوقع", **MONEY)
     difference = models.DecimalField("الفرق (المعدود − المتوقع)", **MONEY, default=Decimal("0"))
+    # قيد فرق التسليم (عجز/زيادة): بلا ترحيله كان الفرق يُسجَّل على التسليم
+    # وحده ويختفي عند إغلاق الصندوق فيُردّ للخزينة أكثر من النقد الموجود.
+    adjustment_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد فرق التسليم",
+        related_name="petty_cash_handovers",
+    )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

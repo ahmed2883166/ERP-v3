@@ -13,17 +13,22 @@ from permissions.services import assign_role
 
 
 class Fixes17Tests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.sales = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.sales = User.objects.create_user(
             username="sales17",
             password="x",
             role=User.Role.SALES,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.sales, Role.objects.get(company=self.company, code="sales"), self.company, self.branch)
+        assign_role(cls.sales, Role.objects.get(company=cls.company, code="sales"), cls.company, cls.branch)
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.sales.refresh_from_db()
 
     def _client(self, user):
         client = APIClient()

@@ -27,15 +27,21 @@ from warehouses.serializers import WarehouseTransferSerializer
 
 
 class CompanyBoundaryFixes23g4Tests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.other = create_company_with_setup(name="شركة أخرى", currency_code="EGP", country="EG")
-        seed_default_chart(self.other)
-        self.other_branch = self.other.branches.filter(is_main=True).first()
-        self.today = datetime.date.today()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.other = create_company_with_setup(name="شركة أخرى", currency_code="EGP", country="EG")
+        seed_default_chart(cls.other)
+        cls.other_branch = cls.other.branches.filter(is_main=True).first()
+        cls.today = datetime.date.today()
         request = APIRequestFactory().get("/")
-        request.user = self.admin
-        self.context = {"request": request}
+        request.user = cls.admin
+        cls.context = {"request": request}
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other.refresh_from_db()
+        self.other_branch.refresh_from_db()
 
     def test_appointment_patient_other_company_refused(self):
         patient = Patient.objects.create(company=self.other, name="مريض آخر")
@@ -130,29 +136,32 @@ class CompanyBoundaryFixes23g4Tests(TestCase):
 
 
 class BranchIsolationFixes23g4Tests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.today = datetime.date.today()
-        JournalEntry.objects.create(company=self.company, branch=self.branch, number="JE-OWN", entry_date=self.today)
-        JournalEntry.objects.create(company=self.company, branch=self.branch2, number="JE-OTHER", entry_date=self.today)
-        JournalEntry.objects.create(company=self.company, branch=None, number="JE-NONE", entry_date=self.today)
-        roles = seed_default_roles(self.company)
-        self.limited = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.today = datetime.date.today()
+        JournalEntry.objects.create(company=cls.company, branch=cls.branch, number="JE-OWN", entry_date=cls.today)
+        JournalEntry.objects.create(company=cls.company, branch=cls.branch2, number="JE-OTHER", entry_date=cls.today)
+        JournalEntry.objects.create(company=cls.company, branch=None, number="JE-NONE", entry_date=cls.today)
+        roles = seed_default_roles(cls.company)
+        cls.limited = User.objects.create_user(
             username="branch_acc23",
             password="x",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.limited, roles["accountant"], self.company, self.branch)
-        self.other_user = User.objects.create_user(
+        assign_role(cls.limited, roles["accountant"], cls.company, cls.branch)
+        cls.other_user = User.objects.create_user(
             username="branch2_user23",
             password="x",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch2,
+            company=cls.company,
+            branch=cls.branch2,
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.limited)
 

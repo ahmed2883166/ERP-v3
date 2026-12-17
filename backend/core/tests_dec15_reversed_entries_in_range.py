@@ -21,9 +21,14 @@ from purchasing.tests import make_company
 
 
 class ReversedEntriesInFiscalYearTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.fy = create_fiscal_year(cls.company, 2025)
+
     def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.fy = create_fiscal_year(self.company, 2025)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.fy.refresh_from_db()
 
     def _entry(self, day, status):
         return JournalEntry.objects.create(

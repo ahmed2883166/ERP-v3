@@ -459,6 +459,22 @@ def _net_allocations_by_refunds(rows, refunds, customer_id):
     return stored, leftover
 
 
+def _invoice_active_as_of_q(model, as_of_date):
+    """فواتير فعّالة حتى تاريخ: المرحّلة الآن، أو المعكوسة التي وقع عكسها بعده.
+
+    تقارير الأعمار «حتى تاريخ» كانت تقرأ POSTED وحدها، فالفاتورة التي
+    رُحّلت ثم عُكست لاحقًا تغيب عن كشف تاريخ يسبق العكس، مع أنها كانت
+    قائمة فعلًا في ذلك التاريخ — فيقلّ رصيد 1100/2000 في الكشف التاريخي
+    عن الأستاذ. العكس المؤرخ في يوم التقرير نفسه يُخرجها (قاعدة
+    entry_active_as_of نفسها).
+    """
+    if as_of_date is None:
+        return models_Q(status=model.Status.POSTED)
+    return models_Q(status=model.Status.POSTED) | models_Q(
+        status=model.Status.REVERSED, journal_entry__reversals__entry_date__gt=as_of_date
+    )
+
+
 def _customer_invoice_carrying_remaining(
     company, customer, as_of_date=None, branch=None, opening_balance=None, prefetched=None
 ):
@@ -500,12 +516,16 @@ def _customer_invoice_carrying_remaining(
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
 
-    posted_qs = SalesInvoice.objects.filter(
-        company=company,
-        customer=customer,
-        payment_method=SalesInvoice.PaymentMethod.CREDIT,
-        status=SalesInvoice.Status.POSTED,
-    ).order_by("invoice_date", "id")
+    posted_qs = (
+        SalesInvoice.objects.filter(
+            company=company,
+            customer=customer,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        )
+        .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
+        .distinct()
+        .order_by("invoice_date", "id")
+    )
     if as_of_date is not None:
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:
@@ -685,11 +705,15 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     from accounting.models import JournalEntry
 
     posted = defaultdict(list)
-    posted_qs = SalesInvoice.objects.filter(
-        company=company,
-        payment_method=SalesInvoice.PaymentMethod.CREDIT,
-        status=SalesInvoice.Status.POSTED,
-    ).order_by("invoice_date", "id")
+    posted_qs = (
+        SalesInvoice.objects.filter(
+            company=company,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        )
+        .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
+        .distinct()
+        .order_by("invoice_date", "id")
+    )
     if as_of_date is not None:
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:

@@ -137,6 +137,8 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "to_account",
             "to_account_name",
             "amount",
+            "amount_fc",
+            "exchange_rate",
             "transfer_date",
             "description",
             "status",
@@ -208,6 +210,24 @@ class TreasuryTransactionCreateSerializer(CompanyScopedRelatedFieldsMixin, seria
     # تأكيد صريح لاعتبار القبض إيرادًا؛ الواجهة ترسله من نافذة التأكيد فقط.
     confirm_revenue_counterpart = serializers.BooleanField(required=False, default=False)
 
+    def validate(self, attrs):
+        # حركة يدوية على خزينة بعملة أجنبية بلا مبلغ أجنبي: القيد بالأساسي
+        # وحده لا يمكن تقييمه لاحقًا بسعر الإقفال (IAS 21)، فيبقى خارج
+        # إعادة التقييم ويصير الفرق بين الدفاتر والرصيد الأجنبي صامتًا.
+        # الحركة اليدوية تحمل مبلغًا أساسيًا فقط، فتُرفض ويُوجَّه المستخدم
+        # لمستند العملة الأجنبية الذي يحفظ المبلغ الأجنبي وسعر الصرف.
+        account = attrs.get("treasury_account")
+        company_currency_id = getattr(account.company, "currency_id", None) if account is not None else None
+        if account is not None and account.currency_id and company_currency_id:
+            if account.currency_id != company_currency_id:
+                raise serializers.ValidationError(
+                    {
+                        "treasury_account": "هذه الخزينة بعملة أجنبية — الحركة تحتاج المبلغ الأجنبي وسعر الصرف، "
+                        "فلا تُسجَّل حركة يدوية بالمبلغ الأساسي وحده. سجّلها من مستند عملة أجنبية."
+                    }
+                )
+        return attrs
+
 
 class TreasuryTransferCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """تحويل بين حسابي خزينة: المبلغ موجب والحسابان من شركة الطلب."""
@@ -216,6 +236,10 @@ class TreasuryTransferCreateSerializer(CompanyScopedRelatedFieldsMixin, serializ
     from_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     to_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    # إلزاميان حين يكون أحد الطرفين بعملة أجنبية (يُفحص في الخدمة برسالة
+    # عربية واضحة)، ويُرفضان على تحويل بين حسابين بالعملة الأساسية.
+    amount_fc = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, allow_null=True)
+    exchange_rate = serializers.DecimalField(max_digits=18, decimal_places=6, required=False, allow_null=True)
     transfer_date = serializers.DateField()
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     # حفظ كمسودة بدل الترحيل الفوري.

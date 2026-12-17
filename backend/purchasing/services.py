@@ -2045,6 +2045,18 @@ def _returns_net_of_wht(returns_qs):
     return totals, wht
 
 
+def _invoice_active_as_of_q(model, as_of_date):
+    """فواتير شراء فعّالة حتى تاريخ: المرحّلة الآن أو المعكوسة التي عُكست بعده.
+
+    مرآة قاعدة أعمار المبيعات: كشف تاريخ يسبق عكس الفاتورة يجب أن يُظهرها.
+    """
+    if as_of_date is None:
+        return Q(status=model.Status.POSTED)
+    return Q(status=model.Status.POSTED) | Q(
+        status=model.Status.REVERSED, journal_entry__reversals__entry_date__gt=as_of_date
+    )
+
+
 def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
@@ -2062,9 +2074,11 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
         PurchaseInvoice.objects.filter(
             company=company,
             supplier=supplier,
-            status=PurchaseInvoice.Status.POSTED,
             **({"branch": branch} if branch is not None else {}),
-        ).order_by("invoice_date", "id")
+        )
+        .filter(_invoice_active_as_of_q(PurchaseInvoice, as_of_date))
+        .distinct()
+        .order_by("invoice_date", "id")
     )
     if as_of_date is not None:
         posted = [inv for inv in posted if inv.invoice_date <= as_of_date]

@@ -3984,6 +3984,51 @@ def _purchase_tax_split_for_doc(doc, model):
     }
 
 
+def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
+    """ضريبة طلبات المطعم على 2100 داخل الفترة — من قيود الخزينة المرتبطة بها.
+
+    طلب المطعم يرحّل ضريبته إلى 2100 بقيد قبض خزينة، والمرتجع والإلغاء
+    يعكسانها بقيد صرف. إقرار القيمة المضافة كان يُبنى من مستندات المبيعات
+    وحدها (فواتير/مرتجعات/مستخلصات/طبية)، فطلب المطعم لم يدخل مخرجات شهره
+    إطلاقًا: ضريبته تقف في 2100 فتظهر كرصيد افتتاحي في إقرار الشهر التالي
+    فقط — ضريبة شهر تُعلن في شهر آخر.
+
+    المصدر هو الدفتر لا المستند: مجموع (دائن − مدين) على 2100 في قيود
+    الخزينة التابعة لطلب/مرتجع/إلغاء طلب مطعم داخل الفترة. بذلك يدخل
+    القبض والمرتجع والإلغاء بنفس إشاراتها في الدفتر، بلا حساب مكرر.
+    """
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+    from treasury.models import TreasuryTransaction
+
+    account = get_or_create_account(company, "2100")
+    transactions = TreasuryTransaction.objects.filter(company=company).filter(
+        Q(restaurant_order__isnull=False)
+        | Q(restaurant_order_return__isnull=False)
+        | Q(restaurant_order_cancellation__isnull=False)
+    )
+    if branch is not None:
+        transactions = transactions.filter(journal_entry__branch=branch)
+    # القيد مرتبط بالحركة بعمود المفتاح لا بوسم المصدر: قيود الخزينة
+    # تُوسم source_type="treasury_transaction" بلا source_id، فالربط من
+    # الحركة إلى قيدها (journal_entry_id) هو الطريق الصحيح.
+    entry_ids = [eid for eid in transactions.values_list("journal_entry_id", flat=True) if eid]
+    if not entry_ids:
+        return {"count": 0, "tax": ZERO}
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry_id__in=entry_ids,
+        # تاريخ القيد هو تاريخ الحركة: ضريبة الشهر تدخل شهرها وحده.
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+        account=account,
+    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    return {
+        "count": len(entry_ids),
+        "tax": (totals["credit"] or ZERO) - (totals["debit"] or ZERO),
+    }
+
+
 def sales_tax(company, date_from, date_to, branch=None) -> dict:
     """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
     المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
@@ -4002,7 +4047,8 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     purch_ret = _purchase_tax_split(PurchaseReturn, company, date_from, date_to, "return_date", branch=branch)
     contracting = _contracting_tax_totals(company, date_from, date_to, branch=branch)
     medical = _medical_tax_totals(company, date_from, date_to, branch=branch)
-    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"]
+    restaurant = _restaurant_tax_totals(company, date_from, date_to, branch=branch)
+    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"]
     input_tax = purch["recoverable"] - purch_ret["recoverable"]
     net = output_tax - input_tax
     return {
@@ -4026,6 +4072,10 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "medical_invoices": medical["count"],
             "medical_subtotal": _money(medical["subtotal"]),
             "medical_tax": _money(medical["tax"]),
+            # ضريبة طلبات المطعم: تُرحَّل إلى 2100 بقيد خزينة، فتُقرأ من
+            # الدفتر داخل شهرها لا كرصيد افتتاحي في الشهر التالي.
+            "restaurant_orders": restaurant["count"],
+            "restaurant_tax": _money(restaurant["tax"]),
             "net_output_tax": _money(output_tax),
         },
         "input": {

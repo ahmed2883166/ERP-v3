@@ -26,11 +26,16 @@ from .models import (
     DEFAULT_WHT_RATES,
     TaxCode,
     VatReturn,
+    VatReturnPayment,
     WithholdingTaxRate,
 )
 
 CENT = Decimal("0.01")
-VAT_FILED_STATUSES = (VatReturn.Status.SUBMITTED, VatReturn.Status.OFFSET)
+VAT_FILED_STATUSES = (
+    VatReturn.Status.SUBMITTED,
+    VatReturn.Status.SETTLED,
+    VatReturn.Status.OFFSET,
+)
 
 
 def assert_period_not_filed(company, entry_date, *, allow_vat_return=None):
@@ -802,6 +807,8 @@ def _sync_vat_return(target: VatReturn, source: VatReturn) -> None:
         "adjustment",
         "adjustment_reason",
         "net_payable",
+        "paid_amount",
+        "settled_at",
         "settlement_entry_id",
         "offset_reason",
         "offset_settled_at",
@@ -1185,6 +1192,7 @@ def settle_vat_return(
     user=None,
     confirm_negative_treasury=None,
     allow_credit_refund=False,
+    note="",
 ):
     """تسوية إقرار مقدَّم: صافي مستحق يُدفع (مدين 2100 / دائن الخزينة)،
     وصافي دائن يُسترد (مدين الخزينة / دائن 2100). قيد واحد متوازن.
@@ -1219,6 +1227,8 @@ def settle_vat_return(
         raise ValueError("تاريخ التسوية غير صحيح (YYYY-MM-DD).")
     passed = vat_return
     vat_return = _lock_vat_return(vat_return)
+    if vat_return.status == VatReturn.Status.SETTLED:
+        raise ValueError("هذا الإقرار سُوّي بالفعل — مسدد بالكامل، لا تسوية أخرى عليه.")
     if vat_return.status != VatReturn.Status.SUBMITTED:
         raise ValueError("التسوية بعد التقديم فقط.")
     if vat_return.settlement_entry_id is not None:
@@ -1291,6 +1301,24 @@ def settle_vat_return(
         journal_source_id=str(vat_return.pk),
     )
     entry = txn.journal_entry
+    # كل تسوية (كاملة أو جزئية) تُسجَّل دفعةً في سجل الدفعات: السجل هو
+    # المصدر الوحيد لـ«المسدَّد»، فإقرار مقفل بلا صف دفعة يجعل التقارير
+    # تقرأ صفرًا بينما الحالة تقول «مسوّى».
+    if net > 0:
+        already = _to_cents(vat_settled_total(vat_return) - pay_amount)
+        VatReturnPayment.objects.create(
+            vat_return=vat_return,
+            amount=pay_amount,
+            payment_date=settlement_date,
+            treasury_account=treasury_account,
+            treasury_transaction=txn,
+            created_by=user,
+            note=(
+                str(note or "")[:300]
+                or ("تسوية كاملة" if already <= 0 and _to_cents(pay_amount) >= _to_cents(net) else "تسوية جزئية")
+            ),
+        )
+        _refresh_vat_payment_state(vat_return, user)
     # التسوية الكاملة وحدها تُغلق الإقرار؛ الجزئية تبقيه SUBMITTED بباقيه
     # حتى تُكمَّل بتسوية تالية.
     if net < 0 or _to_cents(vat_settled_total(vat_return)) >= _to_cents(net):
@@ -1312,6 +1340,173 @@ def settle_vat_return(
         },
     )
     return vat_return
+
+
+def _parse_settlement_date(value):
+    """تاريخ سداد/تسوية فعلي (date أو YYYY-MM-DD) — إلزامي وواضح."""
+    if value is None or value == "":
+        raise ValueError("تاريخ التسوية الفعلي إلزامي.")
+    if isinstance(value, str):
+        try:
+            value = datetime.date.fromisoformat(value)
+        except ValueError:
+            raise ValueError("تاريخ التسوية غير صحيح (YYYY-MM-DD).") from None
+    if isinstance(value, datetime.datetime):
+        value = value.date()
+    if not isinstance(value, datetime.date):
+        raise ValueError("تاريخ التسوية غير صحيح (YYYY-MM-DD).")
+    return value
+
+
+def vat_return_paid_amount(vat_return: VatReturn) -> Decimal:
+    """مجموع الدفعات الحيّة (غير الملغاة) على الإقرار — مصدر الحقيقة للمسدَّد."""
+    from django.db.models import Sum
+
+    from django.db.models import Q
+
+    from accounting.models import JournalEntry
+
+    # الدفعة تُحتسب «مسددة» ما دام قيدها ساريًا: عكس التسوية من شاشة
+    # الإقرار يقلب القيد POSTED، فتنزل من المسدَّد تلقائيًا بلا صف يتيم.
+    total = (
+        VatReturnPayment.objects.filter(vat_return=vat_return, cancelled_at__isnull=True)
+        .filter(
+            Q(treasury_transaction__isnull=True)
+            | Q(treasury_transaction__journal_entry__status=JournalEntry.Status.POSTED)
+        )
+        .aggregate(total=Sum("amount"))["total"]
+    )
+    return _to_cents(total or Decimal("0"))
+
+
+def _refresh_vat_payment_state(locked: VatReturn, user=None) -> VatReturn:
+    """إعادة حساب المسدَّد وحالة الإقفال من الدفعات الحيّة (تحت قفل الصف).
+
+    الإقرار يُقفل ماليًا (settlement_entry) فقط حين يصير المتبقي صفرًا؛
+    وقبل ذلك يبقى مفتوحًا برصيد متبقٍ حتى لو سُدّد منه جزء. وإلغاء دفعة
+    يعيده مفتوحًا ويمسح الإقفال، فلا يبقى إقرار «مقفل» ورصيده غير مسدَّد.
+    """
+    paid = vat_return_paid_amount(locked)
+    net = locked.net_payable or Decimal("0")
+    update_fields = ["paid_amount"]
+    locked.paid_amount = paid
+    if net > 0 and paid >= net:
+        last = (
+            VatReturnPayment.objects.filter(vat_return=locked, cancelled_at__isnull=True)
+            .select_related("treasury_transaction")
+            .order_by("-payment_date", "-pk")
+            .first()
+        )
+        entry_id = last.treasury_transaction.journal_entry_id if last and last.treasury_transaction_id else None
+        if entry_id and locked.settlement_entry_id != entry_id:
+            locked.settlement_entry_id = entry_id
+            update_fields.append("settlement_entry")
+        if locked.settled_at is None:
+            locked.settled_at = timezone.now()
+            update_fields.append("settled_at")
+    else:
+        if locked.settlement_entry_id is not None:
+            locked.settlement_entry = None
+            update_fields.append("settlement_entry")
+        if locked.settled_at is not None:
+            locked.settled_at = None
+            update_fields.append("settled_at")
+    # الحالة مشتقة من الدفعات، لا مضبوطة يدويًا: SETTLED عند تمام السداد،
+    # وSUBMITTED ما دام هناك باقٍ. الإقفال (settlement_entry) يتبع نفس الشرط.
+    if locked.status != VatReturn.Status.OFFSET:
+        wanted = VatReturn.Status.SETTLED if net > 0 and paid >= net else VatReturn.Status.SUBMITTED
+        # لا رجوع من OFFSET هنا (له مسار صريح)، لكن SETTLED يرجع SUBMITTED
+        # حين يختل شرطه: عكس تسوية، أو صيرورة الإقرار رصيدًا دائنًا بعد
+        # تصفير التسوية اليدوية.
+        if locked.status != wanted:
+            locked.status = wanted
+            update_fields.append("status")
+    locked.save(update_fields=update_fields)
+    return locked
+
+
+@transaction.atomic
+def pay_vat_return(
+    vat_return: VatReturn,
+    *,
+    amount,
+    treasury_account,
+    payment_date,
+    user=None,
+    confirm_negative_treasury=None,
+    note="",
+):
+    """سداد إقرار مقدَّم بمبلغ صريح (جزئي أو كامل) — على مسار التسوية نفسه.
+
+    مسار واحد للتسوية: الكاملة والجزئية والمقاصة كلها تمرّ على
+    settle_vat_return وتُسجَّل صفًا في VatReturnPayment، فلا تنفصل الحالة
+    عن السجل: أي تقرير يقرأ «المسدَّد» من الدفعات يرى كل تسوية.
+    """
+    return settle_vat_return(
+        vat_return,
+        treasury_account=treasury_account,
+        settlement_date=payment_date,
+        amount=amount,
+        user=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+        note=note,
+    )
+
+
+@transaction.atomic
+def cancel_vat_payment(payment: VatReturnPayment, *, reason, user=None) -> VatReturnPayment:
+    """إلغاء دفعة سداد: عكس قيدها وإرجاع الإقرار مفتوحًا بالمتبقي.
+
+    الإلغاء لا يحذف الصف ولا قيده: قيد عكسي بتاريخ الإلغاء (لا يُعاد كتابة
+    الماضي)، والدفعة تُوسم ملغاة بالسبب ومَن ألغاها، والمسدَّد يُعاد حسابه
+    من الدفعات الحيّة.
+    """
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("إلغاء الدفعة يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
+    # القفل على صف الدفعة وحده: select_related على حركة خزينة قابلة للفراغ
+    # يُنتج join خارجيًا لا يقبله FOR UPDATE في PostgreSQL.
+    payment = VatReturnPayment.objects.select_for_update().get(pk=payment.pk)
+    if payment.cancelled_at is not None:
+        raise ValueError("هذه الدفعة ملغاة بالفعل.")
+    vat_return = _lock_vat_return(payment.vat_return)
+    if vat_return.status == VatReturn.Status.OFFSET:
+        raise ValueError("الإقرار مقفل مقابل الرصيد الدائن — لا إلغاء لدفعة عليه.")
+
+    from accounting.models import JournalEntry
+    from treasury.services import reverse_treasury_transaction
+
+    reversal_entry = None
+    txn = payment.treasury_transaction
+    if txn is not None and txn.journal_entry_id is not None:
+        reverse_treasury_transaction(txn, created_by=user, from_document=True)
+        reversal_entry = JournalEntry.objects.filter(
+            company=vat_return.company, source_type="treasury_reversal", source_id=str(txn.pk)
+        ).first()
+    payment.cancelled_at = timezone.now()
+    payment.cancelled_by = user
+    payment.cancel_reason = reason[:300]
+    payment.reversal_entry = reversal_entry
+    payment.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason", "reversal_entry"])
+    _refresh_vat_payment_state(vat_return, user)
+    log_action(
+        user=user,
+        company=vat_return.company,
+        action="reverse",
+        resource_type="vat_return",
+        object_id=vat_return.pk,
+        label=vat_return.period_key,
+        details={
+            "event": "vat_return_payment_cancelled",
+            "payment": payment.pk,
+            "amount": str(payment.amount),
+            "reason": reason,
+            "remaining_after": str(vat_return.remaining_amount),
+            "payment_status": vat_return.payment_status,
+            "reversal_entry": reversal_entry.number if reversal_entry is not None else "",
+        },
+    )
+    return payment
 
 
 def _earlier_unfiled_vat_month(company, period_start, months_back=24):
@@ -1379,6 +1574,24 @@ def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
         raise ValueError("تسوية الإقرار بلا حركة خزينة — راجع سجل التدقيق.")
     reverse_treasury_transaction(txn, created_by=user, from_document=True)
     locked.refresh_from_db()
+    # الدفعة التي أنشأتها هذه التسوية تُلغى معها — والتي أنشأتها تسوية
+    # جزئية سابقة تبقى حيّة. بلا ذلك تبقى الدفعة «مسددة» في السجل بينما
+    # قيدها معكوس، فتُقرأ الحالة SETTLED ويُرفض أي سداد تالٍ.
+    reversal_entry = JournalEntry.objects.filter(
+        company=locked.company, source_type="treasury_reversal", source_id=str(txn.pk)
+    ).first()
+    for payment in VatReturnPayment.objects.select_for_update().filter(vat_return=locked, treasury_transaction=txn):
+        if payment.cancelled_at is not None:
+            continue
+        payment.cancelled_at = timezone.now()
+        payment.cancelled_by = user
+        payment.cancel_reason = "عكس تسوية الإقرار"
+        payment.reversal_entry = reversal_entry
+        payment.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason", "reversal_entry"])
+    # الحالة والمسدَّد يعودان مشتقين من الدفعات الحيّة (والباقي من صافي
+    # الإقرار بعد تصفير التسوية اليدوية الذي يقع في عكس القيد).
+    _refresh_vat_payment_state(locked, user)
+    locked.refresh_from_db()
     log_action(
         user=user,
         company=locked.company,
@@ -1418,6 +1631,12 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
         raise ValueError("هذا الإقرار سُوّي نقدًا بالفعل.")
     if vat_return.net_payable <= 0:
         raise ValueError("لا مستحق على هذا الإقرار — لا شيء يُقفل.")
+    paid_so_far = vat_return_paid_amount(vat_return)
+    if paid_so_far > 0:
+        raise ValueError(
+            f"سُدّد {paid_so_far} من هذا الإقرار نقدًا — لا يُقفل مقابل رصيد دائن بعد سداد نقدي؛ "
+            "ألغِ الدفعة أولًا إن كان السداد خطأً، ثم أقفله."
+        )
     available = vat_account_balance(vat_return.company)
     if available > 0:
         raise ValueError(
@@ -1425,11 +1644,23 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
             "والإقفال مقابل الرصيد الدائن للحالة التي صار فيها الرصيد صفرًا أو دائنًا بعد عكس."
         )
     before = {"status": vat_return.status, "net_payable": str(vat_return.net_payable), "balance": str(available)}
+    # المقاصة تُسجَّل دفعةً أيضًا (بلا خزينة): الإقرار «سُوّي»، فالسجل
+    # يقول ذلك بدل أن يقرأ المسدَّد صفرًا على إقرار مقفل.
+    VatReturnPayment.objects.create(
+        vat_return=vat_return,
+        amount=vat_return.net_payable,
+        payment_date=vat_return.period_end,
+        treasury_account=None,
+        treasury_transaction=None,
+        created_by=user,
+        note="مقاصة مقابل رصيد دائن",
+    )
     vat_return.status = VatReturn.Status.OFFSET
     vat_return.offset_reason = reason
     vat_return.offset_settled_at = timezone.now()
     vat_return.offset_settled_by = user
     vat_return.save(update_fields=["status", "offset_reason", "offset_settled_at", "offset_settled_by"])
+    _refresh_vat_payment_state(vat_return, user)
     log_action(
         user=user,
         company=vat_return.company,
@@ -1446,3 +1677,188 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     )
     _sync_vat_return(passed, vat_return)
     return vat_return
+
+
+def wht_account_balance(company):
+    """رصيد 2130 (ضريبة خصم منبع مستحقة) من القيود الفعّالة — موجب = مستحق للمصلحة."""
+    from django.db.models import Sum
+
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        account=get_or_create_account(company, "2130"),
+    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    return _to_cents((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
+
+
+@transaction.atomic
+def create_wht_settlement(company, period_start, period_end, user=None, notes=""):
+    """إنشاء مستند تسوية خصم منبع لفترة: لقطة المخصوم لكل مورّد + رصيد 2130.
+
+    اللقطة لا تُعاد حسابها لاحقًا: المستند دليل على ما أُعلن في الفترة،
+    وتعديل فاتورة قديمة لا يغيّر مستندًا صادرًا. الفترة الواحدة لها
+    مستند واحد (قيد الوحدة) فلا تُسوّى مرة ثانية.
+    """
+    from purchasing.models import PurchaseInvoice
+
+    from .models import WhtSettlement, WhtSettlementLine
+
+    period_key = f"{period_start:%Y-%m}"
+    if WhtSettlement.objects.filter(company=company, period_key=period_key).exists():
+        raise ValueError(f"يوجد مستند تسوية لشهر {period_key} بالفعل — لا يُنشأ مستندان لنفس الفترة.")
+    report = withholding_tax_report(company, period_start, period_end)
+    rows = report.get("suppliers") or []
+    if not rows:
+        raise ValueError("لا يوجد خصم منبع على فواتير شراء مرحّلة في هذه الفترة — لا شيء يُسوّى.")
+    settlement = WhtSettlement.objects.create(
+        company=company,
+        period_key=period_key,
+        period_start=period_start,
+        period_end=period_end,
+        ledger_balance=wht_account_balance(company),
+        notes=str(notes or "")[:300],
+        created_by=user,
+    )
+    total = Decimal("0")
+    for row in rows:
+        supplier_id = row.get("supplier_id")
+        wht = _to_cents(Decimal(str(row.get("wht_amount") or "0")))
+        documents = [
+            {
+                "number": inv["number"],
+                "date": inv["invoice_date"].isoformat(),
+                "base": str(_to_cents(inv["subtotal"] or Decimal("0"))),
+                "wht": str(_to_cents(inv["wht_amount"] or Decimal("0"))),
+            }
+            for inv in PurchaseInvoice.objects.filter(
+                company=company,
+                supplier_id=supplier_id,
+                status=PurchaseInvoice.Status.POSTED,
+                invoice_date__gte=period_start,
+                invoice_date__lte=period_end,
+                wht_amount__gt=0,
+            )
+            .order_by("invoice_date", "pk")
+            .values("number", "invoice_date", "subtotal", "wht_amount")
+        ]
+        WhtSettlementLine.objects.create(
+            settlement=settlement,
+            supplier_id=supplier_id,
+            supplier_name=str(row.get("supplier_name") or "")[:255],
+            invoices_count=int(row.get("invoices") or 0),
+            base_amount=_to_cents(Decimal(str(row.get("base") or "0"))),
+            wht_amount=wht,
+            documents=documents,
+        )
+        total += wht
+    settlement.total_withheld = total
+    settlement.save(update_fields=["total_withheld"])
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="wht_settlement",
+        object_id=settlement.pk,
+        label=settlement.period_key,
+        details={
+            "total_withheld": str(total),
+            "ledger_balance": str(settlement.ledger_balance),
+            "suppliers": len(rows),
+        },
+    )
+    return settlement
+
+
+@transaction.atomic
+def pay_wht_settlement(
+    settlement,
+    *,
+    amount,
+    treasury_account,
+    payment_date,
+    user=None,
+    confirm_negative_treasury=None,
+    note="",
+):
+    """سداد مستند تسوية خصم المنبع: مدين 2130 / دائن الخزينة (جزئي أو كامل).
+
+    لا يُسدَّد أكثر من إجمالي المخصوم في المستند، ولا أكثر من رصيد 2130
+    المتاح في الدفتر: تسوية الخصم تُخرج ما خُصم فعلًا، لا ما لم يُخصم.
+    """
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    from .models import WhtSettlement, WhtSettlementPayment
+
+    amount = _to_cents(Decimal(str(amount if amount not in (None, "") else "0")))
+    if amount <= 0:
+        raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    payment_date = _parse_settlement_date(payment_date)
+    locked = WhtSettlement.objects.select_for_update().get(pk=settlement.pk)
+    if locked.status == WhtSettlement.Status.PAID:
+        raise ValueError("هذا المستند مسدد بالكامل.")
+    paid = _to_cents(locked.payments.aggregate(total=dj_models.Sum("amount"))["total"] or Decimal("0"))
+    remaining = _to_cents((locked.total_withheld or Decimal("0")) - paid)
+    if remaining <= 0:
+        raise ValueError("لا متبقي على هذا المستند.")
+    if amount > remaining:
+        raise ValueError(f"المبلغ {amount} يتجاوز المتبقي على المستند {remaining}.")
+    if treasury_account.company_id != locked.company_id:
+        raise ValueError("حساب الخزينة لا ينتمي إلى الشركة.")
+    available = wht_account_balance(locked.company)
+    if available < amount:
+        raise ValueError(
+            f"رصيد 2130 المتاح {available} لا يغطي مبلغ السداد {amount} — "
+            "الخصم المسجل في الدفتر أقل من المبلغ المطلوب سداده."
+        )
+    txn = post_treasury_transaction(
+        company=locked.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=amount,
+        transaction_date=payment_date,
+        description=f"تسوية خصم المنبع {locked.period_key}",
+        counterpart_account=get_account(locked.company, "2130"),
+        created_by=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=treasury_account.branch,
+        journal_source_type="wht_settlement",
+        journal_source_id=str(locked.pk),
+    )
+    WhtSettlementPayment.objects.create(
+        settlement=locked,
+        amount=amount,
+        payment_date=payment_date,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        note=str(note or "")[:300],
+        created_by=user,
+    )
+    paid = _to_cents(paid + amount)
+    locked.paid_amount = paid
+    locked.status = (
+        WhtSettlement.Status.PAID if paid >= (locked.total_withheld or Decimal("0")) else WhtSettlement.Status.PARTIAL
+    )
+    if locked.status == WhtSettlement.Status.PAID and locked.settled_at is None:
+        locked.settled_at = timezone.now()
+    locked.save(update_fields=["paid_amount", "status", "settled_at"])
+    log_action(
+        user=user,
+        company=locked.company,
+        action="post",
+        resource_type="wht_settlement",
+        object_id=locked.pk,
+        label=locked.period_key,
+        details={
+            "event": "wht_settlement_payment",
+            "amount": str(amount),
+            "paid_total": str(paid),
+            "remaining": str(locked.remaining_amount),
+            "treasury_transaction": txn.pk,
+            "entry": txn.journal_entry.number if txn.journal_entry_id else "",
+        },
+    )
+    return locked

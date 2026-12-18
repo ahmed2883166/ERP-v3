@@ -115,7 +115,12 @@ EXEMPT = {
     "petty_cash.services": {},
     "price_lists.services": {},
     "procurement.services": {},
-    "tax.services": {},
+    "tax.services": {
+        "pay_vat_return": (
+            "مغلّف رفيع: يفوّض settle_vat_return الذي يسجّل الحدث بنفسه (نفس الدالة تخدم الكاملة والجزئية "
+            "والمقاصة)، فتسجيله هنا يعطي حدثين لنفس القرار."
+        ),
+    },
     "warehouses.services": {},
 }
 

@@ -5229,7 +5229,12 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 delta
                 for ret in returns
                 for move_date, delta, _label in _moves(
-                    doc_flips, ret.journal_entry_id, ret.return_date, -_purchase_return_ap(ret), "مرتجع مورّد", "عكس مرتجع مورّد"
+                    doc_flips,
+                    ret.journal_entry_id,
+                    ret.return_date,
+                    -_purchase_return_ap(ret),
+                    "مرتجع مورّد",
+                    "عكس مرتجع مورّد",
                 )
                 if move_date < date_from
             ),
@@ -5342,7 +5347,12 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     )
         for ret in returns:
             for move_date, delta, label in _moves(
-                doc_flips, ret.journal_entry_id, ret.return_date, -_purchase_return_ap(ret), "مرتجع مورّد", "عكس مرتجع مورّد"
+                doc_flips,
+                ret.journal_entry_id,
+                ret.return_date,
+                -_purchase_return_ap(ret),
+                "مرتجع مورّد",
+                "عكس مرتجع مورّد",
             ):
                 if date_from <= move_date <= date_to:
                     events.append(

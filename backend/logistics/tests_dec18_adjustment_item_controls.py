@@ -4,6 +4,8 @@
 ونسبة تتجاوز 100% أو صفر أو ضريبة 120% تمرّ بلا فحص.
 """
 
+from decimal import Decimal
+
 from accounting.models import ChartOfAccount
 from accounting.services import get_account
 
@@ -60,6 +62,28 @@ class AdjustmentItemControlTests(LogisticsBase):
 
     def test_tax_rate_above_hundred_is_refused(self):
         self.assertEqual(self._post(tax_rate="120").status_code, 400)
+
+    def test_legacy_bad_tax_rate_row_can_be_renamed(self):
+        from logistics.models import TransportInvoiceAdjustmentItem
+
+        item = TransportInvoiceAdjustmentItem.objects.create(
+            company=self.company,
+            customer=self.shipper,
+            name="قديم",
+            kind="ADDITION",
+            calc_type="FIXED",
+            value=Decimal("100"),
+            account=get_account(self.company, "4010"),
+            tax_rate=Decimal("120"),
+        )
+        rename = self.client.patch(
+            f"/api/logistics/invoice-adjustment-items/{item.pk}/", {"name": "اسم جديد"}, format="json"
+        )
+        self.assertEqual(rename.status_code, 200, rename.content)
+        bad = self.client.patch(
+            f"/api/logistics/invoice-adjustment-items/{item.pk}/", {"tax_rate": "120"}, format="json"
+        )
+        self.assertEqual(bad.status_code, 400, bad.content)
 
     def test_asset_account_is_refused_for_an_addition(self):
         asset = ChartOfAccount.objects.filter(company=self.company, kind=ChartOfAccount.Kind.ASSET).first()

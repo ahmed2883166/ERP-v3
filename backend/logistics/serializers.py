@@ -1792,9 +1792,12 @@ class TransportInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, 
         # أو السالبة مرفوضة أصلًا أعلاه.
         if calc_type == TransportInvoiceAdjustmentItem.CalcType.PERCENT and value is not None and value > 100:
             raise serializers.ValidationError({"value": "نسبة البند لا تتجاوز 100% من قيمة النقل."})
+        # نفس معالجة القيمة: النسبة تُفحص على الإنشاء أو لما تتبعت فعلًا،
+        # فصف قديم مخزَّن بنسبة شاذة يبقى قابلًا لتعديل اسمه.
+        sent_fields = self.initial_data if hasattr(self.initial_data, "get") else {}
         tax_rate = attrs.get("tax_rate", getattr(self.instance, "tax_rate", 0))
-        if tax_rate is not None and not (0 <= tax_rate <= 100):
-            raise serializers.ValidationError({"tax_rate": "نسبة الضريبة بين 0 و100."})
+        if tax_rate is not None and not (0 <= tax_rate <= 100) and (self.instance is None or "tax_rate" in sent_fields):
+            raise serializers.ValidationError({"tax_rate": "نسبة الضريبة بين 0 و100 — صحّح النسبة المخزَّنة."})
         if kind in self._ALLOWED_ACCOUNT_KINDS and account is not None:
             if account.kind not in self._ALLOWED_ACCOUNT_KINDS[kind]:
                 allowed = "، ".join(sorted(self._ALLOWED_ACCOUNT_KINDS[kind]))

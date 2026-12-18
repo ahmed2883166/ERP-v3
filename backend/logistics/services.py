@@ -893,24 +893,58 @@ def approve_claim(claim_id, *, company, actor=None):
         raise ValueError("المطالبة تحتاج مبلغًا موجبًا وسببًا موثقًا.")
     if claim.deduction_source == OwnerClaim.Source.INSURANCE:
         claim.owner = _lock_owner(claim.owner_id, claim.company)
-        balance = insurance_balance(claim.owner, claim.company)
-        if claim.amount > balance:
-            raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي لهذه المطالبة ({claim.amount}).")
-        claim.journal_entry = post_journal(
-            company=claim.company,
-            entry_date=claim.claim_date,
-            description=f"خصم مطالبة من تأمين صاحب العربية {claim.owner.name}: {claim.reason}",
-            lines=[
-                {"account": get_or_create_account(claim.company, "2320"), "debit": claim.amount},
-                {"account": _claim_destination_account(claim.company, claim), "credit": claim.amount},
-            ],
-            source_type="owner_claim_insurance",
-            source_id=str(claim.pk),
-            created_by=actor,
-            branch=claim.branch,
-        )
-        claim.amount_applied = claim.amount
-        claim.status = OwnerClaim.Status.SETTLED
+        balance = money(insurance_balance(claim.owner, claim.company))
+        # المطالبة تُخصم من التأمين بقدر المتاح، لا كل شيء أو لا شيء: كان
+        # رصيد أقل من المطالبة يرفض الاعتماد كله، فيبقى الخصم معلّقًا على
+        # رصيد لا يزيد إلا بتسويات جديدة. الآن يُخصم المتاح من التأمين،
+        # والباقي يُسجَّل مطالبة مستقلة مصدرها التسوية (نفس المبلغ والسبب
+        # ومرجع المطالبة الأصلية) فتُخصم لاحقًا في تسوية صاحب العربية.
+        applied = money(min(claim.amount, max(balance, ZERO)))
+        if applied > 0:
+            claim.journal_entry = post_journal(
+                company=claim.company,
+                entry_date=claim.claim_date,
+                description=f"خصم مطالبة من تأمين صاحب العربية {claim.owner.name}: {claim.reason}",
+                lines=[
+                    {"account": get_or_create_account(claim.company, "2320"), "debit": applied},
+                    {"account": _claim_destination_account(claim.company, claim), "credit": applied},
+                ],
+                source_type="owner_claim_insurance",
+                source_id=str(claim.pk),
+                created_by=actor,
+                branch=claim.branch,
+            )
+        claim.amount_applied = applied
+        if applied >= claim.amount:
+            claim.status = OwnerClaim.Status.SETTLED
+        elif applied > 0:
+            claim.status = OwnerClaim.Status.PARTIAL
+        else:
+            # لا رصيد تأمين إطلاقًا: المطالبة كلها تتحول لمصدر التسوية
+            # (معتمدة بلا قيد ولا مطالبة باقي منفصلة) — لا PARTIAL بلا قيد
+            # وإلا استحال عكسها بحارس «بلا قيد مرحّل».
+            claim.status = OwnerClaim.Status.APPROVED
+            claim.deduction_source = OwnerClaim.Source.SETTLEMENT
+        if 0 < applied < claim.amount:
+            remainder = money(claim.amount - applied)
+            OwnerClaim.objects.create(
+                company=claim.company,
+                branch=claim.branch,
+                waybill=claim.waybill,
+                owner=claim.owner,
+                kind=claim.kind,
+                amount=remainder,
+                reason=f"{claim.reason} — باقي المطالبة #{claim.pk} بعد خصم {applied} من التأمين/الادخار",
+                deduction_source=OwnerClaim.Source.SETTLEMENT,
+                destination=claim.destination,
+                claim_date=claim.claim_date,
+                status=OwnerClaim.Status.APPROVED,
+                remainder_of=claim,
+                # اعتماد ذاتي مقروء: المنشئ هو منشئ الأصل، والمعتمد هو الفاعل.
+                created_by=claim.created_by,
+                approved_by=actor,
+                approved_at=timezone.now(),
+            )
     else:
         claim.status = OwnerClaim.Status.APPROVED
     claim.approved_by = actor
@@ -967,6 +1001,15 @@ def reverse_owner_claim(claim_id, *, company, actor=None):
         raise ValueError("المطالبة معكوسة بالفعل — لا يمكن عكسها مرة أخرى.")
     if claim.status in (OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED):
         raise ValueError("لا يمكن عكس مطالبة لم تُعتمد ولم يُرحَّل لها قيد.")
+    # مطالبة باقي حية على هذه المطالبة: عكسها وحدها يترك صاحب العربية مدينًا
+    # لمطالبة أُلغيت. تُعكس مطالبة الباقي أولًا (أو تُرفض/تُسوّى).
+    live_remainder = claim.remainder_claims.exclude(
+        status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED)
+    ).first()
+    if live_remainder is not None:
+        raise ValueError(
+            f"لهذه المطالبة مطالبة باقي حية (#{live_remainder.pk}) — اعكس مطالبة الباقي أولًا ثم اعكس الأصلية."
+        )
     # amount_applied لمطالبة التأمين يأتي من اعتمادها نفسه لا من تسوية،
     # فحارس التسوية يقرأ المخصوم فعلًا من التسويات لمطالبات التسوية فقط.
     posted_settlement = OwnerClaimSettlement.objects.filter(
@@ -997,9 +1040,13 @@ def reverse_owner_claim(claim_id, *, company, actor=None):
                 "لا يمكن عكس المطالبة لأن رصيد التأمين/الادخار صُرف نقدًا بعدها "
                 f"({later_release.release_date}) — اعكس صرف التأمين أولًا."
             )
+        # مطالبة بصفر مخصوم (لا رصيد تأمين وقت الاعتماد) لا قيد لها: تُعكس
+        # بلا قيد بدل أن تبقى PARTIAL للأبد.
         if claim.journal_entry_id is None:
-            raise ValueError("مطالبة التأمين بلا قيد مرحّل — لا يوجد قيد لعكسه.")
-        reverse_journal(claim.journal_entry, created_by=actor, entry_date=claim.claim_date)
+            if money(claim.amount_applied) != ZERO:
+                raise ValueError("مطالبة التأمين بلا قيد مرحّل — لا يوجد قيد لعكسه.")
+        else:
+            reverse_journal(claim.journal_entry, created_by=actor, entry_date=claim.claim_date)
         claim.amount_applied = ZERO
     claim.status = OwnerClaim.Status.REVERSED
     claim.save(update_fields=["amount_applied", "status", "updated_at"])

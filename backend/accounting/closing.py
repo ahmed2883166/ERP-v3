@@ -755,32 +755,11 @@ def close_fiscal_year(company, fiscal_year, *, user=None, allow_early_close=Fals
     if rows:
         retained = get_or_create_account(company, RETAINED_EARNINGS_CODE)
         lines = []
-        # الأرباح المرحلة تُجمَّع في سطر واحد لكل فرع: سطر 3200 مقابل كل
-        # سطر إقفال كان يضخّم حركة الحساب في الميزان (9 سطور مرحلة في
-        # قيد من 18 سطرًا)، فتظهر حركة 3200 مدينًا ودائنًا بأضعاف حركتها
-        # الصافية. الصافي نفسه لم يتغيّر — التجميع هنا فقط.
-        retained_by_branch = {}
         for row in rows:
             account = row["code"]
             debit, credit = _closing_sides(row)
             lines.append({"account": account, "debit": debit, "credit": credit, "branch": row["branch_id"]})
-            bucket = retained_by_branch.setdefault(row["branch_id"], [ZERO, ZERO])
-            bucket[0] += credit
-            bucket[1] += debit
-        for branch_id, (retained_debit, retained_credit) in retained_by_branch.items():
-            # السطر الواحد لا يكون مدينًا ودائنًا معًا: فرع فيه حساب رابح
-            # وحساب خاسر يجمع الطرفين، فنُقيَّد الصافي على طرف واحد.
-            net = retained_debit - retained_credit
-            if net == ZERO:
-                continue
-            lines.append(
-                {
-                    "account": retained,
-                    "debit": net if net > ZERO else ZERO,
-                    "credit": -net if net < ZERO else ZERO,
-                    "branch": branch_id,
-                }
-            )
+            lines.append({"account": retained, "debit": credit, "credit": debit, "branch": row["branch_id"]})
         entry = post_journal(
             company=company,
             entry_date=fiscal_year.end_date,

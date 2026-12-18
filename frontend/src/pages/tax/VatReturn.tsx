@@ -16,7 +16,16 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, StatusBadge } from "../../components/ui";
+import {
+  Card,
+  CreateLink,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+  type BadgeTone,
+} from "../../components/ui";
 import { monthEnd, monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -27,12 +36,24 @@ import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 
+interface VatPayment {
+  id: number;
+  amount: string;
+  payment_date: string;
+  treasury_name: string;
+  entry_number: string | null;
+  reversal_number: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string;
+  note: string;
+}
+
 interface VatReturn {
   id: number;
   period_key: string;
   period_start: string;
   period_end: string;
-  status: "DRAFT" | "SUBMITTED" | "OFFSET";
+  status: "DRAFT" | "SUBMITTED" | "SETTLED" | "OFFSET";
   offset_reason?: string;
   output_tax: string;
   input_tax: string;
@@ -41,6 +62,11 @@ interface VatReturn {
   net_payable: string;
   settlement_entry: number | null;
   settlement_number: string | null;
+  paid_amount: string;
+  remaining_amount: string;
+  payment_status: "DRAFT" | "NONE" | "UNPAID" | "PARTIAL" | "PAID" | "OFFSET";
+  settled_at: string | null;
+  payments: VatPayment[];
   submitted_at: string | null;
   created_at: string;
 }
@@ -48,6 +74,7 @@ interface VatReturn {
 const STATUS_LABEL: Record<VatReturn["status"], string> = {
   DRAFT: "مسودة",
   SUBMITTED: "مقدَّم",
+  SETTLED: "مسدد",
   OFFSET: "مسوّى مقابل رصيد دائن",
 };
 
@@ -55,7 +82,19 @@ const STATUS_LABEL: Record<VatReturn["status"], string> = {
 const STATUS_TONE: Record<VatReturn["status"], "grey" | "blue" | "green"> = {
   DRAFT: "grey",
   SUBMITTED: "blue",
+  SETTLED: "green",
   OFFSET: "green",
+};
+
+// حالة السداد تُعرض بجوار حالة الإقرار: الإقرار قد يكون «مقدَّمًا» ومع ذلك
+// مسددًا جزئيًا برصيد متبقٍ — وهذا هو الفرق الذي يهم المحاسب.
+const PAYMENT_LABEL: Record<string, { label: string; tone: BadgeTone }> = {
+  NONE: { label: "لا مستحق", tone: "grey" },
+  UNPAID: { label: "غير مسدد", tone: "red" },
+  PARTIAL: { label: "مسدد جزئيًا", tone: "amber" },
+  PAID: { label: "مسدد بالكامل", tone: "green" },
+  OFFSET: { label: "مقفل مقابل رصيد دائن", tone: "grey" },
+  DRAFT: { label: "مسودة", tone: "grey" },
 };
 
 interface VatPreview {
@@ -107,6 +146,11 @@ export function VatReturnPage() {
   const [treasuryId, setTreasuryId] = useState("");
   const [settlementDate, setSettlementDate] = useState(today());
   const [offsetReason, setOffsetReason] = useState("");
+  // سداد جزئي: المبلغ الافتراضي = المتبقي، فيسدد كاملًا بضغطة واحدة أو يعدله.
+  const [payAmount, setPayAmount] = useState("");
+  const [payDate, setPayDate] = useState(today());
+  const [payTreasuryId, setPayTreasuryId] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
 
   const list = useLoad<VatReturn[]>(
     async () =>
@@ -163,6 +207,9 @@ export function VatReturnPage() {
     setAdjustment(v.adjustment);
     setAdjustmentReason(v.adjustment_reason);
     setOffsetReason("");
+    setPayAmount(v.remaining_amount && Number(v.remaining_amount) > 0 ? v.remaining_amount : "");
+    setPayDate(today());
+    setCancelReason("");
     setNote(null);
     setError(null);
   };
@@ -251,6 +298,71 @@ export function VatReturnPage() {
     }
   };
 
+  const payPartial = async () => {
+    if (!selected || !canManage || busy || !payTreasuryId || !payDate || !payAmount) return;
+    const account = (treasury.data ?? []).find((a) => String(a.id) === payTreasuryId);
+    const remaining = Number(selected.remaining_amount);
+    if (Number(payAmount) > remaining) {
+      setError(`المبلغ أكبر من المتبقي (${fmtMoney(selected.remaining_amount)}) — الزيادة لا تُرحّل إلى إقرار آخر.`);
+      return;
+    }
+    if (
+      !window.confirm(
+        `سداد ${fmtMoney(payAmount)} من إقرار ${selected.period_key} بتاريخ ${fmtDateDMY(payDate)} من ${account?.name ?? "الخزينة"}؟ سيُرحّل قيد السداد نهائيًا.`,
+      )
+    )
+      return;
+    setError(null);
+    setBusy(true);
+    try {
+      const obj = await apiPost<VatReturn>(`/tax/vat-returns/${selected.id}/pay/`, {
+        amount: payAmount,
+        treasury_account: Number(payTreasuryId),
+        payment_date: payDate,
+        confirm_negative_treasury: true,
+      });
+      setSelected(obj);
+      setPayAmount(obj.remaining_amount && Number(obj.remaining_amount) > 0 ? obj.remaining_amount : "");
+      setNote(
+        Number(obj.remaining_amount) > 0
+          ? `سُدد جزء من الإقرار — المتبقي ${fmtMoney(obj.remaining_amount)}.`
+          : `تم سداد الإقرار ${obj.period_key} بالكامل — أُقفل ماليًا.`,
+      );
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تسجيل السداد");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelPayment = async (payment: VatPayment) => {
+    const reason = cancelReason.trim();
+    if (!selected || !canManage || busy || !reason) return;
+    if (
+      !window.confirm(
+        `إلغاء دفعة ${fmtMoney(payment.amount)} بتاريخ ${fmtDateDMY(payment.payment_date)}؟ سيُرحّل قيد عكسي ويرجع المبلغ إلى المتبقي.`,
+      )
+    )
+      return;
+    setError(null);
+    setBusy(true);
+    try {
+      const obj = await apiPost<VatReturn>(`/tax/vat-returns/${selected.id}/cancel-payment/`, {
+        payment_id: payment.id,
+        reason,
+      });
+      setSelected(obj);
+      setCancelReason("");
+      setNote(`أُلغيت الدفعة — المتبقي ${fmtMoney(obj.remaining_amount)}.`);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إلغاء الدفعة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const offsetReturn = async () => {
     const reason = offsetReason.trim();
     if (!selected || !canManage || busy || selected.status !== "SUBMITTED" || selected.settlement_entry !== null || Number(selected.net_payable) <= 0 || !reason)
@@ -270,6 +382,9 @@ export function VatReturnPage() {
       setBusy(false);
     }
   };
+
+  // الدفعات قد تغيب عن بيانات قديمة/اختبارات — لا نكسر الشاشة بغيابها.
+  const payments = selected?.payments ?? [];
 
   return (
     <div>
@@ -399,7 +514,10 @@ export function VatReturnPage() {
                   <th>المدخلات</th>
                   <th>التسوية</th>
                   <th>الصافي</th>
+                  <th>المسدد</th>
+                  <th>المتبقي</th>
                   <th>الحالة</th>
+                  <th>السداد</th>
                   <th>قيد التسوية</th>
                   <th>إجراءات</th>
                 </tr>
@@ -412,8 +530,19 @@ export function VatReturnPage() {
                     <td className="num">{fmtMoney(v.input_tax)}</td>
                     <td className="num">{fmtMoney(v.adjustment)}</td>
                     <td className="num">{fmtMoney(v.net_payable)}</td>
+                    <td className="num">{fmtMoney(v.paid_amount)}</td>
+                    <td className="num">{fmtMoney(v.remaining_amount)}</td>
                     <td>
                       <StatusBadge tone={STATUS_TONE[v.status]}>{STATUS_LABEL[v.status]}</StatusBadge>
+                    </td>
+                    <td>
+                      {PAYMENT_LABEL[v.payment_status] ? (
+                        <StatusBadge tone={PAYMENT_LABEL[v.payment_status].tone} dot>
+                          {PAYMENT_LABEL[v.payment_status].label}
+                        </StatusBadge>
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td>{v.settlement_number ?? "—"}</td>
                     <td>
@@ -430,6 +559,18 @@ export function VatReturnPage() {
       </Card>
       {selected && (
         <Card title={`إقرار ${selected.period_key} — ${STATUS_LABEL[selected.status]}`}>
+          <div className="row-actions" style={{ marginBottom: "0.5rem" }}>
+            {PAYMENT_LABEL[selected.payment_status] && (
+              <StatusBadge tone={PAYMENT_LABEL[selected.payment_status].tone} dot>
+                {PAYMENT_LABEL[selected.payment_status].label}
+              </StatusBadge>
+            )}
+            {Number(selected.net_payable) > 0 && (
+              <span className="muted small">
+                مسدد {fmtMoney(selected.paid_amount)} · متبقٍ {fmtMoney(selected.remaining_amount)}
+              </span>
+            )}
+          </div>
           <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
             <Button variant="outline-secondary" className="no-print" type="button" onClick={() => setShowPrint(true)}
             >
@@ -462,6 +603,40 @@ export function VatReturnPage() {
               </tbody>
             </table>
           </div>
+          {payments.length > 0 && (
+            <div className="table-wrap">
+              <table className="table dense">
+                <thead>
+                  <tr>
+                    <th>تاريخ السداد</th>
+                    <th>المبلغ</th>
+                    <th>الخزينة</th>
+                    <th>القيد</th>
+                    <th>الحالة</th>
+                    <th>ملاحظة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {payments.map((p) => (
+                    <tr key={p.id}>
+                      <td>{fmtDateDMY(p.payment_date)}</td>
+                      <td className="num">{fmtMoney(p.amount)}</td>
+                      <td>{p.treasury_name}</td>
+                      <td>{p.entry_number ?? "—"}</td>
+                      <td>
+                        {p.cancelled_at ? (
+                          <StatusBadge tone="red">ملغاة</StatusBadge>
+                        ) : (
+                          <StatusBadge tone="green">مرحّلة</StatusBadge>
+                        )}
+                      </td>
+                      <td>{p.cancelled_at ? p.cancel_reason : p.note || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {selected.status === "DRAFT" ? (
             <form onSubmit={saveAdjustment}>
               <div className="form-grid">
@@ -497,6 +672,76 @@ export function VatReturnPage() {
           ) : selected.status === "OFFSET" ? (
             selected.offset_reason && <p>سبب الإقفال: {selected.offset_reason}</p>
           ) : (
+            <>
+            {Number(selected.net_payable) > 0 && Number(selected.remaining_amount) > 0 && (
+              <div className="form-grid" style={{ marginBottom: "0.75rem" }}>
+                <label className="field">
+                  <span>مبلغ السداد (المتبقي {fmtMoney(selected.remaining_amount)})</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    max={selected.remaining_amount}
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    disabled={!canManage || busy}
+                  />
+                </label>
+                <label className="field">
+                  <span>حساب الخزينة</span>
+                  <select
+                    value={payTreasuryId}
+                    onChange={(e) => setPayTreasuryId(e.target.value)}
+                    disabled={!canManage || busy}
+                  >
+                    <option value="">اختر حساب خزينة…</option>
+                    {(treasury.data ?? []).map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} — {fmtMoney(t.current_balance)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>تاريخ السداد الفعلي</span>
+                  <DateInput value={payDate} onChange={setPayDate} required disabled={!canManage || busy} />
+                </label>
+                <div className="form-actions">
+                  <Button
+                    variant="primary"
+                    type="button"
+                    onClick={payPartial}
+                    disabled={!canManage || busy || !payTreasuryId || !payDate || !payAmount}
+                  >
+                    سداد (جزئي أو كامل)
+                  </Button>
+                </div>
+              </div>
+            )}
+            {canManage && payments.some((p) => !p.cancelled_at) && (
+              <div className="form-grid" style={{ marginBottom: "0.75rem" }}>
+                <label className="field">
+                  <span>سبب إلغاء دفعة</span>
+                  <input value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} disabled={busy} />
+                </label>
+                <div className="form-actions">
+                  {payments
+                    .filter((p) => !p.cancelled_at)
+                    .map((p) => (
+                      <Button
+                        key={p.id}
+                        variant="outline-secondary"
+                        type="button"
+                        onClick={() => cancelPayment(p)}
+                        disabled={busy || !cancelReason.trim()}
+                        title={cancelReason.trim() ? undefined : "اكتب سبب الإلغاء أولًا — يُسجَّل في سجل التدقيق."}
+                      >
+                        إلغاء دفعة {fmtMoney(p.amount)}
+                      </Button>
+                    ))}
+                </div>
+              </div>
+            )}
             <div className="form-grid">
               <label className="field">
                 <span>حساب الخزينة للتسوية</span>
@@ -547,6 +792,7 @@ export function VatReturnPage() {
                 </>
               )}
             </div>
+            </>
           )}
         </Card>
       )}

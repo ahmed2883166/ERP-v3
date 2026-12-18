@@ -93,12 +93,13 @@ class ApAgingTests(TestCase):
         self._invoice(self.today - datetime.timedelta(days=40))
         self._invoice(self.today - datetime.timedelta(days=10), quantity="10")
         result = ap_aging(self.company, self.today)
-        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("1000"))
+        # الرصيد الافتتاحي (1000) تاريخ سريانه اليوم، فجارٍ مع الفاتورة
+        # غير المستحقة (L-034: لم يعد يُصنّف في 90+ دائمًا).
+        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("2000"))
         self.assertEqual(Decimal(result["buckets"]["1_30"]), Decimal("2000"))
         self.assertEqual(Decimal(result["buckets"]["31_60"]), Decimal("0"))
         self.assertEqual(Decimal(result["buckets"]["61_90"]), Decimal("0"))
-        # الرصيد الافتتاحي (1000) في 90+.
-        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("1000"))
+        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("0"))
         self.assertEqual(Decimal(result["total"]), Decimal("4000"))
         self.assertEqual(len(result["suppliers"]), 1)
         self.assertEqual(result["suppliers"][0]["supplier_name"], "مورّد")
@@ -115,8 +116,10 @@ class ApAgingTests(TestCase):
             user=self.user,
         )
         result = ap_aging(self.company, self.today)
-        # الدفعة 500 استهلكت الرصيد الافتتاحي أولًا: 90+ تصبح 500.
-        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("500"))
+        # الدفعة 500 استهلكت الرصيد الافتتاحي أولًا: المتبقي 500 جارٍ
+        # (تاريخ سريانه اليوم) لا 90+.
+        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("500"))
+        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("0"))
         self.assertEqual(Decimal(result["total"]), Decimal("2500"))
 
     def test_ap_aging_overdue_by_due_date(self):

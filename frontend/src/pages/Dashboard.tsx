@@ -102,9 +102,9 @@ function AlertsCard({ companyId }: { companyId: number }) {
     <Card title={`التنبيهات (${alerts.data.total ?? 0})`}>
       <>
           <p className="muted">
-            عاجل: {alerts.data.counts.danger} — تحذير:{" "}
-            {alerts.data.counts.warning} — معلومة:{" "}
-            {alerts.data.counts.info}
+            عاجل: {alerts.data.counts?.danger ?? 0} — تحذير:{" "}
+            {alerts.data.counts?.warning ?? 0} — معلومة:{" "}
+            {alerts.data.counts?.info ?? 0}
           </p>
           <ul style={{ margin: "0 0 0.75rem", paddingInlineStart: "1.2rem" }}>
             {top.map((item, i) => (
@@ -412,7 +412,7 @@ export default function DashboardPage() {
         );
         if (!alive) return;
         setData({
-          counts: summary.counts,
+          counts: summary.counts ?? { products: 0, customers: 0, invoices: 0 },
           treasuryTotal: num(summary.treasury_total),
           tbTotals: {
             debit: num(summary.trial_balance_totals?.debit ?? 0),

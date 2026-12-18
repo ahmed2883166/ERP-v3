@@ -151,14 +151,22 @@ function Invoke-ErpTargetManage {
 }
 
 function Get-ErpUpgradeHistory {
-    <# لقطات الإصدارات المتاحة للرجوع #>
-    param([string]$VersionsRoot)
+    <# لقطات الإصدارات المتاحة للرجوع (وبالتثبيت: لقطات تثبيت واحد فقط) #>
+    param([string]$VersionsRoot, [string]$Target = "")
     if (-not $VersionsRoot) { $VersionsRoot = Get-ErpVersionRoot }
     if (-not (Test-Path -LiteralPath $VersionsRoot -PathType Container)) {
         return [pscustomobject]@{ versions = @(); count = 0; root = $VersionsRoot }
     }
     $payload = Invoke-ErpUpgradeHelper -Arguments @("list", "--versions", $VersionsRoot)
     $payload | Add-Member -NotePropertyName root -NotePropertyValue $VersionsRoot -Force
+    if (-not [string]::IsNullOrWhiteSpace($Target)) {
+        $wanted = ([System.IO.Path]::GetFullPath($Target)).TrimEnd("\")
+        $mine = @($payload.versions | Where-Object {
+                $_.meta -and ($_.meta.PSObject.Properties.Name -contains "install") -and $_.meta.install -and
+                [string]::Equals(([System.IO.Path]::GetFullPath([string]$_.meta.install)).TrimEnd("\"), $wanted, [System.StringComparison]::OrdinalIgnoreCase)
+            })
+        $payload = [pscustomobject]@{ versions = $mine; count = $mine.Count; root = $VersionsRoot }
+    }
     return $payload
 }
 
@@ -208,29 +216,7 @@ function Update-ErpInstall {
     )
     Say ("لقطة الإصدار: " + $snapshot.snapshot)
 
-    # 4) نسخ الكود الجديد فوق الحالي (بيانات العميل لا تُلمس)
-    Say "نسخ الكود الجديد ..."
-    $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot)
-    Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged)
-
-    # 5) فحص ما بعد النسخ قبل لمس قاعدة البيانات
-    $verified = Invoke-ErpUpgradeHelper -Arguments @("verify", "--install", $layout.Root, "--env-sha256", [string]$snapshot.meta.env_sha256)
-    if (-not $verified.ok) {
-        throw ("فحص ما بعد التحديث فشل: " + ($verified.problems -join " · ") + " — الكود القديم محفوظ في اللقطة: " + $snapshot.snapshot)
-    }
-    foreach ($warning in @($verified.warnings)) {
-        if (-not [string]::IsNullOrWhiteSpace([string]$warning)) { Say ("تنبيه: " + $warning) }
-    }
-
-    # 6) ترحيل المخطط
-    Say "ترحيل قاعدة البيانات (migrate) ..."
-    $migrate = Invoke-ErpTargetManage -Layout $layout -Arguments @("migrate", "--noinput") -OnLine $OnLine
-    if ($null -eq $migrate -or $migrate.ExitCode -ne 0) {
-        $detail = if ($migrate) { (($migrate.Error + " " + $migrate.Output).Trim()) } else { "لا نتيجة" }
-        throw ("فشل الترحيل — البيانات كما هي والنسخة محفوظة. للرجوع: Undo-ErpInstall.`n" + $detail)
-    }
-
-    # 7) ربط النسخة باللقطة: الرجوع يستخدمها تلقائيًا
+    # 4) ربط اللقطة بنسخة القاعدة **قبل** أي تغيير: أي رجوع لاحق يحتاجها
     $metaPath = Join-Path $snapshot.snapshot "upgrade.json"
     try {
         $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -240,6 +226,60 @@ function Update-ErpInstall {
         ($meta | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $metaPath -Encoding UTF8
     } catch {
         Write-ToolkitLog ("تعذّر تسجيل بيانات النسخة في اللقطة: " + $_.Exception.Message) "WARN"
+    }
+
+    # 5) نسخ الكود ← فحص ← ترحيل. أي فشل هنا يُرجِع الإصدار السابق تلقائيًا،
+    #    فلا يبقى التثبيت في حالة نصف محدَّثة.
+    $failure = ""
+    $verified = $null
+    try {
+        Say "نسخ الكود الجديد ..."
+        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot)
+        Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged)
+
+        $verified = Invoke-ErpUpgradeHelper -Arguments @("verify", "--install", $layout.Root, "--env-sha256", [string]$snapshot.meta.env_sha256)
+        if (-not $verified.ok) {
+            throw ("فحص ما بعد التحديث فشل: " + ($verified.problems -join " · "))
+        }
+        foreach ($warning in @($verified.warnings)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$warning)) { Say ("تنبيه: " + $warning) }
+        }
+
+        Say "ترحيل قاعدة البيانات (migrate) ..."
+        $migrate = Invoke-ErpTargetManage -Layout $layout -Arguments @("migrate", "--noinput") -OnLine $OnLine
+        if ($null -eq $migrate -or $migrate.ExitCode -ne 0) {
+            $detail = if ($migrate) { (($migrate.Error + " " + $migrate.Output).Trim()) } else { "لا نتيجة" }
+            throw ("فشل ترحيل قاعدة البيانات: " + $detail)
+        }
+    } catch {
+        $failure = $_.Exception.Message
+    }
+
+    if ($failure) {
+        Say "التحديث فشل — إرجاع الإصدار السابق تلقائيًا ..."
+        $rolledBack = $false
+        $rollbackError = ""
+        try {
+            $null = Undo-ErpInstall -Target $layout.Root -Version $snapshot.snapshot -PgAdminPassword $PgAdminPassword -OnLine $OnLine
+            $rolledBack = $true
+        } catch {
+            $rollbackError = $_.Exception.Message
+        }
+        if ($rolledBack) {
+            throw ("التحديث فشل والنسخة القديمة رجعت شغالة.`n" +
+                "السبب: " + $failure + "`n" +
+                "لقطة الإصدار السابق: " + $snapshot.snapshot + "`n" +
+                "نسخة القاعدة قبل التحديث: " + $backup + "`n" +
+                "شغّل البرنامج وتأكد من الدخول.")
+        }
+        throw ("التحديث فشل، والرجوع التلقائي فشل كذلك — التثبيت يحتاج تدخلًا يدويًا.`n" +
+            "سبب فشل التحديث: " + $failure + "`n" +
+            "سبب فشل الرجوع: " + $rollbackError + "`n" +
+            "خطوات يدوية مرقّمة:`n" +
+            "1) لقطة الإصدار السابق: " + $snapshot.snapshot + "`n" +
+            "2) نسخة قاعدة البيانات قبل التحديث: " + $backup + "`n" +
+            "3) أعد الرجوع يدويًا: Undo-ErpInstall -Target `"" + $layout.Root + "`" -Version `"" + $snapshot.snapshot + "`"`n" +
+            "4) ثم شغّل البرنامج وتأكد من الدخول، وراجع السجل: " + (Get-ToolkitLogPath))
     }
 
     Say ("اكتمل التحديث. الإصدار الجديد: " + $verified.version)
@@ -256,7 +296,9 @@ function Update-ErpInstall {
 
 function Undo-ErpInstall {
     <#
-      الرجوع لإصدار سابق: الكود + .env + الترخيص + قاعدة البيانات معًا.
+      الرجوع لإصدار سابق: قاعدة البيانات + الكود + .env + الترخيص معًا.
+      الترتيب مقصود: استعادة القاعدة إلى قاعدة مؤقتة أولًا (لا تمس الحالية)،
+      ثم الكود، ثم تبديل الاسمين. فشل أي خطوة قبل التبديل لا يترك حالة مختلطة.
       لا يحذف شيئًا: القاعدة الحالية تُعاد تسميتها وتُترك للمراجعة.
     #>
     param(
@@ -267,9 +309,13 @@ function Undo-ErpInstall {
     )
     function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
     $layout = Get-ErpTargetLayout -Target $Target
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+
     if (-not $Version) {
-        $history = Get-ErpUpgradeHistory
-        if ($history.count -lt 1) { throw "لا توجد لقطة إصدار للرجوع إليها." }
+        # أحدث لقطة **تبع هذا التثبيت**: اللقطات في مجلد واحد مشترك، والرجوع
+        # بلقطة تثبيت آخر يرجّع كودًا وقاعدة غير متوافقة.
+        $history = Get-ErpUpgradeHistory -Target $layout.Root
+        if ($history.count -lt 1) { throw "لا توجد لقطة إصدار لهذا التثبيت للرجوع إليها." }
         $Version = $history.versions[0].path
     }
     if (-not (Test-Path -LiteralPath $Version -PathType Container)) { throw ("لقطة الإصدار غير موجودة: " + $Version) }
@@ -278,6 +324,24 @@ function Undo-ErpInstall {
     if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
         try { $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $meta = @{} }
     }
+    if ($meta -and $meta.PSObject.Properties.Name -contains "install" -and $meta.install) {
+        $recorded = ([System.IO.Path]::GetFullPath([string]$meta.install)).TrimEnd("\")
+        if (-not [string]::Equals($recorded, $layout.Root, $comparison)) {
+            throw ("اللقطة دي تبع تثبيت تاني — الرجوع مرفوض.`nاللقطة: " + $Version + "`nتبع: " + $recorded + "`nالتثبيت الحالي: " + $layout.Root)
+        }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $Version "install") -PathType Container)) {
+        throw ("لقطة الإصدار غير صالحة (لا مجلد install): " + $Version)
+    }
+
+    # نسخة القاعدة المطلوبة للرجوع تُفحص قبل أي تغيير
+    $backupFile = ""
+    if ($meta -and $meta.PSObject.Properties.Name -contains "db_backup" -and $meta.db_backup) {
+        $backupFile = [string]$meta.db_backup
+        if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) {
+            throw ("نسخة قاعدة الترقية غير موجودة — لم يُغيَّر شيء: " + $backupFile)
+        }
+    }
 
     $state = Get-ErpProcessState -Name "backend"
     if ($state) {
@@ -285,41 +349,45 @@ function Undo-ErpInstall {
         Stop-ErpServer -OnLine $OnLine
     }
 
-    # 1) لقطة للحالة الحالية أولًا: الرجوع نفسه لازم يكون قابلًا للعكس
+    # 1) لقطة للحالة الحالية: الرجوع نفسه قابل للعكس.
+    #    ولقطة الرجوع محمية من التدوير، وإلا انمسحت في منتصف العملية.
+    $versionLeaf = Split-Path -Leaf $Version
     $current = Invoke-ErpUpgradeHelper -Arguments @(
-        "snapshot", "--install", $layout.Root, "--versions", (Get-ErpVersionRoot), "--keep", [string](Get-ErpVersionKeep), "--label", "قبل الرجوع"
+        "snapshot", "--install", $layout.Root, "--versions", (Get-ErpVersionRoot),
+        "--keep", [string](Get-ErpVersionKeep), "--label", "قبل الرجوع", "--protect", $versionLeaf
     )
     Say ("لقطة الحالة الحالية: " + $current.snapshot)
 
-    # 2) الكود و.env والترخيص من اللقطة
-    $restored = Invoke-ErpUpgradeHelper -Arguments @("restore", "--install", $layout.Root, "--version", $Version)
-    Say ("ملفات أُعيدت: " + $restored.restored)
-
-    # 3) قاعدة البيانات: استعادة إلى قاعدة جديدة ثم تبديل الاسمين
+    # 2) استعادة قاعدة الترقية إلى قاعدة مؤقتة (الحالية ما اتلمستش)
     $dbRestored = ""
     $dbSetAside = ""
-    if ($meta -and $meta.db_backup) {
-        $backupFile = [string]$meta.db_backup
-        if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) {
-            throw ("نسخة قاعدة الترقية غير موجودة: " + $backupFile + " — الكود رجع، والقاعدة لم تُلمس.")
-        }
+    $tempDb = ""
+    if ($backupFile) {
         $parts = Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL" -Path $layout.EnvPath)
         Set-PgEndpoint -HostName $parts.Host -Port $parts.Port
         if (-not [string]::IsNullOrWhiteSpace($PgAdminPassword)) { Set-PgAdminCredential -Password $PgAdminPassword -User "postgres" }
-        if ([string]::IsNullOrEmpty($script:PgAdminPassword)) { throw "كلمة سر مدير PostgreSQL مطلوبة لاستعادة القاعدة." }
-        if (-not (Test-PgAdminCredential)) { throw "كلمة سر مدير PostgreSQL غير صحيحة — لم تُلمس القاعدة." }
+        if ([string]::IsNullOrEmpty($script:PgAdminPassword)) { throw "كلمة سر مدير PostgreSQL مطلوبة لاستعادة القاعدة — لم يُغيَّر شيء." }
+        if (-not (Test-PgAdminCredential)) { throw "كلمة سر مدير PostgreSQL غير صحيحة — لم يُغيَّر شيء." }
         $stamp = Get-Date -Format "yyyyMMddHHmmss"
         $tempDb = ($parts.Database + "_rollback_" + $stamp)
-        $oldDb = ($parts.Database + "_before_" + $stamp)
+        $dbSetAside = ($parts.Database + "_before_" + $stamp)
         Say ("استعادة قاعدة الترقية إلى " + $tempDb + " ...")
         $null = Restore-ErpBackup -File $backupFile -TargetDatabase $tempDb -ActiveDatabase $parts.Database -OnLine $OnLine
-        Say "تبديل القاعدتين ..."
-        $null = Rename-PgDatabase -OldName $parts.Database -NewName $oldDb
-        $null = Rename-PgDatabase -OldName $tempDb -NewName $parts.Database
-        $dbRestored = $parts.Database
-        $dbSetAside = $oldDb
     } else {
         Say "تنبيه: لقطة الإصدار دي ليس فيها نسخة قاعدة — رجع الكود فقط. راجع .env والقاعدة يدويًا."
+    }
+
+    # 3) الكود و.env والترخيص
+    $restored = Invoke-ErpUpgradeHelper -Arguments @("restore", "--install", $layout.Root, "--version", $Version)
+    Say ("ملفات أُعيدت: " + $restored.restored)
+
+    # 4) تبديل الاسمين: الحالية تُترك للمراجعة، والمستعادة تاخد مكانها
+    if ($tempDb) {
+        $parts = Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL" -Path $layout.EnvPath)
+        Say "تبديل القاعدتين ..."
+        $null = Rename-PgDatabase -OldName $parts.Database -NewName $dbSetAside
+        $null = Rename-PgDatabase -OldName $tempDb -NewName $parts.Database
+        $dbRestored = $parts.Database
     }
 
     Say "الرجوع اكتمل."

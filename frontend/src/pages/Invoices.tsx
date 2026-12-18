@@ -141,6 +141,10 @@ export default function InvoicesPage() {
   // فاتورة رفض ترحيلها لتجاوز حد الائتمان — يظهر زر التجاوز الصريح.
   const [overLimitId, setOverLimitId] = useState<number | null>(null);
 
+  // رقم الفاتورة: خانة ظاهرة في الترويسة من أول لحظة (قرار ١٨/١٢).
+  // فارغة = الرقم التلقائي عند الترحيل؛ مكتوبة = تُفحص عند الترحيل وترفض
+  // لو مكررة. الكتابة اليدوية لمن يملك صلاحية الترحيل.
+  const [manualNumber, setManualNumber] = useState("");
   // تاريخ الفاتورة: ظاهر بقيمة اليوم وقابل للتعديل (كان غير موجود
   // والشاشة تُرفض لأن الخادم يطلب invoice_date).
   const [invoiceDate, setInvoiceDate] = useState(today());
@@ -386,6 +390,8 @@ export default function InvoicesPage() {
       await apiPost<Invoice>("/retail/invoices/", {
         company: companyId,
         invoice_date: invoiceDate,
+        // رقم مكتوب بيد المستخدم؛ فراغه يعني الرقم التلقائي عند الترحيل.
+        number: manualNumber.trim() || undefined,
         due_date: dueDate || null,
         branch: branch ? Number(branch) : null,
         customer: customer ? Number(customer) : null,
@@ -414,6 +420,7 @@ export default function InvoicesPage() {
       ]);
       setCurrency("");
       setWhtRate("");
+      setManualNumber("");
       setInvoiceDate(today());
       setNotes("");
       await refresh();
@@ -621,6 +628,27 @@ export default function InvoicesPage() {
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
+              <label className="field">
+                <span>رقم الفاتورة</span>
+                <input
+                  type="text"
+                  maxLength={32}
+                  placeholder="اتركه فارغًا ليأخذ الرقم التالي عند الترحيل"
+                  value={manualNumber}
+                  onChange={(e) => setManualNumber(e.target.value)}
+                  disabled={!canPost}
+                  title={
+                    canPost
+                      ? "رقم تكتبه بنفسك — يُفحص عند الترحيل ويرفض لو مستخدم"
+                      : "كتابة الرقم يدويًا تحتاج صلاحية ترحيل فواتير البيع"
+                  }
+                />
+                <small className="muted">
+                  {canPost
+                    ? "فارغ = الرقم التالي تلقائيًا عند الترحيل."
+                    : "يُرقّم تلقائيًا عند الترحيل."}
+                </small>
+              </label>
               <label className="field">
                 <span>تاريخ الفاتورة</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />

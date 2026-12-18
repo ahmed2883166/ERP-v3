@@ -5,7 +5,13 @@ from django.db.models import F, Sum
 from rest_framework import serializers
 
 from core.models import Branch
-from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin, NonNegativeLineMixin
+from core.numbering import manual_number_error, number_in_use
+from core.serializers import (
+    BlankableDateField,
+    CompanyScopedRelatedFieldsMixin,
+    DocumentNumberField,
+    NonNegativeLineMixin,
+)
 
 from core.permissions import default_branch_for_create
 from core.validation import line_tax_rate_error
@@ -756,7 +762,9 @@ class SalesInvoiceListSerializer(serializers.ListSerializer):
 
 
 class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
-    number = serializers.SerializerMethodField()
+    # خانة الرقم: تُقرأ معروضةً وتُكتب يدويًا (رقم يكتبه المستخدم بنفسه،
+    # بصلاحية الترحيل، ويُفحص تكراره عند الترحيل).
+    number = DocumentNumberField()
     lines = SalesInvoiceLineSerializer(many=True)
     payments = SalesPaymentSerializer(many=True, required=False)
     adjustments = serializers.ListField(child=serializers.DictField(), required=False, write_only=True)
@@ -904,6 +912,8 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
             company = company_from_request(self.context["request"])
         if company is None:
             company = self.context["request"].user.company
+        if "number" in attrs:
+            self._validate_manual_number(attrs, company)
         invoice_date = attrs.get("invoice_date")
         if invoice_date is None and self.instance is not None:
             invoice_date = self.instance.invoice_date
@@ -972,6 +982,30 @@ class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixi
                 if amount < 0:
                     raise serializers.ValidationError({"adjustments": "مبلغ البند لا يكون سالبًا."})
         return attrs
+
+    def _validate_manual_number(self, attrs, company):
+        """رقم الفاتورة اليدوي: بصلاحية الترحيل، وعلى مسودة، وبلا تكرار.
+
+        الكتابة اليدوية ليست صلاحية جديدة: من يملك ترحيل فواتير البيع يكتب
+        الرقم، وغيره تُرفض كتابته برسالة صريحة. الفحص هنا مبكر (تجربة أفضل)،
+        والحكم النهائي في claim_manual_number عند الترحيل.
+        """
+        manual = (attrs.get("number") or "").strip()
+        attrs["number"] = manual
+        if not manual:
+            return
+        request = self.context.get("request")
+        if not user_has_permission_in_request(request, company, "retail", "post"):
+            raise serializers.ValidationError({"number": "كتابة رقم الفاتورة يدويًا تحتاج صلاحية ترحيل فواتير البيع."})
+        if self.instance is not None and self.instance.status not in (
+            SalesInvoice.Status.DRAFT,
+            SalesInvoice.Status.REJECTED,
+        ):
+            raise serializers.ValidationError(
+                {"number": "رقم فاتورة صادرة من الترحيل لا يُعدَّل — اعكس الفاتورة وأصدر غيرها."}
+            )
+        if number_in_use(SalesInvoice, company.pk, manual, exclude_pk=getattr(self.instance, "pk", None)):
+            raise serializers.ValidationError({"number": manual_number_error("فاتورة البيع", manual)})
 
     def _assert_price_change_allowed(self, lines_data, *, company, customer, price_list, invoice_date):
         """تعديل سعر البند في فاتورة البيع يحتاج retail:approve على الخادم.

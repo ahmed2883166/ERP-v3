@@ -5,10 +5,12 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin, NonNegativeLineMixin
+from core.serializers import CompanyScopedRelatedFieldsMixin, DocumentNumberField, NonNegativeLineMixin
+from core.numbering import manual_number_error, number_in_use
 
 from core.permissions import default_branch_for_create, write_branch_from_request
 from core.validation import line_tax_rate_error
+from permissions.services import user_has_permission_in_request
 
 from .models import (
     BranchPurchasePolicy,
@@ -311,7 +313,9 @@ def _line_duplicate_signature(line):
 
 
 class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
-    number = serializers.SerializerMethodField()
+    # خانة الرقم: تُقرأ معروضةً وتُكتب يدويًا (رقم يكتبه المستخدم بنفسه،
+    # بصلاحية الترحيل، ويُفحص تكراره عند الترحيل).
+    number = DocumentNumberField()
     lines = PurchaseInvoiceLineSerializer(
         many=True, allow_empty=False, error_messages={"empty": "فاتورة الشراء تحتاج بندًا واحدًا على الأقل."}
     )
@@ -409,6 +413,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             from core.permissions import company_from_request
 
             company = company_from_request(self.context["request"])
+        if "number" in attrs and company is not None:
+            self._validate_manual_number(attrs, company)
         # مورّد موقوف لا يُشترى منه (بند محتمل من مراجعة 15 ديسمبر).
         supplier_obj = attrs.get("supplier", getattr(self.instance, "supplier", None))
         if supplier_obj is not None and not supplier_obj.is_active:
@@ -450,6 +456,29 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 )
             seen_lines[signature] = index
         return attrs
+
+    def _validate_manual_number(self, attrs, company):
+        """رقم فاتورة الشراء اليدوي: بصلاحية الترحيل، وعلى مسودة، وبلا تكرار.
+
+        الكتابة اليدوية ليست صلاحية جديدة: من يملك ترحيل فواتير الشراء يكتب
+        الرقم، وغيره تُرفض كتابته برسالة صريحة. الفحص هنا مبكر، والحكم النهائي
+        في claim_manual_number عند الترحيل.
+        """
+        manual = (attrs.get("number") or "").strip()
+        attrs["number"] = manual
+        if not manual:
+            return
+        request = self.context.get("request")
+        if not user_has_permission_in_request(request, company, "purchasing", "post"):
+            raise serializers.ValidationError(
+                {"number": "كتابة رقم فاتورة الشراء يدويًا تحتاج صلاحية ترحيل فواتير الشراء."}
+            )
+        if self.instance is not None and self.instance.status != PurchaseInvoice.Status.DRAFT:
+            raise serializers.ValidationError(
+                {"number": "رقم فاتورة شراء صادرة من الترحيل لا يُعدَّل — اعكسها وأصدر غيرها."}
+            )
+        if number_in_use(PurchaseInvoice, company.pk, manual, exclude_pk=getattr(self.instance, "pk", None)):
+            raise serializers.ValidationError({"number": manual_number_error("فاتورة الشراء", manual)})
 
     def create(self, validated_data):
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))

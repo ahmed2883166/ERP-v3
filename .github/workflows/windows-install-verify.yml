@@ -132,15 +132,18 @@ jobs:
         # -Check بيرفض قاعدة مفيهاش جدول نسخ مفعّل، وده صح على جهاز عميل.
         # قاعدة الـCI جديدة، فبنزرع شركة + جدول يومي موعده بعد ساعة (مش متأخر)
         # عشان الفحص يبقى كامل بلا أي فلاج تخطي.
+        # السكربت ملف في .github/ci/seed-backup-schedule.py مش here-string:
+        # terminator الـhere-string لازم يبقى في أول السطر، وده بيقطع block scalar.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:ENV_FILE = (Resolve-Path 'build/package/templates/.env' -ErrorAction SilentlyContinue)
           if (-not $env:ENV_FILE) { $env:ENV_FILE = (Resolve-Path '.env' -ErrorAction SilentlyContinue) }
-          if (-not $env:ENV_FILE) { Write-Error "the installer produced no .env"; exit 1 }
-          $seed = "import datetime; from django.utils import timezone; from core.models import Company, Currency; from backup.models import BackupSchedule; currency = Currency.objects.first() or Currency.objects.create(code='EGP', name_ar='جنيه مصري', name_en='Egyptian Pound', symbol='EGP'); company = Company.objects.first() or Company.objects.create(name='CI Verify Co', currency=currency); when = (timezone.localtime() + datetime.timedelta(hours=1)).time().replace(second=0, microsecond=0); schedule, created = BackupSchedule.objects.get_or_create(company=company, defaults={'frequency': 'daily', 'time_of_day': when, 'is_active': True}); print('backup schedule:', company, when, 'created' if created else 'already present')"
+          if (-not $env:ENV_FILE) { Write-Error "the installer produced no .env — the seed needs the app settings"; exit 1 }
+          $seed = Join-Path $env:GITHUB_WORKSPACE '.github/ci/seed-backup-schedule.py'
+          if (-not (Test-Path -LiteralPath $seed)) { Write-Error "seed script not found: $seed"; exit 1 }
           Push-Location backend
-          try { python manage.py shell -c $seed } finally { Pop-Location }
+          try { Get-Content -LiteralPath $seed -Raw | python manage.py shell } finally { Pop-Location }
           if ($LASTEXITCODE -ne 0) { Write-Error "seeding the backup schedule failed ($LASTEXITCODE)"; exit 1 }
 
       - name: Scheduled tasks check (fails on any problem)
@@ -157,6 +160,7 @@ jobs:
           }
           $env:ENV_FILE = (Resolve-Path 'build/package/templates/.env' -ErrorAction SilentlyContinue)
           if (-not $env:ENV_FILE) { $env:ENV_FILE = (Resolve-Path '.env' -ErrorAction SilentlyContinue) }
+          if (-not $env:ENV_FILE) { Write-Error "no .env found — -Check needs the app settings"; exit 1 }
           powershell -NoProfile -ExecutionPolicy Bypass -File $scheduler -Check
           if ($LASTEXITCODE -ne 0) {
             Write-Error "scheduler -Check exited $LASTEXITCODE"

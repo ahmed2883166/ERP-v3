@@ -19,7 +19,7 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action, log_model_change
-from core.numbering import assign_number, assert_not_before_last_numbered, display_number
+from core.numbering import assign_number, assert_not_before_last_numbered, claim_manual_number, display_number
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
 from retail.tracking import serial_units
@@ -364,6 +364,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     # الرقم يُمنح عند الترحيل، بلا حارس ترتيب تاريخ: فاتورة المورّد تصل
     # متأخرة وبحمل تاريخها الحقيقي، ومنع ترحيلها لأن قيدًا أحدث سبقها
     # يخالف واقع المستند.
+    # رقم كتبه المستخدم بيده يُثبَّت هنا: فحص تكراره في الشركة لنفس نوع
+    # المستند وتقديم العدّاد عليه حتى لا يصطدم الرقم التلقائي التالي به.
+    claim_manual_number(invoice, "purchase_invoice_counter", "PI", label="فاتورة الشراء")
     assign_number(invoice, "purchase_invoice_counter", "PI")
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate

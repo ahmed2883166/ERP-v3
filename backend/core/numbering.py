@@ -4,6 +4,11 @@
 (أو أول انتقال من المسودة للمستندات التي لا ترحيل لها). فلا يتسرب رقم
 لمستند لم يُعتمد، ولا يُحجز تسلسل لمسودة تُحذف.
 
+الرقم اليدوي (قرار المالك ١٨/١٢/٢٠٢٦ — فاتورة البيع والشراء فقط):
+المستخدم يكتب رقم المستند بنفسه في المسودة، ويُثبَّت عند الترحيل بعد
+فحص تكراره في الشركة لنفس نوع المستند، ويُقدَّم العدّاد عليه فلا يصطدم
+الرقم التلقائي التالي برقم يدوي عالٍ.
+
 قواعد ملزمة:
 - المسودة تحمل رقمًا فارغًا ``""`` (لا NULL)؛ الفهرس الجزئي
   ``UniqueConstraint(condition=~Q(number=""))`` يحمي التسلسل ويسمح
@@ -25,6 +30,10 @@ from .services import next_number
 from core.dates_ar import fmt_date_ar
 
 DRAFT_LABEL = "مسودة"
+
+# أقصى عدد أرقام متتالية محجوزة يُتجاوزها الترقيم التلقائي قبل أن يُعلن
+# الفشل بدل أن يدور بلا نهاية.
+NUMBER_SKIP_LIMIT = 1000
 
 
 def display_number(obj) -> str:
@@ -60,17 +69,33 @@ def assign_number(instance, counter_field: str, prefix: str, *, field: str = "nu
     current = (getattr(instance, field, "") or "").strip()
     if current:
         return current
-    _seed_counter(instance.company, counter_field, prefix, type(instance), field)
-    number = next_number(instance.company, counter_field, prefix)
+    model = type(instance)
+    _seed_counter(instance.company, counter_field, prefix, model, field)
+    # الرقم التلقائي لا يُمنح لمستندين: رقم يحمله مستند قائم (رقم يدوي في
+    # مسودة، أو رقم قديم بلا عدّاد) يُتجاوز بدل أن يصطدم بقيد التفرّد عند
+    # الحفظ — والعدّاد يكمل بعد الرقم اليدوي بدل أن ينكسر عنده.
+    for _attempt in range(NUMBER_SKIP_LIMIT):
+        number = next_number(instance.company, counter_field, prefix)
+        if not number_in_use(model, instance.company_id, number, field=field, exclude_pk=instance.pk):
+            break
+    else:
+        raise ValueError(f"تعذّر منح {prefix} رقمًا جديدًا: {NUMBER_SKIP_LIMIT} رقمًا متتاليًا كلها محجوزة لمستندات قائمة.")
     setattr(instance, field, number)
     return number
 
 
-def assert_not_before_last_numbered(company, model, date_field: str, value, *, label: str, exclude_pk=None) -> None:
+def assert_not_before_last_numbered(
+    company, model, date_field: str, value, *, label: str, exclude_pk=None, extra_filter=None
+) -> None:
     """يمنع ترحيل مستند بتاريخ أقدم من آخر مستند مُرقَّم من النوع نفسه.
 
     آخر مستند مُرقَّم = مستند له رقم (خارج المسودة). الرسالة تذكر أقدم
     تاريخ مسموح صراحةً، فلا يخمّن المستخدم.
+
+    ``extra_filter`` (Q اختياري) يحصر المقارنة في المستندات التي أُرقّمت
+    فعلًا بالترحيل. المستندات التي صار لها رقم يدوي وهي ما زالت مسودة لا
+    تُثقل الحارس: رقم مكتوب في مسودة لم يُرحَّل بعد لا يمنع ترحيل مستند
+    أقدم، وإلا رُفضت فاتورة قديمة بسبب مسودة لم تُعتمد بعد.
     """
     if value is None:
         return
@@ -80,6 +105,8 @@ def assert_not_before_last_numbered(company, model, date_field: str, value, *, l
         .exclude(**{f"{date_field}": None})
     )
     qs = qs.exclude(number="")
+    if extra_filter is not None:
+        qs = qs.filter(extra_filter)
     if exclude_pk is not None:
         qs = qs.exclude(pk=exclude_pk)
     last = qs.order_by(f"-{date_field}").values_list(date_field, flat=True).first()
@@ -88,6 +115,69 @@ def assert_not_before_last_numbered(company, model, date_field: str, value, *, l
             f"لا يمكن ترحيل {label} بتاريخ {fmt_date_ar(value)} — آخر مستند مرحّل من النوع نفسه بتاريخ {fmt_date_ar(last)}. "
             f"أقدم تاريخ مسموح: {fmt_date_ar(last)}."
         )
+
+
+def manual_number_error(label: str, number: str) -> str:
+    """رسالة رفض الرقم اليدوي المكرر — تسمّي الرقم وتقول البديل."""
+    return (
+        f"رقم {label} «{number}» مستخدم بالفعل لمستند آخر من النوع نفسه في هذه الشركة — "
+        "اكتب رقمًا غيره أو اترك الخانة فارغة ليأخذ الرقم التالي تلقائيًا عند الترحيل."
+    )
+
+
+def number_in_use(model, company_id, number, *, field: str = "number", exclude_pk=None) -> bool:
+    """هل الرقم مأخوذ في الشركة لنفس نوع المستند؟ (بلا حساسية لحالة الحروف)
+
+    نوع المستند = الموديل نفسه: لكل نوع عدّاده وبادئته، فرقم فاتورة بيع
+    لا يتعارض مع رقم فاتورة شراء. المقارنة بلا حساسية للحالة لأن
+    «INV-00007» و«inv-00007» رقم واحد في نظر من يقرأ المستند.
+    """
+    value = (number or "").strip()
+    if not value:
+        return False
+    qs = model.objects.filter(company_id=company_id, **{f"{field}__iexact": value})
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.exists()
+
+
+def _lock_counter(company, counter_field: str, prefix: str, model, field: str = "number"):
+    """صف العدّاد مقفولًا، مبذورًا من أعلى رقم موجود إن لم يكن له صف بعد."""
+    from .models import Sequence
+
+    _seed_counter(company, counter_field, prefix, model, field)
+    return Sequence.objects.select_for_update().filter(company_id=company.pk, doc_type=counter_field).first()
+
+
+@transaction.atomic
+def claim_manual_number(
+    instance, counter_field: str, prefix: str, *, field: str = "number", label: str = "المستند"
+) -> str:
+    """يثبّت الرقم اليدوي المكتوب قبل الترحيل: يرفض المكرر ويقدّم العدّاد عليه.
+
+    الرقم يبقى كما كتبه المستخدم (لا يُعاد تنسيقه إلى صيغة البادئة)، والفحص
+    هنا هو الحكم النهائي لأن الترحيل هو لحظة ثبوت الرقم. العدّاد يُقدَّم
+    إلى قيمة الرقم إن كان على صيغة «البادئة-أرقام»، فلا يصطدم الرقم التلقائي
+    التالي برقم يدوي عالٍ: بعد INV-00500 يصير التالي INV-00501.
+    """
+    current = (getattr(instance, field, "") or "").strip()
+    if not current:
+        return ""
+    setattr(instance, field, current)
+    model = type(instance)
+    # قفل العدّاد قبل الفحص: ترحيلان متزامنان بنفس الرقم اليدوي يتسلسلان،
+    # فيرى الثاني رقم الأول بعد ثبوته ويرفضه برسالة عربية، لا بخطأ قاعدة
+    # بيانات من قيد التفرّد.
+    sequence = _lock_counter(instance.company, counter_field, prefix, model, field)
+    if number_in_use(model, instance.company_id, current, field=field, exclude_pk=instance.pk):
+        raise ValueError(manual_number_error(label, current))
+    match = re.match(rf"^{re.escape(prefix)}-(\d+)$", current)
+    if match and sequence is not None:
+        value = int(match.group(1))
+        if sequence.value < value:
+            sequence.value = value
+            sequence.save(update_fields=["value"])
+    return current
 
 
 # --- أسماء متوافقة مع استدعاءات الموديولات التي سبقت التوحيد -------------

@@ -40,6 +40,8 @@ from .models import Product, Stock, StockCostLayer, StockMovement
 
 CENT = Decimal("0.01")
 COST4 = Decimal("0.0001")
+# دقة المتوسط المحفوظ (L-040): 8 منازل — التقريب للقرش عند الترحيل فقط.
+COST8 = Decimal("0.00000001")
 
 # قيمة حارسة داخلية: «بلا مخزن قصدًا» (الصف القديم NULL) — مختلفة
 # عن None التي تعني «المخزن الافتراضي للفرع». تُستخدم عند إعادة
@@ -676,9 +678,13 @@ def receive_stock(
     elif method == "AVG":
         old_qty = stock.quantity
         old_avg = _avg_unit_cost(stock, product) if old_qty > 0 else Decimal("0")
+        # قيمة الاستلام بالقرش كما تُرحَّل إلى 1200 — لا حاصل الضرب الخام:
+        # بناء المتوسط على قيمة غير مرحّلة كان يترك فرق كسر قرش لكل
+        # استلام يتراكم في قيمة المخزون (L-040).
+        receipt_value = (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         if old_qty + quantity > 0:
-            stock.average_cost = ((old_qty * old_avg + quantity * unit_cost) / (old_qty + quantity)).quantize(
-                COST4, rounding=ROUND_HALF_UP
+            stock.average_cost = ((old_qty * old_avg + receipt_value) / (old_qty + quantity)).quantize(
+                COST8, rounding=ROUND_HALF_UP
             )
         stock.average_cost_initialized = True
     elif method == "STD":
@@ -850,8 +856,21 @@ def _consume_detail(
         total = quantity * unit
 
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
+    if method == "AVG":
+        # المتوسط يُعاد اشتقاقه من القيمة المتبقية بعد خصم تكلفة الصرف
+        # المُرحَّلة بالقرش — لا يُترك ثابتًا: تركه كان يجعل قيمة المخزون
+        # المتبقي تختلف عن (الداخل − المصروف) بكسور القرش المتراكمة (L-040).
+        remaining_qty = stock.quantity - quantity
+        remaining_value = stock.quantity * _avg_unit_cost(stock, product) - total
+        if remaining_qty > 0:
+            stock.average_cost = (max(remaining_value, Decimal("0")) / remaining_qty).quantize(
+                COST8, rounding=ROUND_HALF_UP
+            )
+        else:
+            stock.average_cost = Decimal("0")
+        stock.average_cost_initialized = True
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity"])
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
     avg_unit = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
     _log_movement(
         company=company,
@@ -1068,7 +1087,7 @@ def consume_stock_at_cost(
         if remaining_qty > 0:
             if remaining_value < 0:
                 raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) تتجاوز قيمة رصيده — راجع بيانات التشغيلة.")
-            stock.average_cost = (remaining_value / remaining_qty).quantize(COST4, rounding=ROUND_HALF_UP)
+            stock.average_cost = (remaining_value / remaining_qty).quantize(COST8, rounding=ROUND_HALF_UP)
         elif remaining_value.quantize(CENT, rounding=ROUND_HALF_UP) != 0:
             raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) لا تتسق مع قيمة رصيده — راجع بيانات التشغيلة.")
         else:
@@ -1536,7 +1555,7 @@ def transfer_stock(
         qty = Decimal(str(quantity))
         if old_qty + qty > 0:
             dest_stock.average_cost = ((old_qty * old_avg + qty * avg_unit) / (old_qty + qty)).quantize(
-                COST4, rounding=ROUND_HALF_UP
+                COST8, rounding=ROUND_HALF_UP
             )
         dest_stock.average_cost_initialized = True
     dest_stock.quantity += Decimal(str(quantity))
@@ -1713,7 +1732,7 @@ def remove_receipt_layers(
                     f"الحالية ({(old_qty * old_avg).quantize(CENT, rounding=ROUND_HALF_UP)}) — لا يمكن السحب بتكلفة الاستلام الأصلية."
                 )
             if new_qty > 0 and old_qty > 0:
-                stock.average_cost = ((old_qty * old_avg - total) / new_qty).quantize(COST4, rounding=ROUND_HALF_UP)
+                stock.average_cost = ((old_qty * old_avg - total) / new_qty).quantize(COST8, rounding=ROUND_HALF_UP)
                 if stock.average_cost < 0:
                     stock.average_cost = Decimal("0")
     stock.quantity -= quantity

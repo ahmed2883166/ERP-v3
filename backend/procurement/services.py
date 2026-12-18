@@ -14,7 +14,7 @@ from audit.services import log_action
 from core.numbering import assign_number, assert_not_before_last_numbered
 from core.services import assert_not_self_approval, next_number
 from purchasing.services import compute_totals
-from retail.costing import resolve_cost_method
+from retail.costing import COST8, resolve_cost_method
 from treasury.services import post_treasury_transaction
 
 from .models import (
@@ -433,7 +433,7 @@ def compute_landed_allocations(doc) -> list:
                     old_avg = _avg_unit_cost(stock, product) if stock is not None else Decimal("0")
                 if stock is not None and stock.quantity > 0:
                     new_avg = ((stock.quantity * old_avg + unit_extra * remaining) / stock.quantity).quantize(
-                        COST4, rounding=ROUND_HALF_UP
+                        COST8, rounding=ROUND_HALF_UP
                     )
                 else:
                     new_avg = old_avg
@@ -737,7 +737,7 @@ def reverse_landed_cost(doc, user=None):
                 # نفس القاعدة على المتوسط: طرح نصيب المستند لا إعادة
                 # المتوسط القديم المطلق (يلو يمسح تعديلاً لاحقاً).
                 delta = alloc.new_unit_cost - alloc.old_unit_cost
-                stock.average_cost = max(Decimal("0"), stock.average_cost - delta).quantize(Decimal("0.0001"))
+                stock.average_cost = max(Decimal("0"), stock.average_cost - delta).quantize(COST8)
                 stock.average_cost_initialized = True
                 stock.save(update_fields=["average_cost", "average_cost_initialized"])
         if alloc.batch_number and alloc.batch_unit_delta:

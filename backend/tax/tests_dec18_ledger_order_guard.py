@@ -188,7 +188,8 @@ class VatOrderGuardTests(TestCase):
             submit_vat_return(mar, user=self.user)
 
     def test_guard_query_count(self):
-        """الحارس قراءتان ثابتتان: سطور 2100 + تواريخ العكس."""
+        """الحارس ٤ قراءات ثابتة: المُقدَّم، سطور 2100، تواريخ العكس، ونوع
+        مصدر القيود المعكوسة. العدد لا ينمو مع حجم الدفتر."""
         self._entry(Decimal("1400"), datetime.date(2026, 1, 20))
         feb = create_vat_return(self.company, FEB[0], FEB[1], user=self.user)
         from django.db import connection

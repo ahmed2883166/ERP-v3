@@ -1403,6 +1403,28 @@ def _allocation_items(raw_items, model, company, owner):
     return items
 
 
+class PartialDeductionConfirmationRequired(Exception):
+    """سقف المستحق لا يكفي كل الخصومات — يحتاج تأكيدًا صريحًا للخصم الجزئي.
+
+    ليس ValueError عمدًا: ValueError يُترجم 400 نصيًا فيضيع الهيكل، والواجهة
+    تحتاج قائمة البنود الناقصة ومبالغها لتعرضها في نافذة تأكيد وتعيد الطلب
+    مع العلم. يصل إلى معالج الاستثناءات الموحد فيرجع 409 بكود
+    ``partial_deduction_confirmation_required`` وقائمة النقص.
+    """
+
+    code = "partial_deduction_confirmation_required"
+
+    def __init__(self, shortfalls):
+        self.shortfalls = shortfalls
+        self.warnings = shortfalls
+        parts = [f"{item['name']}: مطلوب {item['requested']} والمطبق {item['applied']}" for item in shortfalls]
+        super().__init__(
+            "المستحق المتاح لا يكفي كل الخصومات المطلوبة — "
+            + "، ".join(parts)
+            + ". هل تُرحَّل التسوية بالخصم الجزئي ويبقى الباقي رصيدًا؟"
+        )
+
+
 @transaction.atomic
 def create_owner_settlement(
     *,
@@ -1417,8 +1439,21 @@ def create_owner_settlement(
     advance_items=None,
     notes="",
     actor=None,
+    allow_partial_deductions=False,
+    deduction_priority=None,
 ):
-    """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي."""
+    """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي.
+
+    سقف المستحق كان يقتطع الخصومات صامتًا بأولوية ثابتة (مطالبات ← عهد ←
+    دفعات) والباقي يبقى رصيدًا بلا إخبار أحد: التسوية تُرحَّل بمبالغ أقل من
+    المطلوب ويظن المستخدم أنها خُصمت كلها. الآن: أي بند لم يُخصم كاملًا
+    يوقف الترحيل بقائمة (المطلوب/المطبق/غير المطبق) بأسماء البنود، ولا يمرّ
+    إلا بتأكيد صريح (allow_partial_deductions أو ترويسة
+    X-Confirm-Partial-Deductions من نافذة التأكيد في الشاشة)، والترتيب
+    المختار يُسجَّل في التدقيق لأن ترتيبين مختلفين يوزّعان مبالغ مختلفة.
+    مرجع النقص الدائم هو تفاصيل السجل التدقيقي (`shortfalls`)، لأن
+    `deduction_shortfalls` على الاستجابة مؤقت ويضيع لو قُرئ المستند تاني.
+    """
     settlement_date = assert_not_future(settlement_date or timezone.localdate(), label="تاريخ تسوية صاحب العربية")
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
@@ -1490,15 +1525,52 @@ def create_owner_settlement(
     available = money(gross - withholding - owner_extras)
     if available < 0:
         raise ValueError("الاحتجاز ومصروفات صاحب العربية أكبر من مستحقه — راجع البوالص قبل التسوية.")
+    # أولوية الخصم: افتراضيًا مطالبات ← عهد ← دفعات، وقابلة للاختيار الصريح
+    # (ترتيب كامل للنطاقات الثلاثة بلا تكرار أو نقص).
+    order = ("claims", "custodies", "advances")
+    if deduction_priority is not None:
+        chosen = tuple(str(key).strip() for key in deduction_priority)
+        if sorted(chosen) != sorted(order):
+            raise ValueError("ترتيب أولوية الخصم يجب أن يشمل المطالبات والعهد والدفعات مرة واحدة لكل نوع.")
+        order = chosen
+    # التكرار مرفوض قبل هنا في _allocation_items، فكل بند يظهر مرة واحدة.
+    items_by_key = {"claims": claims, "custodies": custodies, "advances": advances}
     # تطبيق الخصومات المطلوبة حتى حد المستحق؛ الباقي يبقى رصيدًا صريحًا.
     applied = {"claims": [], "custodies": [], "advances": []}
     remaining_available = available
-    for key, items in (("claims", claims), ("custodies", custodies), ("advances", advances)):
-        for obj, requested in items:
+    for key in order:
+        for obj, requested in items_by_key[key]:
             amount = min(requested, remaining_available)
             if amount > 0:
                 applied[key].append((obj, money(amount)))
                 remaining_available = money(remaining_available - amount)
+
+    # بند لم يُخصم كاملًا: يُبلَّغ باسمه صراحةً لا صامتًا.
+    def _label(key, obj):
+        if key == "claims":
+            return obj.reason.strip() or f"مطالبة #{obj.pk}"
+        if key == "custodies":
+            return f"عهدة سائق {obj.driver.name} (#{obj.pk})"
+        return f"دفعة مقدمة (#{obj.pk})"
+
+    shortfalls = []
+    for key in order:
+        applied_map = {obj.pk: amount for obj, amount in applied[key]}
+        for obj, requested in items_by_key[key]:
+            got = applied_map.get(obj.pk, ZERO)
+            if got < requested:
+                shortfalls.append(
+                    {
+                        "kind": key,
+                        "id": obj.pk,
+                        "name": _label(key, obj),
+                        "requested": str(money(requested)),
+                        "applied": str(money(got)),
+                        "unapplied": str(money(requested - got)),
+                    }
+                )
+    if shortfalls and not allow_partial_deductions:
+        raise PartialDeductionConfirmationRequired(shortfalls)
     claims_total = sum((a for _o, a in applied["claims"]), ZERO)
     custody_total = sum((a for _o, a in applied["custodies"]), ZERO)
     advances_total = sum((a for _o, a in applied["advances"]), ZERO)
@@ -1621,6 +1693,7 @@ def create_owner_settlement(
             created_by=actor,
         )
         settlement.save(update_fields=["treasury_transaction", "updated_at"])
+    settlement.deduction_shortfalls = shortfalls
     _log(
         actor,
         company,
@@ -1628,7 +1701,15 @@ def create_owner_settlement(
         "owner_settlement",
         settlement,
         settlement.number,
-        {"owner": owner.pk, "waybills": ids, "net_paid": str(net_paid)},
+        {
+            "owner": owner.pk,
+            "waybills": ids,
+            "net_paid": str(net_paid),
+            # الترتيب المختار جزء من أثر التسوية: ترتيبان مختلفان يوزّعان
+            # المبالغ المتاحة على بنود مختلفة.
+            "deduction_priority": list(order),
+            "shortfalls": shortfalls,
+        },
     )
     return settlement
 

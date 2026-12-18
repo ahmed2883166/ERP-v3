@@ -1552,6 +1552,19 @@ class OwnerSettlementCreateSerializer(CompanyScopedRelatedFieldsMixin, serialize
     custodies = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
     advances = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+    # سقف الخصم: ما لم يُخصم كاملًا يُبلَّغ صراحةً؛ ولا يمرّ ترحيل بمبالغ
+    # أقل من المطلوب إلا بتأكيد صريح. والترتيب اختياري (كامل بلا تكرار).
+    allow_partial_deductions = serializers.BooleanField(required=False, allow_null=True, default=None)
+    deduction_priority = serializers.ListField(
+        child=serializers.ChoiceField(choices=["claims", "custodies", "advances"]),
+        required=False,
+        allow_empty=False,
+    )
+
+    def validate_deduction_priority(self, value):
+        if sorted(value) != sorted({"claims", "custodies", "advances"}):
+            raise serializers.ValidationError("ترتيب الأولوية يشمل المطالبات والعهد والدفعات مرة واحدة لكل نوع.")
+        return value
 
     def validate_waybill_ids(self, value):
         if not value:

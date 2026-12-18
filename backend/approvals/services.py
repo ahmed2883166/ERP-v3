@@ -741,6 +741,40 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
 
 
 @transaction.atomic
+def cancel_approval_request(req: FinancialApprovalRequest, *, user=None, reason=""):
+    """إلغاء طلب معلّق — منشئه أو معتمِد يملك approvals:approve، بسبب مسجّل.
+
+    طلب PENDING لا يُلغى ولا ينتهي كان يحبس مستنده للأبد إن غاب المدير
+    (لا اعتماد ولا رفض ولا تعديل). الإلغاء لا يمحو الأثر: الحالة
+    CANCELLED والسبب في سجل التدقيق، وإعادة الطلب ممكنة برقم جديد.
+    """
+    original = req
+    req = _lock_approval_request(req)
+    if req.status != FinancialApprovalRequest.Status.PENDING:
+        raise ValueError("لا يمكن إلغاء طلب ليس بانتظار الاعتماد.")
+    actor_id = getattr(user, "pk", None)
+    is_creator = req.requested_by_id is not None and req.requested_by_id == actor_id
+    if not is_creator:
+        _require_approver(user, req.company)
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب الإلغاء مطلوب.")
+    req.status = FinancialApprovalRequest.Status.CANCELLED
+    req.rejection_reason = reason[:500]
+    req.save(update_fields=["status", "rejection_reason"])
+    log_action(
+        user=user,
+        company=req.company,
+        action="cancel",
+        resource_type="financial_approval_request",
+        object_id=req.pk,
+        label=req.document_number,
+        details={"reason": req.rejection_reason, "by_creator": is_creator},
+    )
+    _sync_request(original, req)
+    return req
+
+
 def reject_approval_request(req: FinancialApprovalRequest, *, user=None, reason=""):
     """رفض طلب بانتظار الاعتماد — سبب الرفض إلزامي ويظهر للطالب."""
     original = req

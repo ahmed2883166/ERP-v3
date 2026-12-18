@@ -14,6 +14,7 @@ from .serializers import (
 )
 from .services import (
     approval_branch_q,
+    cancel_approval_request,
     approval_request_snapshot,
     approve_approval_request,
     create_approval_request,
@@ -102,6 +103,9 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         "submit": CREATE,
         "approve": APPROVE,
         "reject": APPROVE,
+        # الإلغاء متاح للمنشئ أيضًا: صلاحية العرض تكفي، والحارس في الخدمة
+        # (منشئ الطلب أو معتمِد يملك approvals:approve).
+        "cancel": VIEW,
     }
 
     def get_queryset(self):
@@ -218,6 +222,16 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         req = self.get_object()
         try:
             approve_approval_request(req, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(req).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء طلب معلّق — منشئه أو معتمِد، بسبب مسجّل في التدقيق."""
+        req = self.get_object()
+        try:
+            cancel_approval_request(req, user=request.user, reason=request.data.get("reason", ""))
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(req).data)

@@ -104,6 +104,11 @@ class FinancialApprovalRequest(models.Model):
         PENDING = "PENDING", "بانتظار الاعتماد"
         APPROVED = "APPROVED", "معتمد"
         REJECTED = "REJECTED", "مرفوض"
+        # ملغى بيد منشئه أو معتمِد: طلب معلّق لا يُلغى كان يحبس المستند
+        # للأبد إن غاب المدير.
+        CANCELLED = "CANCELLED", "ملغى"
+        # منتهي: انقضت مدة صلاحية الاعتماد (انظر APPROVAL_VALIDITY_DAYS).
+        EXPIRED = "EXPIRED", "منتهي"
 
     company = models.ForeignKey(
         "core.Company",

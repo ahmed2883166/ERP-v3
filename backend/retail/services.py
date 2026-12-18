@@ -454,27 +454,38 @@ def sales_return_ar_amount(sales_return) -> Decimal:
 
 
 def _sales_return_cash_refund_room(company, sales_return) -> Decimal:
-    """سقف الرد النقدي: ما حُصّل على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
+    """سقف الرد النقدي: ما حُصّل **نقدًا** على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
 
-    "محصّل" = الدفعات المباشرة + تخصيصات الإيصالات + تخصيصات الدفعات
-    المقدمة، بسقف مستحق الفاتورة الأصلي (صافي خصم المنبع). بلا هذا
-    السقف كان رد فاتورة آجلة لم تُحصّل يخرج نقدًا ويترك 1100 مدينًا
-    بالثمن كاملًا.
+    "محصّل نقدًا" = الدفعات النقدية + تخصيصات الإيصالات النقدية +
+    تخصيصات الدفعات المقدمة النقدية، بسقف مستحق الفاتورة الأصلي (صافي
+    خصم المنبع). بلا هذا السقف كان رد فاتورة آجلة لم تُحصّل يخرج نقدًا
+    ويترك 1100 مدينًا بالثمن كاملًا.
+
+    النقدية وحدها تُوسّع السقف: فاتورة 400 نقدي + 600 بنك كان مرتجعها
+    يُردّ 1,000 كاش من الدرج — نقد لم يدخل الدرج قط. الجزء البنكي يبقى
+    رصيدًا دائنًا للعميل يخصم 1100، أو يُردّ من البنك بمستند رد.
     """
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
+
+    from treasury.models import TreasuryAccount
 
     invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
     if invoice is None:
         return Decimal("0")
     owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
-    direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
+    cash_kind = TreasuryAccount.Kind.CASH
+    direct = SalesPayment.objects.filter(invoice=invoice, treasury_account__kind=cash_kind).aggregate(
+        total=Sum("amount")
+    )["total"] or Decimal("0")
+    stored = ReceiptAllocation.objects.filter(invoice=invoice, receipt__treasury_account__kind=cash_kind).filter(
         effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
-        effective_linked_journal_q("journal_entry")
-    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    advances = CustomerAdvanceAllocation.objects.filter(
+        invoice=invoice, advance__treasury_account__kind=cash_kind
+    ).filter(effective_linked_journal_q("journal_entry")).aggregate(
+        total=Sum(Coalesce(F("settled_base"), F("amount")))
+    )["total"] or Decimal("0")
     collected = min(owed, direct + stored + advances)
     # ردود نقدية سابقة على نفس الفاتورة تستهلك السقف (وإلا تكرر الرد).
     already_refunded = SalesReturn.objects.filter(
@@ -3867,9 +3878,11 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         refund_account = get_account(company, "1100")
     else:
         raise ValueError("المرتجع يحتاج عميلًا أو حساب خزينة لرد المبلغ.")
-    # الرد النقدي لا يتجاوز ما حُصّل على الفاتورة: الباقي رصيد مدين يخفّض
-    # 1100. فاتورة آجلة لم تُحصّل + مرتجع نقدي كامل كانت تُخرج النقد من
-    # الخزينة وتُبقي 1100 مدينًا بالثمن — العميل مطالب به والشركة ردّته.
+    # الرد النقدي لا يتجاوز ما حُصّل نقدًا على الفاتورة: الباقي رصيد مدين
+    # يخفّض 1100. فاتورة آجلة لم تُحصّل + مرتجع نقدي كامل كانت تُخرج النقد
+    # من الخزينة وتُبقي 1100 مدينًا بالثمن — العميل مطالب به والشركة ردّته.
+    # والتحصيل البنكي لا يُردّ من الدرج: فاتورة مختلطة (نقدي + بنك) كان
+    # مرتجعها يُردّ كله كاش ولو لم يدخل الدرج إلا جزء منه.
     cash_refund = Decimal("0")
     if sales_return.treasury_account is not None and ar_decrease > 0:
         cash_refund = min(ar_decrease, _sales_return_cash_refund_room(company, sales_return))

@@ -20,8 +20,11 @@ from retail.models import Product
 
 
 class CreateScreensAcceptCompanyEchoTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
@@ -149,8 +152,11 @@ class OptionalTextFieldsAcceptNullTests(TestCase):
     عند الحفظ. الحقول المطلوبة تبقى مرفوضة.
     """
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

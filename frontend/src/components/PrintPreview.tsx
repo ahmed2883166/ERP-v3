@@ -53,7 +53,8 @@ export type PrintDocType =
   | "purchase_price_variance"
   | "top_suppliers"
   | "subcontractor_payables"
-  | "stock_ledger";
+  | "stock_ledger"
+  | "cartrade_profitability";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -85,6 +86,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   top_suppliers: "أكبر الموردين إنفاقًا",
   subcontractor_payables: "التزامات مقاولي الباطن",
   stock_ledger: "دفتر حركة المخزون",
+  cartrade_profitability: "ربحية العربيات",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
   general_ledger: "دفتر الأستاذ العام",

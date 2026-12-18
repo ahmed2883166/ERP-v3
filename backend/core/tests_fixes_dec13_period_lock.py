@@ -21,12 +21,17 @@ from retail.tests import make_approver, make_company
 
 
 class PeriodLockTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.fy = create_fiscal_year(cls.company, 2024)
+        cls.period = cls.fy.periods.get(start_date=datetime.date(2024, 3, 1))
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.fy = create_fiscal_year(self.company, 2024)
-        self.period = self.fy.periods.get(start_date=datetime.date(2024, 3, 1))
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.period.refresh_from_db()
 
     def _post_entry(self, day):
         return post_journal(

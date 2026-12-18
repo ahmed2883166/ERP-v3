@@ -1,0 +1,275 @@
+import { useState } from "react";
+import { apiDownload, apiGet, apiPost, apiUploadForm } from "../../api";
+import { Card, ErrorBox, Loading, Notice, PageHeader, useLoad } from "../../components/ui";
+import { useAuth } from "../../auth";
+import { Button } from "../../components/Button";
+import { fmtDateTimeDMY } from "../../dates";
+
+/** صف نسخة شركة كما يعيده /api/backup/company-backups/. */
+type CompanyBackupRow = {
+  id: number;
+  filename: string;
+  size_bytes: number;
+  size_display: string;
+  rows_count: number;
+  files_count: number;
+  status: "OK" | "FAILED";
+  status_display: string;
+  error: string;
+  created_by_name: string;
+  created_at: string;
+  restored_at: string | null;
+  download_url: string;
+};
+
+type RestoreReport = {
+  company_id: number;
+  company: string;
+  tables: number;
+  rows: number;
+  files: number;
+};
+
+/**
+ * نسخة احتياطية لشركة واحدة — مستقلة عن النسخة الكاملة.
+ *
+ * النسخة تحتوي بيانات الشركة الحالية وحدها (ومرفقاتها)، ولا تُنزّل أو
+ * تُسترجع إلا بصلاحية إدارية على مستوى الشركة كلها. الاسترجاع الافتراضي
+ * ينشئ شركة **جديدة** ولا يمس الشركة الحالية؛ وزر الاسترجاع لا يعمل قبل
+ * أن يكتب المستخدم اسم الشركة حرفيًا — نقرة واحدة لا تُنشئ شركة.
+ */
+export default function CompanyBackups() {
+  const { user } = useAuth();
+  const list = useLoad(() => apiGet<{ results: CompanyBackupRow[] }>("/backup/company-backups/"), []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<CompanyBackupRow | null>(null);
+  const [confirmText, setConfirmText] = useState("");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadConfirm, setUploadConfirm] = useState("");
+
+  const rows = list.data?.results ?? [];
+  // اسم الشركة الحالية: التأكيد كتابةً لا نقرة — نقرة واحدة لا تُنشئ شركة.
+  const expected =
+    (typeof user?.company === "object" && user.company ? (user.company.name ?? "") : "") || "اسم الشركة";
+
+  async function backupNow() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const record = await apiPost<CompanyBackupRow>("/backup/company-backups/", {});
+      await apiDownload(`/backup/company-backups/${record.id}/download/`, record.filename);
+      setNotice(`تم إنشاء النسخة وتنزيلها: ${record.filename} (${record.size_display})`);
+      list.retry();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "فشل إنشاء النسخة");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function download(row: CompanyBackupRow) {
+    setError(null);
+    try {
+      await apiDownload(`/backup/company-backups/${row.id}/download/`, row.filename);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "فشل تنزيل الملف");
+    }
+  }
+
+  async function confirmRestore() {
+    if (!restoring || confirmText.trim() !== expected) {
+      setError("اكتب اسم الشركة كما هو للتأكيد.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const report = await apiPost<RestoreReport>(`/backup/company-backups/${restoring.id}/restore/`, {
+        target: "new",
+      });
+      setNotice(`تم الاسترجاع إلى شركة جديدة: ${report.company} — ${report.rows} صفًا في ${report.tables} جدولًا.`);
+      setRestoring(null);
+      setConfirmText("");
+      list.retry();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "فشل الاسترجاع");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function uploadRestore() {
+    if (!uploadFile) {
+      setError("اختر ملف نسخة أولًا.");
+      return;
+    }
+    if (uploadConfirm.trim() !== expected) {
+      setError("اكتب اسم الشركة كما هو للتأكيد.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const form = new FormData();
+    form.append("file", uploadFile);
+    form.append("target", "new");
+    try {
+      const report = await apiUploadForm<RestoreReport>("/backup/company-backups/upload-restore/", form);
+      setNotice(`تم استرجاع الملف إلى شركة جديدة: ${report.company} — ${report.rows} صفًا.`);
+      setUploadFile(null);
+      setUploadConfirm("");
+      list.retry();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : "فشل استرجاع الملف");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="نسخة احتياطية للشركة"
+        subtitle="نسخة مستقلة تحتوي بيانات شركتك وحدها — تُسترجع إلى شركة جديدة دون المساس بالشركة الحالية."
+      />
+      {error && <ErrorBox message={error} />}
+      {notice && (
+        <div className="alert alert-success" role="status">
+          {notice}
+        </div>
+      )}
+
+      <Card title="نسخة جديدة">
+        <p className="muted">
+          تشمل بيانات الشركة ومرفقاتها وإعداداتها، بلا أي كلمات مرور أو توكنات. الملف يُحفظ على الخادم
+          ويُنزّل إلى جهازك.
+        </p>
+        <Button onClick={backupNow} disabled={busy}>
+          {busy ? "جارٍ التنفيذ…" : "نسخة احتياطية الآن"}
+        </Button>
+      </Card>
+
+      <Card title="النسخ السابقة">
+        {list.loading && <Loading />}
+        {!list.loading && rows.length === 0 && <p className="muted">لا توجد نسخ محفوظة بعد.</p>}
+        {rows.length > 0 && (
+          <table className="table">
+            <thead>
+              <tr>
+                <th>الملف</th>
+                <th>التاريخ</th>
+                <th>الحجم</th>
+                <th>الصفوف</th>
+                <th>المرفقات</th>
+                <th>أنشأها</th>
+                <th>الحالة</th>
+                <th>إجراءات</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id}>
+                  <td className="text-nowrap" dir="ltr">
+                    {row.filename}
+                  </td>
+                  <td>{fmtDateTimeDMY(row.created_at)}</td>
+                  <td>{row.size_display}</td>
+                  <td>{row.rows_count.toLocaleString("ar-EG")}</td>
+                  <td>{row.files_count}</td>
+                  <td>{row.created_by_name || "—"}</td>
+                  <td>
+                    {row.status === "OK" ? (
+                      row.status_display
+                    ) : (
+                      <span title={row.error}>{row.status_display}</span>
+                    )}
+                  </td>
+                  <td>
+                    <Button variant="secondary" onClick={() => download(row)} disabled={busy || row.status !== "OK"}>
+                      تنزيل
+                    </Button>{" "}
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setRestoring(row);
+                        setConfirmText("");
+                        setError(null);
+                        setNotice(null);
+                      }}
+                      disabled={busy || row.status !== "OK"}
+                    >
+                      استرجاع
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+
+      {restoring && (
+        <Card title="تأكيد الاسترجاع">
+          <Notice tone="warning">
+            سيُنشأ <strong>شركة جديدة</strong> من النسخة «{restoring.filename}». الشركة الحالية وبياناتها
+            لا تتغير. كلمات المرور لا تُنقل، فيضبط المستخدمون المسترجعون كلمات مرورهم.
+          </Notice>
+          <label className="field">
+            <span>
+              اكتب <strong>{expected}</strong> للتأكيد
+            </span>
+            <input
+              className="input"
+              value={confirmText}
+              onChange={(event) => setConfirmText(event.target.value)}
+              placeholder={expected}
+            />
+          </label>
+          <div className="row-actions">
+            <Button onClick={confirmRestore} disabled={busy || confirmText.trim() !== expected}>
+              {busy ? "جارٍ الاسترجاع…" : "استرجاع إلى شركة جديدة"}
+            </Button>{" "}
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setRestoring(null);
+                setConfirmText("");
+              }}
+              disabled={busy}
+            >
+              إلغاء
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {user?.is_superuser && (
+      <Card title="استرجاع ملف من جهازك">
+        <p className="muted">ملف نسخة شركة (ZIP) سبق تنزيله. الاسترجاع دائمًا إلى شركة جديدة.</p>
+        <input
+          type="file"
+          accept=".zip"
+          onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
+          disabled={busy}
+        />
+        <label className="field">
+          <span>
+            اكتب <strong>{expected}</strong> للتأكيد
+          </span>
+          <input
+            className="input"
+            value={uploadConfirm}
+            onChange={(event) => setUploadConfirm(event.target.value)}
+            placeholder={expected}
+          />
+        </label>
+        <Button onClick={uploadRestore} disabled={busy || !uploadFile || uploadConfirm.trim() !== expected}>
+          {busy ? "جارٍ الاسترجاع…" : "استرجاع الملف"}
+        </Button>
+      </Card>
+      )}
+    </>
+  );
+}

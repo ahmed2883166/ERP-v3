@@ -44,10 +44,11 @@ def make_company(activities=(), country="EG", username="admin"):
 
 
 class ActivityMenuScopeTests(TestCase):
-    def setUp(self):
-        self.retail_company, self.retail_user = make_company(["retail"], username="retail_admin")
-        self.medical_company, self.medical_user = make_company(["medical"], username="medical_admin")
-        self.bare_company, self.bare_user = make_company([], username="bare_admin")
+    @classmethod
+    def setUpTestData(cls):
+        cls.retail_company, cls.retail_user = make_company(["retail"], username="retail_admin")
+        cls.medical_company, cls.medical_user = make_company(["medical"], username="medical_admin")
+        cls.bare_company, cls.bare_user = make_company([], username="bare_admin")
 
     def _paths(self, company):
         return {m["path"] for m in get_company_menus(company)}
@@ -101,8 +102,11 @@ class ActivityMenuScopeTests(TestCase):
 class ActivityServerGateTests(TestCase):
     """الوصول المباشر للشاشة مرفوض على السيرفر، لا مخفي في الواجهة فقط."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.user = make_company(["retail"])
+
     def setUp(self):
-        self.company, self.user = make_company(["retail"])
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

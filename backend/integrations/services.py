@@ -16,6 +16,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from xml.sax.saxutils import escape
 
 from django.db import IntegrityError, transaction
+from django.db.models import Max
 from django.utils import timezone
 
 from core.country_features import assert_feature_available, einvoice_authority_for_country
@@ -95,6 +96,12 @@ def ensure_record(invoice, authority=None) -> EInvoiceRecord:
     record.seller_tax_number = settings_obj.tax_registration_number or invoice.company.tax_number or ""
     record.buyer_tax_number = (invoice.customer.tax_number if invoice.customer_id else "") or ""
     record.qr_payload = build_qr_payload(invoice, record)
+    if authority == IntegrationSettings.Authority.ZATCA and record.icv is None:
+        # ICV يُخصص مرة واحدة لكل فاتورة داخل معاملة تقفل صف الإعدادات،
+        # فتأخذ كل فاتورة رقمًا متسلسلًا بلا فجوات ولا تكرار.
+        with transaction.atomic():
+            record.icv = _next_icv(invoice.company)
+            record.save(update_fields=["icv"])
     record.save()
     return record
 
@@ -246,11 +253,83 @@ def build_eta_payload(invoice, record) -> dict:
     }
 
 
+# بصمة «الفاتورة السابقة» لأول فاتورة في السلسلة: base64 لـSHA-256 للحرف
+# "0" — نص صريح في قواعد ZATCA (BR-KSA-27، XML Implementation Standard v1.2
+# ص ٥٥–٥٦): «the equivalent for base64 encoded SHA256 of "0" (zero)».
+ZATCA_FIRST_PIH = "NWZlY2ViNjZmZmM4NmYzOGQ5NTI3ODZjNmQ2OTZjNzljMmRiYzIzOWRkNGU5MWI0NjcyOWQ3M2EyN2ZiNTdlOQ=="
+
+
+def _zatca_subtype(record) -> str:
+    """نوع المستند في ``name``: 01 فاتورة ضريبية (B2B)، 02 فاتورة مبسطة (B2C).
+
+    XML Implementation Standard v1.2، 11.2.1: «01 for tax invoice، 02 for
+    simplified tax invoice»، وباقي الخانات أعلام المعاملة (صفر = لا شيء).
+    المبسطة هي التي لا تحمل رقمًا ضريبيًا للمشتري.
+    """
+    return "02" if not (record.buyer_tax_number or "").strip() else "01"
+
+
+def _next_icv(company) -> int:
+    """العدّاد التسلسلي (ICV، KSA-16) للشركة — أرقام فقط وبلا فجوات.
+
+    القفل على صف الإعدادات يجعل سجلين متزامنين يأخذان رقمين مختلفين،
+    والقيد الفريد (company, icv) يمنع التكرار حتى لو تجاوز أحدهم القفل.
+    """
+    IntegrationSettings.objects.select_for_update().get_or_create(company=company)
+    last = EInvoiceRecord.objects.filter(company=company, icv__isnull=False).aggregate(Max("icv"))["icv__max"]
+    return (last or 0) + 1
+
+
+def _previous_invoice_hash(company, icv: int) -> str:
+    """بصمة الفاتورة السابقة (PIH، KSA-13): بصمة السجل الذي قبله في السلسلة."""
+    if icv <= 1:
+        return ZATCA_FIRST_PIH
+    previous = EInvoiceRecord.objects.filter(company=company, icv=icv - 1).exclude(invoice_hash="").first()
+    return previous.invoice_hash if previous else ZATCA_FIRST_PIH
+
+
+def _zatca_address(entity, settings_obj, *, seller: bool) -> str:
+    """عنوان الطرف كـPostalAddress: رقم المبنى أربعة أرقام شرط ZATCA (BR-KSA-37)."""
+    building = (getattr(settings_obj, "seller_building_number", "") or "") if seller else ""
+    street = (getattr(settings_obj, "seller_street", "") or "") if seller else ""
+    district = (getattr(settings_obj, "seller_district", "") or "") if seller else ""
+    city = (getattr(settings_obj, "seller_city", "") or "") if seller else ""
+    postal = (getattr(settings_obj, "seller_postal_code", "") or "") if seller else ""
+    if not seller:
+        # عنوان المشتري النصي الحر: سطر واحد، والباقي فارغ كما تسمح قواعد
+        # الفاتورة الضريبية عند غياب حقول عنوان منفصلة على العميل.
+        street = (getattr(entity, "address", "") or "")[:255]
+    return (
+        "<cac:PostalAddress>"
+        f"<cbc:StreetName>{escape(street)}</cbc:StreetName>"
+        f"<cbc:BuildingNumber>{escape(building)}</cbc:BuildingNumber>"
+        f"<cbc:CitySubdivisionName>{escape(district)}</cbc:CitySubdivisionName>"
+        f"<cbc:CityName>{escape(city)}</cbc:CityName>"
+        f"<cbc:PostalZone>{escape(postal)}</cbc:PostalZone>"
+        "<cac:Country><cbc:IdentificationCode>SA</cbc:IdentificationCode></cac:Country>"
+        "</cac:PostalAddress>"
+    )
+
+
 def build_zatca_payload(invoice, record) -> str:
-    """فاتورة ZATCA بصيغة UBL 2.1 XML بالحقول الرسمية الأساسية."""
+    """فاتورة ZATCA بصيغة UBL 2.1 حسب XML Implementation Standard v1.2.
+
+    المراجع: حقول KSA الإلزامية (UUID، ICV، PIH، QR، الختم) في الفصل ١٢،
+    ونوع المستند في ١١.٢.١، و«ضريبة العملة المحاسبية SAR» في BR-KSA-EN16931-02،
+    و«رقم المبنى أربعة أرقام» في BR-KSA-37.
+    """
     company, customer, lines = _invoice_snapshot(invoice)
+    # عنوان المنشأة من إعدادات الربط إن وُجدت؛ بلا إعدادات يبقى العنوان
+    # فارغًا (المعاينة تعمل قبل التهيئة) ولا يُنشأ صف إعدادات من مسار قراءة.
+    settings_obj = getattr(company, "integration_settings", None)
     currency = invoice.currency.code if invoice.currency_id else company.currency.code
     totals = _document_totals(invoice)
+    subtype = _zatca_subtype(record)
+    icv = getattr(record, "icv", None) or 1
+    pih = _previous_invoice_hash(company, icv)
+    rate = invoice.exchange_rate or Decimal("1")
+    document_rate = lines[0].tax_rate if lines else 0
+
     line_xml = []
     for idx, line in enumerate(lines, start=1):
         net = _money(line.line_total)
@@ -260,13 +339,30 @@ def build_zatca_payload(invoice, record) -> str:
 <cbc:InvoicedQuantity unitCode="PCE">{line.quantity}</cbc:InvoicedQuantity>
 <cbc:LineExtensionAmount currencyID="{currency}">{net:.2f}</cbc:LineExtensionAmount>
 <cac:TaxTotal><cbc:TaxAmount currencyID="{currency}">{tax:.2f}</cbc:TaxAmount>
-<cbc:RoundingAmount currencyID="{currency}">{net + tax:.2f}</cbc:RoundingAmount></cac:TaxTotal>
+<cbc:RoundingAmount currencyID="{currency}">{net + tax:.2f}</cbc:RoundingAmount>
+<cac:TaxSubtotal><cbc:TaxableAmount currencyID="{currency}">{net:.2f}</cbc:TaxableAmount>
+<cbc:TaxAmount currencyID="{currency}">{tax:.2f}</cbc:TaxAmount>
+<cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>{line.tax_rate or 0}</cbc:Percent>
+<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal></cac:TaxTotal>
 <cac:Item><cbc:Name>{escape(line.description or line.product.name)}</cbc:Name>
 <cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>{line.tax_rate or 0}</cbc:Percent>
 <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item>
-<cac:Price><cbc:PriceAmount currencyID="{currency}">{_money(line.unit_price):.2f}</cbc:PriceAmount></cac:Price>
+<cac:Price><cbc:PriceAmount currencyID="{currency}">{_money(line.unit_price):.2f}</cbc:PriceAmount>
+<cbc:BaseQuantity unitCode="PCE">1</cbc:BaseQuantity></cac:Price>
 </cac:InvoiceLine>"""
         )
+
+    # ضريبة بعملة المحاسبة SAR إلزامية حين تختلف عملة المستند (BR-KSA-EN16931-02).
+    tax_in_sar = _money(totals["tax"] * rate) if currency != "SAR" else _money(totals["tax"])
+    sar_total = (
+        f'<cac:TaxTotal><cbc:TaxAmount currencyID="SAR">{tax_in_sar:.2f}</cbc:TaxAmount></cac:TaxTotal>'
+        if currency != "SAR"
+        else ""
+    )
+    buyer_name = escape(customer.name if customer else "عميل نقدي")
+    buyer_id = escape(record.buyer_tax_number or "")
+    qr_reference = ""  # يُضاف بعد التوقيع: QR المبسطة يحتوي التوقيع نفسه
+
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
@@ -276,20 +372,29 @@ def build_zatca_payload(invoice, record) -> str:
 <cbc:UUID>{record.uuid}</cbc:UUID>
 <cbc:IssueDate>{invoice.invoice_date.isoformat()}</cbc:IssueDate>
 <cbc:IssueTime>00:00:00</cbc:IssueTime>
-<cbc:InvoiceTypeCode name="0100000">388</cbc:InvoiceTypeCode>
+<cbc:InvoiceTypeCode name="{subtype}00000">388</cbc:InvoiceTypeCode>
 <cbc:DocumentCurrencyCode>{currency}</cbc:DocumentCurrencyCode>
-<cbc:TaxCurrencyCode>{currency}</cbc:TaxCurrencyCode>
-<cac:AccountingSupplierParty><cac:Party>
+<cbc:TaxCurrencyCode>SAR</cbc:TaxCurrencyCode>
+<cac:AdditionalDocumentReference><cbc:ID>ICV</cbc:ID><cbc:UUID>{icv}</cbc:UUID></cac:AdditionalDocumentReference>
+<cac:AdditionalDocumentReference><cbc:ID>PIH</cbc:ID>
+<cac:Attachment><cbc:EmbeddedDocumentBinaryObject mimeCode="text/plain">{pih}</cbc:EmbeddedDocumentBinaryObject></cac:Attachment></cac:AdditionalDocumentReference>
+{qr_reference}<cac:AccountingSupplierParty><cac:Party>
+<cac:PartyIdentification><cbc:ID schemeID="CRN">{escape(record.seller_tax_number)}</cbc:ID></cac:PartyIdentification>
+{_zatca_address(company, settings_obj, seller=True)}
 <cac:PartyTaxScheme><cbc:CompanyID>{escape(record.seller_tax_number)}</cbc:CompanyID>
 <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
 <cac:PartyLegalEntity><cbc:RegistrationName>{escape(company.name)}</cbc:RegistrationName></cac:PartyLegalEntity>
 </cac:Party></cac:AccountingSupplierParty>
 <cac:AccountingCustomerParty><cac:Party>
-<cac:PartyTaxScheme><cbc:CompanyID>{escape(record.buyer_tax_number)}</cbc:CompanyID>
+<cac:PartyTaxScheme><cbc:CompanyID>{buyer_id}</cbc:CompanyID>
 <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
-<cac:PartyLegalEntity><cbc:RegistrationName>{escape(customer.name if customer else "عميل نقدي")}</cbc:RegistrationName></cac:PartyLegalEntity>
+<cac:PartyLegalEntity><cbc:RegistrationName>{buyer_name}</cbc:RegistrationName></cac:PartyLegalEntity>
 </cac:Party></cac:AccountingCustomerParty>
-<cac:TaxTotal><cbc:TaxAmount currencyID="{currency}">{_money(totals["tax"]):.2f}</cbc:TaxAmount></cac:TaxTotal>
+{sar_total}<cac:TaxTotal><cbc:TaxAmount currencyID="{currency}">{_money(totals["tax"]):.2f}</cbc:TaxAmount>
+<cac:TaxSubtotal><cbc:TaxableAmount currencyID="{currency}">{_money(totals["subtotal"] - totals["discount"]):.2f}</cbc:TaxableAmount>
+<cbc:TaxAmount currencyID="{currency}">{_money(totals["tax"]):.2f}</cbc:TaxAmount>
+<cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>{_quantity_str(document_rate)}</cbc:Percent>
+<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal></cac:TaxTotal>
 <cac:LegalMonetaryTotal>
 <cbc:LineExtensionAmount currencyID="{currency}">{_money(totals["subtotal"]):.2f}</cbc:LineExtensionAmount>
 <cbc:TaxExclusiveAmount currencyID="{currency}">{_money(totals["subtotal"] - totals["discount"]):.2f}</cbc:TaxExclusiveAmount>
@@ -336,10 +441,34 @@ class ZatcaAdapter:
             raise IntegrationUnavailable(
                 "إرسال ZATCA الفعلي يحتاج شهادة الربط (CSID) والمفتاح الخاص من هيئة الزكاة والضريبة والجمارك."
             )
-        signed_xml = crypto.stamp_zatca_invoice(payload, settings_obj.private_key, settings_obj.certificate)
-        invoice_hash = crypto.zatca_invoice_hash(payload)
+        signed = crypto.sign_zatca_invoice(payload, settings_obj.private_key, settings_obj.certificate)
+        signed_xml = crypto.stamp_zatca_invoice(
+            payload, settings_obj.private_key, settings_obj.certificate, signed=signed
+        )
+        invoice_hash = signed["invoice_digest"]
         # فاتورة B2B (مشتري برقم ضريبي) تُخلَّى، وفاتورة B2C تُبلَّغ.
         clearance = bool(getattr(record, "buyer_tax_number", ""))
+        if record is not None and not clearance:
+            # المبسّطة: مرجع QR داخل المستند (KSA-14). يُبنى بعد التوقيع
+            # لأن وسم التوقيع (7) جزء من محتواه، ويُدرج بعد البصمة لأن
+            # BR-KSA-26 يستبعد مرجع QR من الحساب.
+            qr = crypto.build_zatca_qr_phase2(
+                seller_name=record.company.name or "",
+                vat_number=record.seller_tax_number or "",
+                issued_at=timezone.localtime(),
+                total_with_vat=_money(record.sales_invoice.total),
+                vat_total=_money(record.sales_invoice.tax_total),
+                invoice_hash_b64=invoice_hash,
+                signature_b64=signed["signature_b64"],
+                public_key_b64=crypto.public_key_b64(settings_obj.private_key),
+            )
+            signed_xml = crypto.insert_qr_reference(signed_xml, qr)
+            record.qr_payload = qr
+            record.invoice_hash = invoice_hash
+            record.save(update_fields=["qr_payload", "invoice_hash", "updated_at"])
+        elif record is not None:
+            record.invoice_hash = invoice_hash
+            record.save(update_fields=["invoice_hash", "updated_at"])
         return ZatcaClient(settings_obj).submit_signed_invoice(
             signed_xml,
             invoice_hash=invoice_hash,

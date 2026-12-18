@@ -18,53 +18,56 @@ from treasury.models import TreasuryAccount
 
 
 class BranchIsolationFixes22aTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.today = datetime.date.today()
-        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
-        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
-        self.po_own = PurchaseOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            supplier=self.supplier,
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.today = datetime.date.today()
+        cls.supplier = create_supplier_with_opening(company=cls.company, name="مورّد", opening_balance=0)
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل", opening_balance=0)
+        cls.po_own = PurchaseOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            supplier=cls.supplier,
             number="PO-OWN",
-            order_date=self.today,
+            order_date=cls.today,
         )
-        self.po_other = PurchaseOrder.objects.create(
-            company=self.company,
-            branch=self.branch2,
-            supplier=self.supplier,
+        cls.po_other = PurchaseOrder.objects.create(
+            company=cls.company,
+            branch=cls.branch2,
+            supplier=cls.supplier,
             number="PO-OTHER",
-            order_date=self.today,
+            order_date=cls.today,
         )
         SalesOrder.objects.create(
-            company=self.company,
-            branch=self.branch,
-            customer=self.customer,
+            company=cls.company,
+            branch=cls.branch,
+            customer=cls.customer,
             number="SO-OWN",
-            order_date=self.today,
+            order_date=cls.today,
         )
         SalesOrder.objects.create(
-            company=self.company,
-            branch=self.branch2,
-            customer=self.customer,
+            company=cls.company,
+            branch=cls.branch2,
+            customer=cls.customer,
             number="SO-OTHER",
-            order_date=self.today,
+            order_date=cls.today,
         )
-        Department.objects.create(company=self.company, branch=self.branch, code="D1", name_ar="إدارة أ")
-        Department.objects.create(company=self.company, branch=self.branch2, code="D2", name_ar="إدارة ب")
-        self.cash = self._cash(self.branch, "صندوق الرئيسي")
-        self.cash2 = self._cash(self.branch2, "صندوق الثاني")
-        roles = seed_default_roles(self.company)
-        self.limited = User.objects.create_user(
+        Department.objects.create(company=cls.company, branch=cls.branch, code="D1", name_ar="إدارة أ")
+        Department.objects.create(company=cls.company, branch=cls.branch2, code="D2", name_ar="إدارة ب")
+        cls.cash = cls._cash(cls, cls.branch, "صندوق الرئيسي")
+        cls.cash2 = cls._cash(cls, cls.branch2, "صندوق الثاني")
+        roles = seed_default_roles(cls.company)
+        cls.limited = User.objects.create_user(
             username="branch_acc22",
             password="pass12345",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.limited, roles["accountant"], self.company, self.branch)
+        assign_role(cls.limited, roles["accountant"], cls.company, cls.branch)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.limited)
 

@@ -37,8 +37,11 @@ def _payload(**overrides):
 
 
 class CompanyCreateWithSetupTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.superuser = User.objects.create_superuser(username="root", password="Pass-1234-x")
+
     def setUp(self):
-        self.superuser = User.objects.create_superuser(username="root", password="Pass-1234-x")
         self.client = APIClient()
         self.client.force_authenticate(user=self.superuser)
 

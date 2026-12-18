@@ -70,6 +70,7 @@ PER_MODULE_ACTIONS = {
     "permissions": ["view", "create", "edit", "delete", "manage"],
     "petty_cash": ["view", "create", "edit", "post", "reverse"],
     "cash_commitments": ["view", "create", "edit", "post", "reverse"],
+    "cartrade": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "procurement": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "warehouses": ["view", "create", "edit", "delete", "post"],
     "approvals": ["view", "create", "edit", "delete", "approve"],

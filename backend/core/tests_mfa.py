@@ -97,10 +97,15 @@ class TotpEngineTests(TestCase):
 
 
 class EnrollmentApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
+
     def setUp(self):
-        self.user = make_user()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.user.refresh_from_db()
 
     def test_setup_requires_authentication(self):
         self.assertEqual(APIClient().post("/api/auth/mfa/setup/", {}, format="json").status_code, 401)
@@ -181,10 +186,15 @@ class EnrollmentApiTests(TestCase):
 class LoginMfaFlowTests(TestCase):
     """الدخول: كلمة المرور وحدها لا تكفي بعد تفعيل الجهاز."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
+        cls.device, cls.codes = enroll(cls.user)
+
     def setUp(self):
-        self.user = make_user()
-        self.device, self.codes = enroll(self.user)
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.user.refresh_from_db()
 
     def _challenge(self):
         resp = do_login(self.client)
@@ -328,9 +338,14 @@ class NonEnrolledUserTests(TestCase):
 class SuperuserMandatoryTests(TestCase):
     """الإلزام: المشرف العام لا يدخل قبل تسجيل جهاز."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.root = make_user("root-mfa", superuser=True)
+
     def setUp(self):
-        self.root = make_user("root-mfa", superuser=True)
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.root.refresh_from_db()
 
     def test_login_requires_enrollment_and_issues_no_session_token(self):
         resp = do_login(self.client, "root-mfa")
@@ -402,11 +417,16 @@ class SuperuserMandatoryTests(TestCase):
 
 
 class DisableAndRecoveryCodeTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user()
+        cls.device, cls.codes = enroll(cls.user)
+
     def setUp(self):
-        self.user = make_user()
-        self.device, self.codes = enroll(self.user)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.user.refresh_from_db()
 
     def test_disable_requires_password(self):
         resp = self.client.post(

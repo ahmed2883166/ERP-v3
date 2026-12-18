@@ -414,7 +414,9 @@ def _reversal_unit_cost(*, transfer, line, reversal_source, reversal_line_costs,
 
 
 @transaction.atomic
-def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> WarehouseTransfer:
+def post_warehouse_transfer(
+    transfer: WarehouseTransfer, *, created_by=None, _legacy_transit_reversal_of=None
+) -> WarehouseTransfer:
     """ترحيل تحويل مخازن: نقل الكمية والتكلفة بين المخزنين.
 
     - مخزنان في نفس الفرع: إجمالي الفرع لا يتغير؛ الطبقات والأرصدة
@@ -432,6 +434,25 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
     if transfer.from_warehouse_id == transfer.to_warehouse_id:
         raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
+    # المخزن العابر مخصص للبضاعة في الطريق بين مخزنين (تحويل شحن/استلام)؛
+    # تحويل مخازن إليه أو منه يحبس الكمية في العابر بلا مسار استلام.
+    if transfer.from_warehouse.is_transit or transfer.to_warehouse.is_transit:
+        # فقط مستند العكس الذي خلقته خدمة العكس داخليًا للأصل القديم
+        # المرحّل، بالاتجاه المعاكس نفسه. ربط reverses وحده لا يفتح العابر.
+        original = _legacy_transit_reversal_of
+        if not (
+            original is not None
+            and original.status == WarehouseTransfer.Status.POSTED
+            and not original.reverses_id
+            and transfer.reverses_id == original.pk
+            and transfer.company_id == original.company_id
+            and transfer.from_warehouse_id == original.to_warehouse_id
+            and transfer.to_warehouse_id == original.from_warehouse_id
+        ):
+            raise ValueError(
+                "المخزن العابر مخصص للبضاعة في الطريق — لا يُستخدم مصدرًا ولا وجهة في تحويل المخازن. "
+                "استخدم مسار الشحن والاستلام بين المخازن."
+            )
     if transfer.from_warehouse.branch_id != transfer.branch_id:
         raise ValueError("مخزن المصدر لا ينتمي إلى فرع التحويل.")
     lines = list(transfer.lines.select_related("product").all())
@@ -797,4 +818,4 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         label=display_number(locked),
         details={"reason": reason.strip(), "reversal_id": reversal.pk},
     )
-    return post_warehouse_transfer(reversal, created_by=created_by)
+    return post_warehouse_transfer(reversal, created_by=created_by, _legacy_transit_reversal_of=locked)

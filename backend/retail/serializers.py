@@ -2297,6 +2297,12 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
 # ---------------------------------------------------------------------------
 
 
+class StockAdjustmentReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تسوية مرحّلة: سبب مطلوب (يُسجَّل في التدقيق وعلى المستند العكسي)."""
+
+    reason = serializers.CharField(max_length=500)
+
+
 class PosSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)

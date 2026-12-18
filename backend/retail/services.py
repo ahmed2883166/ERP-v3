@@ -4790,6 +4790,74 @@ def _transfer_journal_lines(transfer, inventory_lines, clearing, total, rounding
 
 
 @transaction.atomic
+def reverse_stock_transfer(
+    transfer: StockTransfer, *, reason, created_by=None, branch=None, reversal_date=None
+) -> StockTransfer:
+    """عكس تحويل مخزون مرحّل/مستلم بمستند عكسي مربوط بالأصل.
+
+    التحويل المرحّل أو المستلم لا يُحذف ولا يُعدَّل (حركات المخزون والقيد
+    تبقى بلا مستند). العكس ينشئ تحويلًا جديدًا بالاتجاه المعاكس (من مخزن
+    الوجهة إلى مخزن المصدر) بنفس البنود والتشغيلات والسيريالات، ويرحّله
+    في خطوة واحدة، فترجع الكمية والقيد معًا. يُرفض: مسودة، في الطريق
+    (لم تُستلم)، مستلم جزئيًا، معكوس سابقًا، أو بلا سبب.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — تحويل لا يخص الفرع مرفوض.
+    """
+    if branch is not None and branch.pk not in (transfer.from_branch_id, transfer.to_branch_id):
+        raise ValueError("التحويل لا يخص الفرع النشط.")
+    if not (reason or "").strip():
+        raise ValueError("سبب عكس التحويل مطلوب.")
+    locked = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
+    transfer.__dict__.update(locked.__dict__)
+    transfer._state.fields_cache.clear()
+    allowed = (
+        StockTransfer.Status.POSTED,
+        StockTransfer.Status.RECEIVED,
+        StockTransfer.Status.RECEIVED_WITH_DISCREPANCY,
+    )
+    if transfer.status not in allowed:
+        raise ValueError("لا يُعكس تحويل مسودة أو في الطريق أو مستلم جزئيًا — أكمل الاستلام أو ألغِ الشحنة أولًا.")
+    if StockTransfer.objects.filter(reverses=transfer).exists():
+        raise ValueError("هذا التحويل معكوس بالفعل — لا يُعكس مرتين.")
+    lines = list(transfer.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("التحويل بلا بنود.")
+    reversal = StockTransfer.objects.create(
+        company=transfer.company,
+        from_branch=transfer.to_branch,
+        to_branch=transfer.from_branch,
+        from_warehouse=transfer.to_warehouse,
+        to_warehouse=transfer.from_warehouse,
+        transfer_date=reversal_date or timezone.localdate(),
+        reverses=transfer,
+        notes=f"عكس {display_number(transfer)} — {reason.strip()}",
+        created_by=created_by,
+    )
+    from .models import StockTransferLine
+
+    for line in lines:
+        StockTransferLine.objects.create(
+            transfer=reversal,
+            product=line.product,
+            quantity=line.quantity,
+            batch=line.batch,
+            serial_numbers=list(line.serial_numbers or []),
+        )
+    post_stock_transfer(reversal, created_by=created_by)
+    log_action(
+        user=created_by,
+        company=transfer.company,
+        action="reverse",
+        resource_type="stock_transfer",
+        object_id=transfer.pk,
+        branch=getattr(transfer, "from_branch", None),
+        label=display_number(transfer),
+        details={"reason": reason.strip(), "reversal_id": reversal.pk, "reversal_number": reversal.number},
+    )
+    return reversal
+
+
+@transaction.atomic
 def post_stock_transfer(
     transfer: StockTransfer, *, created_by=None, from_warehouse=None, to_warehouse=None
 ) -> StockTransfer:
@@ -5402,6 +5470,83 @@ def _locked_stock_total(company, branch, product, *, warehouse=None) -> Decimal:
     if warehouse is not None:
         rows = rows.filter(warehouse=warehouse)
     return sum((row.quantity for row in rows), Decimal("0"))
+
+
+@transaction.atomic
+def reverse_stock_adjustment(
+    adjustment: StockAdjustment, *, reason, created_by=None, branch=None, reversal_date=None
+) -> StockAdjustment:
+    """عكس تسوية/جرد مرحّلة بمستند عكسي مربوط بالأصل.
+
+    التسوية المرحّلة لا تُحذف ولا تُعدَّل (قيدها وحركات مخزونها تبقى بلا
+    مستند يفسرها). العكس ينشئ تسوية جديدة بفروق معاكسة (الزيادة تُخصم
+    والعجز يُضاف) بنفس تاريخ المستند الأصلي، ويُرحّلها بالمسار نفسه،
+    فتُعكس قيودها وحركاتها معًا. يُرفض: غير مرحّلة، معكوسة سابقًا، بلا
+    سبب، أو عكس زيادة صُرفت كميتها في المخزون.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — تسوية فرع آخر مرفوضة.
+    """
+    assert_document_branch(adjustment, branch, label="التسوية")
+    if not (reason or "").strip():
+        raise ValueError("سبب عكس التسوية مطلوب.")
+    locked = StockAdjustment.objects.select_for_update().get(pk=adjustment.pk)
+    adjustment.__dict__.update(locked.__dict__)
+    adjustment._state.fields_cache.clear()
+    if adjustment.status != StockAdjustment.Status.POSTED:
+        raise ValueError("لا يُعكس إلا تسوية مرحّلة.")
+    if StockAdjustment.objects.filter(reverses=adjustment).exists():
+        raise ValueError("هذه التسوية معكوسة بالفعل — لا تُعكس مرتين.")
+    lines = list(adjustment.lines.select_related("product", "batch"))
+    if not lines:
+        raise ValueError("التسوية بلا بنود.")
+    reversal = StockAdjustment.objects.create(
+        company=adjustment.company,
+        branch=adjustment.branch,
+        kind=adjustment.kind,
+        adjustment_date=reversal_date or timezone.localdate(),
+        reverses=adjustment,
+        notes=f"عكس {display_number(adjustment)} — {reason.strip()}",
+        created_by=created_by,
+    )
+    from .models import StockAdjustmentLine
+
+    created = 0
+    for line in lines:
+        difference = line.counted_quantity - line.system_quantity
+        if difference == 0:
+            continue
+        if line.batch_id:
+            current = line.batch.quantity
+        else:
+            current = _locked_stock_total(adjustment.company, adjustment.branch, line.product)
+        counted = current - difference
+        if counted < 0:
+            raise ValueError(
+                f"لا يمكن عكس زيادة {line.product.name}: الكمية الحالية {current} أقل من الفائض المسجَّل "
+                f"{difference} — صُرف جزء من الكمية بعد التسوية."
+            )
+        StockAdjustmentLine.objects.create(
+            adjustment=reversal,
+            product=line.product,
+            batch=line.batch,
+            system_quantity=current,
+            counted_quantity=counted,
+        )
+        created += 1
+    if not created:
+        raise ValueError("التسوية بلا فروق — لا شيء يُعكس.")
+    post_stock_adjustment(reversal, created_by=created_by)
+    log_action(
+        user=created_by,
+        company=adjustment.company,
+        action="reverse",
+        resource_type="stock_adjustment",
+        object_id=adjustment.pk,
+        branch=getattr(adjustment, "branch", None),
+        label=display_number(adjustment),
+        details={"reason": reason.strip(), "reversal_id": reversal.pk, "reversal_number": reversal.number},
+    )
+    return reversal
 
 
 @transaction.atomic

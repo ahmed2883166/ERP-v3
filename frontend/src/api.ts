@@ -1283,6 +1283,7 @@ export interface InvoiceLine {
 export interface Invoice {
   id: number;
   number?: string;
+  branch?: number | null;
   invoice_date: string;
   due_date?: string | null;
   status?: string;
@@ -1773,6 +1774,17 @@ export interface SalesOrder {
   total?: number;
   price_list?: number | null;
   lines: SalesOrderLine[];
+}
+
+/** مخزن داخل فرع — لمنتقي مخزن الصرف في شاشات البيع. */
+export interface WarehouseOption {
+  id: number;
+  code: string;
+  name: string;
+  branch?: number;
+  is_default?: boolean;
+  is_active?: boolean;
+  is_transit?: boolean;
 }
 
 export interface SalesReturnLine {

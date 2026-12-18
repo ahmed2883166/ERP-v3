@@ -23,13 +23,15 @@ class HrScenarioTests(HrTestBase):
             status=LeaveRequest.Status.APPROVED,
         )
         # سنتا خدمة × 21 − 5 مستخدمة = 37 يومًا متراكمًا.
+        # ٢٠٢٥-١٢-٣١ آخر يوم خدمة شاملًا (بعد تصحيح نهاية الخدمة) — فالسنتان
+        # تفضلان سنتين بالظبط بدل سنتين ويوم.
         self.assertEqual(
-            accumulated_annual_leave(emp, end_date=datetime.date(2026, 1, 1)),
+            accumulated_annual_leave(emp, end_date=datetime.date(2025, 12, 31)),
             Decimal("37.00"),
         )
         resp = self.client.post(
             "/api/hr/eos-settlements/",
-            {"employee": emp.pk, "termination_date": "2026-01-01", "reason": "resignation"},
+            {"employee": emp.pk, "termination_date": "2025-12-31", "reason": "resignation"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)

@@ -104,6 +104,80 @@ class ContractingFlexAdjustmentTests(TestCase):
         billing.lines.create(boq_item=self.boq, executed_quantity=Decimal(qty), unit_price=Decimal("1000"))
         return billing
 
+    def test_legacy_billing_deduction_cannot_consume_a_customer_advance(self):
+        from accounting.services import effective_journal_lines
+        from retail.services import create_customer_advance
+
+        d = Decimal
+        treasury = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="Cash",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        billing = self._billing()
+        advance = create_customer_advance(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=treasury,
+            amount=d("500"),
+            advance_date=billing.billing_date,
+            created_by=self.user,
+        )
+        self.ded_item.account = get_account(self.company, "2140")
+        self.ded_item.save(update_fields=("account",))
+        ContractingInvoiceAdjustment.objects.create(
+            billing=billing,
+            item=self.ded_item,
+            name=self.ded_item.name,
+            kind="DEDUCTION",
+            account=self.ded_item.account,
+            amount=d("600"),
+            tax_rate=d("0"),
+        )
+
+        with self.assertRaisesMessage(ValueError, "2140"):
+            approve_billing(billing.pk, actor=self.approver, company=self.company)
+
+        billing.refresh_from_db()
+        advance.refresh_from_db()
+        self.assertEqual(billing.status, ProgressBilling.Status.DRAFT)
+        self.assertIsNone(billing.journal_entry_id)
+        self.assertEqual(advance.remaining_amount, d("500"))
+        balance = sum(
+            (row.credit - row.debit for row in effective_journal_lines(self.company).filter(account__code="2140")),
+            d("0"),
+        )
+        self.assertEqual(balance, advance.remaining_amount)
+
+    def test_new_adjustments_reject_subaccounts_of_customer_advances(self):
+        from accounting.models import ChartOfAccount
+        from .serializers import ContractingInvoiceAdjustmentItemSerializer
+
+        subaccount = ChartOfAccount.objects.create(
+            company=self.company,
+            code="2140-AUDIT",
+            name_ar="حساب مقدم فرعي",
+            kind=ChartOfAccount.Kind.LIABILITY,
+            parent=get_account(self.company, "2140"),
+        )
+        serializer = ContractingInvoiceAdjustmentItemSerializer(
+            self.ded_item,
+            data={"account": subaccount.pk},
+            partial=True,
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("2140", str(serializer.errors["account"]))
+
+        self.ded_item.account = subaccount
+        self.ded_item.save(update_fields=("account",))
+        billing = self._billing()
+        with self.assertRaisesMessage(ValueError, "2140"):
+            apply_billing_adjustments(billing, [{"item": self.ded_item.pk}])
+        self.assertFalse(billing.adjustments.exists())
+
     def test_default_items_totals_and_journal(self):
         billing = self._billing()
         apply_billing_adjustments(billing)

@@ -561,6 +561,7 @@ input[type="radio"]:disabled {
 .table th input[type="checkbox"],
 .table th input[type="radio"] {
   margin: 0 auto;
+}
 
 /* ---------- جدول ربط الحسابات (فئات الأصول / تصنيفات المنتجات) ----------
    صف واحد لكل فئة: الاسم عربي في سطر واحد والكود تحته بخط أصغر باهت،
@@ -607,6 +608,7 @@ input[type="radio"]:disabled {
   border-radius: 50%;
   background: var(--warning);
   vertical-align: middle;
+}
 
 /* ---------- خلية نص طويل: سطر واحد بقصّ آمن + تلميح ---------- */
 /* العمود الطويل (بيان/وصف) كان يمدّ الجدول ويسبب تمريرًا أفقيًا؛ النص

@@ -382,6 +382,16 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
         kind_value = attrs.get("kind", getattr(instance, "kind", None))
         method_value = attrs.get("method", getattr(instance, "method", None))
         code_value = str(attrs.get("code", getattr(instance, "code", "")) or "").strip().upper()
+        # الوعاء الضريبي (بند 18/12 M-047): استحقاق يُضاف بلا تحديد للعلم كان
+        # يأخذ «لا» فيخرج من وعاء ضريبة كسب العمل بصمت، فتقل ضريبة الموظف
+        # شهريًا وتظهر فروق عند التسوية السنوية. الافتراضي الآن «نعم» لكل
+        # استحقاق جديد، والإعفاء قرار صريح يُلغى به العلم؛ والاستقطاع وحصة
+        # صاحب العمل لا يدخلان وعاء الموظف فيُصفَّر العلم عليهما.
+        if kind_value == PayrollComponent.Kind.EARNING:
+            if instance is None and "affects_taxable_base" not in attrs:
+                attrs["affects_taxable_base"] = True
+        elif "affects_taxable_base" in attrs or getattr(instance, "affects_taxable_base", False):
+            attrs["affects_taxable_base"] = False
         required_kind = self.METHOD_KINDS.get(method_value)
         if required_kind is not None and kind_value != required_kind:
             raise serializers.ValidationError(

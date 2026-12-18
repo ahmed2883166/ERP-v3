@@ -1,5 +1,7 @@
 """نماذج النواة: الشركة والفرع والمستخدم والسنة المالية والفترات."""
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
@@ -115,6 +117,15 @@ class Company(models.Model):
     # التي تريد رقابة داخلية تفتح هذا الإعداد فتعود دورة الإرسال/الاعتماد.
     # الحالات القديمة تبقى كما هي في كل الأحوال.
     sales_invoice_approval_required = models.BooleanField("فاتورة البيع تحتاج اعتمادًا قبل الترحيل", default=False)
+    # حد اعتماد القيد اليدوي (M-035): مدين القيد على حسابات المصروفات
+    # (ومنها حسابات الخصم) فوق هذا الحد يحتاج اعتمادًا من غير منشئ القيد.
+    # إعداد على مستوى الشركة قابل للتغيير — لا رقم ثابت في الكود.
+    manual_journal_approval_threshold = models.DecimalField(
+        "حد اعتماد القيد اليدوي",
+        max_digits=15,
+        decimal_places=2,
+        default=Decimal("10000"),
+    )
     # سياسة أجر التأمين عند تغيّر الراتب الأساسي (قرار أحمد 13/12/2026):
     # «تحذير فقط» افتراضيًا — كثير من الشركات المصرية تؤمّن على أجر أقل من
     # الفعلي، فلا يُغيَّر أجر التأمين تلقائيًا بلا قرار صريح من الشركة.

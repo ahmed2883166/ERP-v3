@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("retail", "0050_salesreturn_refund_cash_amount"),
+        ("retail", "0052_stockadjustment_reason_kind_and_warehouse"),
     ]
 
     operations = [

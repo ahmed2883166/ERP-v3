@@ -199,6 +199,23 @@ export default function JournalsPage() {
     }
   };
 
+  const postDraft = async (j: Journal) => {
+    if (!window.confirm(`ترحيل القيد المسودة ${j.number || j.id}؟ سيُرقَّم ويظهر في الدفاتر.`)) return;
+    setBusyId(j.id);
+    setRowError(null);
+    try {
+      // البوابة على الخادم: قيد مسودة فوق حد الاعتماد لا يُرحَّل قبل
+      // اعتماد مالي من غير منشئه — الرسالة الراجعة هي سبب الرفض.
+      await apiPostNoBody(`/accounting/journals/${j.id}/post/`);
+      const fresh = await apiGet<Journal[]>(listUrl());
+      journals.setData(fresh);
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر ترحيل القيد");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const reverse = async (j: Journal) => {
     if (
       !window.confirm(
@@ -510,6 +527,12 @@ export default function JournalsPage() {
                               </Button>
                             }
                           >
+                          {canPost && j.status === "DRAFT" && (
+                            <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === j.id} onClick={() => void postDraft(j)}
+                            >
+                              {busyId === j.id ? "جارٍ…" : "ترحيل"}
+                            </Button>
+                          )}
                           {canDelete && j.status === "DRAFT" && (
                             <Button variant="outline-danger" size="sm" type="button" disabled={busyId === j.id} onClick={() => void deleteDraft(j)}
                             >

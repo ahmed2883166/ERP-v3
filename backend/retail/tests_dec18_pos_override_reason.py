@@ -1,0 +1,223 @@
+"""LM-001: تعديل السعر اليدوي والخصم في نقطة البيع بلا حد ولا سبب.
+
+العيب على الكود:
+- `pos_sale` كان يطلب صلاحية `retail:approve` لأي تعديل سعر أو خصم، ثم
+  يمرّ التعديل بلا حد: حامل الصلاحية يبيع بسعر ١٠ بدل ١٠٠ أو بخصم ٩٠%
+  بلا أي سقف.
+- الخصم الفعلي من تعديل السعر اليدوي كان يمرّ خارج سياسة خصم الشركة
+  تمامًا: `unit_price` المخفَّض لا يظهر في أي حقل خصم، و
+  `sales_invoice_discount` يقرأ خصومات البنود وخصم الفاتورة فقط، فبوابة
+  حد الخصم عند الترحيل ترى خصمًا صفرًا.
+- لا يوجد أي سبب مكتوب للتعديل ولا أثر له في سجل التدقيق.
+
+الإصلاح:
+- سبب مكتوب إلزامي (٣ أحرف على الأقل) لأي تعديل سعر/ضريبة أو خصم بند أو
+  خصم فاتورة، ويُسجَّل في تفاصيل حدث التدقيق مع فرق السعر ونسبة الخصم.
+- فرق السعر اليدوي عن سعر الكتالوج يُحسب خصمًا فعليًا، ويُقاس مع بقية
+  الخصومات على حدود سياسة خصم فاتورة البيع نفسها
+  (`DiscountApprovalPolicy`). نقطة البيع تُرحّل فورًا فلا مستند بعد
+  لتعليق طلب اعتماد عليه، فالتجاوز يُرفض برسالة توجّه لفاتورة بيع عادية
+  تُعتمد ماليًا — ولا يُنشأ بيع فوق السياسة بلا اعتماد.
+- المعاينة (`preview_pos_sale`) تخضع لنفس السقف، فتظهر الرسالة في الشاشة
+  قبل إتمام البيع لا بعده.
+"""
+
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.services import get_account
+from approvals.models import DiscountApprovalPolicy
+from audit.models import AuditLog
+from partners.services import create_customer_with_opening
+from retail.models import Product, SalesInvoice, Stock
+from retail.services import pos_sale
+from retail.tests import make_company
+from treasury.models import TreasuryAccount
+
+POS_SALE_URL = "/api/retail/pos-sale/"
+POS_PREVIEW_URL = "/api/retail/pos-preview/"
+POS_SESSIONS_URL = "/api/retail/pos-sessions/"
+
+
+class PosManualPriceAndDiscountGuardTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(
+            company=cls.company, name="عميل نقطة بيع", opening_balance=0
+        )
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            name="درج الفرع",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(cls.company, "1000"),
+            current_balance=Decimal("500"),
+            branch=cls.branch,
+        )
+        cls.product = Product.objects.create(
+            company=cls.company,
+            name="صنف نقطة بيع",
+            sku="POS-LM1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        Stock.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            product=cls.product,
+            quantity=Decimal("50"),
+        )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        resp = self.client.post(
+            POS_SESSIONS_URL,
+            {"branch": self.branch.pk, "treasury_account": self.cash.pk, "opening_balance": "500"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    # ------------------------------------------------------------ مساعدات
+    def _sale(self, **kwargs):
+        params = {
+            "company": self.company,
+            "branch": self.branch,
+            "payment_method": "CASH",
+            "treasury_account": self.cash,
+            "items": [{"product": self.product, "quantity": Decimal("2")}],
+            "created_by": self.user,
+            "can_override_price": True,
+        }
+        params.update(kwargs)
+        return pos_sale(**params)
+
+    def _override(self, price):
+        return [{"product": self.product.pk, "unit_price": price}]
+
+    def _no_invoice(self):
+        return not SalesInvoice.objects.filter(customer=self.customer).exists()
+
+    # ------------------------------------------------------------ السبب
+    def test_price_override_without_reason_is_rejected(self):
+        """تعديل السعر بلا سبب مكتوب مرفوض — كان يمرّ بصلاحية الاعتماد وحدها."""
+        with self.assertRaisesMessage(ValueError, "سببًا مكتوبًا"):
+            self._sale(price_overrides=self._override("90"))
+        self.assertTrue(self._no_invoice())
+
+    def test_invoice_discount_without_reason_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, "سببًا مكتوبًا"):
+            self._sale(invoice_discount=Decimal("10"))
+        self.assertTrue(self._no_invoice())
+
+    def test_line_discount_without_reason_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, "سببًا مكتوبًا"):
+            self._sale(
+                items=[{"product": self.product, "quantity": Decimal("2"), "discount_amount": Decimal("10")}]
+            )
+        self.assertTrue(self._no_invoice())
+
+    def test_short_reason_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, "سببًا مكتوبًا"):
+            self._sale(price_overrides=self._override("90"), override_reason="  خ ")
+        self.assertTrue(self._no_invoice())
+
+    def test_sale_without_override_needs_no_reason(self):
+        """البيع العادي بلا تعديل ولا خصم لا يطلب سببًا."""
+        invoice = self._sale()
+        self.assertEqual(invoice.status, SalesInvoice.Status.POSTED)
+
+    def test_override_with_reason_is_posted_and_audited(self):
+        """السبب وفرق السعر يُسجَّلان في تدقيق الإنشاء، لا يضيعان في الطلب."""
+        invoice = self._sale(
+            price_overrides=self._override("90"), override_reason="عرض خاص بموافقة المدير"
+        )
+
+        self.assertEqual(invoice.status, SalesInvoice.Status.POSTED)
+        log = AuditLog.objects.filter(
+            resource_type="sales_invoice", object_id=invoice.pk, action=AuditLog.Action.CREATE
+        ).first()
+        self.assertIsNotNone(log)
+        self.assertEqual(log.details.get("override_reason"), "عرض خاص بموافقة المدير")
+        self.assertEqual(Decimal(log.details.get("manual_price_discount")), Decimal("20.00"))
+        self.assertEqual(Decimal(log.details.get("discount_pct")), Decimal("10.00"))
+
+    # -------------------------------------------------------------- الحد
+    def test_price_override_beyond_policy_percent_is_rejected(self):
+        """سعر ٦٠ بدل ١٠٠ = خصم فعلي ٤٠% يتجاوز حد الشركة ١٠% — رغم الصلاحية والسبب."""
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_pct=Decimal("10"), is_active=True
+        )
+
+        with self.assertRaisesMessage(ValueError, "البيع مرفوض"):
+            self._sale(price_overrides=self._override("60"), override_reason="عرض خاص")
+        self.assertTrue(self._no_invoice())
+
+    def test_manual_price_discount_counts_against_amount_cap(self):
+        """حد المبلغ يحكم فرق السعر اليدوي وحده (لا خصم بند ولا خصم فاتورة)."""
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_amount=Decimal("15"), is_active=True
+        )
+
+        with self.assertRaisesMessage(ValueError, "البيع مرفوض"):
+            self._sale(price_overrides=self._override("90"), override_reason="عرض خاص")
+        self.assertTrue(self._no_invoice())
+
+    def test_override_within_policy_is_posted(self):
+        """فرق ٥% داخل حد ١٠% يمرّ ويُسجَّل."""
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_pct=Decimal("10"), is_active=True
+        )
+
+        invoice = self._sale(price_overrides=self._override("95"), override_reason="خصم عميل دائم")
+        self.assertEqual(invoice.status, SalesInvoice.Status.POSTED)
+
+    def test_invoice_discount_beyond_policy_is_rejected_even_with_reason(self):
+        """خصم الفاتورة فوق حد الشركة مرفوض كذلك (نفس السقف)."""
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_pct=Decimal("10"), is_active=True
+        )
+
+        with self.assertRaisesMessage(ValueError, "البيع مرفوض"):
+            self._sale(invoice_discount=Decimal("50"), override_reason="خصم كبير")
+        self.assertTrue(self._no_invoice())
+
+    def test_preview_rejects_override_beyond_policy(self):
+        """المعاينة تخضع لنفس السقف: الرسالة تظهر قبل إتمام البيع."""
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_pct=Decimal("10"), is_active=True
+        )
+
+        resp = self.client.post(
+            POS_PREVIEW_URL,
+            {
+                "company": self.company.pk,
+                "items": [{"product": self.product.pk, "quantity": "2"}],
+                "price_overrides": self._override("60"),
+            },
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("البيع مرفوض", str(resp.data))
+
+    # --------------------------------------------------------------- API
+    def test_api_requires_reason_for_override(self):
+        body = {
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "items": [{"product": self.product.pk, "quantity": "2"}],
+            "price_overrides": self._override("90"),
+        }
+
+        resp = self.client.post(POS_SALE_URL, body, format="json")
+
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("سببًا مكتوبًا", str(resp.data))
+
+        resp = self.client.post(POS_SALE_URL, {**body, "override_reason": "عرض خاص بموافقة المدير"}, format="json")
+
+        self.assertEqual(resp.status_code, 201, resp.content)

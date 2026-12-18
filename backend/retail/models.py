@@ -839,6 +839,9 @@ class SalesPayment(models.Model):
     class Meta:
         verbose_name = "دفعة فاتورة"
         verbose_name_plural = "دفعات الفواتير"
+        # مطابقة وردية نقطة البيع: دفعات درج واحد في نافذة زمنية (M-039).
+        # بلا فهرس مركب كان الإغلاق يمسح كل دفعات الخزينة عبر التاريخ.
+        indexes = [models.Index(fields=["treasury_account", "method", "created_at"])]
 
     def __str__(self):
         return f"{self.invoice.number} — {self.amount} ({self.get_method_display()})"
@@ -1860,6 +1863,11 @@ class PosSession(models.Model):
         verbose_name="أغلقها",
         related_name="closed_pos_sessions",
     )
+
+    # لقطة تقرير Z وقت الإقفال: الأرقام كما أُقفلت الوردية. تُقرأ منها
+    # تقارير الوردية بدل إعادة حسابها لاحقًا، فلا تتغير بعد عكس مستند
+    # لاحق ولا تناقض الإقفال (M-038).
+    z_report = models.JSONField("لقطة تقرير Z", default=dict, blank=True)
 
     class Meta:
         verbose_name = "جلسة نقطة بيع"

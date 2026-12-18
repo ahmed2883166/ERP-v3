@@ -35,6 +35,7 @@ from .serializers import (
 from .services import (
     accounting_settings,
     journal_screen_reversal_allowed,
+    post_draft_journal,
     post_journal,
     reverse_journal,
     trial_balance,
@@ -190,6 +191,7 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         "create": ("accounting", "post"),
         "destroy": ("accounting", "delete"),
         "reverse": ("accounting", "reverse"),
+        "post_draft": ("accounting", "post"),
         "source_groups": ("accounting", "view"),
     }
 
@@ -277,24 +279,35 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
                     status=status.HTTP_403_FORBIDDEN,
                 )
         try:
+            payload_lines = [
+                {
+                    "account": ChartOfAccount.objects.get(pk=line["account"], company=company),
+                    "debit": line["debit"],
+                    "credit": line["credit"],
+                    "description": line.get("description") or "",
+                    "cost_center": (
+                        CostCenter.objects.get(pk=line["cost_center"], company=company)
+                        if line.get("cost_center")
+                        else None
+                    ),
+                }
+                for line in data["lines"]
+            ]
+            # حد اعتماد القيد اليدوي (M-035): مدين المصروفات/الخصم فوق حد
+            # الشركة يُحفظ مسودة ولا يُرحَّل حتى يُعتمد من غير منشئه.
+            from approvals.services import P_AND_L_ACCOUNT_KINDS
+
+            # نفس مجموعة البوابة (قائمة الدخل: مصروفات وإيرادات) — وإلا فقيد
+            # مدينه على حساب إيراد يمرّ بلا مسودة وبلا بوابة أصلًا.
+            expense_debits = sum(
+                (line["debit"] or 0) for line in payload_lines if line["account"].kind in P_AND_L_ACCOUNT_KINDS
+            )
+            needs_approval = expense_debits > (company.manual_journal_approval_threshold or 0)
             entry = post_journal(
                 company=company,
                 entry_date=data["entry_date"],
                 description=data.get("description") or "",
-                lines=[
-                    {
-                        "account": ChartOfAccount.objects.get(pk=line["account"], company=company),
-                        "debit": line["debit"],
-                        "credit": line["credit"],
-                        "description": line.get("description") or "",
-                        "cost_center": (
-                            CostCenter.objects.get(pk=line["cost_center"], company=company)
-                            if line.get("cost_center")
-                            else None
-                        ),
-                    }
-                    for line in data["lines"]
-                ],
+                lines=payload_lines,
                 source_type="",
                 source_id="",
                 created_by=request.user,
@@ -302,10 +315,34 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
                 # اختيار) حتى يظهر في ميزان/تقارير الفرع نفسه؛ اختيار
                 # «كل الفروع» يجعله قيدًا على مستوى الشركة (بلا فرع).
                 branch=branch_from_request(request),
+                as_draft=needs_approval,
             )
         except (ValueError, ChartOfAccount.DoesNotExist, CostCenter.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if entry.status == JournalEntry.Status.DRAFT:
+            payload = JournalEntrySerializer(entry).data
+            payload["approval_required"] = True
+            payload["detail"] = (
+                "القيد محفوظ كمسودة: مدين المصروفات/الخصم يتجاوز حد اعتماد الشركة. "
+                "أنشئ طلب اعتماد مالي عليه واعتمده من غير منشئ القيد، ثم رحّله من زر الترحيل."
+            )
+            return Response(payload, status=status.HTTP_201_CREATED)
         return Response(JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="post")
+    def post_draft(self, request, pk=None):
+        """ترحيل قيد مسودة بعد اعتماده (M-035) — يُرقَّم ويُرحَّل."""
+        entry = self.get_object()
+        try:
+            posted = post_draft_journal(
+                entry,
+                created_by=request.user,
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+                confirm_budget_overrun=request.data.get("confirm_budget_overrun"),
+            )
+        except (ValueError, ChartOfAccount.DoesNotExist, CostCenter.DoesNotExist) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(JournalEntrySerializer(posted).data)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):

@@ -383,6 +383,32 @@ def _grant_split_permissions_to_existing_roles(roles):
                 RolePermission.objects.get_or_create(role=role, permission=permission)
 
 
+def assert_branch_all_assignment_company_wide(actor, company, role, branch, *, verb="إسناد"):
+    """دور فيه صلاحية كل الفروع يُسند على مستوى الشركة، لا على فرع.
+
+    core:branch_all تعمل على الشركة كلها: صاحبها غير مقيّد بفرع، وأدواره
+    كلها تُحتسب في أي فرع (انظر get_user_permissions). فإسناد دور يحملها
+    على فرع واحد يوهم بقيد غير موجود: يقرأ المدير «مقيّد بفرع كذا» ويصير
+    صاحب الدور على كل الفروع (M-029).
+
+    الحارس على مسار المستخدم وحده (actor موجود)، فالبذر الداخلي والسكربتات
+    تمر كما هي، وترحيل permissions.0021 ينقل الإسنادات القائمة إلى مستوى
+    الشركة بنفس النطاق الفعلي فلا يفقد أحد وصولًا.
+    """
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        return
+    if getattr(actor, "is_superuser", False):
+        return
+    if company is None or role is None or branch is None:
+        return
+    if "core:branch_all" not in role_permission_codes(role):
+        return
+    raise PermissionEscalation(
+        f"{verb} دور فيه صلاحية كل الفروع (core:branch_all) على فرع يوهم بقيد غير موجود — "
+        "هذه الصلاحية تعمل على الشركة كلها. أسند الدور على مستوى الشركة (بلا فرع)."
+    )
+
+
 def assign_role(user, role, company, branch=None, *, actor=None):
     """إسناد دور لمستخدم داخل شركة (وفرع اختياري).
 
@@ -402,6 +428,12 @@ def assign_role(user, role, company, branch=None, *, actor=None):
     if actor is not None:
         assert_can_assign_role(actor, user, role, company)
         assert_branch_within_actor(actor, company, branch)
+        assert_branch_all_assignment_company_wide(actor, company, role, branch)
+    elif branch is not None and "core:branch_all" in role_permission_codes(role):
+        # استدعاء داخلي (بذر/سكربت/إنشاء شركة): إسناد دور فيه كل الفروع
+        # على فرع يوهم بقيد غير موجود. التطبيع إلى مستوى الشركة يحفظ
+        # المعنى الفعلي للدور (كل الفروع) ولا يُنشئ الحالة الموهمة من جديد.
+        branch = None
     # الفرع جزء من مفتاح التفرّد: إسناد الدور نفسه لفرع آخر يُنشئ إسنادًا
     # جديدًا لذلك الفرع. بـdefaults={"branch": branch} كان يرجّع الإسناد
     # القديم ويكمل بلا خطأ، فيُهمل الفرع الجديد بصمت.

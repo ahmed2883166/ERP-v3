@@ -26,12 +26,15 @@ class CommercialFlowTests(TestCase):
         cls.company, cls.branch, cls.user = make_company()
         cls.approver = make_approver(cls.company, cls.branch)
         cls.customer = create_customer_with_opening(company=cls.company, name="عميل اختبار", opening_balance=0)
+        # حساب الدرج على الفرع نفسه: وردية نقطة البيع ترفض حسابًا بلا فرع
+        # (يُعدّ في كل الفروع فيتضاعف العدّ — M-037).
         cls.cash = TreasuryAccount.objects.create(
             company=cls.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(cls.company, "1000"),
             current_balance=Decimal("10000"),
+            branch=cls.branch,
         )
         cls.product = Product.objects.create(
             company=cls.company,
@@ -375,6 +378,8 @@ class CommercialFlowTests(TestCase):
                 "payment_method": "CASH",
                 "treasury_account": self.cash.pk,
                 "invoice_discount": "10",
+                # سبب مكتوب إلزامي لأي خصم في نقطة البيع (LM-001).
+                "override_reason": "خصم عميل دائم",
                 "items": [{"product": self.product.pk, "quantity": "1"}],
             },
             format="json",

@@ -111,6 +111,26 @@ def sales_invoice_discount(invoice):
     return pct, amount_base
 
 
+def sales_return_discount(sales_return):
+    """خصم المرتجع وردّه النقدي: (نسبة %، المبلغ الذي تحكمه سياسة الشركة).
+
+    المرتجع عكس البيع، فحدوده من سياسة خصم فاتورة البيع نفسها بلا إعداد
+    جديد. والمبلغ الذي تحكمه السياسة هو الأكبر بين مبلغ الخصم والرد النقدي:
+    كلاهما مال يخرج من الخزينة أو يقلّل الإيراد بلا بيع جديد يقابله، وكان
+    الرد النقدي وحده (مرتجع بلا أي خصم) يمر بلا اعتماد (M-035).
+    """
+    lines = list(sales_return.lines.all())
+    line_discount = sum((line.discount_amount or Decimal("0")) for line in lines)
+    header = sales_return.discount_total or Decimal("0")
+    gross = (sales_return.subtotal or Decimal("0")) + line_discount
+    pct = Decimal("0")
+    if gross > 0:
+        pct = _to_cents((line_discount + header) / gross * Decimal("100"))
+    amount = _to_cents(line_discount + header)
+    refund_cash = _to_cents(sales_return.refund_cash_amount or Decimal("0"))
+    return pct, max(amount, refund_cash)
+
+
 def _zero_discount(invoice):
     """فواتير الشراء وأوامر الشراء والمدفوعات بلا حقل خصم في النظام
     اليوم — الخصم صفر، فحد السياسة لا يحظرها أبدًا (السياسة تظل
@@ -120,6 +140,8 @@ def _zero_discount(invoice):
 
 _DISCOUNT_CALCULATORS = {
     DOC.SALES_INVOICE: sales_invoice_discount,
+    DOC.SALES_RETURN: sales_return_discount,
+    DOC.MANUAL_JOURNAL: _zero_discount,
     DOC.PURCHASE_INVOICE: _zero_discount,
     DOC.PURCHASE_ORDER: _zero_discount,
     DOC.SUPPLIER_PAYMENT: _zero_discount,
@@ -133,13 +155,14 @@ _DISCOUNT_CALCULATORS = {
 def resolve_document(company, doc_type: str, document_id: int):
     """المستند + لقطته + المبلغ المطلوب + خصمه — ValueError إن لم يوجد
     أو لم ينتمِ إلى الشركة."""
+    from accounting.models import JournalEntry
     from assets.models import Asset
     from purchasing.models import (
         PurchaseInvoice,
         PurchaseOrder,
         SupplierPayment,
     )
-    from retail.models import SalesInvoice
+    from retail.models import SalesInvoice, SalesReturn
     from treasury.models import TreasuryTransaction, TreasuryTransfer
 
     if doc_type == DOC.SALES_INVOICE:
@@ -165,6 +188,42 @@ def resolve_document(company, doc_type: str, document_id: int):
             "payment_method": doc.payment_method,
         }
         return doc, snapshot, doc.total, pct, amount
+    if doc_type == DOC.SALES_RETURN:
+        doc = (
+            SalesReturn.objects.filter(company=company, pk=document_id)
+            .select_related("customer")
+            .prefetch_related("lines")
+            .first()
+        )
+        if doc is None:
+            raise ValueError("مرتجع البيع غير موجود.")
+        pct, amount = sales_return_discount(doc)
+        snapshot = {
+            "number": doc.display_number,
+            "customer": doc.customer.name if doc.customer else None,
+            "return_date": str(doc.return_date),
+            "status": doc.status,
+            "subtotal": str(doc.subtotal),
+            "discount_total": str(doc.discount_total),
+            "discount_pct": str(pct),
+            "refund_cash_amount": str(doc.refund_cash_amount or 0),
+            "tax_total": str(doc.tax_total),
+            "total": str(doc.total),
+        }
+        return doc, snapshot, doc.total, pct, amount
+    if doc_type == DOC.MANUAL_JOURNAL:
+        doc = JournalEntry.objects.filter(company=company, pk=document_id).prefetch_related("lines__account").first()
+        if doc is None:
+            raise ValueError("القيد اليدوي غير موجود.")
+        debit_total = sum((line.debit or Decimal("0")) for line in doc.lines.all())
+        snapshot = {
+            "number": doc.display_number,
+            "entry_date": str(doc.entry_date),
+            "description": doc.description,
+            "status": doc.status,
+            "debit_total": str(_to_cents(debit_total)),
+        }
+        return doc, snapshot, _to_cents(debit_total), Decimal("0"), Decimal("0")
     if doc_type == DOC.PURCHASE_INVOICE:
         doc = PurchaseInvoice.objects.filter(company=company, pk=document_id).select_related("supplier").first()
         if doc is None:
@@ -274,12 +333,15 @@ def _branch_sources():
     """(نوع المستند، النموذج، مسار الفرع من المستند) — استيراد مؤجل
     لنماذج المستندات (تجنّب دورات الاستيراد)."""
     from assets.models import Asset
+    from accounting.models import JournalEntry
     from purchasing.models import PurchaseInvoice, PurchaseOrder, SupplierPayment
-    from retail.models import SalesInvoice
+    from retail.models import SalesInvoice, SalesReturn
     from treasury.models import TreasuryTransaction, TreasuryTransfer
 
     return (
         (DOC.SALES_INVOICE, SalesInvoice, "branch"),
+        (DOC.SALES_RETURN, SalesReturn, "branch"),
+        (DOC.MANUAL_JOURNAL, JournalEntry, "branch"),
         (DOC.PURCHASE_INVOICE, PurchaseInvoice, "branch"),
         (DOC.PURCHASE_ORDER, PurchaseOrder, "branch"),
         (DOC.SUPPLIER_PAYMENT, SupplierPayment, "branch"),
@@ -327,15 +389,27 @@ def check_discount_policy(company, doc_type: str, discount_pct: Decimal, discoun
 
 
 def discount_approval_exists(
-    company, doc_type: str, document_id: int, discount_pct: Decimal, discount_amount: Decimal
+    company,
+    doc_type: str,
+    document_id: int,
+    discount_pct: Decimal,
+    discount_amount: Decimal,
+    *,
+    document_created_by_id=None,
 ) -> bool:
-    """هل يوجد طلب اعتماد معتمد يغطي هذا الخصم؟ الاعتماد يغطي خصمًا
-    حتى قيمه وقت الطلب؛ زيادة الخصم بعد الاعتماد تحتاج طلبًا جديدًا."""
+    """هل يوجد طلب اعتماد معتمد يغطي هذا الخصم؟
+
+    الاعتماد يغطي خصمًا حتى قيمه وقت الطلب؛ زيادة الخصم بعد الاعتماد
+    تحتاج طلبًا جديدًا. واعتماد **منشئ المستند لنفسه لا يُحتسب** ولو
+    أنشأ الطلب شخص ثالث: maker-checker يسقط لو اعتمد الصانع نفسه
+    (M-035) — كانت الثغرة قائمة لفواتير البيع والشراء وللمرتجع."""
     pct = Decimal(discount_pct or 0)
     amount = Decimal(discount_amount or 0)
     for req in FinancialApprovalRequest.objects.filter(
         company=company, doc_type=doc_type, document_id=document_id, status=FinancialApprovalRequest.Status.APPROVED
     ):
+        if document_created_by_id is not None and req.approved_by_id == document_created_by_id:
+            continue
         approved_pct = req.discount_pct or Decimal("0")
         approved_amount = req.discount_amount or Decimal("0")
         if pct <= approved_pct and amount <= approved_amount:
@@ -369,7 +443,9 @@ def lock_document_approvals(company, doc_type: str, document_id: int) -> None:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
 
 
-def enforce_approval_gate(company, doc_type: str, document_id: int, amount, label: str = "") -> None:
+def enforce_approval_gate(
+    company, doc_type: str, document_id: int, amount, label: str = "", *, document_created_by_id=None
+) -> None:
     """بوابة التنفيذ العامة: إن وُجد طلب اعتماد مالي على المستند فلا
     يُنفَّذ (ترحيل/اعتماد/صرف/اقتناء) قبل اعتماده.
 
@@ -381,6 +457,9 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
       أقل من مبلغ المستند (زاد بعد الاعتماد) أو طلب مرفوض بلا
       اعتماد يغطي يحظر.
     """
+    # document_created_by_id: منشئ المستند — تمريره يعني أن اعتماد المنشئ
+    # لنفسه لا يُحتسب تغطية (M-035): طلب ينشئه شخص ثالث ويعتمده المنشئ
+    # يمرّ بالوكالة، والاعتماد الذاتي ممنوع.
     # القفل قبل القراءة: إنشاء طلب اعتماد متزامن على المستند نفسه ينتظر
     # حتى تنتهي هذه المعاملة (أو العكس)، فلا يمرّ ترحيل وطلب مفتوح معًا.
     lock_document_approvals(company, doc_type, document_id)
@@ -401,7 +480,9 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
     _, _, current_total, _, _ = resolve_document(company, doc_type, document_id)
     doc_amount = max(Decimal(amount or 0), Decimal(current_total or 0))
     if any(
-        req.status == FinancialApprovalRequest.Status.APPROVED and (req.requested_amount or Decimal("0")) >= doc_amount
+        req.status == FinancialApprovalRequest.Status.APPROVED
+        and (req.requested_amount or Decimal("0")) >= doc_amount
+        and (document_created_by_id is None or req.approved_by_id != document_created_by_id)
         for req in requests
     ):
         return
@@ -411,7 +492,67 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
     )
 
 
-def assert_approval_gate(doc, doc_type: str, amount=None) -> None:
+def approved_request_covers(company, doc_type, document_id, amount, *, document_created_by_id=None) -> bool:
+    """هل يوجد طلب معتمد يغطي المبلغ ومن غير منشئ المستند؟"""
+    wanted = _to_cents(amount or Decimal("0"))
+    for req in FinancialApprovalRequest.objects.filter(
+        company=company,
+        doc_type=doc_type,
+        document_id=document_id,
+        status=FinancialApprovalRequest.Status.APPROVED,
+    ):
+        if (req.requested_amount or Decimal("0")) < wanted:
+            continue
+        if document_created_by_id is not None and req.approved_by_id == document_created_by_id:
+            continue
+        return True
+    return False
+
+
+P_AND_L_ACCOUNT_KINDS = ("expense", "revenue")
+
+
+def manual_journal_expense_debits(entry) -> Decimal:
+    """مدين القيد اليدوي على حسابات قائمة الدخل (مصروفات وإيرادات).
+
+    بند M-035 بيتكلم عن «قيد خصم يدوي»: الخصم والتكلفة في دليل الحسابات
+    حسابات قائمة دخل، والخصم التجاري قد يُسجَّل مدينًا على حساب إيراد
+    مقابل. فالحد يُقاس بمدين قائمة الدخل كلها، لا بالمصروفات وحدها
+    (حسابات الميزانية لا تدخل: تحريك أصل/التزام ليس خصمًا).
+    """
+    total = Decimal("0")
+    for line in entry.lines.select_related("account"):
+        if line.account.kind in P_AND_L_ACCOUNT_KINDS:
+            total += line.debit or Decimal("0")
+    return _to_cents(total)
+
+
+def assert_manual_journal_approval(entry, *, doc_type=None, created_by_id=None) -> None:
+    """بوابة القيد اليدوي: إعداد الشركة + منع اعتماد المنشئ لنفسه.
+
+    - طلب مفتوح على القيد يحظر الترحيل دائمًا (نفس قاعدة بقية المستندات).
+    - مدين المصروفات/الخصم فوق `Company.manual_journal_approval_threshold`
+      يحتاج طلب اعتماد معتمد من غير منشئ القيد؛ وما دونه يمر بلا طلب.
+    """
+    doc_type = doc_type or DOC.MANUAL_JOURNAL
+    company = entry.company
+    amount = manual_journal_expense_debits(entry)
+    label = getattr(entry, "display_number", None) or str(entry.pk)
+    enforce_approval_gate(company, doc_type, entry.pk, amount, label, document_created_by_id=created_by_id)
+    threshold = getattr(company, "manual_journal_approval_threshold", None)
+    if threshold is None or amount <= threshold:
+        return
+    if approved_request_covers(company, doc_type, entry.pk, amount, document_created_by_id=created_by_id):
+        return
+    raise ValueError(
+        f"ترحيل القيد {label} مرفوض: مدين المصروفات/الخصم {amount} يتجاوز حد الاعتماد {threshold} — "
+        "أنشئ طلب اعتماد مالي على القيد واعتمده من غير منشئ القيد أولًا."
+    )
+
+
+def assert_approval_gate(
+    doc, doc_type: str, amount=None, *, require_independent_approver=False, document_created_by_id=None
+) -> None:
     """بوابة الاعتماد داخل دالة الترحيل نفسها — لا تعتمد على إشارة
     pre_save وحدها (تخطّي الإنشاء بالحالة النهائية وqueryset.update).
     تشمل حد الخصم وبوابة طلب الاعتماد بمبلغ المستند الحالي."""
@@ -430,7 +571,15 @@ def assert_approval_gate(doc, doc_type: str, amount=None) -> None:
         or getattr(doc, "code", None)
         or str(doc.pk)
     )
-    enforce_approval_gate(doc.company, doc_type, doc.pk, amount, label)
+    creator_id = document_created_by_id if document_created_by_id is not None else getattr(doc, "created_by_id", None)
+    enforce_approval_gate(
+        doc.company,
+        doc_type,
+        doc.pk,
+        amount,
+        label,
+        document_created_by_id=(creator_id if require_independent_approver else None),
+    )
 
 
 def enforce_discount_cap(invoice, doc_type: str) -> None:
@@ -445,7 +594,14 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
     blocked, reason = check_discount_policy(invoice.company, doc_type, pct, amount)
     if not blocked:
         return
-    if discount_approval_exists(invoice.company, doc_type, invoice.pk, pct, amount):
+    if discount_approval_exists(
+        invoice.company,
+        doc_type,
+        invoice.pk,
+        pct,
+        amount,
+        document_created_by_id=getattr(invoice, "created_by_id", None),
+    ):
         return
     label = getattr(invoice, "display_number", None) or getattr(invoice, "number", None) or str(invoice.pk)
     raise ValueError(f"ترحيل {label} مرفوض: {reason} أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا.")

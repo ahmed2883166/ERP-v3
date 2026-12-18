@@ -269,7 +269,7 @@ def create_company_with_full_setup(
     company.save(update_fields=["owner"])
 
     roles = seed_default_roles(company)
-    assignment = assign_role(user, roles["admin"], company, branch)
+    assignment = assign_role(user, roles["admin"], company, None)
     seed_company_hr_defaults(company)
 
     # تدقيق: كل قطعة أُنشئت هنا لها سطرها بفاعل معروف. سطر إنشاء الشركة

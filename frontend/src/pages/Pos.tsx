@@ -64,6 +64,8 @@ export default function PosPage() {
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [invoiceDiscount, setInvoiceDiscount] = useState(0);
+  // سبب تعديل السعر/الخصم: إلزامي على الخادم لأي تعديل ويُسجَّل في التدقيق (LM-001).
+  const [overrideReason, setOverrideReason] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [customer, setCustomer] = useState("");
   const [bankAccount, setBankAccount] = useState("");
@@ -144,6 +146,9 @@ export default function PosPage() {
   // بمبلغ المعاينة القديم مع بنود جديدة.
   const [previewStale, setPreviewStale] = useState(false);
   const canOverridePrice = hasPerm("retail:approve");
+  // أي تعديل سعر/ضريبة أو خصم بند أو خصم فاتورة يحتاج سببًا مكتوبًا.
+  const needsOverrideReason =
+    cart.some((l) => l.override_price !== undefined || Number(l.discount_amount) > 0) || invoiceDiscount > 0;
 
   useEffect(() => {
     if (!companyId || cart.length === 0) {
@@ -399,6 +404,9 @@ export default function PosPage() {
     if (cart.length === 0) return setError("أضف منتجًا واحدًا على الأقل.");
     if (!preview || previewStale) return setError("انتظر تحديث الإجماليات من الخادم قبل إتمام البيع.");
     if (total <= 0) return setError("الإجمالي يجب أن يكون أكبر من صفر.");
+    if (needsOverrideReason && overrideReason.trim().length < 3) {
+      return setError("اكتب سبب تعديل السعر/الخصم (٣ أحرف على الأقل) — يُسجَّل في سجل التدقيق.");
+    }
 
     const sessionTreasury = openSession.treasury_account;
     let payments: { treasury_account: number; method: string; amount: number }[] = [];
@@ -446,6 +454,7 @@ export default function PosPage() {
         price_overrides: buildPriceOverrides(cart),
         payments,
         invoice_discount: invoiceDiscount || 0,
+        override_reason: needsOverrideReason ? overrideReason.trim() : null,
       });
       // Receipt data with company header for printing.
       try {
@@ -456,6 +465,7 @@ export default function PosPage() {
       }
       setCart([]);
       setInvoiceDiscount(0);
+      setOverrideReason("");
       setCashAmount("");
       setBankAmount("");
       setCustomer("");
@@ -483,10 +493,14 @@ export default function PosPage() {
     if (pick) setSessTreasury(String(pick.id));
   }, [sessBranch, sessTreasury, lookups.treasury.data]);
 
-  const treasuryOptions = (value: string, onChange: (v: string) => void, placeholder: string) => (
+  // excludeId: حساب مستبعد من القائمة — في الدفع المختلط يُستبعد حساب
+  // خزينة الجلسة لأنه درج النقدية نفسه؛ اختياره كحساب بنك كان يُرفض بـ400.
+  const treasuryOptions = (value: string, onChange: (v: string) => void, placeholder: string, excludeId?: string) => (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">{placeholder}</option>
-      {(lookups.treasury.data ?? []).map((t) => (
+      {(lookups.treasury.data ?? [])
+        .filter((t) => !excludeId || String(t.id) !== excludeId)
+        .map((t) => (
         <option key={t.id} value={String(t.id)}>
           {t.name} ({t.kind})
         </option>
@@ -821,6 +835,17 @@ export default function PosPage() {
                     }}
                   />
                 </label>
+                {needsOverrideReason && (
+                  <label className="field">
+                    <span>سبب تعديل السعر/الخصم *</span>
+                    <input
+                      value={overrideReason}
+                      maxLength={500}
+                      placeholder="مثال: عرض خاص بموافقة المدير"
+                      onChange={(e) => setOverrideReason(e.target.value)}
+                    />
+                  </label>
+                )}
                 <label className="field">
                   <span>العميل (اختياري)</span>
                   <select value={customer} onChange={(e) => setCustomer(e.target.value)}>
@@ -848,7 +873,12 @@ export default function PosPage() {
                 {(paymentMethod === "BANK" || paymentMethod === "MIXED") && (
                   <label className="field">
                     <span>حساب البنك {paymentMethod === "BANK" ? "(افتراضي: خزينة الجلسة)" : "*"}</span>
-                    {treasuryOptions(bankAccount, setBankAccount, paymentMethod === "BANK" ? "— خزينة الجلسة —" : "— اختر الحساب —")}
+                    {treasuryOptions(
+                      bankAccount,
+                      setBankAccount,
+                      paymentMethod === "BANK" ? "— خزينة الجلسة —" : "— اختر الحساب —",
+                      paymentMethod === "MIXED" ? String(openSession?.treasury_account ?? "") : undefined,
+                    )}
                   </label>
                 )}
                 {paymentMethod === "MIXED" && (

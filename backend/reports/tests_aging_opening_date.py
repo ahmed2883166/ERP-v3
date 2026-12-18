@@ -49,7 +49,9 @@ class AgingOpeningEffectiveDateTests(TestCase):
 
         december = ar_aging(self.company, datetime.date(self.year, 12, 31))
         self.assertEqual(december["total"], "50000.00")
-        self.assertEqual(december["buckets"]["over_90"], "50000.00")
+        # عمره 21 يومًا من تاريخ سريانه (10 ديسمبر) لا +90 دائمًا (L-034).
+        self.assertEqual(december["buckets"]["1_30"], "50000.00")
+        self.assertEqual(december["buckets"]["over_90"], "0.00")
         self.assertEqual(december["customers"][0]["total"], "50000.00")
 
     def test_supplier_opening_hidden_before_effective_date(self):
@@ -64,7 +66,7 @@ class AgingOpeningEffectiveDateTests(TestCase):
 
         december = ap_aging(self.company, datetime.date(self.year, 12, 31))
         self.assertEqual(december["total"], "50000.00")
-        self.assertEqual(december["buckets"]["over_90"], "50000.00")
+        self.assertEqual(december["buckets"]["1_30"], "50000.00")
 
     def test_opening_without_journal_falls_back_to_creation_date(self):
         customer = Customer.objects.create(

@@ -2753,11 +2753,11 @@ def _invoice_returns_policy(invoice: SalesInvoice):
     returns = _invoice_returns(invoice)
     draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
     if draft:
-        numbers = ", ".join(r.number for r in draft)
+        numbers = ", ".join(display_number(r) for r in draft)
         raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل عكس الفاتورة.")
     posted = [r for r in returns if r.status == SalesReturn.Status.POSTED]
     if posted:
-        numbers = ", ".join(r.number for r in posted)
+        numbers = ", ".join(display_number(r) for r in posted)
         raise ValueError(
             f"الفاتورة بها مرتجع مرحّل ({numbers}) — العكس المباشر مرفوض؛ "
             "اعكس المرتجع أولًا (عكس المرتجع) أو استخدم المسار المرتبط الذي يعكس المرتجعات ثم الفاتورة."
@@ -2974,7 +2974,7 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None)
     returns = _invoice_returns(invoice)
     draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
     if draft:
-        numbers = ", ".join(r.number for r in draft)
+        numbers = ", ".join(display_number(r) for r in draft)
         raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل العكس المرتبط.")
     for sales_return in sorted(returns, key=lambda r: r.pk, reverse=True):
         if sales_return.status == SalesReturn.Status.POSTED:

@@ -15,10 +15,13 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { canCreateAt } from "../../createPerm";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, StatusBadge } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { ListFilters } from "../../components/ListFilters";
+import { RowActions } from "../../components/RowActions";
+import { fmtDateDMY } from "../../dates";
 
 interface TaxCode {
   id: number;
@@ -67,6 +70,7 @@ export function TaxCodesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [search, setSearch] = useState("");
 
   const listUrl =
     `/tax/tax-codes/?company=${companyId}` +
@@ -74,6 +78,14 @@ export function TaxCodesPage() {
   const codes = useLoad<TaxCode[]>(
     async () => apiGet<TaxCode[]>(listUrl),
     [companyId, appliedEffective, refreshKey],
+  );
+  // بحث محلي على الكود أو الاسم — الأكواد قليلة فالسؤال للخادم بلا داعي.
+  const needle = search.trim().toLowerCase();
+  const rows = (codes.data ?? []).filter(
+    (r) =>
+      !needle ||
+      r.code.toLowerCase().includes(needle) ||
+      r.name.toLowerCase().includes(needle),
   );
 
   const submit = async (e: FormEvent) => {
@@ -235,6 +247,13 @@ export function TaxCodesPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/tax/tax-codes/new">+ كود ضريبي جديد</CreateLink>
         </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث بالكود أو الاسم…"
+          count={rows.length}
+          onClear={() => setSearch("")}
+        />
         <div className="form-grid">
           <label className="field">
             <span>سارية في تاريخ</span>
@@ -245,7 +264,8 @@ export function TaxCodesPage() {
             >
               عرض
             </Button>
-            <button
+            <Button
+              plain
               className="btn btn-ghost"
               type="button"
               onClick={() => {
@@ -254,15 +274,21 @@ export function TaxCodesPage() {
               }}
             >
               كل الأكواد
-            </button>
+            </Button>
           </div>
         </div>
         {codes.loading ? (
           <Loading />
         ) : codes.error ? (
           <ErrorBox message={codes.error} />
-        ) : !codes.data || codes.data.length === 0 ? (
-          <EmptyState title="لا توجد أكواد بعد — الأكواد المصرية القياسية (14% / صفر تصدير / صفر معفاة / 5% جدول) تُبذَر تلقائيًا عند أول فتح للصفحة." />
+        ) : rows.length === 0 ? (
+          <EmptyState
+            title={
+              (codes.data ?? []).length === 0
+                ? "لا توجد أكواد بعد — الأكواد المصرية القياسية (14% / صفر تصدير / صفر معفاة / 5% جدول) تُبذَر تلقائيًا عند أول فتح للصفحة."
+                : "لا توجد أكواد مطابقة للبحث."
+            }
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -275,29 +301,39 @@ export function TaxCodesPage() {
                   <th>استرداد مدخلات</th>
                   <th>السريان</th>
                   <th>نشط</th>
-                  {canManage && <th />}
+                  {canManage && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
-                {codes.data.map((r) => (
+                {rows.map((r) => (
                   <tr key={r.id}>
                     <td>{r.code}</td>
                     <td>{r.name}</td>
                     <td className="num">{r.rate}%</td>
                     <td>{CATEGORY_LABELS[r.category] ?? r.category}</td>
                     <td>{r.is_recoverable ? "نعم" : "لا"}</td>
-                    <td>
-                      {r.valid_from ?? "—"} إلى {r.valid_to ?? "—"}
+                    <td className="nowrap">
+                      {r.valid_from ? fmtDateDMY(r.valid_from) : "—"} إلى{" "}
+                      {r.valid_to ? fmtDateDMY(r.valid_to) : "—"}
                     </td>
-                    <td>{r.is_active ? "نعم" : "لا"}</td>
+                    <td>
+                      <StatusBadge tone={r.is_active ? "green" : "grey"}>
+                        {r.is_active ? "نشط" : "موقوف"}
+                      </StatusBadge>
+                    </td>
                     {canManage && (
                       <td>
-                        <button className="btn btn-ghost" type="button" onClick={() => toggleActive(r)}>
-                          {r.is_active ? "إيقاف" : "تفعيل"}
-                        </button>{" "}
-                        <button className="btn btn-ghost" type="button" onClick={() => remove(r.id)}>
-                          حذف
-                        </button>
+                        <RowActions
+                          primary={
+                            <Button plain className="btn btn-ghost" type="button" onClick={() => toggleActive(r)}>
+                              {r.is_active ? "إيقاف" : "تفعيل"}
+                            </Button>
+                          }
+                        >
+                          <Button plain className="btn btn-ghost" type="button" onClick={() => remove(r.id)}>
+                            حذف
+                          </Button>
+                        </RowActions>
                       </td>
                     )}
                   </tr>

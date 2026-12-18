@@ -171,19 +171,24 @@ class LoginThrottleFailClosedAndSharedTests(TestCase):
 
 
 class MustChangePasswordTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name="شركة")
+        activate_core_modules(cls.company)
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.admin = User.objects.create_user(
+            username="boss", password="pass1234", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
+        )
+        assign_role(cls.admin, roles["admin"], cls.company, cls.branch)
+        cls.staff = User.objects.create_user(
+            username="emp", password="pass1234", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
+        )
+        assign_role(cls.staff, roles["admin"], cls.company, cls.branch)
+
     def setUp(self):
-        self.company = create_company_with_setup(name="شركة")
-        activate_core_modules(self.company)
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.admin = User.objects.create_user(
-            username="boss", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=self.branch
-        )
-        assign_role(self.admin, roles["admin"], self.company, self.branch)
-        self.staff = User.objects.create_user(
-            username="emp", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=self.branch
-        )
-        assign_role(self.staff, roles["admin"], self.company, self.branch)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.staff.refresh_from_db()
 
     def _client(self, username, password):
         c = APIClient()

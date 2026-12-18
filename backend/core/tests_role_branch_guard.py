@@ -35,18 +35,23 @@ def make_company():
 
 
 class RoleFieldReadOnlyTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
-        self.target = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+        cls.target = User.objects.create_user(
             username="viewer",
             password="<redacted>",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.target, self.roles["viewer"], self.company, self.branch)
+        assign_role(cls.target, cls.roles["viewer"], cls.company, cls.branch)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.target.refresh_from_db()
 
     def test_role_in_user_update_is_rejected_and_unchanged(self):
         """إرسال role في تعديل المستخدم لا يغيّر الدور."""
@@ -79,9 +84,10 @@ class RoleFieldReadOnlyTests(TestCase):
 
 
 class BranchAllFollowsRolePermissionsTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
 
     def _request(self, user, branch_value="all"):
         request = Request(APIRequestFactory().get("/api/core/users/", {"branch": branch_value}))
@@ -137,8 +143,11 @@ class BranchAllFollowsRolePermissionsTests(TestCase):
 class CreateUserRoleEscalationTests(TestCase):
     """إنشاء مستخدم بدور: يحتاج permissions:manage وصلاحيات لا تتجاوز المُنشئ."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 

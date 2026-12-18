@@ -285,7 +285,7 @@ export default function SalesOrdersPage() {
                     <th>الرقم</th>
                     <th>التاريخ</th>
                     <th>العميل</th>
-                    <th>الإجمالي</th>
+                    <th className="num">الإجمالي</th>
                     <th>الحالة</th>
                     <th>مرفقات</th>
                     {showActions && <th>إجراءات</th>}
@@ -302,20 +302,14 @@ export default function SalesOrdersPage() {
                         <DocumentStatusBadge status={o.status} />
                       </td>
                       <td>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-secondary"
-                          onClick={() => setAttachFor(attachFor?.id === o.id ? null : o)}
+                        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === o.id ? null : o)}
                         >
                           {attachFor?.id === o.id ? "إخفاء" : "مرفقات"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-secondary"
-                          onClick={() => setHistoryFor(historyFor?.id === o.id ? null : o)}
+                        </Button>
+                        <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryFor(historyFor?.id === o.id ? null : o)}
                         >
                           {historyFor?.id === o.id ? "إخفاء السجل" : "سجل"}
-                        </button>
+                        </Button>
                       </td>
                       {showActions && (
                         <td className="row-actions">

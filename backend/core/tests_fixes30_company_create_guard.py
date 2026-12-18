@@ -18,9 +18,10 @@ COMPANIES_URL = "/api/core/companies/"
 
 
 class CompanyCreateGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.currency = Currency.objects.first()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.currency = Currency.objects.first()
 
     def _client(self, user):
         client = APIClient()

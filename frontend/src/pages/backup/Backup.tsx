@@ -18,6 +18,7 @@ import {
   type ResetSummary,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { Link } from "react-router-dom";
 import { readBackupHealth } from "./health";
 import { usePermissions } from "../../permissions";
 import {
@@ -32,6 +33,7 @@ import {
 
 import { fmtDateTimeDMY } from "../../dates";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 function fmtSize(bytes: number | null | undefined): string {
   if (bytes == null) return "—";
@@ -319,7 +321,12 @@ export default function BackupPage() {
   if (!canView) {
     return (
       <div>
-        <PageHeader
+        <div className="mb-3">
+        <Link className="btn btn-outline-primary" to="/backup/company">
+          نسخة احتياطية لكل شركة على حدة
+        </Link>
+      </div>
+      <PageHeader
           title="النسخ الاحتياطي والتصفير"
           subtitle="نسخة كاملة من قاعدة البيانات، واستعادتها، وتصفير البرنامج"
         />
@@ -409,20 +416,21 @@ export default function BackupPage() {
             {isSystemAdmin && st && st.auto_backups.length > 0 ? (
               <>
                 <h4>النسخ التلقائية المحفوظة</h4>
+                <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
                       <th>الملف</th>
-                      <th>الحجم</th>
+                      <th className="num">الحجم</th>
                       <th>التاريخ</th>
-                      {canHandleFullBackup && <th />}
+                      {canHandleFullBackup && <th>تحميل</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {st.auto_backups.map((b) => (
                       <tr key={b.filename}>
                         <td>{b.filename}</td>
-                        <td>{fmtSize(b.size)}</td>
+                        <td className="num">{fmtSize(b.size)}</td>
                         <td className="nowrap">{fmtDateTimeDMY(b.created_at)}</td>
                         {canHandleFullBackup && b.download_url && <td>
                           <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
@@ -436,6 +444,7 @@ export default function BackupPage() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </>
             ) : null}
           </Card>
@@ -575,12 +584,13 @@ export default function BackupPage() {
               </form>
             ) : null}
             {(schedules.data ?? []).length > 0 && (
+              <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
                     <th>الجدول</th>
-                    <th>الوقت</th>
-                    <th>الاحتفاظ</th>
+                    <th className="num">الوقت</th>
+                    <th className="num">الاحتفاظ</th>
                     <th>آخر تشغيل</th>
                     <th>آخر نجاح</th>
                     <th>التالي</th>
@@ -595,8 +605,8 @@ export default function BackupPage() {
                         {s.frequency_display}
                         {s.frequency === "weekly" ? ` — ${s.weekday_display}` : ""}
                       </td>
-                      <td dir="ltr">{s.time_of_day}</td>
-                      <td>{s.keep_n}</td>
+                      <td className="num" dir="ltr">{s.time_of_day}</td>
+                      <td className="num">{s.keep_n}</td>
                       <td>
                         {s.last_run_at ? fmtDateTimeDMY(s.last_run_at) : "—"}
                         {s.consecutive_failures > 0 ? (
@@ -608,7 +618,11 @@ export default function BackupPage() {
                       </td>
                       <td className="nowrap">{s.last_success_at ? fmtDateTimeDMY(s.last_success_at) : "—"}</td>
                       <td className="nowrap">{s.next_due_at ? fmtDateTimeDMY(s.next_due_at) : "—"}</td>
-                      <td>{s.is_active ? "مفعّل" : "موقوف"}</td>
+                      <td>
+                        <StatusBadge tone={s.is_active ? "green" : "grey"}>
+                          {s.is_active ? "مفعّل" : "موقوف"}
+                        </StatusBadge>
+                      </td>
                       {isSystemAdmin ? <td>
                           <div className="row-actions">
                             <Button variant="primary" size="sm" type="button" onClick={() => toggleSchedule(s)}>
@@ -624,16 +638,18 @@ export default function BackupPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
             <h4>سجل التشغيل</h4>
             {(runs.data ?? []).length === 0 ? (
-              <p className="muted">لم يُنفَّذ أي تشغيل مجدول بعد.</p>
+              <EmptyState title="لم يُنفَّذ أي تشغيل مجدول بعد." />
             ) : (
+              <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
                     <th>الملف</th>
-                    <th>الحجم</th>
+                    <th className="num">الحجم</th>
                     <th>الحالة</th>
                     <th>بدأ</th>
                   </tr>
@@ -642,9 +658,14 @@ export default function BackupPage() {
                   {(runs.data ?? []).slice(0, 20).map((r) => (
                     <tr key={r.id}>
                       <td>{r.filename || "—"}</td>
-                      <td>{fmtSize(r.size_bytes)}</td>
+                      <td className="num">{fmtSize(r.size_bytes)}</td>
                       <td>
-                        {r.status_display}{r.attempts && r.attempts > 1 ? ` (${r.attempts} محاولات)` : ""}
+                        <StatusBadge
+                          tone={r.status === "OK" ? "green" : r.status === "FAILED" ? "red" : "blue"}
+                        >
+                          {r.status_display}
+                        </StatusBadge>
+                        {r.attempts && r.attempts > 1 ? ` (${r.attempts} محاولات)` : ""}
                         {r.error ? <div className="muted small">{r.error}</div> : null}
                         {r.secondary_status ? (
                           <div className="muted small">
@@ -658,6 +679,7 @@ export default function BackupPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </Card>
 

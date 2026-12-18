@@ -13,15 +13,20 @@ from retail.tests import make_company
 
 
 class PreventSelfApprovalTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user = make_company()
-        self.other = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.other = User.objects.create_user(
             username="approver2",
             password="x",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
+
+    def setUp(self):
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.other.refresh_from_db()
 
     def test_default_on_refuses_creator_allows_other(self):
         self.assertTrue(self.company.prevent_self_approval)

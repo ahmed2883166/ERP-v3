@@ -226,7 +226,7 @@ export function PartnerStatementPage() {
                       {(report.advance_lines ?? []).map((line, i) => (
                         <tr key={`adv-${line.date}-${line.number}-${i}`}>
                           <td className="nowrap">{fmtDateDMY(line.date)}</td><td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td><td>{line.number}</td>
-                          <td className="num">{fmtMoney(line.amount)}</td><td><strong>{fmtMoney(line.balance)}</strong></td>
+                          <td className="num">{fmtMoney(line.amount)}</td><td className="num"><strong>{fmtMoney(line.balance)}</strong></td>
                         </tr>
                       ))}
                     </tbody>

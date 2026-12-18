@@ -15,7 +15,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, type BadgeTone } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY, todayISO } from "../../dates";
@@ -60,6 +60,13 @@ function periodStatus(period: InsurancePeriod, today: string): string {
   if (period.effective_to && period.effective_to < today) return "منتهية";
   return "سارية";
 }
+
+/** لون شارة الفترة: سارية أخضر، قادمة كهرماني، منتهية رمادي. */
+const PERIOD_TONE: Record<string, BadgeTone> = {
+  سارية: "green",
+  قادمة: "amber",
+  منتهية: "grey",
+};
 
 export default function InsurancePage() {
   const { user } = useAuth();
@@ -348,7 +355,11 @@ export default function InsurancePage() {
                       <td className="num">{period.insurance.employee_rate}%</td>
                       <td className="num">{period.insurance.employer_rate}%</td>
                       <td className="num">{period.linked_cycles}</td>
-                      <td>{periodStatus(period, today)}</td>
+                      <td>
+                        <StatusBadge tone={PERIOD_TONE[periodStatus(period, today)] ?? "grey"} dot>
+                          {periodStatus(period, today)}
+                        </StatusBadge>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -379,7 +390,11 @@ export default function InsurancePage() {
                           : "تأمينات صاحب العمل حسب القواعد"}
                       </td>
                       <td>الفترة السارية في تاريخ الدورة</td>
-                      <td>{component.is_active ? "نشط" : "موقوف"}</td>
+                      <td>
+                        <StatusBadge tone={component.is_active ? "green" : "grey"} dot>
+                          {component.is_active ? "نشط" : "موقوف"}
+                        </StatusBadge>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

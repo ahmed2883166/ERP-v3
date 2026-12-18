@@ -151,6 +151,12 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/logistics/waybills/from-shipment",
   "/logistics/trips",
   "/logistics/trip-profitability",
+  "/cartrade/vehicles",
+  "/cartrade/purchases",
+  "/cartrade/sales",
+  "/cartrade/expenses",
+  "/cartrade/reservations",
+  "/cartrade/profitability",
   "/medical/patients",
   "/medical/appointments",
   "/medical/visits",
@@ -196,6 +202,7 @@ export const MODULE_LABELS: Record<string, string> = {
   accruals: "المصروفات المستحقة والمقدمة",
   cost_centers: "مراكز التكلفة",
   import_export: "استيراد وتصدير Excel",
+  foreigntrade: "الاستيراد والتصدير",
   assets: "الأصول الثابتة",
   partners: "الشركاء",
   retail: "المبيعات والمخزون",
@@ -213,6 +220,7 @@ export const MODULE_LABELS: Record<string, string> = {
   modules: "إدارة الموديولات",
   services: "الخدمات",
   logistics: "نقل البضائع",
+  cartrade: "تجارة السيارات",
   medical: "القطاع الطبي",
   contracting: "المقاولات",
   restaurant: "مطعم (مثال)",
@@ -301,6 +309,20 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/reports/stock",
             "/reports/stock-ledger",
           ].includes(m.path),
+      },
+      {
+        // نشاط الاستيراد والتصدير كان بلا تعريف مجموعة، فبنوده الأربعة
+        // (الشحنات/الاعتمادات/الجمارك/الربحية) تسقط في قسم «أخرى» اليتيم.
+        key: "foreigntrade",
+        label: "الاستيراد والتصدير",
+        test: (m) => m.module === "foreigntrade",
+      },
+      {
+        // موديول العربيات كان له ست شاشات مسجّلة بلا مجموعة، فكانت تسقط في
+        // قسم «أخرى» اليتيم آخر القائمة بدل قسم نشاطها.
+        key: "cartrade",
+        label: "العربيات",
+        test: (m) => m.module === "cartrade",
       },
     ],
   },

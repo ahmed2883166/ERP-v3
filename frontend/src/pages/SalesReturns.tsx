@@ -35,6 +35,7 @@ import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -50,7 +51,6 @@ export default function SalesReturnsPage() {
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
   const canView = hasPerm("retail:view");
-  const showActions = canView || canPost || canReverse;
   const companyId = companyIdOf(user);
   // شاشتان مستقلتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/returns/new"));
@@ -331,16 +331,15 @@ export default function SalesReturnsPage() {
               <EmptyState title="لا توجد مرتجعات بعد." />
             ) : (
               <div className="table-wrap">
-                <table className="table">
+                <table className="table sticky-actions">
                   <thead>
                     <tr>
                       <th>الرقم</th>
                       <th>التاريخ</th>
                       <th>العميل</th>
-                      <th>الإجمالي</th>
+                      <th className="num">الإجمالي</th>
                       <th>الحالة</th>
-                      {showActions && <th>إجراءات</th>}
-                      <th>سجل</th>
+                      <th>إجراءات</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -353,12 +352,12 @@ export default function SalesReturnsPage() {
                         <td>
                           <DocumentStatusBadge status={r.status} />
                         </td>
-                        {showActions && (
-                          <td className="row-actions">
-                            {canView && <PrintDocumentButton
-                              docType="sales_return"
-                              id={r.id}
-                            />}
+                        <td className="row-actions">
+                          <RowActions
+                            primary={
+                              canView ? <PrintDocumentButton docType="sales_return" id={r.id} /> : undefined
+                            }
+                          >
                             {canPost && r.status === "DRAFT" && (
                               <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
                                   void actions.act(r.id, "post", r.number)
@@ -375,13 +374,11 @@ export default function SalesReturnsPage() {
                                 عكس
                               </Button>
                             )}
-                          </td>
-                        )}
-                        <td>
-<Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}
-                      >
-                        سجل
-                      </Button>
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}
+                            >
+                              سجل
+                            </Button>
+                          </RowActions>
                         </td>
                       </tr>
                     ))}

@@ -1,0 +1,676 @@
+"""استرجاع نسخة شركة إلى قاعدة البيانات — الافتراضي شركة جديدة.
+
+قواعد الأمان المطبَّقة هنا:
+
+  * الاسترجاع الافتراضي **ينشئ شركة جديدة** ولا يمسّ أي شركة قائمة.
+  * الاستبدال (`replace=True`) يحتاج رمز تأكيد صريحًا يُشتق من بصمة
+    الملف ومعرّف الشركة وتاريخ اليوم، ويُرفض إن كان في الشركة قيود
+    مرحّلة إلا بعلم إضافي (`force_posted`).
+  * بصمة الـmanifest وبصمة كل ملف بيانات تُتحقق قبل أي كتابة: ملف
+    معدَّل أو مقطوع يُرفض كله.
+  * كل الكتابة داخل معاملة واحدة: أي فشل (قيد فريد، مرجع مفقود، فرق
+    في الأعداد أو في ميزان المراجعة) يرجّع كل شيء ولا يترك شركة نصف
+    مسترجعة.
+
+إعادة الربط: الصفوف تُدرَج بمفاتيح جديدة، وكل مرجع (FK) يُترجم من
+المفتاح القديم إلى الجديد عبر خريطة لكل موديل. لذلك يمكن استرجاع نفس
+النسخة مرات عديدة، ويمكن استرجاعها في قاعدة فيها صفوف أصلًا.
+"""
+
+import json
+import zipfile
+from hashlib import sha256
+
+from django.apps import apps
+from django.contrib.auth.hashers import make_password
+from django.core.files.base import ContentFile
+from django.db import transaction
+from django.utils import timezone
+
+from audit.services import log_action
+
+from . import company_graph
+from .company_export import (
+    DATA_DIR,
+    FORMAT_NAME,
+    FORMAT_VERSION,
+    MANIFEST_NAME,
+    CompanyBackupError,
+    manifest_checksum_ok,
+    sha256_file,
+    trial_balance,
+)
+
+USER_LABEL = "core.User"
+COMPANY_LABEL = "core.Company"
+CONFIRM_TTL_DAYS = 1
+
+
+# ------------------------------------------------------------- التحقق من الملف
+
+
+class BackupPackage:
+    """ملف نسخة مفتوح: الـmanifest + الصفوف، بعد التحقق من البصمات."""
+
+    def __init__(self, path):
+        self.path = str(path)
+        try:
+            self.zip = zipfile.ZipFile(self.path)
+        except (OSError, zipfile.BadZipFile) as exc:
+            raise CompanyBackupError(f"ملف النسخة غير صالح أو تالف: {exc}") from exc
+        try:
+            raw = self.zip.read(MANIFEST_NAME)
+        except KeyError as exc:
+            raise CompanyBackupError("الملف ليس نسخة شركة من هذا البرنامج (لا يوجد manifest.json).") from exc
+        try:
+            self.manifest = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CompanyBackupError("ترويسة النسخة (manifest.json) تالفة.") from exc
+        if self.manifest.get("format") != FORMAT_NAME:
+            raise CompanyBackupError("نوع الملف ليس نسخة شركة من ERP-v3.")
+        if int(self.manifest.get("format_version") or 0) != FORMAT_VERSION:
+            raise CompanyBackupError(
+                f"إصدار صيغة النسخة ({self.manifest.get('format_version')}) غير مدعوم في هذا الإصدار من البرنامج."
+            )
+        if not manifest_checksum_ok(self.manifest):
+            raise CompanyBackupError("بصمة ترويسة النسخة لا تطابق محتواها — الملف عُدّل بعد إنشائه.")
+        self.rows = {}
+        self._load_tables()
+
+    def _load_tables(self):
+        tables = self.manifest.get("tables") or {}
+        if not tables:
+            raise CompanyBackupError("النسخة لا تحتوي أي جدول بيانات.")
+        for label, meta in tables.items():
+            name = meta.get("file") or f"{DATA_DIR}/{label}.jsonl"
+            try:
+                payload = self.zip.read(name)
+            except KeyError as exc:
+                raise CompanyBackupError(f"جدول ناقص من النسخة: {label}.") from exc
+            if sha256(payload).hexdigest() != meta.get("sha256"):
+                raise CompanyBackupError(f"بصمة جدول «{label}» لا تطابق الترويسة — الملف تالف.")
+            rows = []
+            for line in payload.decode("utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError as exc:
+                    raise CompanyBackupError(f"سطر تالف في جدول «{label}».") from exc
+            if len(rows) != int(meta.get("rows", len(rows))):
+                raise CompanyBackupError(f"عدد صفوف «{label}» لا يطابق الترويسة.")
+            self.rows[label] = rows
+
+    def file_entries(self):
+        return [entry for entry in (self.manifest.get("files") or []) if not entry.get("missing")]
+
+    def read_file(self, entry):
+        try:
+            data = self.zip.read(entry["zip_path"])
+        except KeyError as exc:
+            raise CompanyBackupError(f"ملف مرفق ناقص من النسخة: {entry.get('storage_name')}") from exc
+        if entry.get("sha256") and sha256(data).hexdigest() != entry["sha256"]:
+            raise CompanyBackupError(f"بصمة الملف المرفق لا تطابق الترويسة: {entry.get('storage_name')}")
+        return data
+
+    def close(self):
+        try:
+            self.zip.close()
+        except OSError:
+            pass
+
+
+# ------------------------------------------------------------- ترتيب الإدراج
+
+
+def _payload_fk_targets(label, row):
+    """موديلات يشير إليها الصف (FK/OneToOne) — لترتيب الإدراج."""
+    model = apps.get_model(label)
+    targets = set()
+    for field in model._meta.concrete_fields:
+        if not field.is_relation or field.related_model is None:
+            continue
+        if field.related_model._meta.label == label:
+            continue  # مرجع ذاتي: لا يفرض ترتيبًا بين الموديلات
+        if row.get(field.attname) is None:
+            continue
+        targets.add(field.related_model._meta.label)
+    return targets
+
+
+def insertion_order(rows_by_model):
+    """ترتيب الموديلات: الأب قبل الابن (ترتيب طوبولوجي على مراجع الصفوف).
+
+    الحلقات (موديلان يشيران أحدهما للآخر) تُكسر بإدراج الموديل الذي
+    صار جاهزًا أولًا؛ المراجع غير المحلولة تُعالَج بعد الإدراج (تمريرة
+    ثانية) أو يُرفض الصف برسالة واضحة إن كان المرجع مطلوبًا.
+    """
+    labels = set(rows_by_model)
+    edges = {}
+    for label, rows in rows_by_model.items():
+        targets = set()
+        for row in rows:
+            targets |= _payload_fk_targets(label, row)
+        edges[label] = {t for t in targets if t in labels and t != label}
+    order = []
+    remaining = set(labels)
+    # الشركة أولًا دائمًا.
+    if COMPANY_LABEL in remaining:
+        order.append(COMPANY_LABEL)
+        remaining.discard(COMPANY_LABEL)
+    while remaining:
+        ready = [label for label in remaining if not (edges[label] & remaining)]
+        if not ready:
+            # حلقة كاملة: نبدأ بأقل موديل مرجعًا ثم نكمل.
+            ready = [min(remaining, key=lambda item: len(edges[item]))]
+        ready.sort()
+        for label in ready:
+            order.append(label)
+            remaining.discard(label)
+    return order
+
+
+# ------------------------------------------------------------- التحويل
+
+
+def _decode_row(model, row, excluded):
+    """صف JSON → قيم جاهزة للإدراج (FK باسم <field>_id)."""
+    values = {}
+    for field in model._meta.concrete_fields:
+        if field.name in excluded:
+            continue
+        key = field.attname
+        if key not in row:
+            continue
+        value = row[key]
+        if isinstance(value, dict) and "__bytes__" in value:
+            value = bytes.fromhex(value["__bytes__"])
+        if field.get_internal_type() in {"FileField", "ImageField"}:
+            # الملفات تُكتب بعد إدراج الصفوف (تحتاج معرّف الشركة الجديد).
+            value = ""
+        values[key] = value
+    return values
+
+
+_SCOPED_LABELS = None
+
+
+def _scoped_labels():
+    global _SCOPED_LABELS
+    if _SCOPED_LABELS is None:
+        _SCOPED_LABELS = set(company_graph.scoped_models())
+    return _SCOPED_LABELS
+
+
+def _remap(values, label, pk_map, unresolved):
+    """ترجمة مراجع FK إلى المفاتيح الجديدة.
+
+    المرجع الذي لم يُدرَج بعد (حلقة بين موديلين، أو مرجع ذاتي لصف لاحق)
+    يُترك فارغًا إن كان الحقل يقبل الفراغ ويُسجَّل في `unresolved`
+    لتعبئته في تمريرة ثانية بعد إدراج كل الموديلات. المرجع المطلوب غير
+    المحلول يُرفض قبل الكتابة: نسخة ناقصة لا تُسترجع نصف استرجاع.
+    """
+    model = apps.get_model(label)
+    for field in model._meta.concrete_fields:
+        if not field.is_relation or field.related_model is None:
+            continue
+        key = field.attname
+        old = values.get(key)
+        if old is None:
+            continue
+        target = field.related_model._meta.label
+        if target == COMPANY_LABEL:
+            values[key] = pk_map["__company__"]
+            continue
+        if target not in _scoped_labels():
+            # مرجع عام (عملة، نوع محتوى، موديول...): يبقى كما هو،
+            # وقد تحققت وجوده في _preflight_global_refs قبل أي كتابة.
+            continue
+        mapping = pk_map.get(target)
+        if mapping is not None and old in mapping:
+            values[key] = mapping[old]
+            continue
+        if not field.null:
+            raise CompanyBackupError(
+                f"مرجع مطلوب غير موجود في النسخة: {label}.{field.name} ← {target}#{old}. "
+                "النسخة غير مكتملة أو من إصدار مختلف."
+            )
+        values[key] = None
+        unresolved.append((key, target, old))
+    return values
+
+
+def _unique_username(username, company_id):
+    """اسم مستخدم فريد في الوجهة: نفس الاسم يُلحق به معرّف الشركة الجديدة."""
+    User = apps.get_model(USER_LABEL)
+    if not User.objects.filter(username=username).exists():
+        return username
+    base = f"{username}-r{company_id}"
+    candidate = base
+    counter = 2
+    while User.objects.filter(username=candidate).exists():
+        candidate = f"{base}-{counter}"
+        counter += 1
+    return candidate
+
+
+# ------------------------------------------------------------- الاسترجاع
+
+
+def confirmation_code(path, target_id, today=None):
+    """رمز تأكيد الاستبدال — يُشتق من الملف والشركة واليوم."""
+    day = (today or timezone.localdate()).isoformat()
+    return sha256(f"{sha256_file(path)}:{target_id}:{day}".encode("utf-8")).hexdigest()[:8].upper()
+
+
+def posted_entries_count(company):
+    from accounting.models import JournalEntry
+
+    return JournalEntry.objects.filter(company=company, status="POSTED").count()
+
+
+def _company_field_values(row):
+    """حقول الشركة من صف النسخة (بلا المفتاح ولا المالك)."""
+    Company = apps.get_model(COMPANY_LABEL)
+    excluded = company_graph.excluded_field_names(Company) | {"id", "owner_id", "logo"}
+    values = {}
+    for field in Company._meta.concrete_fields:
+        if field.name in excluded or field.attname == "id":
+            continue
+        key = field.attname
+        if key in row:
+            values[key] = row[key]
+    return values
+
+
+def _create_company(payload_row, actor):
+    """شركة جديدة من صف النسخة: اسم فريد، عملة موجودة، مالك = المنفّذ."""
+    Company = apps.get_model(COMPANY_LABEL)
+    Currency = apps.get_model("core.Currency")
+    values = _company_field_values(payload_row)
+    base_name = (values.get("name") or "شركة مستعادة").strip()
+    name = f"{base_name} (مستعادة)"
+    counter = 2
+    while Company.objects.filter(name__iexact=name).exists():
+        name = f"{base_name} (مستعادة {counter})"
+        counter += 1
+    values["name"] = name
+    currency = values.pop("currency_id", None)
+    if currency is not None and not Currency.objects.filter(pk=currency).exists():
+        code = (payload_row.get("__currency_code__") or "").strip()
+        fallback = Currency.objects.filter(code=code).first() if code else None
+        fallback = fallback or Currency.objects.order_by("pk").first()
+        if fallback is None:
+            raise CompanyBackupError("لا توجد عملة في الوجهة — لا يمكن إنشاء الشركة المستعادة.")
+        currency = fallback.pk
+    if currency is None:
+        raise CompanyBackupError("النسخة لا تحمل عملة الشركة.")
+    values["currency_id"] = currency
+    values["owner_id"] = getattr(actor, "pk", None)
+    return Company.objects.create(**values)
+
+
+def model_dependency_order(labels):
+    """ترتيب الموديلات من تعريف النماذج نفسها (الأب قبل الابن).
+
+    يُستخدم للحذف (بالعكس): مرجع PROTECT إلى موديل داخل النطاق يُحذف
+    ابنه أولًا، فلا تفشل عملية الاستبدال بسبب حماية مرجع داخلي.
+    """
+    labels = list(labels)
+    wanted = set(labels)
+    edges = {}
+    for label in labels:
+        model = apps.get_model(label)
+        targets = set()
+        for field in model._meta.concrete_fields:
+            if not field.is_relation or field.related_model is None:
+                continue
+            target = field.related_model._meta.label
+            if target in wanted and target != label:
+                targets.add(target)
+        edges[label] = targets
+    order = []
+    remaining = set(labels)
+    while remaining:
+        ready = [label for label in remaining if not (edges[label] & remaining)]
+        if not ready:
+            ready = [min(remaining, key=lambda item: len(edges[item]))]
+        ready.sort()
+        for label in ready:
+            order.append(label)
+            remaining.discard(label)
+    return order
+
+
+def _delete_company_data(company):
+    """حذف بيانات شركة قائمة (للاستبدال) بترتيب عكسي — بلا لمس غيرها."""
+    scoped = company_graph.scoped_models()
+    order = model_dependency_order([label for label in scoped if label != COMPANY_LABEL])
+    # سجل التدقيق لا يُحذف ولا يُستبدل (قاعدة المشروع: أثر لا يُمحى).
+    deleted = 0
+    for label in reversed(order):
+        model, path = scoped[label]
+        queryset = company_graph.filter_for_company(model, company, path)
+        count, _ = queryset.delete()
+        deleted += count
+    return deleted
+
+
+def restore_company(
+    path,
+    *,
+    target=None,
+    replace=False,
+    confirm="",
+    force_posted=False,
+    actor=None,
+    dry_run=False,
+):
+    """استرجاع نسخة شركة. يعيد تقريرًا: الشركة الهدف، الأعداد، الميزان.
+
+    `target`: None أو "new" = شركة جديدة؛ وإلا معرّف/اسم شركة قائمة (مع
+    `replace`). أي استبدال يحتاج `confirm` = رمز `confirmation_code`.
+    """
+    package = BackupPackage(path)
+    try:
+        return _restore(
+            package,
+            target=target,
+            replace=replace,
+            confirm=confirm,
+            force_posted=force_posted,
+            actor=actor,
+            dry_run=dry_run,
+        )
+    finally:
+        package.close()
+
+
+def _restore(package, *, target, replace, confirm, force_posted, actor, dry_run):
+    company_rows = package.rows.get(COMPANY_LABEL) or []
+    if len(company_rows) != 1:
+        raise CompanyBackupError("النسخة يجب أن تحتوي شركة واحدة بالضبط.")
+    payload_company = company_rows[0]
+
+    target_company = None
+    if replace or (target not in (None, "", "new")):
+        if target in (None, "", "new"):
+            raise CompanyBackupError("الاستبدال يحتاج تحديد الشركة الهدف (--target).")
+        target_company = _resolve_company(target)
+        if not replace:
+            raise CompanyBackupError(
+                "الشركة الهدف موجودة بالفعل. للاسترجاع الآمن استخدم --target new لإنشاء شركة جديدة، "
+                "أو --replace مع رمز التأكيد للاستبدال."
+            )
+        if confirm != confirmation_code(package.path, target_company.pk):
+            raise CompanyBackupError(
+                "رمز تأكيد الاستبدال غير صحيح. شغّل الأمر بلا --confirm ليُطبع الرمز الصحيح، ثم أعده به."
+            )
+        posted = posted_entries_count(target_company)
+        if posted and not force_posted:
+            raise CompanyBackupError(
+                f"الشركة «{target_company.name}» فيها {posted} قيدًا مرحّلًا. الاستبدال سيمحوها نهائيًا — "
+                "أضف --force-posted مع رمز التأكيد إن كنت متأكدًا."
+            )
+
+    # تحقق مسبق من مراجع الموديلات العامة (عملات، أنواع محتوى...) قبل أي كتابة.
+    _preflight_global_refs(package)
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "company": payload_company.get("name"),
+            "tables": len(package.rows),
+            "rows": sum(len(rows) for rows in package.rows.values()),
+            "files": len(package.file_entries()),
+            "totals": package.manifest.get("totals"),
+        }
+
+    scoped = company_graph.scoped_models()
+    labels = [label for label in package.rows if label in scoped]
+    order = insertion_order({label: package.rows[label] for label in labels})
+
+    written_files = []
+    try:
+        with transaction.atomic():
+            if target_company is None:
+                company = _create_company(payload_company, actor)
+            else:
+                company = target_company
+                if replace:
+                    _delete_company_data(company)
+                    _apply_company_values(company, payload_company)
+            pk_map = {"__company__": company.pk}
+            pending = []
+            for label in order:
+                if label == COMPANY_LABEL:
+                    pk_map[label] = {payload_company.get("id"): company.pk}
+                    continue
+                model, _path = scoped[label]
+                excluded = company_graph.excluded_field_names(model)
+                inserted = _insert_rows(label, model, package.rows[label], excluded, pk_map, company, pending)
+                pk_map[label] = inserted
+            # تمريرة ثانية: مراجع مؤجلة (حلقات بين الموديلات).
+            _apply_pending(pending, pk_map)
+            _restore_files(package, pk_map, written_files)
+            report = _verify(package, company, pk_map)
+            log_action(
+                user=actor,
+                company=company,
+                action="استرجاع نسخة شركة",
+                resource_type="restore",
+                object_id=company.pk,
+                label=company.name,
+                details={
+                    "file": package.path,
+                    "created": target_company is None,
+                    "replaced": bool(target_company is not None),
+                    "rows": report["rows"],
+                    "tables": report["tables"],
+                    "files": report["files"],
+                },
+            )
+            if actor is not None and actor.pk:
+                log_action(
+                    user=actor,
+                    company=None if target_company is not None else company,
+                    action="استرجاع نسخة شركة",
+                    resource_type="restore",
+                    object_id=company.pk,
+                    label=f"{company.name} — المصدر {payload_company.get('name')}",
+                    details={"source_company_id": payload_company.get("id")},
+                )
+            return report
+    except BaseException:
+        for storage, name in written_files:
+            try:
+                storage.delete(name)
+            except OSError:
+                pass
+        raise
+
+
+def _resolve_company(target):
+    Company = apps.get_model(COMPANY_LABEL)
+    text = str(target).strip()
+    if text.isdigit():
+        company = Company.objects.filter(pk=int(text)).first()
+        if company is not None:
+            return company
+    company = Company.objects.filter(name__iexact=text).first()
+    if company is None:
+        raise CompanyBackupError(f"لا توجد شركة بهذا المعرّف أو الاسم: {target}")
+    return company
+
+
+def _apply_company_values(company, payload_row):
+    """تحديث حقول الشركة القائمة من النسخة (بلا الاسم ولا المالك)."""
+    values = _company_field_values(payload_row)
+    values.pop("name", None)
+    if (
+        "currency_id" in values
+        and not apps.get_model("core.Currency").objects.filter(pk=values["currency_id"]).exists()
+    ):
+        values.pop("currency_id")
+    for key, value in values.items():
+        setattr(company, key, value)
+    company.save()
+
+
+def _preflight_global_refs(package):
+    """كل مرجع إلى موديل عام يجب أن يكون موجودًا في الوجهة."""
+    scoped = company_graph.scoped_models()
+    missing = set()
+    for label, rows in package.rows.items():
+        if label not in scoped:
+            continue
+        model = scoped[label][0]
+        for field in model._meta.concrete_fields:
+            if not field.is_relation or field.related_model is None:
+                continue
+            target = field.related_model._meta.label
+            if target in scoped or target == COMPANY_LABEL:
+                continue
+            ids = {row.get(field.attname) for row in rows if row.get(field.attname) is not None}
+            if not ids:
+                continue
+            existing = set(field.related_model.objects.filter(pk__in=ids).values_list("pk", flat=True))
+            missing |= {(target, pk) for pk in ids - existing}
+    if missing:
+        sample = ", ".join(f"{target}#{pk}" for target, pk in sorted(missing)[:5])
+        raise CompanyBackupError(
+            f"النسخة تشير إلى صفوف عامة غير موجودة في هذه القاعدة ({len(missing)}): {sample}. "
+            "الاسترجاع يعمل على نفس التنصيب الذي أُخذت منه النسخة."
+        )
+
+
+def _insert_rows(label, model, rows, excluded, pk_map, company, pending):
+    """إدراج صفوف موديل واحد بمفاتيح جديدة. يعيد {القديم: الجديد}.
+
+    `bulk_create` عمدًا: يتجاوز `save()` وإشارات النماذج، فلا يعيد
+    منطق الترحيل/الترقيم تشغيل نفسه على بيانات مرحّلة أصلًا.
+    """
+    mapping = {}
+    objects = []
+    old_ids = []
+    for row in rows:
+        values = _decode_row(model, row, excluded)
+        if label == USER_LABEL:
+            values = _sanitize_user(values, company)
+        values.pop("id", None)
+        unresolved = []
+        values = _remap(values, label, pk_map, unresolved)
+        if "company_id" in values:
+            values["company_id"] = company.pk
+        obj = model(**values)
+        objects.append(obj)
+        old_ids.append(row.get("id"))
+        if unresolved:
+            pending.append((obj, unresolved))
+    if not objects:
+        return mapping
+    created = model.objects.bulk_create(objects, batch_size=500)
+    for old_id, obj in zip(old_ids, created):
+        mapping[old_id] = obj.pk
+    return mapping
+
+
+def _sanitize_user(values, company):
+    """مستخدم مسترجع: كلمة مرور معطّلة، بلا صلاحيات نظام، اسم فريد."""
+    values["password"] = make_password(None)
+    values["is_superuser"] = False
+    values["is_staff"] = False
+    values["company_id"] = company.pk
+    values["username"] = _unique_username(values.get("username") or "user", company.pk)
+    for key in ("last_login",):
+        if key in values:
+            values[key] = None
+    return values
+
+
+def _apply_pending(pending, pk_map):
+    """تعبئة المراجع المؤجلة (حلقات) بعد إدراج كل الموديلات.
+
+    التحديث بمفتاح الصف نفسه (`filter(pk=obj.pk)`)، فلا يمس صفًا آخر.
+    """
+    for obj, refs in pending:
+        updates = {}
+        for key, target, old_id in refs:
+            new_id = (pk_map.get(target) or {}).get(old_id)
+            if new_id is None:
+                raise CompanyBackupError(
+                    f"مرجع مؤجل غير موجود بعد الاسترجاع: {type(obj)._meta.label}.{key} ← {target}#{old_id}"
+                )
+            updates[key] = new_id
+        if updates:
+            type(obj).objects.filter(pk=obj.pk).update(**updates)
+
+
+def _restore_files(package, pk_map, written_files):
+    """كتابة ملفات النسخة في التخزين وربطها بالصفوف المسترجعة.
+
+    المسار الجديد يُشتق من الصف المسترجع نفسه (دالة الرفع الخاصة
+    بالموديل)، فلا يحمل مسار شركة قديمة. عند أي فشل لاحق تُحذف الملفات
+    المكتوبة (written_files) مع تراجع المعاملة.
+    """
+    for entry in package.file_entries():
+        label = entry.get("model")
+        field_name = entry.get("field")
+        old_row_id = entry.get("row_id")
+        model = apps.get_model(label)
+        if label == COMPANY_LABEL:
+            new_pk = pk_map["__company__"]
+        else:
+            new_pk = (pk_map.get(label) or {}).get(old_row_id)
+        instance = model.objects.filter(pk=new_pk).first() if new_pk else None
+        if instance is None:
+            continue
+        field = model._meta.get_field(field_name)
+        data = package.read_file(entry)
+        original = entry.get("original_name") or f"file{field_name}"
+        name = field.generate_filename(instance, original)
+        saved = field.storage.save(name, ContentFile(data))
+        written_files.append((field.storage, saved))
+        setattr(instance, field.attname, saved)
+        instance.save(update_fields=[field.attname])
+
+
+def _verify(package, company, pk_map):
+    """التحقق بعد الاسترجاع: الأعداد لكل جدول وميزان المراجعة."""
+    scoped = company_graph.scoped_models()
+    expected = {label: int(meta.get("rows", 0)) for label, meta in (package.manifest.get("tables") or {}).items()}
+    mismatches = []
+    checked = 0
+    for label, meta in expected.items():
+        if label not in scoped:
+            continue
+        model, path = scoped[label]
+        actual = company_graph.filter_for_company(model, company, path).count()
+        checked += 1
+        if actual != meta:
+            mismatches.append({"table": label, "expected": meta, "actual": actual})
+    totals_expected = package.manifest.get("totals") or {}
+    totals_actual = trial_balance(company)
+    if str(totals_expected.get("sha256")) != totals_actual["sha256"]:
+        mismatches.append(
+            {
+                "table": "ميزان المراجعة",
+                "expected": totals_expected,
+                "actual": totals_actual,
+            }
+        )
+    report = {
+        "company_id": company.pk,
+        "company": company.name,
+        "tables": checked,
+        "rows": sum(expected.values()),
+        "files": len(package.file_entries()),
+        "totals": totals_actual,
+        "mismatches": mismatches,
+    }
+    if mismatches:
+        raise CompanyBackupError(
+            "الاسترجاع اكتمل لكن التحقق فشل — أُلغيت كل الكتابة. الفروق: "
+            + json.dumps(mismatches[:5], ensure_ascii=False)
+        )
+    return report

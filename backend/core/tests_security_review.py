@@ -65,10 +65,15 @@ print(json.dumps(result))
 
 
 class TokenExpiryTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.token = Token.objects.create(user=cls.user)
+
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
         self.client = APIClient()
-        self.token = Token.objects.create(user=self.user)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.token.refresh_from_db()
 
     def _auth(self, key):
         return {"HTTP_AUTHORIZATION": f"Token {key}"}

@@ -19,19 +19,24 @@ from permissions.services import assign_role, seed_default_roles
 
 
 class CompanyActivitiesAreNotWritableTests(TestCase):
-    def setUp(self):
-        self.company = create_company_with_setup(name=unique_company_name())
-        seed_default_chart(self.company)
-        activate_core_modules(self.company)
-        roles = seed_default_roles(self.company)
-        self.branch = self.company.branches.filter(is_main=True).first()
-        self.admin = User.objects.create_user(
-            username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(cls.company)
+        activate_core_modules(cls.company)
+        roles = seed_default_roles(cls.company)
+        cls.branch = cls.company.branches.filter(is_main=True).first()
+        cls.admin = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.branch
         )
-        assign_role(self.admin, roles["admin"], self.company, self.branch)
+        assign_role(cls.admin, roles["admin"], cls.company, cls.branch)
+        cls.url = f"/api/core/companies/{cls.company.pk}/"
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
-        self.url = f"/api/core/companies/{self.company.pk}/"
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.company.refresh_from_db()
 
     def test_unknown_activity_is_rejected_and_nothing_is_saved(self):
         before = list(self.company.activities or [])

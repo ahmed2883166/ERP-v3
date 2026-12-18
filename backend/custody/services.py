@@ -229,6 +229,11 @@ def settle_custody(
     # لم يكن قد صُرف بعد.
     if settlement_date < locked.issue_date:
         raise ValidationError(f"تاريخ التسوية ({settlement_date}) أقدم من تاريخ صرف العهدة ({locked.issue_date}).")
+    # تسوية بتاريخ مستقبل: العهدة تُغلق اليوم (أو تُفتح عهدة جديدة) وتُصرف
+    # مصروفات لم تحدث بعد، والمخزون/الخزينة يتحركان قبل وقوعها.
+    today = clock_today()
+    if settlement_date > today:
+        raise ValidationError(f"تاريخ التسوية ({settlement_date}) مستقبلي — سوِّ العهدة بتاريخ اليوم ({today}) أو أقدم.")
     returned = _money(returned_amount or ZERO)
     if returned < 0:
         raise ValidationError("المبلغ المرتجع لا يمكن أن يكون سالبًا.")
@@ -407,7 +412,7 @@ def reverse_settlement(settlement_id, *, actor=None, reversal_date=None, branch=
     if settlement.expense_journal is not None:
         if settlement.expense_journal.status != JournalEntry.Status.POSTED:
             raise ValidationError("قيد مصروفات التسوية ليس مرحّلًا؛ راجع المستندات.")
-        reverse_journal(settlement.expense_journal, created_by=actor, entry_date=reversal_date)
+        reverse_journal(settlement.expense_journal, created_by=actor, entry_date=reversal_date, _document_reversal=True)
 
     reversal_txn = None
     if settlement.return_transaction is not None:

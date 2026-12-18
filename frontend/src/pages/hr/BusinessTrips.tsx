@@ -102,7 +102,7 @@ export default function BusinessTripsPage() {
               </select></label>
             <label className="field"><span>سعر الصرف (أساسي لكل وحدة) *</span><input type="number" step="0.000001" min="0" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} required /></label>
             <label className="field"><span>السلفة (بالعملة الأساسية)</span><input type="number" step="0.01" min="0" value={advance} onChange={(e) => setAdvance(e.target.value)} /></label>
-            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء المهمة</button><Link className="btn btn-outline-secondary" to="/hr/business-trips">رجوع للقائمة</Link></div>
+            <div className="form-actions"><Button variant="primary" type="submit" disabled={busy}>إنشاء المهمة</Button><Link className="btn btn-outline-secondary" to="/hr/business-trips">رجوع للقائمة</Link></div>
           </form>
         </Card>
       )}
@@ -205,8 +205,8 @@ export default function BusinessTripsPage() {
                       </Button>
                     )}{" "}
                     {t.status === "draft" && canCreate && (
-                      <button type="button" className="btn btn-sm" disabled={busy}
-                        onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/cancel/`, {}))}>إلغاء</button>
+                      <Button variant="outline-danger" size="sm" type="button" disabled={busy}
+                        onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/cancel/`, {}))}>إلغاء</Button>
                     )}
                   </td>
                 </tr>

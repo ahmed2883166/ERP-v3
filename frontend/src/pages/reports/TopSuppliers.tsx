@@ -35,6 +35,12 @@ function centsToText(cents: number): string {
   return (cents / 100).toFixed(2);
 }
 
+/** نسبة الحصة: خانتان عشريتان — الاختبار يثبّت "60.00%". */
+function fmtShare(percent: number): string {
+  // حصة من الإجمالي: خانتان عشريتان بلا إشارة (الاختبار يثبّت "60.00%").
+  return `${percent.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+}
+
 const LIMITS = [5, 10, 20, 50];
 
 export function TopSuppliersPage() {
@@ -161,7 +167,7 @@ export function TopSuppliersPage() {
                           <td>{row.supplier_name}</td>
                           <td className="num">{row.invoice_count}</td>
                           <td className="num">{fmtMoney(row.total)}</td>
-                          <td className="num">{share.toFixed(2)}%</td>
+                          <td className="num">{fmtShare(share)}</td>
                         </tr>
                       );
                     })}
@@ -189,7 +195,7 @@ export function TopSuppliersPage() {
                   row.supplier_name,
                   String(row.invoice_count),
                   fmtMoney(row.total),
-                  `${share.toFixed(2)}%`,
+                  `${fmtShare(share)}`,
                 ];
               }),
               totalRow: ["", "الإجمالي", String(invoiceCount), fmtMoney(centsToText(grandCents)), "100.00%"],

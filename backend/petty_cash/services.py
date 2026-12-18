@@ -483,7 +483,7 @@ def reverse_expense(expense_id, *, actor=None, branch=None) -> PettyCashExpense:
         raise ValidationError("هذا المصروف معكوس بالفعل.")
     if expense.journal is None or expense.journal.status != JournalEntry.Status.POSTED:
         raise ValidationError("المصروف بلا قيد مرحّل؛ راجع المستندات.")
-    reverse_journal(expense.journal, created_by=actor)
+    reverse_journal(expense.journal, created_by=actor, _document_reversal=True)
     expense.status = PettyCashExpense.Status.REVERSED
     expense.save(update_fields=["status"])
     log_action(
@@ -743,6 +743,36 @@ def handover_fund(
         notes=(notes or "").strip(),
         created_by=created_by,
     )
+    # عجز/زيادة التسليم يُرحَّل فورًا بجرد مستقل (المسار الوحيد للفرق:
+    # 5790 فروقات جرد النقدية مقابل 1020): بلا ترحيله كان الفرق يُسجَّل على
+    # التسليم وحده ويختفي عند إغلاق الصندوق — يُردّ للخزينة متبقٍ أكبر من
+    # النقد الموجود فعلًا ويبقى العجز بلا حساب.
+    if handover.difference != 0:
+        shortage = -handover.difference
+        handover.adjustment_journal = post_journal(
+            company=locked.company,
+            entry_date=handover_date,
+            description=(
+                f"{'عجز' if shortage > 0 else 'زيادة'} تسليم صندوق {locked.name} — "
+                f"من {locked.custodian.full_name_ar} إلى {to_employee.full_name_ar}"
+            ),
+            lines=(
+                [
+                    {"account": get_or_create_account(locked.company, "5790"), "debit": shortage, "credit": ZERO},
+                    {"account": _petty_cash_account(locked.company), "debit": ZERO, "credit": shortage},
+                ]
+                if shortage > 0
+                else [
+                    {"account": _petty_cash_account(locked.company), "debit": -shortage, "credit": ZERO},
+                    {"account": get_or_create_account(locked.company, "5790"), "debit": ZERO, "credit": -shortage},
+                ]
+            ),
+            source_type="petty_cash_handover",
+            source_id=str(handover.pk),
+            created_by=created_by,
+            branch=_fund_branch(locked),
+        )
+        handover.save(update_fields=["adjustment_journal"])
     locked.custodian = to_employee
     locked.save(update_fields=["custodian"])
     log_action(

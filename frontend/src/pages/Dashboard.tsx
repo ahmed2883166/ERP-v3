@@ -95,16 +95,16 @@ function AlertsCard({ companyId }: { companyId: number }) {
     );
   }
   if (!alerts.data) return null;
-  const top = alerts.data.alerts.slice(0, 3);
+  const top = (alerts.data.alerts ?? []).slice(0, 3);
   // صفر تنبيهات = مفيش بطاقة أصلًا؛ ممنوع مستطيل أبيض فاضي
   if (alerts.data.total === 0) return null;
   return (
-    <Card title={`التنبيهات (${alerts.data.total})`}>
+    <Card title={`التنبيهات (${alerts.data.total ?? 0})`}>
       <>
           <p className="muted">
-            عاجل: {alerts.data.counts.danger} — تحذير:{" "}
-            {alerts.data.counts.warning} — معلومة:{" "}
-            {alerts.data.counts.info}
+            عاجل: {alerts.data.counts?.danger ?? 0} — تحذير:{" "}
+            {alerts.data.counts?.warning ?? 0} — معلومة:{" "}
+            {alerts.data.counts?.info ?? 0}
           </p>
           <ul style={{ margin: "0 0 0.75rem", paddingInlineStart: "1.2rem" }}>
             {top.map((item, i) => (
@@ -412,11 +412,11 @@ export default function DashboardPage() {
         );
         if (!alive) return;
         setData({
-          counts: summary.counts,
+          counts: summary.counts ?? { products: 0, customers: 0, invoices: 0 },
           treasuryTotal: num(summary.treasury_total),
           tbTotals: {
-            debit: num(summary.trial_balance_totals.debit),
-            credit: num(summary.trial_balance_totals.credit),
+            debit: num(summary.trial_balance_totals?.debit ?? 0),
+            credit: num(summary.trial_balance_totals?.credit ?? 0),
           },
           todayRevenue: num(summary.today_revenue),
           monthRevenue: num(summary.month_revenue),
@@ -424,7 +424,7 @@ export default function DashboardPage() {
           monthNet: num(summary.month_net),
           arTotal: num(summary.ar_total),
           arBuckets: summary.ar_buckets,
-          chart: summary.chart.map((m) => ({
+          chart: (summary.chart ?? []).map((m) => ({
             key: m.key,
             label: m.label,
             revenue: num(m.revenue),

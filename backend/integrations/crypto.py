@@ -152,6 +152,13 @@ def verify_digest(public_key_pem: str, data: bytes | str, signature: bytes, *, a
 # ---------------------------------------------------------------------------
 
 _SIGNATURE_BLOCK = re.compile(r"<ext:UBLExtensions[\s>].*?</ext:UBLExtensions>", re.DOTALL)
+# كتلة QR وكتلة التوقيع تُستبعدان من البصمة كذلك — قواعد ZATCA BR-KSA-26
+# (XML Implementation Standard v1.2، ص ٥٥): احذف UBLExtensions، ثم
+# AdditionalDocumentReference حيث ID = QR، ثم cac:Signature، ثم طبّع C14N11.
+_QR_BLOCK = re.compile(
+    r"<cac:AdditionalDocumentReference>\s*<cbc:ID>QR</cbc:ID>.*?</cac:AdditionalDocumentReference>", re.DOTALL
+)
+_SIGNATURE_ELEMENT = re.compile(r"<cac:Signature[\s>].*?</cac:Signature>", re.DOTALL)
 _BETWEEN_TAGS = re.compile(r">\s+<")
 
 
@@ -163,8 +170,11 @@ def canonicalize_xml(xml: str) -> str:
 
 
 def strip_signature(xml: str) -> str:
-    """المستند قبل التوقيع — البصمة تُحسب على ما لا يحتوي كتلة توقيع."""
-    return _SIGNATURE_BLOCK.sub("", xml)
+    """المستند قبل التوقيع — البصمة على ما لا يحتوي توقيعًا ولا QR.
+
+    خطوات BR-KSA-26 بالترتيب: UBLExtensions، ثم مرجع QR، ثم cac:Signature.
+    """
+    return _SIGNATURE_ELEMENT.sub("", _QR_BLOCK.sub("", _SIGNATURE_BLOCK.sub("", xml)))
 
 
 def zatca_invoice_hash(xml: str) -> str:
@@ -315,6 +325,24 @@ def stamp_zatca_invoice(
         raise CryptoError("مستند UBL لا يحوي طرف المورّد — لا يمكن ختمه.")
     head, tail = xml.split(anchor, 1)
     return f"{head}{block}{anchor}{tail}"
+
+
+def insert_qr_reference(xml: str, qr_b64: str) -> str:
+    """إضافة مرجع QR (KSA-14) إلى المستند المبسّط بعد التوقيع.
+
+    QR المبسّط يحمل التوقيع نفسه (وسم 7)، فيُبنى بعد التوقيع ويُدرج بعده؛
+    وBR-KSA-26 يستبعد مرجع QR من البصمة، فإدراجه لا يغيّر بصمة الفاتورة.
+    """
+    reference = (
+        "<cac:AdditionalDocumentReference><cbc:ID>QR</cbc:ID>"
+        f'<cac:Attachment><cbc:EmbeddedDocumentBinaryObject mimeCode="text/plain">{qr_b64}'
+        "</cbc:EmbeddedDocumentBinaryObject></cac:Attachment></cac:AdditionalDocumentReference>"
+    )
+    anchor = "<cac:AccountingSupplierParty>"
+    if anchor not in xml:
+        raise CryptoError("مستند UBL لا يحوي طرف المورّد — لا يمكن إدراج QR.")
+    head, tail = xml.split(anchor, 1)
+    return f"{head}{reference}{anchor}{tail}"
 
 
 def verify_zatca_stamp(stamped_xml: str, certificate_pem: str) -> bool:

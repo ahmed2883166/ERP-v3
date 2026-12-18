@@ -177,7 +177,7 @@ export default function EmployeeFamilyBenefits({ employee, canCreate, canDelete 
       <h3 className="card-subtitle">المزايا</h3>
       {benefits.loading ? <Loading /> : (
         <div className="table-wrap"><table className="table">
-          <thead><tr><th>النوع</th><th>المقدّم</th><th>التكلفة الشهرية</th><th>حصة الموظف</th><th>نشطة</th>{canDelete && <th></th>}</tr></thead>
+          <thead><tr><th>النوع</th><th>المقدّم</th><th className="num">التكلفة الشهرية</th><th className="num">حصة الموظف</th><th>نشطة</th>{canDelete && <th></th>}</tr></thead>
           <tbody>
               {(benefits.data ?? []).length === 0 && (
                 <TableEmpty colSpan={6} text="لا توجد بيانات بعد." />

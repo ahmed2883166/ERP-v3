@@ -12,11 +12,21 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import {
+  Card,
+  CreateLink,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+  type BadgeTone,
+} from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { RowActions } from "../../components/RowActions";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -25,6 +35,17 @@ const STATUS_LABELS: Record<string, string> = {
   approved: "معتمدة",
   posted: "مرحّلة",
   paid: "تم الصرف",
+};
+
+/** لون شارة حالة الدورة: مسودة رمادي، احتساب/مرحّلة أزرق، مراجعة كهرماني،
+ *  معتمدة/مصروفة أخضر — نفس دلالات شارات المستندات في البرنامج. */
+const STATUS_TONE: Record<string, BadgeTone> = {
+  draft: "grey",
+  calculated: "blue",
+  review: "amber",
+  approved: "green",
+  posted: "blue",
+  paid: "green",
 };
 
 const KIND_LABELS: Record<string, string> = {
@@ -253,16 +274,25 @@ export default function PayrollPage() {
                       <span className="nowrap">{fmtDateDMY(c.period_end)}</span>
                     </td>
                     <td className="nowrap">{fmtDateDMY(c.payment_date)}</td>
-                    <td>{c.status_display ?? STATUS_LABELS[c.status] ?? c.status}</td>
                     <td>
-                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
-                        التفاصيل
-                      </Button>{" "}
-                      {canDelete && c.status === "draft" && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
-                          حذف
-                        </Button>
-                      )}
+                      <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
+                        {c.status_display ?? STATUS_LABELS[c.status] ?? c.status}
+                      </StatusBadge>
+                    </td>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
+                            التفاصيل
+                          </Button>
+                        }
+                      >
+                        {canDelete && c.status === "draft" && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
                     </td>
                   </tr>
                 ))}
@@ -412,13 +442,13 @@ export default function PayrollPage() {
                     <thead>
                       <tr>
                         <th>الموظف</th>
-                        <th>الأساسي</th>
-                        <th>الاستحقاقات</th>
-                        <th>الاستقطاعات</th>
-                        <th>حصة صاحب العمل</th>
-                        <th>صافي المستحق</th>
-                        <th>تكلفة الشركة</th>
-                        <th></th>
+                        <th className="num">الأساسي</th>
+                        <th className="num">الاستحقاقات</th>
+                        <th className="num">الاستقطاعات</th>
+                        <th className="num">حصة صاحب العمل</th>
+                        <th className="num">صافي المستحق</th>
+                        <th className="num">تكلفة الشركة</th>
+                        <th>إجراءات</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -447,7 +477,7 @@ export default function PayrollPage() {
                                     <tr>
                                       <th>العنصر</th>
                                       <th>النوع</th>
-                                      <th>المبلغ</th>
+                                      <th className="num">المبلغ</th>
                                       <th>ملاحظة</th>
                                     </tr>
                                   </thead>

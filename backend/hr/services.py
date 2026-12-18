@@ -2149,10 +2149,27 @@ ENTITY_LIABILITY_ACCOUNTS = {
 }
 
 
-def payroll_entity_dues(company, branch=None):
-    """المستحق للجهة لكل حساب على حدة (2110/2210) — من القيود الفعّالة."""
+def _require_past_or_today(value):
+    """تاريخ مستند لا يكون مستقبليًا — يقارن بتاريخ اليوم في توقيت الشركة."""
+    if isinstance(value, str):
+        value = date.fromisoformat(value)
+    if value is None:
+        raise ValidationError("تاريخ التسوية مطلوب.")
+    if value > timezone.localdate():
+        raise ValidationError(f"تاريخ السداد ({value}) مستقبلي — لا يُسدَّد مبلغ لم يُدفع بعد.")
+    return value
+
+
+def payroll_entity_dues(company, branch=None, as_of=None):
+    """المستحق للجهة لكل حساب على حدة (2110/2210) — من القيود الفعّالة.
+
+    as_of: تاريخ القياس (افتراضيًا اليوم). الحكم على مستوى الشركة/الفرع
+    لكل حساب لا لكل دورة: الحساب لا يحمل دورة بعينها.
+    """
     from accounting.models import JournalLine
 
+    if as_of is not None and isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
     dues = {}
     for key, (code, label) in ENTITY_LIABILITY_ACCOUNTS.items():
         account = get_or_create_account(company, code)
@@ -2161,6 +2178,8 @@ def payroll_entity_dues(company, branch=None):
             entry__status__in=EFFECTIVE_STATUSES,
             account=account,
         )
+        if as_of is not None:
+            lines = lines.filter(entry__entry_date__lte=as_of)
         if branch is not None:
             lines = lines.filter(branch_line_q(branch))
         totals = lines.aggregate(credit=Sum("credit"), debit=Sum("debit"))
@@ -2187,10 +2206,14 @@ def settle_entity_liability(
     amount = money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    settlement_date = _require_past_or_today(settlement_date)
     code, label = ENTITY_LIABILITY_ACCOUNTS[liability]
     account = get_or_create_account(company, code)
     ChartOfAccount.objects.select_for_update().get(pk=account.pk)
-    dues = payroll_entity_dues(company, branch)
+    # السقف حتى تاريخ التسوية لا رصيد اليوم: سداد بأثر رجعي يُقاس على
+    # المستحق القائم في تاريخه. والحكم على مستوى الشركة/الفرع لكل حساب،
+    # لا على دورة بعينها (الحساب لا يحمل دورة).
+    dues = payroll_entity_dues(company, branch, as_of=settlement_date)
     available = money(Decimal(dues[liability]["due"]))
     if amount > available:
         raise ValidationError(f"مبلغ السداد ({amount}) يتجاوز مستحق {label} ({available}).")
@@ -2315,6 +2338,10 @@ def reverse_liability_settlement(settlement_id, actor=None, branch=None):
     if txn is None or txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("التسوية بلا حركة خزينة مرحّلة؛ راجع المستندات.")
     accounts = _payroll_accounts(settlement.company)
+    # العكس يعود على **الحساب الذي سُدّد** لا على 2200 دائمًا: تثبيت
+    # 2200 كان يردّ القبض على صافي الموظفين ويترك 2110/2210 مدينين،
+    # فلا يرجع التزام الجهة أبدًا.
+    counterpart = settlement.liability_account or accounts["payable"]
     counter = post_treasury_transaction(
         company=settlement.company,
         treasury_account=txn.treasury_account,
@@ -2322,7 +2349,7 @@ def reverse_liability_settlement(settlement_id, actor=None, branch=None):
         amount=txn.amount,
         transaction_date=timezone.localdate(),
         description=f"عكس تسوية التزام مرتبات {settlement.pk}",
-        counterpart_account=accounts["payable"],
+        counterpart_account=counterpart,
         created_by=actor,
         branch=branch,
     )

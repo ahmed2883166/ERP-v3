@@ -10,20 +10,18 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
-from accounting.services import get_account
+from accounting.services import get_account, post_journal
 from hr.models import PayrollLiabilitySettlement
-from hr.services import payroll_entity_dues, settle_entity_liability
-from hr.tests import JAN_2027, HrTestBase
+from hr.services import payroll_entity_dues, reverse_liability_settlement, settle_entity_liability
+from hr.tests import HrTestBase
+
+TODAY = datetime.date.today()
+EARLIER = TODAY.replace(day=1)
 
 
 class EntityLiabilitySettlementTests(HrTestBase):
-    def _posted_cycle(self):
-        self._employee(code="E810", basic="30000", insurance_wage="30000")
-        cycle_id = self._cycle()
-        self._run_cycle_to(cycle_id, "posted")
-        return cycle_id
-
-    def _fund(self):
+    def setUp(self):
+        super().setUp()
         from treasury.models import TreasuryTransaction
         from treasury.services import post_treasury_transaction
 
@@ -32,28 +30,36 @@ class EntityLiabilitySettlementTests(HrTestBase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("200000"),
-            transaction_date=JAN_2027[0],
+            transaction_date=EARLIER,
             description="تمويل",
+        )
+        # التزام جهة قائم في الماضي: 2110 = 1,000 و2210 = 2,000.
+        post_journal(
+            company=self.company,
+            entry_date=EARLIER,
+            description="استحقاق ضريبة وتأمينات",
+            lines=[
+                {"account": get_account(self.company, "6200"), "debit": Decimal("3000"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "2110"), "debit": Decimal("0"), "credit": Decimal("1000")},
+                {"account": get_account(self.company, "2210"), "debit": Decimal("0"), "credit": Decimal("2000")},
+            ],
+            created_by=self.user,
         )
 
     def test_dues_show_tax_and_insurance_separately(self):
-        self._posted_cycle()
         dues = payroll_entity_dues(self.company)
-        self.assertGreater(Decimal(dues["tax"]["due"]), Decimal("0"))
-        self.assertGreater(Decimal(dues["insurance"]["due"]), Decimal("0"))
+        self.assertEqual(Decimal(dues["tax"]["due"]), Decimal("1000"))
+        self.assertEqual(Decimal(dues["insurance"]["due"]), Decimal("2000"))
         self.assertEqual(dues["tax"]["account_code"], "2110")
         self.assertEqual(dues["insurance"]["account_code"], "2210")
 
     def test_pay_insurance_within_cap_posts_to_2210(self):
-        self._posted_cycle()
-        self._fund()
-        due = Decimal(payroll_entity_dues(self.company)["insurance"]["due"])
         settlement = settle_entity_liability(
             company=self.company,
             treasury_account=self.cash,
             liability="insurance",
-            amount=due,
-            settlement_date=datetime.date(2027, 2, 10),
+            amount=Decimal("2000"),
+            settlement_date=TODAY,
             created_by=self.user,
         )
         self.assertEqual(settlement.liability_account, get_account(self.company, "2210"))
@@ -61,19 +67,42 @@ class EntityLiabilitySettlementTests(HrTestBase):
         dues_after = payroll_entity_dues(self.company)
         self.assertEqual(Decimal(dues_after["insurance"]["due"]), Decimal("0"))
         # الضريبة لم تُمسّ.
-        self.assertGreater(Decimal(dues_after["tax"]["due"]), Decimal("0"))
+        self.assertEqual(Decimal(dues_after["tax"]["due"]), Decimal("1000"))
 
     def test_overpayment_refused(self):
-        self._posted_cycle()
-        self._fund()
-        due = Decimal(payroll_entity_dues(self.company)["tax"]["due"])
         with self.assertRaisesMessage(ValidationError, "يتجاوز مستحق"):
             settle_entity_liability(
                 company=self.company,
                 treasury_account=self.cash,
                 liability="tax",
-                amount=due + Decimal("100"),
-                settlement_date=datetime.date(2027, 2, 10),
+                amount=Decimal("1100"),
+                settlement_date=TODAY,
                 created_by=self.user,
             )
         self.assertEqual(PayrollLiabilitySettlement.objects.filter(cycle__isnull=True).count(), 0)
+
+    def test_future_settlement_date_refused(self):
+        with self.assertRaisesMessage(ValidationError, "مستقبلي"):
+            settle_entity_liability(
+                company=self.company,
+                treasury_account=self.cash,
+                liability="tax",
+                amount=Decimal("500"),
+                settlement_date=TODAY + datetime.timedelta(days=3),
+                created_by=self.user,
+            )
+
+    def test_reverse_entity_settlement_restores_same_account(self):
+        settlement = settle_entity_liability(
+            company=self.company,
+            treasury_account=self.cash,
+            liability="insurance",
+            amount=Decimal("2000"),
+            settlement_date=TODAY,
+            created_by=self.user,
+        )
+        self.assertEqual(Decimal(payroll_entity_dues(self.company)["insurance"]["due"]), Decimal("0"))
+        reverse_liability_settlement(settlement.pk, actor=self.user)
+        # العكس يعود على 2210 لا على 2200: الالتزام يرجع كاملًا.
+        self.assertEqual(Decimal(payroll_entity_dues(self.company)["insurance"]["due"]), Decimal("2000"))
+        self.assertEqual(Decimal(payroll_entity_dues(self.company)["tax"]["due"]), Decimal("1000"))

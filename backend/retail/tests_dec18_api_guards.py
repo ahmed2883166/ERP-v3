@@ -5,9 +5,13 @@
 """
 
 import datetime
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from types import SimpleNamespace
 
-from django.test import TestCase
+from django.db import connection, transaction
+from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
 from retail.models import Product, Stock, StockAdjustment, StockAdjustmentLine, StockTransfer
@@ -54,6 +58,26 @@ class AdjustmentLineEditGuardTests(TestCase):
         self.assertEqual(line.counted_quantity, Decimal("7"))
         self.assertEqual(line.system_quantity, Decimal("10"))
 
+    def test_update_rechecks_status_on_locked_row(self):
+        # نسخة قديمة (DRAFT) والصف في القاعدة رُحّل: الفحص داخل المعاملة
+        # على صف مقفول يرفض التعديل — لا النسخة القديمة.
+        from rest_framework.exceptions import ValidationError
+
+        from retail.serializers import StockAdjustmentSerializer
+
+        stale = StockAdjustment.objects.get(pk=self.adjustment.pk)
+        StockAdjustment.objects.filter(pk=self.adjustment.pk).update(status=StockAdjustment.Status.POSTED)
+        serializer = StockAdjustmentSerializer(
+            stale,
+            data={"lines": [{"product": self.product.pk, "counted_quantity": "7"}]},
+            partial=True,
+            context={"request": type("R", (), {"user": self.user})()},
+        )
+        serializer.is_valid(raise_exception=True)
+        with self.assertRaisesMessage(ValidationError, "مرحّلة"):
+            serializer.save()
+        self.assertEqual(StockAdjustmentLine.objects.get(adjustment=self.adjustment).counted_quantity, Decimal("8"))
+
     def test_editing_posted_adjustment_is_rejected_with_400(self):
         StockAdjustment.objects.filter(pk=self.adjustment.pk).update(status=StockAdjustment.Status.POSTED)
         resp = self.client.patch(
@@ -83,3 +107,56 @@ class StockTransferDeleteGuardTests(TestCase):
         resp = self.client.delete(f"/api/retail/transfers/{self.transfer.pk}/")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertTrue(StockTransfer.objects.filter(pk=self.transfer.pk).exists())
+
+
+class AdjustmentPostingConcurrencyTests(TransactionTestCase):
+    serialized_rollback = True
+
+    def test_posting_wins_against_concurrent_draft_edit(self):
+        from rest_framework.exceptions import ValidationError
+
+        from retail.serializers import StockAdjustmentSerializer
+        from retail.services import post_stock_adjustment
+
+        company, branch, user = make_company()
+        product = Product.objects.create(company=company, name="صنف", sku="ADJ-RACE", purchase_price=Decimal("10"))
+        Stock.objects.create(company=company, branch=branch, product=product, quantity=Decimal("10"))
+        adjustment = StockAdjustment.objects.create(
+            company=company, branch=branch, adjustment_date=datetime.date.today()
+        )
+        StockAdjustmentLine.objects.create(
+            adjustment=adjustment, product=product, system_quantity=Decimal("10"), counted_quantity=Decimal("8")
+        )
+        edit_ready = threading.Event()
+
+        def try_edit():
+            try:
+                draft = StockAdjustment.objects.get(pk=adjustment.pk)
+                serializer = StockAdjustmentSerializer(
+                    draft,
+                    data={"lines": [{"product": product.pk, "counted_quantity": "7"}]},
+                    partial=True,
+                    context={"request": SimpleNamespace(user=user)},
+                )
+                serializer.is_valid(raise_exception=True)
+                if draft.status != StockAdjustment.Status.DRAFT:
+                    raise AssertionError("Expected the concurrent read to see the uncommitted draft")
+                edit_ready.set()
+                try:
+                    serializer.save()
+                except ValidationError:
+                    return False
+                return True
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                post_stock_adjustment(adjustment, created_by=user)
+                edit = pool.submit(try_edit)
+                self.assertTrue(edit_ready.wait(timeout=10))
+            self.assertFalse(edit.result(timeout=10))
+        adjustment.refresh_from_db()
+        self.assertEqual(adjustment.status, StockAdjustment.Status.POSTED)
+        self.assertEqual(adjustment.lines.get().counted_quantity, Decimal("8"))
+        self.assertEqual(Stock.objects.get(company=company, branch=branch, product=product).quantity, Decimal("8"))

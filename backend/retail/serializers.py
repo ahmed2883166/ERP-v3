@@ -2263,9 +2263,14 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         لها قيد وحركات مخزون، وتصحيحها بتسوية معاكسة لا بتعديل بنودها.
         """
         lines_data = validated_data.pop("lines", None)
-        if instance.status != StockAdjustment.Status.DRAFT:
-            raise serializers.ValidationError("لا يمكن تعديل بنود تسوية مرحّلة — أنشئ تسوية معاكسة.")
         with transaction.atomic():
+            # الفحص على صف مقفول داخل المعاملة لا على نسخة قديمة خارجها:
+            # تعديل متزامن مع ترحيل كان يمرّ على حالة DRAFT قديمة فيعدّل
+            # بنود تسوية رُحّلت للتو.
+            locked = StockAdjustment.objects.select_for_update().get(pk=instance.pk)
+            if locked.status != StockAdjustment.Status.DRAFT:
+                raise serializers.ValidationError("لا يمكن تعديل بنود تسوية مرحّلة — أنشئ تسوية معاكسة.")
+            instance = locked
             for field, value in validated_data.items():
                 setattr(instance, field, value)
             instance.save()

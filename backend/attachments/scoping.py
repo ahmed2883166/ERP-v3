@@ -47,6 +47,16 @@ DOCUMENT_SCOPES = {
 # إرفاق ملف بالمستند تغيير عليه: يكفي أي صلاحية كتابة على موديوله.
 WRITE_ACTIONS = ("create", "edit", "post", "approve")
 
+# مستندات مرفقاتها تحمل أجرًا: عقد العمل PDF فيه الراتب، والخطاب البنكي
+# فيه الحساب. صلاحية عرض الموارد البشرية وحدها لا تكفي — تُشترط مشاهدة
+# المرتبات (hr:view_payroll) قراءةً ورفعًا، وإلا سُرّب من المرفقات ما
+# يُحجب في الحقول (بند 18/12 LM-003).
+PAYROLL_GATED_DOCUMENTS = frozenset({"hr.employee"})
+
+
+def document_requires_payroll(app_label: str, model_name: str) -> bool:
+    return f"{app_label}.{model_name}" in PAYROLL_GATED_DOCUMENTS
+
 
 def scope_for(app_label: str, model_name: str) -> DocumentScope | None:
     return DOCUMENT_SCOPES.get(f"{app_label}.{model_name}")

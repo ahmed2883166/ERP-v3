@@ -147,6 +147,9 @@ export default function EmployeesPage() {
   const navigate = useNavigate();
   const canEdit = hasPerm("hr:edit");
   const canDelete = hasPerm("hr:delete");
+  // الراتب والرقم القومي والحساب البنكي بيانات مرتّبات (hr:view_payroll)،
+  // مفصولة عن صلاحية عرض ملف الموظف (بند 18/12 LM-003).
+  const canViewPayroll = hasPerm("hr:view_payroll");
   const companyId = companyIdOf(user);
 
   const [search, setSearch] = useState("");
@@ -299,10 +302,10 @@ export default function EmployeesPage() {
       department: emp.department ? String(emp.department) : "",
       position: emp.position ? String(emp.position) : "",
       hire_date: emp.hire_date,
-      basic_salary: String(emp.basic_salary),
+      basic_salary: emp.basic_salary == null ? "" : String(emp.basic_salary),
       currency: String(emp.currency),
       is_insured: !!emp.is_insured,
-      insurance_wage: String(emp.insurance_wage ?? 0),
+      insurance_wage: emp.insurance_wage == null ? "" : String(emp.insurance_wage),
       is_saudi_national: !!emp.is_saudi_national,
       is_gosi_new_law: !!emp.is_gosi_new_law,
       status: emp.status ?? "active",
@@ -344,7 +347,6 @@ export default function EmployeesPage() {
         hire_date: form.hire_date,
         currency: Number(form.currency),
         is_insured: form.is_insured,
-        insurance_wage: Number(form.insurance_wage || 0),
         // بنود سعودية: لا تُرسل لشركة غير سعودية (والسيرفر يرفضها أيضًا).
         is_saudi_national: companyCountry === "SA" ? form.is_saudi_national : false,
         is_gosi_new_law: companyCountry === "SA" ? form.is_gosi_new_law : false,
@@ -354,6 +356,9 @@ export default function EmployeesPage() {
         phone: form.phone || "",
         device_code: form.device_code || "",
       };
+      // الأجر التأميني لا يُرسل ممن لا يرى بيانات المرتبات: الحقل مخفي
+      // عنده، والخادم يرفض كتابته بلا hr:view_payroll.
+      if (canViewPayroll) body.insurance_wage = Number(form.insurance_wage || 0);
       if (editing) {
         await hrApi.employees.update(editing.id, body);
       } else {
@@ -591,10 +596,12 @@ export default function EmployeesPage() {
               <DateInput value={form.hire_date} onChange={(v) => setF("hire_date", v)} required />
             </label>
             {editing ? (
-              <label className="field">
-                <span>الراتب الأساسي (للعرض فقط)</span>
-                <input value={fmtMoney(editing.basic_salary)} disabled />
-              </label>
+              canViewPayroll && (
+                <label className="field">
+                  <span>الراتب الأساسي (للعرض فقط)</span>
+                  <input value={fmtMoney(editing.basic_salary)} disabled />
+                </label>
+              )
             ) : (
               <label className="field">
                 <span>الراتب الأساسي *</span>
@@ -671,16 +678,18 @@ export default function EmployeesPage() {
                 onChange={(e) => setF("device_code", e.target.value)}
               />
             </label>
-            <label className="field">
-              <span>الأجر التأميني</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.insurance_wage}
-                onChange={(e) => setF("insurance_wage", e.target.value)}
-              />
-            </label>
+            {canViewPayroll && (
+              <label className="field">
+                <span>الأجر التأميني</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.insurance_wage}
+                  onChange={(e) => setF("insurance_wage", e.target.value)}
+                />
+              </label>
+            )}
             <label className="field checkbox-field">
               <span>خاضع للتأمينات</span>
               <input
@@ -822,7 +831,7 @@ export default function EmployeesPage() {
                     <th>الإدارة</th>
                     <th>المسمى</th>
                     <th>الفرع</th>
-                    <th className="num">الراتب الأساسي</th>
+                    {canViewPayroll && <th className="num">الراتب الأساسي</th>}
                     <th>الحالة</th>
                     <th>إجراءات</th>
                   </tr>
@@ -830,7 +839,7 @@ export default function EmployeesPage() {
                 <tbody>
                   {pageRows.length === 0 ? (
                     <tr>
-                      <td colSpan={8}>
+                      <td colSpan={canViewPayroll ? 8 : 7}>
                         {statusFilter || debouncedSearch
                           ? "لا يوجد موظفون مطابقون لهذا الفلتر."
                           : "لا يوجد موظفون بعد."}
@@ -854,7 +863,7 @@ export default function EmployeesPage() {
                         <td>{emp.department_name || "—"}</td>
                         <td>{emp.position_name || "—"}</td>
                         <td>{emp.branch_name || "—"}</td>
-                        <td className="num">{fmtMoney(emp.basic_salary)}</td>
+                        {canViewPayroll && <td className="num">{fmtMoney(emp.basic_salary)}</td>}
                         <td>
                           <StatusBadge tone={EMP_STATUS_TONE[statusOf(emp)] ?? "grey"} dot>
                             {EMP_STATUS_LABELS[statusOf(emp)] ?? emp.status ?? "—"}
@@ -922,10 +931,12 @@ export default function EmployeesPage() {
       </Card>
       {selected && (
         <Card
-          title={`ملف الموظف: ${selected.full_name_ar} (${selected.code}) — الراتب الأساسي الحالي ${fmtMoney(selected.basic_salary)}`}
+          title={`ملف الموظف: ${selected.full_name_ar} (${selected.code})${
+            canViewPayroll ? ` — الراتب الأساسي الحالي ${fmtMoney(selected.basic_salary)}` : ""
+          }`}
         >
           <ErrorBox message={detailError} />
-          {canEdit && (
+          {canEdit && canViewPayroll && (
             <form className="form-grid" onSubmit={submitSalaryChange}>
               <h3 className="card-subtitle">تغيير الراتب</h3>
               <label className="field">
@@ -1163,7 +1174,7 @@ export default function EmployeesPage() {
               </div>
             </form>
           )}
-          <EmployeeExtras employee={selected} canCreate={canCreate} />
+          <EmployeeExtras employee={selected} canCreate={canCreate} canViewPayroll={canViewPayroll} />
           <EmployeeFamilyBenefits employee={selected} canCreate={canCreate} canDelete={canDelete} />
           {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
           <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
@@ -1187,18 +1198,24 @@ const LEAVE_KIND_LABELS: Record<string, string> = {
 export function EmployeeExtras({
   employee,
   canCreate,
+  canViewPayroll,
 }: {
   employee: Employee;
   canCreate: boolean;
+  canViewPayroll: boolean;
 }) {
   const [reloadKey, setReloadKey] = useState(0);
   const balance = useLoad<LeaveBalance>(
     () => apiGet<LeaveBalance>(`/hr/employees/${employee.id}/leave_balance/`),
     [employee.id, reloadKey],
   );
-  const eos = useLoad<EndOfService>(
-    () => apiGet<EndOfService>(`/hr/employees/${employee.id}/end_of_service/`),
-    [employee.id, reloadKey],
+  // مكافأة نهاية الخدمة رقم مالي مشتق من الراتب: تُطلب لمشاهدي المرتبات فقط.
+  const eos = useLoad<EndOfService | null>(
+    () =>
+      canViewPayroll
+        ? apiGet<EndOfService>(`/hr/employees/${employee.id}/end_of_service/`)
+        : Promise.resolve(null),
+    [employee.id, reloadKey, canViewPayroll],
   );
   const bonuses = useLoad<EmployeeBonus[]>(
     () =>
@@ -1319,8 +1336,10 @@ export function EmployeeExtras({
         </div>
       ) : null}
 
-      <h3 className="card-subtitle">مكافأة نهاية الخدمة (تقديرية حتى اليوم)</h3>
-      {eos.loading ? (
+      {canViewPayroll && (
+        <h3 className="card-subtitle">مكافأة نهاية الخدمة (تقديرية حتى اليوم)</h3>
+      )}
+      {!canViewPayroll ? null : eos.loading ? (
         <Loading />
       ) : eos.error ? (
         <ErrorBox message={eos.error} />

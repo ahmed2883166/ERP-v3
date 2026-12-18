@@ -3,6 +3,9 @@
 الصرف 31 يناير كان يرفع ValueError عند إنشاء 31 فبراير فيتراجع
 الصرف كله. المواعيد تُقيَّد بنهاية الشهر القصير ويعود اليوم الأصلي
 بعده: 31 يناير ← 28/29 فبراير ← 31 مارس.
+
+وبند 18/12 M-050: أول قسط بعد شهر من الصرف لا في يوم الصرف نفسه،
+فالمواعيد هنا كلها متأخرة شهرًا عن تاريخ الصرف.
 """
 
 import datetime
@@ -37,8 +40,8 @@ class LoanDueDateMonthEndTests(HrTestBase):
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("4000"),
         )
-        # الأقساط تبدأ من تاريخ الصرف الفعلي؛ هنا الصرف في تاريخ الإصدار نفسه
-        # حتى يختبر تقييد نهاية الشهر من ذلك اليوم.
+        # الأقساط تبدأ بعد شهر من تاريخ الصرف الفعلي؛ هنا الصرف في تاريخ
+        # الإصدار نفسه حتى يختبر تقييد نهاية الشهر من ذلك اليوم.
         _txn, created = disburse_loan(
             loan,
             self.cash,
@@ -53,10 +56,10 @@ class LoanDueDateMonthEndTests(HrTestBase):
         self.assertEqual(
             dues,
             [
-                datetime.date(2027, 1, 31),
                 datetime.date(2027, 2, 28),
                 datetime.date(2027, 3, 31),
                 datetime.date(2027, 4, 30),
+                datetime.date(2027, 5, 31),
             ],
         )
 
@@ -65,10 +68,10 @@ class LoanDueDateMonthEndTests(HrTestBase):
         self.assertEqual(
             dues,
             [
-                datetime.date(2026, 10, 31),
                 datetime.date(2026, 11, 30),
                 datetime.date(2026, 12, 31),
                 datetime.date(2027, 1, 31),
+                datetime.date(2027, 2, 28),
             ],
         )
 
@@ -77,8 +80,8 @@ class LoanDueDateMonthEndTests(HrTestBase):
         self.assertEqual(
             dues,
             [
-                datetime.date(2028, 1, 31),
                 datetime.date(2028, 2, 29),
                 datetime.date(2028, 3, 31),
+                datetime.date(2028, 4, 30),
             ],
         )

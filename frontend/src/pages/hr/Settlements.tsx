@@ -7,6 +7,7 @@ import {
   hrApi,
   type PayrollCycle,
   type PayrollLiabilitySettlement,
+  type EntityDues,
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
@@ -35,6 +36,8 @@ export default function SettlementsPage() {
   const [saving, setSaving] = useState(false);
   const [acting, setActing] = useState<number | null>(null);
 
+  // نوع الالتزام: صافي الموظفين (2200) أو مستحق الجهة (2110/2210).
+  const [liability, setLiability] = useState<"net" | "tax" | "insurance">("net");
   const [cycle, setCycle] = useState("");
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [amount, setAmount] = useState("");
@@ -42,6 +45,7 @@ export default function SettlementsPage() {
   const [description, setDescription] = useState("");
 
   const balance = useLoad(() => hrApi.settlements.availableBalance());
+  const entityDues = useLoad<EntityDues>(() => hrApi.settlements.entityDues());
   const settlements = useLoad<PayrollLiabilitySettlement[]>(
     () => hrApi.settlements.list(companyId ?? 0),
     [companyId],
@@ -66,13 +70,15 @@ export default function SettlementsPage() {
     setSaving(true);
     try {
       await hrApi.settlements.create({
-        cycle: cycle ? Number(cycle) : null,
+        liability,
+        cycle: liability === "net" && cycle ? Number(cycle) : null,
         treasury_account: Number(treasuryAccount),
         amount: Number(amount),
         settlement_date: settlementDate,
         description: description || "",
       });
       setCycle("");
+      setLiability("net");
       setAmount("");
       setDescription("");
       await refresh();
@@ -116,6 +122,35 @@ export default function SettlementsPage() {
           <p className="big-amount">{fmtMoney(balance.data?.available_balance ?? 0)}</p>
         )}
         <p className="muted small">إجمالي التزامات المرتبات المرحّلة وغير المسددة بعد.</p>
+        {!entityDues.loading && !entityDues.error && entityDues.data && (
+          <div className="table-wrap" style={{ marginTop: "0.75rem" }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>مستحق الجهة</th>
+                  <th>الحساب</th>
+                  <th>المستحق</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(["tax", "insurance"] as const).map((key) => {
+                  const row = entityDues.data?.[key];
+                  if (!row) return null;
+                  return (
+                    <tr key={key}>
+                      <td>{row.label_ar}</td>
+                      <td>{row.account_code}</td>
+                      <td className="num">{fmtMoney(row.due)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="muted small">
+              مستحق الجهة يُسدَّد من شاشة «تسوية جديدة» باختيار نوع الالتزام، وبسقف المستحق المعروض هنا.
+            </p>
+          </div>
+        )}
       </Card>
       )}
 
@@ -123,8 +158,25 @@ export default function SettlementsPage() {
         <Card title="بيانات التسوية">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
+              <span>نوع الالتزام *</span>
+              <select value={liability} onChange={(e) => setLiability(e.target.value as "net" | "tax" | "insurance")}>
+                <option value="net">صافي الموظفين (2200)</option>
+                <option value="tax">ضريبة كسب العمل للجهة (2110)</option>
+                <option value="insurance">التأمينات الاجتماعية للجهة (2210)</option>
+              </select>
+              {liability !== "net" && entityDues.data && (
+                <span className="muted small">
+                  المستحق الحالي: {fmtMoney(entityDues.data[liability].due)} — لا يُقبل أكثر منه.
+                </span>
+              )}
+            </label>
+            <label className="field">
               <span>الدورة (اختياري)</span>
-              <select value={cycle} onChange={(e) => setCycle(e.target.value)}>
+              <select
+                value={liability === "net" ? cycle : ""}
+                onChange={(e) => setCycle(e.target.value)}
+                disabled={liability !== "net"}
+              >
                 <option value="">— بدون دورة محددة —</option>
                 {(cycles.data ?? []).map((c) => (
                   <option key={c.id} value={String(c.id)}>

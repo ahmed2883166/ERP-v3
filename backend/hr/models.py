@@ -180,6 +180,15 @@ class Employee(CompanyScopedModel):
     # العمود المشفّر. تُملأ من national_id عند الحفظ، والبحث يطابقها تامًّا
     # بلا فك تشفير أي صف.
     national_id_bidx = models.CharField("بصمة الرقم القومي", max_length=64, blank=True, db_index=True, editable=False)
+    # إعادة تعيين نفس الشخص: السجل الجديد يشير للسجل القديم المغلق بتسوية.
+    previous_employee = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="rehired_employees",
+        verbose_name="السجل السابق (إعادة تعيين)",
+    )
     is_insured = models.BooleanField("خاضع للتأمينات", default=False)
     is_gosi_new_law = models.BooleanField(
         "مشمول بالنظام الجديد لـ GOSI (أول تسجيل في 3 يوليو 2024 أو بعده)",
@@ -273,6 +282,13 @@ class Employee(CompanyScopedModel):
                 condition=Q(user__isnull=False),
                 name="uq_hr_employee_company_user",
             ),
+            # الرقم القومي فريد بين السجلات المفتوحة فقط — على مستوى قاعدة
+            # البيانات، فالفحص في clean() وحده لا يحمي من طلبين متزامنين.
+            models.UniqueConstraint(
+                fields=("company", "national_id_bidx"),
+                condition=~Q(employment_status__in=("resigned", "retired")) & ~Q(national_id_bidx=""),
+                name="uq_hr_employee_open_national_id",
+            ),
         ]
         indexes = [
             models.Index(fields=("company", "status", "branch"), name="hr_employee_scope_idx"),
@@ -316,6 +332,81 @@ class Employee(CompanyScopedModel):
                 raise ValidationError({field: "يجب أن يتبع نفس الشركة."})
         if self.currency_id and self.company_id and self.currency_id != self.company.currency_id:
             raise ValidationError({"currency": "عملة راتب الموظف يجب أن تطابق عملة الشركة."})
+        # M-059: تسوية نهاية الخدمة المرحّلة تقفل حالة الخدمة وتواريخها.
+        # الفحص هنا لا في المسلسل فقط: شاشة الإدارة والاستيراد بيمشوا على
+        # clean()، والمسار الشرعي (ترحيل التسوية) يكتب بـsave(update_fields).
+        if self.pk:
+            current = (
+                type(self)
+                .objects.filter(pk=self.pk)
+                .values("employment_status", "termination_date", "pension_date", "hire_date")
+                .first()
+            )
+            if current:
+                changed = [
+                    field
+                    for field in ("employment_status", "termination_date", "pension_date", "hire_date")
+                    if getattr(self, field) != current[field]
+                ]
+                if (
+                    changed
+                    and self.eos_settlements.filter(
+                        status__in=(EndOfServiceSettlement.Status.POSTED, EndOfServiceSettlement.Status.PAID)
+                    ).exists()
+                ):
+                    raise ValidationError(
+                        {
+                            changed[0]: "الموظف له تسوية نهاية خدمة مرحّلة أو مصروفة: اعكس التسوية أولًا "
+                            "قبل تعديل حالة الخدمة أو تواريخها — وإلا اختلف المستند عن السجل.",
+                        }
+                    )
+        # إعادة التعيين: السجل السابق مغلق بتسوية، والرقم القومي مطابق.
+        closed = (self.EmploymentStatus.RESIGNED, self.EmploymentStatus.RETIRED)
+        if self.previous_employee_id:
+            previous = self.previous_employee
+            if self.pk and previous.pk == self.pk:
+                raise ValidationError({"previous_employee": "لا يكون الموظف سجلًا سابقًا لنفسه."})
+            if previous.employment_status not in closed:
+                raise ValidationError(
+                    {"previous_employee": "السجل السابق ما زال على رأس العمل — لا إعادة تعيين قبل إنهاء خدمته."}
+                )
+            if not previous.eos_settlements.filter(
+                status__in=(EndOfServiceSettlement.Status.POSTED, EndOfServiceSettlement.Status.PAID)
+            ).exists():
+                raise ValidationError(
+                    {
+                        "previous_employee": "السجل السابق بلا تسوية نهاية خدمة مرحّلة أو مصروفة — "
+                        "أغلق خدمته أولًا ثم أعد تعيينه."
+                    }
+                )
+            if self.national_id and previous.national_id and self.national_id != previous.national_id:
+                raise ValidationError({"national_id": "الرقم القومي لا يطابق السجل السابق."})
+            # حارس دورة: A → B → A كان ممكن يتخزن فتصير السلسلة دائرية.
+            seen = {self.pk} if self.pk else set()
+            ancestor = self.previous_employee
+            depth = 0
+            while ancestor is not None and depth < 3:
+                if ancestor.pk in seen:
+                    raise ValidationError(
+                        {"previous_employee": "سلسلة إعادة التعيين فيها دورة — السجل السابق يعود للموظف نفسه."}
+                    )
+                seen.add(ancestor.pk)
+                ancestor = ancestor.previous_employee
+                depth += 1
+        if self.national_id:
+            from core.fields import blind_index
+
+            fingerprint = blind_index(self.national_id)
+            open_clash = (
+                type(self)
+                .objects.filter(company_id=self.company_id, national_id_bidx=fingerprint)
+                .exclude(pk=self.pk)
+                .exclude(employment_status__in=closed)
+            )
+            if open_clash.exists():
+                raise ValidationError(
+                    {"national_id": "يوجد موظف على رأس العمل بنفس الرقم القومي — لا يُفتح سجل ثانٍ له."}
+                )
         if self.basic_salary < 0:
             raise ValidationError({"basic_salary": "الراتب الأساسي لا يمكن أن يكون سالبًا."})
         if self.insurance_wage < 0:
@@ -454,6 +545,11 @@ class PayrollComponent(CompanyScopedModel):
         help_text="متغيّرات فقط: basic, insurance_wage, allowances, gross, days, hours, daily_rate…",
     )
     default_value = models.DecimalField("القيمة الافتراضية", max_digits=18, decimal_places=4, default=0)
+    # افتراضي النموذج «لا» يخص المسارات المباشرة (بذور/استيراد/سكربتات) التي
+    # كانت تُنشئ الاستحقاقات غير خاضعة للضريبة؛ مسار المستخدم (الشاشة والـAPI)
+    # يضع العلامة على كل استحقاق جديد ويترك الإعفاء قرارًا صريحًا — انظر
+    # PayrollComponentSerializer.validate. لم يُقلب افتراضي العمود حتى لا
+    # تتغيّر أرقام ضريبة بنود قائمة أُنشئت بالإعفاء.
     affects_taxable_base = models.BooleanField("يؤثر في الوعاء الضريبي", default=False)
     affects_insurance_base = models.BooleanField("يؤثر في أجر التأمين", default=False)
     pay_during_unpaid_leave = models.BooleanField("يُصرف أثناء الإجازة بدون راتب", default=False)
@@ -1125,6 +1221,10 @@ class PayrollCycle(CompanyScopedModel):
                 condition=Q(payment_date__gte=models.F("period_start")),
                 name="ck_hr_cycle_payment_date",
             ),
+            models.UniqueConstraint(
+                fields=("company", "period_start", "period_end"),
+                name="uq_hr_cycle_period",
+            ),
         ]
 
     def clean(self):
@@ -1277,6 +1377,17 @@ class PayrollLiabilitySettlement(CompanyScopedModel):
         blank=True,
         on_delete=models.PROTECT,
         related_name="liability_settlements",
+    )
+    # حساب الالتزام المسدَّد: 2200 (صافي الموظفين) افتراضيًا للصفوف القديمة،
+    # و2110/2210 لسداد الجهة. الفصل يمنع احتساب سداد الضريبة على أنه صرف
+    # صافي، ويجعل تقرير التأمينات والضريبة يقرأ سدادهما وحده.
+    liability_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payroll_liability_settlements",
+        verbose_name="حساب الالتزام المسدَّد",
     )
     treasury_account = models.ForeignKey("treasury.TreasuryAccount", on_delete=models.PROTECT)
     amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
@@ -1726,6 +1837,9 @@ class EndOfServiceSettlement(CompanyScopedModel):
     unused_leave_days = models.DecimalField("أيام إجازة غير مستخدمة", max_digits=8, decimal_places=2, default=0)
     unused_leave_amount = models.DecimalField("بدل الإجازات النقدي", max_digits=18, decimal_places=4, default=0)
     loan_deduction = models.DecimalField("خصم السلف المستحقة", max_digits=18, decimal_places=4, default=0)
+    # سلف أكبر من المستحقات: يُخصم ما تغطيه المستحقات فقط، والباقي يبقى
+    # مديونية صريحة على الموظف.
+    loan_carryover = models.DecimalField("مديونية سلف باقية بعد المقاصة", max_digits=18, decimal_places=4, default=0)
     net_amount = models.DecimalField("الصافي المستحق للموظف", max_digits=18, decimal_places=4)
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="eos_settlements"

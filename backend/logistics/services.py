@@ -636,6 +636,31 @@ def _transport_product(company, tax_rate=Decimal("0")) -> Product:
 
 
 @transaction.atomic
+def sync_waybill_invoice_status(invoice):
+    """مزامنة حالة بوالص النقل مع فاتورتها بعد الترحيل أو العكس.
+
+    الفاتورة تُنشأ مسودة، وحالة البوليصة «مفوترة» لا تصحّ قبل الترحيل.
+    يُنادى من مسار ترحيل/عكس فاتورة المبيعات (استيراد مؤجَّل لتفادي الدورة).
+    """
+    from .models import Waybill
+
+    waybills = Waybill.objects.filter(sales_invoice=invoice)
+    posted = invoice.status == SalesInvoice.Status.POSTED and journal_entry_is_effective(invoice.journal_entry)
+    if posted:
+        waybills.filter(status=Waybill.Status.DELIVERED).update(status=Waybill.Status.INVOICED)
+        waybills.filter(settlement__isnull=False).exclude(status=Waybill.Status.SETTLED).update(
+            status=Waybill.Status.SETTLED
+        )
+        return
+    if invoice.status == SalesInvoice.Status.REVERSED:
+        # فاتورة معكوسة: يُفرّغ الربط نفسه (لا الحالة وحدها). إبقاء
+        # sales_invoice على بوليصة «مسلمة» يجعل الشاشة تعرضها جاهزة
+        # للفوترة بينما create_invoice_from_waybills يرفضها للأبد.
+        release_waybills_of_deleted_invoice(invoice)
+        return
+    waybills.filter(status=Waybill.Status.INVOICED).update(status=Waybill.Status.DELIVERED)
+
+
 def create_invoice_from_waybills(
     *, company, waybill_ids, invoice_date=None, actor=None, adjustments=None, branch=None
 ) -> SalesInvoice:
@@ -708,11 +733,16 @@ def create_invoice_from_waybills(
         group = grouped.setdefault(line["tax_rate"], {"amount": ZERO, "descriptions": []})
         group["amount"] += line["unit_price"]
         group["descriptions"].append(line["description"])
+    # تفصيل كل بوليصة وإضافاتها يُحفظ كاملًا في ملاحظات الفاتورة: بند واحد
+    # لكل نسبة ضريبة كان يقصّ الأوصاف عند 255 حرفًا فتضيع بوالص ومندوبون
+    # من المستند — التفصيل الكامل غير المقصوص في ملاحظات الفاتورة أدناه.
     lines = [
         {
             "product": _transport_product(company, tax_rate),
             "quantity": Decimal("1"),
             "unit_price": group["amount"],
+            # الوصف المختصر يبقى كما كان (تقارير/اختبارات تعتمد عليه)،
+            # والتفصيل الكامل غير المقصوص في ملاحظات الفاتورة أدناه.
             "description": "؛ ".join(group["descriptions"])[:255],
             "tax_rate": tax_rate,
             "discount_amount": ZERO,
@@ -730,7 +760,19 @@ def create_invoice_from_waybills(
             "notes": (
                 f"فاتورة نقل لشركة {first.shipper.name} — بوالص: "
                 + "، ".join(w.number for w in waybills)
-                + (f" — المندوب: {first.delegate_name}" if first.delegate_name else "")
+                + "\nتفصيل البنود:\n"
+                + "\n".join(
+                    f"- {waybill.number} — مندوب: "
+                    f"{waybill.delegate_name or (waybill.delegate.full_name_ar if waybill.delegate_id else '') or 'بدون مندوب'} — "
+                    f"{waybill.origin} إلى {waybill.destination} — صاحب العربية {waybill.owner.name} — "
+                    f"قيمة النقل {waybill.client_price}"
+                    + "".join(
+                        f" — {charge.get_kind_display()} {charge.description}: {charge.amount}"
+                        for charge in waybill.extra_charges.all()
+                        if charge.bearer == WaybillExtraCharge.Bearer.CLIENT and charge.amount > 0
+                    )
+                    for waybill in waybills
+                )
             ),
             "created_by": actor,
             "lines": lines,
@@ -812,7 +854,11 @@ def create_invoice_from_waybills(
     for waybill in waybills:
         waybill.sales_invoice = invoice
         waybill.invoiced_at = now
-        waybill.status = Waybill.Status.SETTLED if waybill.settlement_id else Waybill.Status.INVOICED
+        # فاتورة مسودة لا تُعلّم البوليصة «مفوترة»: الحالة تتغيّر عند الترحيل
+        # (effective_status يقرأ الفاتورة السارية أصلًا)، وإلا ظهرت مفوترة
+        # بلا قيد ولا مستحق.
+        if invoice.status == SalesInvoice.Status.POSTED:
+            waybill.status = Waybill.Status.SETTLED if waybill.settlement_id else Waybill.Status.INVOICED
         waybill.save(update_fields=["sales_invoice", "invoiced_at", "status", "updated_at"])
     _log(
         actor,
@@ -834,6 +880,10 @@ def release_waybill_invoice(waybill_id, *, company, actor=None):
         .get(pk=waybill_id, company=company)
     )
     if not waybill.sales_invoice_id:
+        # بعد عكس فاتورتها تُفرَّغ البوليصة تلقائيًا وتعود «مسلمة غير
+        # مفوترة»؛ التحرير اليدوي هنا يصبح بلا معنى لا خطأ يوقف المستخدم.
+        if waybill.status == Waybill.Status.DELIVERED:
+            return waybill
         raise ValueError("البوليصة ليست مفوترة.")
     if waybill.sales_invoice.status != SalesInvoice.Status.REVERSED:
         raise ValueError("لا يمكن تحرير بوليصة وفاتورتها قائمة — احذف المسودة أو اعكس المرحّلة أولًا.")

@@ -132,6 +132,12 @@ class Cheque(models.Model):
     # ويُثبت متى خرج الشيك من الدرج.
     deposit_date = models.DateField("تاريخ الإيداع", null=True, blank=True)
     bounced_at = models.DateTimeField("وقت الارتداد", null=True, blank=True)
+    # سبب وتاريخ إجراء الارتداد/الإلغاء: إجراء يغيّر مصير ورقة دفع، فلا
+    # يمر بلا سبب مكتوب ولا بتاريخ عمل. كان الشيك يُعلَّم مرتدًا/ملغى
+    # بزر واحد بلا تبرير، ونفس الرقم يبقى محجوزًا للأبد بعد الإلغاء.
+    bounce_reason = models.CharField("سبب الارتداد", max_length=255, blank=True, default="")
+    cancel_reason = models.CharField("سبب الإلغاء", max_length=255, blank=True, default="")
+    action_date = models.DateField("تاريخ إجراء الارتداد/الإلغاء", null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -147,7 +153,15 @@ class Cheque(models.Model):
         verbose_name_plural = "الشيكات"
         # رقم الشيك فريد في نطاق البنك المسحوب عليه: رقمان متطابقان
         # من بنكين مختلفين شيكان مختلفان، وكان القيد السابق يرفض الثاني.
-        unique_together = [("company", "kind", "bank_name", "cheque_number")]
+        # الشيك الملغى مستثنى: رقمه يعود متاحًا لشيك جديد (كان محجوزًا
+        # للأبد حتى بعد الإلغاء).
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "kind", "bank_name", "cheque_number"],
+                condition=~models.Q(status="CANCELLED"),
+                name="uq_cheque_number_per_bank_active",
+            )
+        ]
         ordering = ["due_date", "id"]
 
     def __str__(self):

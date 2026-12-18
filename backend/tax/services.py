@@ -581,14 +581,18 @@ def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decima
         "id", "net_payable", "status", "offset_settled_at"
     )
     for prior_return in prior:
-        # مقاصة قررها المحاسب قبل نهاية الفترة: استهلكت الرصيد الدائن في
-        # الشهر نفسه، فلا يُستبعد الالتزام (قاعدة قائمة قبل هذا الإصلاح،
-        # ومراجعتها في ورقة المقاصة المنفصلة).
-        if (
-            prior_return.status == VatReturn.Status.OFFSET
-            and prior_return.offset_settled_at is not None
-            and prior_return.offset_settled_at.date() <= period_end
-        ):
+        # إقرار أُقفل مقابل رصيد دائن (OFFSET): لا مستحق عليه بعد الآن،
+        # فلا يُحتسب في الافتتاحي **مهما تأخر قرار المقاصة**.
+        #
+        # كان الشرط يتطلب أن يكون قرار المقاصة داخل الفترة نفسها
+        # (offset_settled_at <= period_end): فإقرار يناير المقفل في مارس
+        # بعد إنشاء إقرار فبراير كان يُحتسب مستحقًا كاملًا في افتتاحي
+        # مارس، بينما إقرار فبراير سبق أن استهلك الرصيد الدائن نفسه في
+        # صافي سالب — فيُخصم الرصيد مرتين: صافي فبراير −1,400 ومارس صفر،
+        # ومجموع الإقرارات لا يساوي رصيد 2100 (يبقى 1,400 بلا إقرار
+        # يطالب به). المقاصة تُقفل الالتزام نهائيًا (لا رجوع من OFFSET)،
+        # فاستبعاده من الافتتاحي هو الصحيح في أي تاريخ قُرر فيه.
+        if prior_return.status == VatReturn.Status.OFFSET:
             continue
         paid_before = VatReturnPayment.objects.filter(
             vat_return=prior_return,

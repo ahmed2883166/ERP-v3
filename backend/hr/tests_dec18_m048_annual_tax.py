@@ -234,6 +234,11 @@ class AnnualTaxSettlementTests(HrTestBase):
 
         # الحالة الأولى: ديسمبر مرحّلة، ونوفمبر محسوبة ومعتمدة — الترحيل مرفوض.
         self._run_cycle_to(dec, "posted")
+        # قيمة التسوية قبل أن يدخل نوفمبر في الحساب (تُلتقط قبل إعادة الاحتساب).
+        first_result = PayrollResult.objects.get(cycle_id=dec, employee=employee)
+        first_line = first_result.lines.filter(code_snapshot="TAX-SETTLE").first()
+        before = Decimal(str((first_line.calculation_snapshot or {}).get("annual_adjustment") or 0))
+        nov_tax = Decimal("0")
         calculate_payroll_cycle(nov, actor=self.user)
         self._run_cycle_to(nov, "approved")
         from django.core.exceptions import ValidationError
@@ -252,6 +257,8 @@ class AnnualTaxSettlementTests(HrTestBase):
         self._run_cycle_to(nov, "approved")
         post_payroll_cycle(nov, actor=self.user)
         self.assertEqual(PayrollCycle.objects.get(pk=nov).status, PayrollCycle.Status.POSTED)
+        nov_result = PayrollResult.objects.get(cycle_id=nov, employee=employee)
+        nov_tax = Decimal(str(nov_result.lines.get(code_snapshot="TAX").amount))
 
         # ٣) أعد احتسام ديسمبر (اعتماد ملغي) واعتمده ورحّله.
         calculate_payroll_cycle(dec, actor=self.user)
@@ -260,6 +267,39 @@ class AnnualTaxSettlementTests(HrTestBase):
         post_payroll_cycle(dec, actor=self.user)
         self.assertEqual(PayrollCycle.objects.get(pk=dec).status, PayrollCycle.Status.POSTED)
 
-        # ٤) التسوية في ديسمبر شافت نوفمبر المرحّلة (سطر TAX-SETTLE موجود).
+        # ٤) التسوية في ديسمبر شافت نوفمبر المرحّلة: القيمة نفسها اتغيّرت،
+        # لا مجرد وجود السطر. قبل ترحيل نوفمبر كان التعديل صفرًا (لا سطر)،
+        # وبعده لازم يساوي الفرق السنوي الحقيقي بعد ضم نوفمبر.
         result = PayrollResult.objects.get(cycle_id=dec, employee=employee)
-        self.assertTrue(result.lines.filter(code_snapshot="TAX-SETTLE").exists())
+        after_line = result.lines.get(code_snapshot="TAX-SETTLE")
+        after = Decimal(str(after_line.calculation_snapshot["annual_adjustment"]))
+        self.assertEqual(nov_tax, Decimal("5104.17"))
+        # ديسمبر وحدها: استرداد ضريبة شهر واحد. بعد ترحيل نوفمبر: ضعف الاسترداد،
+        # فالفرق هو ضريبة نوفمبر بالحرف — لو التسوية تجاهلت نوفمبر ما كانش اتغيّر.
+        self.assertEqual(before, -nov_tax)
+        self.assertEqual(after, before - nov_tax)
+
+    def test_approved_cycle_recalculation_with_inactive_ruleset_keeps_the_approval(self):
+        """الفاليديشن جوه المعاملة: فشل إعادة احتساب معتمدة ما يسيبش الدورة
+        محسوبة باعتماد ممسوح (كانت النتيجة دي بالظبط لو الديكوريتور اتمسح)."""
+        from django.core.exceptions import ValidationError
+
+        self._employee(code="E961", basic="30000", insured=False, insurance_wage="0")
+        dec = self._cycle(period=DEC_2027, payment="2028-01-05")
+        self._run_cycle_to(dec, "approved")
+        cycle = PayrollCycle.objects.get(pk=dec)
+        approved_by, approved_at = cycle.approved_by_id, cycle.approved_at
+        results_before = PayrollResult.objects.filter(cycle_id=dec).count()
+
+        ruleset = cycle.rule_set
+        ruleset.is_active = False
+        ruleset.save(update_fields=("is_active",))
+
+        with self.assertRaises(ValidationError):
+            calculate_payroll_cycle(dec, actor=self.user)
+
+        cycle.refresh_from_db()
+        self.assertEqual(cycle.status, PayrollCycle.Status.APPROVED)
+        self.assertEqual(cycle.approved_by_id, approved_by)
+        self.assertEqual(cycle.approved_at, approved_at)
+        self.assertEqual(PayrollResult.objects.filter(cycle_id=dec).count(), results_before)

@@ -108,7 +108,7 @@ from .serializers import (
     TaxTableSerializer,
     TaxTableVersionSerializer,
 )
-from .tax_packs import contract_types_for_country
+from .tax_packs import contract_types_for_country, insurance_uses_live_pack
 from .services import (
     approve_bonus_run,
     approve_cycle,
@@ -1488,11 +1488,15 @@ INSURANCE_KEYS = (
 )
 
 
-def _insurance_numbers(source):
-    """أرقام التأمينات من إعدادات مجموعة القواعد كنصوص بمنزلتين عشريتين."""
+def _insurance_numbers(source, *, with_hazard=True):
+    """أرقام التأمينات من إعدادات مجموعة القواعد كنصوص بمنزلتين عشريتين.
+
+    مفاتيح الأخطار المهنية تُعرض لبلد له فرع أخطار منفصل (السعودية) فقط؛
+    عرضها فارغة في شاشة مصر يوحي بفرع غير موجود في قانونها.
+    """
     source = source if isinstance(source, dict) else {}
     numbers = {}
-    for key in INSURANCE_KEYS:
+    for key in INSURANCE_KEYS if with_hazard else REQUIRED_INSURANCE_KEYS:
         raw = source.get(key)
         if raw in (None, ""):
             numbers[key] = ""
@@ -1523,8 +1527,12 @@ def _insurance_period_payload(ruleset, company):
         "effective_to": ruleset.effective_to,
         "retirement_age": ruleset.retirement_age,
         "is_active": ruleset.is_active,
-        "insurance": _insurance_numbers(configuration.get("insurance")),
-        "insurance_expat": _insurance_numbers(configuration.get("insurance_expat")),
+        "insurance": _insurance_numbers(
+            configuration.get("insurance"), with_hazard=insurance_uses_live_pack(company.country)
+        ),
+        "insurance_expat": _insurance_numbers(
+            configuration.get("insurance_expat"), with_hazard=insurance_uses_live_pack(company.country)
+        ),
         "linked_cycles": linked,
         "locked": linked > 0,
         "components": list(components),
@@ -1666,9 +1674,13 @@ class InsuranceSettingsView(APIView):
                 "max_base": two_places(maximum),
                 "employee_rate": two_places(insurance.get("employee_rate") or 0),
                 "employer_rate": two_places(insurance.get("employer_rate") or 0),
-                "hazard_rate": two_places(insurance.get("hazard_rate") or 0),
                 "employee_share": two_places(employee_share),
                 "employer_share": two_places(employer_share),
+                **(
+                    {"hazard_rate": two_places(insurance.get("hazard_rate") or 0)}
+                    if insurance.get("hazard_rate") not in (None, "")
+                    else {}
+                ),
             }
         )
 

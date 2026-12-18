@@ -222,6 +222,29 @@ class InsuranceShareSingleDefinitionTests(TestCase):
         stored_flat = Decimal("1000") * Decimal("11.75") / Decimal("100")
         self.assertNotEqual(Decimal(resp.data["employer_share"]), stored_flat)
 
+    def test_insurance_report_config_comes_from_the_engine_source(self):
+        """تقرير التأمين: كل المفاتيح من مصدر المحرك، لا نسبة مخزنة مع حد حي."""
+        from types import SimpleNamespace
+
+        from reports.services import _insurance_config
+
+        employee = self._saudi(code="SA03")
+        self._old_ruleset_without_hazard_keys()
+        cycle = SimpleNamespace(
+            rule_set_id=self.ruleset.pk,
+            rule_set=self.ruleset,
+            company=self.company,
+            period_end=date(2026, 6, 30),
+        )
+        cfg = _insurance_config(cycle, employee)
+        live = pack_insurance_config("SA", is_saudi_national=True, on_date=date(2026, 6, 30))
+        self.assertEqual(cfg["min_base"], Decimal(str(live["min_base"])))
+        self.assertEqual(cfg["employer_rate"], Decimal(str(live["employer_rate"])))
+        self.assertEqual(cfg["employee_rate"], Decimal(str(live["employee_rate"])))
+        self.assertEqual(cfg["hazard_rate"], Decimal(str(live["hazard_rate"])))
+        # الحد الأدنى المخزن كان 400 (حزمة قديمة) والحي 1500: الصف يتبع الحي.
+        self.assertEqual(cfg["min_base"], Decimal("1500"))
+
     def test_saudi_pack_version_change_raises_no_warning(self):
         self._old_ruleset_without_hazard_keys()
         status = insurance_pack_status(self.company)

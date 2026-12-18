@@ -22,6 +22,7 @@ from accounting.services import (
 )
 from core.models import Branch
 from hr.models import PayrollCycle, TaxTableVersion
+from hr.services import insurance_config_for
 from hr.tax_packs import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
 from purchasing.models import (
@@ -3700,41 +3701,32 @@ def _statutory_lines(result):
 
 
 def _insurance_config(cycle, employee):
-    """إعدادات التأمينات المطبقة على موظف في دورة — من مجموعة قواعد الدورة
-    نفسها (المخزنة)، مع رجوع لحزمة البلد الافتراضية إن غابت."""
-    config = {}
-    if cycle.rule_set_id and isinstance(cycle.rule_set.configuration, dict):
-        config = cycle.rule_set.configuration
-    if cycle.company.country == "SA":
-        key = "insurance" if employee.is_saudi_national else "insurance_expat"
-        section = config.get(key) or {}
-    else:
-        section = config.get("insurance") or {}
-    if not section:
+    """إعدادات التأمينات المطبقة على موظف في دورة — من نفس دالة المحرك.
+
+    كل المفاتيح (الحدود والنسب والأخطار) من مصدر واحد: `insurance_config_for`
+    التي يقرأ منها الاحتساب. خلط مفاتيح مخزنة بمفاتيح حية كان يطبع في صف
+    واحد نسبة صاحب عمل ١١٫٧٥ ومبلغًا محسوبًا بشريحة أعلى — رقمين متناقضين.
+    """
+    stored = (
+        cycle.rule_set.configuration
+        if cycle.rule_set_id and isinstance(cycle.rule_set.configuration, dict)
+        else {}
+    )
+    section = insurance_config_for(
+        cycle.company,
+        employee,
+        on_date=cycle.period_end,
+        stored=stored,
+    )
+    required = ("min_base", "max_base", "employee_rate", "employer_rate")
+    if any(section.get(key) in (None, "") for key in required):
+        # حزمة بلا الأرقام الأساسية: الحزمة الافتراضية للبلد بدل صف ناقص.
         section = pack_insurance_config(
-            cycle.company.country,
-            is_saudi_national=employee.is_saudi_national,
-        )
-    # مفاتيح الأخطار تُقرأ من نفس المصدر؛ غيابها في حزمة قديمة = بلا أخطار
-    # منفصلة (النسبة الكاملة على حدّي المعاش).
-    live = (
-        pack_insurance_config(
             cycle.company.country,
             is_saudi_national=employee.is_saudi_national,
             on_date=cycle.period_end,
         )
-        if cycle.company.country == "SA"
-        else section
-    )
-    for key in ("hazard_rate", "hazard_min_base", "hazard_max_base"):
-        if key not in section and key in live:
-            section = {**section, key: live[key]}
-    config = {
-        "min_base": Decimal(str(section["min_base"])),
-        "max_base": Decimal(str(section["max_base"])),
-        "employee_rate": Decimal(str(section["employee_rate"])),
-        "employer_rate": Decimal(str(section["employer_rate"])),
-    }
+    config = {key: Decimal(str(section[key])) for key in required}
     for key in ("hazard_rate", "hazard_min_base", "hazard_max_base"):
         if section.get(key) not in (None, ""):
             config[key] = Decimal(str(section[key]))

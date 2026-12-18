@@ -152,6 +152,9 @@ class VatReturn(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         SUBMITTED = "SUBMITTED", "مقدَّم"
+        # مشتق لا مُدخل يدوي: يصير SETTLED حين يساوي مجموع الدفعات صافي
+        # الإقرار، ويرجع SUBMITTED لو أُلغيت دفعة. لا يُضبط من الواجهة.
+        SETTLED = "SETTLED", "مسدد"
         # إقرار مقدَّم لم يُسدد نقدًا لأن رصيد 2100 صفر أو دائن: الضريبة
         # أُلغيت بقيد عكس مستندها. الإقفال إجراء صريح يقرره المحاسب بسبب
         # مكتوب — لا يقع تلقائيًا أبدًا.
@@ -229,6 +232,13 @@ class VatReturn(models.Model):
         related_name="submitted_vat_returns",
     )
     submitted_at = models.DateTimeField("وقت التقديم", null=True, blank=True)
+    # المسدَّد فعليًا على الإقرار: مجموع دفعاته الحيّة (غير الملغاة).
+    # مخزَّن لا محسوب في كل قراءة لأن الحالة («مسدد جزئيًا/مسدد»)
+    # تُقرأ في القوائم والتقارير كثيرًا، ويُعاد حسابه من الدفعات عند
+    # كل سداد أو إلغاء سداد فلا ينفصل عن مصدره.
+    paid_amount = models.DecimalField("المسدَّد", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # لحظة تمام السداد (المتبقي صفر) — بها يُقفل الإقرار ماليًا.
+    settled_at = models.DateTimeField("وقت تمام السداد", null=True, blank=True)
     # A2: لقطة تفصيلة الأكواد لحظة التقديم (الكود/النسبة/المبلغ/
     # الفئة/قابلية الاسترداد) — قراءة الإقرار المقدَّم منها لا من
     # بطاقة الكود الحالية، فلا يتغير بأثر رجعي عند تعديل الكود.
@@ -243,3 +253,251 @@ class VatReturn(models.Model):
 
     def __str__(self):
         return f"إقرار {self.period_key} — {self.company.name} ({self.get_status_display()})"
+
+    @property
+    def remaining_amount(self) -> Decimal:
+        """المتبقي غير المسدَّد من الإقرار (صفر إن لم يبقَ أو كان رصيدًا دائنًا)."""
+        remaining = (self.net_payable or Decimal("0")) - (self.paid_amount or Decimal("0"))
+        return remaining if remaining > 0 else Decimal("0")
+
+    @property
+    def payment_status(self) -> str:
+        """حالة السداد: بلا مستحق / غير مسدد / مسدد جزئيًا / مسدد بالكامل."""
+        if self.status == self.Status.DRAFT:
+            return "DRAFT"
+        if self.status == self.Status.OFFSET:
+            return "OFFSET"
+        net = self.net_payable or Decimal("0")
+        if net <= 0:
+            return "NONE"
+        paid = self.paid_amount or Decimal("0")
+        if paid <= 0:
+            return "UNPAID"
+        if paid < net:
+            return "PARTIAL"
+        return "PAID"
+
+
+class VatReturnPayment(models.Model):
+    """دفعة على إقرار قيمة مضافة — جزئية أو كاملة.
+
+    الدفعة تُنسب للإقرار الذي دُفعت عنه صراحةً، لا لأقدم رصيد مستحق
+    (FIFO): المصلحة تقيّد السداد على الإقرار بصيغة فترته، ونسبُ دفعة
+    دُفعت عن شهر إلى شهر آخر يترك الشهر المقصود «غير مسدد» في الدفاتر
+    ويُخفي مستحقًا قائمًا عليه. والزيادة على المتبقي مرفوضة لا تُرحّل
+    رصيدًا لشهر آخر بلا قرار صريح من المحاسب.
+
+    الإلغاء لا يحذف الصف: يُعكس قيده ويُوسم ملغى بالسبب ومَن ألغاه،
+    فيبقى أثر الدفعة في السجل والتدقيق.
+    """
+
+    vat_return = models.ForeignKey(
+        VatReturn,
+        on_delete=models.PROTECT,
+        verbose_name="الإقرار",
+        related_name="payments",
+    )
+    amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
+    payment_date = models.DateField("تاريخ السداد الفعلي")
+    # فارغ في صف المقاصة: إقفال مقابل رصيد دائن بلا حركة خزينة، لكنه
+    # «سُدّد» في السجل فيجب أن يظهر فيه.
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="vat_payments",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="vat_payment",
+    )
+    reversal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد إلغاء الدفعة",
+        related_name="vat_payment_reversal",
+    )
+    cancelled_at = models.DateTimeField("وقت الإلغاء", null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="ألغاها",
+        related_name="cancelled_vat_payments",
+    )
+    cancel_reason = models.CharField("سبب الإلغاء", max_length=300, blank=True)
+    note = models.CharField("ملاحظة", max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="vat_payments_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة إقرار قيمة مضافة"
+        verbose_name_plural = "دفعات إقرارات القيمة المضافة"
+        ordering = ["payment_date", "pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="ck_vat_payment_amount_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"دفعة {self.amount} — إقرار {self.vat_return.period_key}"
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.cancelled_at is not None
+
+
+class WhtSettlement(models.Model):
+    """مستند تسوية خصم المنبع: ربط المخصوم في الدفتر (2130) بالإقرار المدفوع.
+
+    الخصم يُسجَّل على فواتير الشراء المرحّلة (دائن 2130)، ويبقى في الحساب
+    حتى يُورَّد للمصلحة. المستند يجمّد صورة الفترة — مَن خُصم منه، وأي
+    فواتير وبأي تواريخ، وبأي مبالغ — ثم يسجّل السداد الفعلي على 2130،
+    فيبقى الفرق بين الدفتر والمستند ظاهرًا لا مخفيًا.
+
+    الفترة شهرية (مفتاح YYYY-MM)، ومستند الفترة واحد لكل شركة: تكراره
+    كان يسمح بتسوية الخصم نفسه مرتين.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة (لم يُسدد)"
+        PARTIAL = "PARTIAL", "مسدد جزئيًا"
+        PAID = "PAID", "مسدد بالكامل"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="wht_settlements",
+    )
+    period_key = models.CharField("مفتاح الفترة", max_length=16)
+    period_start = models.DateField("بداية الفترة")
+    period_end = models.DateField("نهاية الفترة")
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    # إجمالي المخصوم في الفترة (لقطة وقت الإنشاء) والمسدَّد منه.
+    total_withheld = models.DecimalField("إجمالي المخصوم", max_digits=15, decimal_places=2, default=Decimal("0"))
+    paid_amount = models.DecimalField("المسدَّد", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # رصيد 2130 في الدفتر لحظة إنشاء المستند — الفرق عنه هو ما لم يُورَّد بعد.
+    ledger_balance = models.DecimalField("رصيد 2130 عند الإنشاء", max_digits=15, decimal_places=2, default=Decimal("0"))
+    notes = models.CharField("ملاحظات", max_length=300, blank=True)
+    settled_at = models.DateTimeField("وقت تمام السداد", null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="wht_settlements_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تسوية خصم منبع"
+        verbose_name_plural = "تسويات خصم المنبع"
+        unique_together = [("company", "period_key")]
+        ordering = ["-period_end"]
+
+    def __str__(self):
+        return f"تسوية خصم منبع {self.period_key} — {self.company.name} ({self.get_status_display()})"
+
+    @property
+    def remaining_amount(self) -> Decimal:
+        remaining = (self.total_withheld or Decimal("0")) - (self.paid_amount or Decimal("0"))
+        return remaining if remaining > 0 else Decimal("0")
+
+
+class WhtSettlementLine(models.Model):
+    """سطر في تسوية خصم المنبع: مورّد واحد وما خُصم منه في الفترة.
+
+    ``documents`` لقطة الفواتير (رقم/تاريخ/أساس/مخصوم) وقت الإنشاء —
+    المستند يُقرأ بعد شهور كما كان، لا كما صارت الفواتير.
+    """
+
+    settlement = models.ForeignKey(
+        WhtSettlement,
+        on_delete=models.CASCADE,
+        verbose_name="التسوية",
+        related_name="lines",
+    )
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="wht_settlement_lines",
+    )
+    supplier_name = models.CharField("اسم المورّد", max_length=255)
+    invoices_count = models.IntegerField("عدد الفواتير", default=0)
+    base_amount = models.DecimalField("الصافي قبل الضريبة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    wht_amount = models.DecimalField("المخصوم", max_digits=15, decimal_places=2, default=Decimal("0"))
+    documents = models.JSONField("لقطة الفواتير", default=list, blank=True)
+
+    class Meta:
+        verbose_name = "سطر تسوية خصم منبع"
+        verbose_name_plural = "سطور تسويات خصم المنبع"
+        ordering = ["supplier_name", "pk"]
+
+
+class WhtSettlementPayment(models.Model):
+    """دفعة على مستند تسوية خصم المنبع: مدين 2130 / دائن الخزينة."""
+
+    settlement = models.ForeignKey(
+        WhtSettlement,
+        on_delete=models.PROTECT,
+        verbose_name="التسوية",
+        related_name="payments",
+    )
+    amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
+    payment_date = models.DateField("تاريخ السداد الفعلي")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="wht_settlement_payments",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="wht_settlement_payment",
+    )
+    note = models.CharField("ملاحظة", max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="wht_settlement_payments_created",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة تسوية خصم منبع"
+        verbose_name_plural = "دفعات تسويات خصم المنبع"
+        ordering = ["payment_date", "pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="ck_wht_settlement_payment_amount_positive",
+            ),
+        ]

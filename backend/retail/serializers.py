@@ -2941,10 +2941,21 @@ class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     allow_over_limit = serializers.BooleanField(required=False, default=False)
 
 
+class SalesOrderConvertLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """بند في طلب فوترة جزئية: معرّف بند الأمر وكمية موجبة بسقف المتبقي."""
+
+    line = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+
+
 class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل ""."""
+    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل "".
+
+    lines: طلب فوترة جزئية — بلا هذا الحقل تُفوتر كل الكميات المتبقية.
+    """
 
     invoice_date = BlankableDateField()
+    lines = SalesOrderConvertLineSerializer(many=True, required=False)
 
 
 class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

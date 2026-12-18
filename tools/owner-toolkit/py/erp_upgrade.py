@@ -272,7 +272,7 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
     return {"snapshot": str(target), "files": copied, "meta": meta, "pruned": pruned}
 
 
-def apply_update(install: Path, source: Path, *, dry_run: bool = False) -> dict:
+def apply_update(install: Path, source: Path, *, dry_run: bool = False, delete_stale: bool = False) -> dict:
     """نسخ كود الإصدار الجديد فوق التثبيت، مع الحفاظ على بيانات العميل."""
     install_shape = assert_install(install, role="التثبيت")
     source_shape = assert_install(source, role="الحزمة الجديدة")
@@ -299,6 +299,18 @@ def apply_update(install: Path, source: Path, *, dry_run: bool = False) -> dict:
     stale = sorted(
         str(relative) for relative in iter_files(install, include_preserved=False) if not (source / relative).is_file()
     )
+    deleted: list[str] = []
+    if delete_stale and not dry_run:
+        # حذف آمن: القائمة أعلاه لا تحتوي إلا ملفات الكود (بيانات العميل مستثناة
+        # في iter_files)، وكل حذف يُسجَّل. كود قديم باقٍ = كود مختلط.
+        for relative in stale:
+            if _preserved(Path(relative)):
+                continue
+            try:
+                (install / relative).unlink()
+                deleted.append(relative)
+            except OSError:
+                continue
     after = env_sha256(install)
     if not dry_run and before and after != before:
         raise UpgradeError("تغيّر .env أثناء التحديث — أوقف العمل وارجع للقطة الإصدار فورًا.")
@@ -310,6 +322,8 @@ def apply_update(install: Path, source: Path, *, dry_run: bool = False) -> dict:
         "unchanged": unchanged,
         "stale_in_install": stale[:50],
         "stale_count": len(stale),
+        "deleted": deleted[:200],
+        "deleted_count": len(deleted),
         "env_sha256": after,
         "dry_run": dry_run,
         "planned_files": len(planned),
@@ -452,6 +466,11 @@ def main(argv: list[str]) -> int:
     p.add_argument("--install", required=True)
     p.add_argument("--source", required=True)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument(
+        "--delete-stale",
+        action="store_true",
+        help="حذف ملفات الكود التي لم تعد في الإصدار الجديد (بيانات العميل لا تُمس).",
+    )
 
     p = sub.add_parser("restore")
     p.add_argument("--install", required=True)
@@ -487,6 +506,7 @@ def main(argv: list[str]) -> int:
                 _resolved(Path(args.install)),
                 _resolved(Path(args.source)),
                 dry_run=args.dry_run,
+                delete_stale=args.delete_stale,
             )
         elif args.command == "restore":
             payload = restore(

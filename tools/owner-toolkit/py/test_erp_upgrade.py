@@ -143,6 +143,46 @@ class ApplyTests(unittest.TestCase):
         self.assertIn("3.1.0", (client / "system" / "VERSION.txt").read_text(encoding="utf-8"))
 
 
+class StaleCodeTests(unittest.TestCase):
+    """حذف ملفات الكود الزائدة: يمنع الكود المختلط، ولا يمس بيانات العميل."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", version="v5", code="old")
+        self.package = make_source_install(base / "package", version="v6", code="new")
+        for name in (
+            ".env",
+            "license/license.json",
+            "backend/media/invoice.pdf",
+            "backend/backups/erp-v3-backup-1.dump",
+        ):
+            (self.package / name).unlink()
+        self.stale = self.install / "backend" / "module_removed_in_v6.py"
+        self.stale.write_text("# old module\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_stale_code_removed_when_asked(self):
+        result = erp_upgrade.apply_update(self.install, self.package, delete_stale=True)
+        self.assertFalse(self.stale.exists(), "ملف كود قديم باقٍ = كود مختلط")
+        self.assertEqual(result["deleted_count"], 1)
+
+    def test_client_data_never_deleted(self):
+        erp_upgrade.apply_update(self.install, self.package, delete_stale=True)
+        self.assertTrue((self.install / ".env").is_file())
+        self.assertTrue((self.install / "license" / "license.json").is_file())
+        self.assertTrue((self.install / "backend" / "media" / "invoice.pdf").is_file())
+        self.assertTrue((self.install / "backend" / "backups" / "erp-v3-backup-1.dump").is_file())
+        self.assertTrue((self.install / "logs" / "server.log").is_file())
+
+    def test_stale_kept_by_default(self):
+        erp_upgrade.apply_update(self.install, self.package)
+        self.assertTrue(self.stale.is_file())
+        self.assertEqual(erp_upgrade.apply_update(self.install, self.package)["deleted_count"], 0)
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

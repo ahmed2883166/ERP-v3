@@ -115,6 +115,7 @@ from .services import (
     post_sales_return,
     post_nrv_assessment,
     post_stock_adjustment,
+    reverse_stock_adjustment,
     post_stock_transfer,
     receive_stock_transfer,
     reverse_nrv_assessment,
@@ -1719,6 +1720,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "approve"),
+        "reverse": ("retail", "reverse"),
     }
 
     def get_queryset(self):
@@ -1809,6 +1811,17 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 warehouse=payload.get("warehouse") or None,
                 location=payload.get("location") or None,
             )
+        except (TypeError, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(adjustment).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تسوية مرحّلة رسميًا: المخزون يرجع وقيدها يُعكس."""
+        adjustment = self.get_object()
+        reason = (request.data or {}).get("reason") or ""
+        try:
+            reverse_stock_adjustment(adjustment, created_by=request.user, reason=reason)
         except (TypeError, ValueError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(adjustment).data)

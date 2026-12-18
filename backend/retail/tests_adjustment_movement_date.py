@@ -82,7 +82,7 @@ class AdjustmentMovementDateTests(TestCase):
         )
         self.assertEqual(movement.movement_date, DEC31)
         entry = JournalEntry.objects.get(
-            company=self.company, source_type="stock_adjustment", source_id=str(adjustment.pk)
+            company=self.company, source_type="stock_adjustment", source_id=adjustment.number
         )
         self.assertEqual(entry.entry_date, DEC31)
 

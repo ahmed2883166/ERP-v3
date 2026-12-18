@@ -2194,7 +2194,9 @@ class StockAdjustmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "difference_value",
             "batch",
         ]
-        read_only_fields = ["system_quantity", "unit_cost", "difference", "difference_value"]
+        # unit_cost قابل للكتابة اختياريًا: زيادة صنف بلا سعر شراء ولا
+        # طبقات تُرفض بلا تكلفة صريحة (وإلا دخل المخزون بلا قيمة وقيد).
+        read_only_fields = ["system_quantity", "difference", "difference_value"]
 
 
 class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -2210,15 +2212,81 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "branch",
             "branch_name",
             "kind",
+            "reason_kind",
+            "warehouse",
             "number",
             "adjustment_date",
             "status",
             "journal_entry",
+            "reversal_journal_entry",
+            "reversed_at",
             "notes",
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+        read_only_fields = [
+            "company",
+            "number",
+            "status",
+            "journal_entry",
+            "reversal_journal_entry",
+            "reversed_at",
+            "created_at",
+        ]
+
+    def validate(self, attrs):
+        """تسوية مرحّلة/معكوسة لا تُعدَّل من الـAPI.
+
+        كانت تُعدَّل بلا حارس: تغيير الفرع أو التاريخ يمر، فينفصل
+        المستند عن قيده ومخزونه ويختفي عن فرعه الأصلي. التصحيح بعكس
+        التسوية وإنشاء جديدة.
+        """
+        instance = self.instance
+        if instance is not None and instance.status != StockAdjustment.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل تسوية مرحّلة أو معكوسة — اعكس التسوية وأنشئ تسوية جديدة.")
+        return attrs
+
+    def update(self, instance, validated_data):
+        """تعديل مسودة: استبدال البنود وإعادة حساب الكمية الدفترية.
+
+        التحديث الافتراضي كان يسند البنود على الحقل فيرمي 500. المسودة
+        تُعدَّل ببنودها: تُحذف القديمة وتُنشأ الجديدة بنفس قواعد الإنشاء
+        (الدفتري = رصيد المخزن عند تحديد مخزن، أو رصيد التشغيلة، أو
+        إجمالي الفرع).
+        """
+        lines_data = validated_data.pop("lines", None)
+        with transaction.atomic():
+            instance = super().update(instance, validated_data)
+            if lines_data is None:
+                return instance
+            if not lines_data:
+                raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
+            instance.lines.all().delete()
+            for line_data in lines_data:
+                product = line_data["product"]
+                batch = line_data.get("batch")
+                if batch is not None:
+                    system_quantity = batch.quantity
+                elif instance.warehouse_id:
+                    system_quantity = Stock.objects.filter(
+                        company=instance.company_id,
+                        branch=instance.branch_id,
+                        product=product,
+                        warehouse_id=instance.warehouse_id,
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                else:
+                    system_quantity = Stock.objects.filter(
+                        company=instance.company_id, branch=instance.branch_id, product=product
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                StockAdjustmentLine.objects.create(
+                    adjustment=instance,
+                    product=product,
+                    system_quantity=system_quantity,
+                    counted_quantity=line_data["counted_quantity"],
+                    unit_cost=line_data.get("unit_cost") or Decimal("0"),
+                    batch=batch,
+                )
+        return instance
 
     def create(self, validated_data):
 
@@ -2242,6 +2310,15 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                     # يجعل الترحيل يُرفض دائمًا «تغيّر الرصيد الدفتري»
                     # متى كان للمنتج أكثر من تشغيلة.
                     system_quantity = batch.quantity
+                elif adjustment.warehouse_id:
+                    # مخزن صريح على التسوية: الدفتري رصيد ذلك المخزن وحده
+                    # (نفس نطاق المقارنة عند الترحيل)، لا إجمالي الفرع.
+                    system_quantity = Stock.objects.filter(
+                        company=company,
+                        branch=adjustment.branch,
+                        product=product,
+                        warehouse_id=adjustment.warehouse_id,
+                    ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
                 else:
                     system_quantity = Stock.objects.filter(
                         company=company, branch=adjustment.branch, product=product
@@ -2251,6 +2328,7 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                     product=product,
                     system_quantity=system_quantity,
                     counted_quantity=line_data["counted_quantity"],
+                    unit_cost=line_data.get("unit_cost") or Decimal("0"),
                     batch=line_data.get("batch"),
                 )
         return adjustment

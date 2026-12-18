@@ -2483,7 +2483,9 @@ def _invoice_returns_policy(invoice: SalesInvoice):
     returns = _invoice_returns(invoice)
     draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
     if draft:
-        numbers = ", ".join(r.number for r in draft)
+        # المسودة بلا رقم (الرقم يُمنح عند الترحيل) فكانت الرسالة تخرج
+        # بأقواس فارغة ولا تدل على المستند المانع. يُذكر معرّفه بدلًا منه.
+        numbers = ", ".join(r.number or f"مسودة #{r.pk}" for r in draft)
         raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل عكس الفاتورة.")
     posted = [r for r in returns if r.status == SalesReturn.Status.POSTED]
     if posted:
@@ -5347,6 +5349,11 @@ def post_stock_adjustment(
     رصيد مستقل؛ إرساله يشترط تحديد مخزنه صراحةً، وتتم المقارنة
     والتسوية على رصيد ذلك المخزن لا إجمالي الفرع.
     """
+    # مخزن التسوية من المستند (حقل صريح) ما لم يمرّر المستدعي مخزنًا:
+    # العجز يُخصم من هذا المخزن وحده ويُرفض إن لم يكفِ رصيده — بلا سحب
+    # صامت من الافتراضي أو من مخزن آخر.
+    if warehouse is None and getattr(adjustment, "warehouse_id", None):
+        warehouse = adjustment.warehouse
     if location is not None and warehouse is None:
         raise ValueError("حدّد المخزن صراحةً عند تحديد موقع التخزين.")
 
@@ -5511,14 +5518,24 @@ def post_stock_adjustment(
             )
         if diff > 0:
             # زيادة تشغيلة بتكلفتها الفعلية إن حُفظت، وإلا تكلفة المنتج.
+            # تكلفة صفر (صنف بلا سعر شراء ولا طبقات) كانت تُدخل مخزونًا
+            # بلا قيمة ولا قيد مقابل، ثم يُباع بتكلفة صفر فيتضخم الربح —
+            # فتُطلب تكلفة صريحة على البند أو تُرفض الزيادة.
             if locked_batch is not None and locked_batch.unit_cost > 0:
                 unit_cost = locked_batch.unit_cost
+            elif line.unit_cost and line.unit_cost > 0:
+                unit_cost = line.unit_cost
             else:
                 unit_cost = current_unit_cost(
                     adjustment.company,
                     adjustment.branch,
                     line.product,
                     warehouse=resolved_wh,
+                )
+            if unit_cost <= 0:
+                raise ValueError(
+                    f"تكلفة وحدة {line.product.name} غير معروفة (صفر) — أدخل تكلفة الوحدة على بند "
+                    "التسوية قبل الترحيل، وإلا دخل المخزون بلا قيمة ولا قيد مقابل."
                 )
             line.unit_cost = unit_cost
             line.save(update_fields=["unit_cost"])
@@ -5636,13 +5653,16 @@ def post_stock_adjustment(
         )
         journal_lines.extend(resolver.lines(loss_entries, field="inventory_account", side="credit"))
     if journal_lines:
+        reason_label = adjustment.get_reason_kind_display()
         entry = post_journal(
             company=adjustment.company,
             entry_date=adjustment.adjustment_date,
-            description=f"تسوية مخزون {adjustment.number}",
+            # رقم المستند وسببه المصنّف في البيان: مصدر القيد كان معرّفًا
+            # رقميًا داخليًا فيتعذّر تتبعه من اليومية إلى المستند.
+            description=f"تسوية مخزون {adjustment.number} — {reason_label}",
             lines=journal_lines,
             source_type="stock_adjustment",
-            source_id=str(adjustment.pk),
+            source_id=adjustment.number,
             created_by=created_by,
             branch=adjustment.branch,
         )
@@ -5681,6 +5701,121 @@ def post_stock_adjustment(
                 for line in lines
             ],
         },
+    )
+    return adjustment
+
+
+@transaction.atomic
+def reverse_stock_adjustment(
+    adjustment: StockAdjustment, *, created_by=None, reason="", branch=None
+) -> StockAdjustment:
+    """عكس تسوية/جرد مرحّل رسميًا: المخزون يرجع وقيده يُعكس والمستند يُعلَّم معكوسًا.
+
+    قبل هذا المسار كانت «التسوية المعاكسة» مستندًا ثانيًا بإشارة معاكسة،
+    فيبقى 5200 فروقات الجرد و4200 إيرادات أخرى إجماليين متقابلين في
+    قائمة الدخل بدل تصفيرهما، ولا ربط بين المستند وعكسه.
+
+    القواعد:
+    - الزيادة الأصلية تُخصم بنفس كمية البند وتكلفته ومن مخزنه/تشغيلته.
+    - العجز الأصلي يعود بنفس الكمية والتكلفة إلى مخزنه/تشغيلته.
+    - القيد يُعكس بقيد عكس مرتبط (reverse_journal) لا يُحذف — الأثر يبقى.
+    - يُرفض إن لم يعد رصيد المخزن/التشغيلة يكفي لسحب الزيادة (صُرفت بعدها).
+    - التسوية المعكوسة لا تُعكس ثانية ولا تُعدّل.
+    """
+    locked = StockAdjustment.objects.select_for_update().get(pk=adjustment.pk)
+    adjustment.__dict__.update(locked.__dict__)
+    adjustment._state.fields_cache.clear()
+    if branch is not None and adjustment.branch_id != getattr(branch, "pk", branch):
+        raise ValueError("التسوية تخص فرعًا آخر — لا يمكن عكسها من هذا الفرع.")
+    if adjustment.status == StockAdjustment.Status.REVERSED:
+        raise ValueError(f"تسوية {adjustment.number} معكوسة بالفعل.")
+    if adjustment.status != StockAdjustment.Status.POSTED:
+        raise ValueError("لا يمكن عكس تسوية غير مرحّلة.")
+    if adjustment.journal_entry is None:
+        raise ValueError(f"تسوية {adjustment.number} بلا قيد مرحّل — لا يمكن عكسها بدقة.")
+
+    lines = list(adjustment.lines.select_related("product", "batch").all())
+    for line in lines:
+        diff = line.counted_quantity - line.system_quantity
+        if diff == 0:
+            continue
+        if diff > 0:
+            # زيادة سابقة: تُسحب الآن بنفس التكلفة من نفس مخزن الحركة.
+            source_warehouse = _movement_warehouse(
+                adjustment.company,
+                line.product,
+                "stock_adjustment",
+                adjustment.number,
+                kind=StockMovement.Kind.ADJUSTMENT_GAIN,
+            )
+            if source_warehouse is None:
+                source_warehouse = adjustment.warehouse
+            consume_stock_at_cost(
+                company=adjustment.company,
+                branch=adjustment.branch,
+                product=line.product,
+                quantity=diff,
+                unit_cost=line.unit_cost or Decimal("0"),
+                kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+                source_type="stock_adjustment_reversal",
+                source_id=adjustment.number,
+                created_by=created_by,
+                warehouse=source_warehouse,
+                allow_inactive_warehouse=True,
+                entry_date=timezone.localdate(),
+                movement_date=timezone.localdate(),
+            )
+        else:
+            # عجز سابق: يعود للمخزون بنفس التكلفة إلى مخزن الحركة الأصلية.
+            source_warehouse = _movement_warehouse(
+                adjustment.company,
+                line.product,
+                "stock_adjustment",
+                adjustment.number,
+                kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+            )
+            if source_warehouse is None:
+                source_warehouse = adjustment.warehouse
+            restore_stock(
+                company=adjustment.company,
+                branch=adjustment.branch,
+                product=line.product,
+                quantity=-diff,
+                unit_cost=line.unit_cost or Decimal("0"),
+                kind=StockMovement.Kind.ADJUSTMENT_GAIN,
+                source_type="stock_adjustment_reversal",
+                source_id=adjustment.number,
+                created_by=created_by,
+                warehouse=source_warehouse,
+                movement_date=timezone.localdate(),
+            )
+        # رصيد التشغيلة يرجع بالفرق نفسه (كان قد تحرّك بالترحيل).
+        if line.batch_id:
+            from .models import ProductBatch
+
+            batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+            new_quantity = batch.quantity - diff
+            if new_quantity < 0:
+                raise ValueError(
+                    f"رصيد التشغيلة {batch.batch_number} لا يكفي لعكس الزيادة "
+                    f"({batch.quantity} مقابل {diff}) — صُرف من التشغيلة بعد التسوية."
+                )
+            batch.quantity = new_quantity
+            batch.save(update_fields=["quantity"])
+
+    reversal_entry = reverse_journal(adjustment.journal_entry, created_by=created_by)
+    adjustment.status = StockAdjustment.Status.REVERSED
+    adjustment.reversal_journal_entry = reversal_entry
+    adjustment.reversed_at = timezone.now()
+    adjustment.save(update_fields=["status", "reversal_journal_entry", "reversed_at"])
+    log_model_change(
+        instance=adjustment,
+        fields=_STOCK_ADJUSTMENT_AUDIT_FIELDS,
+        action="reverse",
+        resource_type="stock_adjustment",
+        user=created_by,
+        label=display_number(adjustment),
+        details={"reason": reason or adjustment.notes, "reversal_journal": reversal_entry.pk},
     )
     return adjustment
 
@@ -6459,6 +6594,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
         company=session.company,
         branch=session.branch,
         kind=StockAdjustment.Kind.COUNT,
+        reason_kind=StockAdjustment.Reason.COUNT,
         number=number,
         adjustment_date=session.count_date,
         notes=f"جرد {session.number}" + (f" — {reason}" if reason else ""),

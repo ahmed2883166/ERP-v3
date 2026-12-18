@@ -139,11 +139,12 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
 
     - تاريخ صريح: يُستخدم كما هو بعد التحقق أنه لا يسبق القيد
       الأصلي وأنه داخل فترة مفتوحة؛ لا يُزاح صامتًا لفترة أخرى.
-    - بلا تاريخ صريح وفترة الأصل مفتوحة: تاريخ القيد الأصلي نفسه
-      (اتفاق ``reverse_journal`` القائم، فلا يتشوه شهر لاحق).
-    - فترة الأصل مقفلة: أول يوم في أول فترة مفتوحة تبدأ بعد
-      تاريخ الأصل، حتى يبقى أثر الفترة المقفلة كما أُقفل ويظهر
-      التصحيح في الفترة المفتوحة التالية.
+    - بلا تاريخ صريح: تاريخ تنفيذ العكس — اليوم — بنفس سياسة العكس في
+      باقي البرنامج (العهد والشيكات). تأريخ العكس بتاريخ القيد الأصلي كان
+      يعيد كتابة فترة سابقة أُصدرت قوائمها وتقاريرها بعد صدورها.
+      ولا يسبق تاريخ القيد الأصلي: قيد مؤرَّخ في المستقبل (لم تُصدر
+      فترته بعد) يُعكس بتاريخه هو.
+    - فترة هذا التاريخ مقفلة: أول يوم في أول فترة مفتوحة تبدأ بعده.
     - لا فترة مفتوحة لاحقة: رفض عربي واضح بلا أي ترحيل.
     """
     explicit = reversal_date if reversal_date not in (None, "") else entry_date
@@ -159,15 +160,17 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
             )
         return parsed
 
-    if _date_is_in_open_period(entry.company, entry.entry_date):
-        return entry.entry_date
+    today = timezone.localdate()
+    candidate_date = max(today, entry.entry_date)
+    if _date_is_in_open_period(entry.company, candidate_date):
+        return candidate_date
 
     candidates = (
         Period.objects.filter(
             fiscal_year__company=entry.company,
             is_closed=False,
             fiscal_year__is_closed=False,
-            start_date__gt=entry.entry_date,
+            start_date__gt=candidate_date,
         )
         .order_by("start_date", "id")
         .values_list("start_date", flat=True)

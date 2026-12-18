@@ -894,6 +894,65 @@ function Uninstall-ErpBackupSchedule {
     }
 }
 
+function New-PrivateTempDir {
+    <#
+      مجلد مؤقت خاص: اسم عشوائي + صلاحية للمالك وحده.
+
+      %TEMP% المشترك بيسمح لأي حساب على الجهاز بقراءة محتواه، والاسم العشوائي
+      لوحده مش حماية — أي حساب يقدر يعمل تعداد للمجلد ويقرا الملف الصريح قبل
+      التشفير. هنا: مجلد جديد، وراثة الصلاحيات مقطوعة، وقاعدة واحدة للمالك
+      (بالـSID مش بالاسم، عشان أسماء الحسابات المترجمة ما تختلفش بين نظامين).
+      لو التأمين فشل، المجلد يتشال والنسخة ترفض تكمل: نسخة صريحة مكشوفة أسوأ
+      من عدم وجود نسخة.
+    #>
+    param([string]$Prefix = "erp-bak-")
+
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ($Prefix + [guid]::NewGuid().ToString("N"))
+    $null = New-Item -ItemType Directory -Path $path -Force -ErrorAction Stop
+    $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
+    try {
+        if ($onWindows) {
+            $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            $sid = $identity.User
+            $acl = New-Object System.Security.AccessControl.DirectorySecurity
+            # وراثة مقطوعة بلا قواعد موروثة: مفيش قاعدة بتفضل من %TEMP%
+            $acl.SetAccessRuleProtection($true, $false)
+            $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $sid,
+                [System.Security.AccessControl.FileSystemRights]::FullControl,
+                ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+                [System.Security.AccessControl.PropagationFlags]::None,
+                [System.Security.AccessControl.AccessControlType]::Allow)
+            $acl.AddAccessRule($rule)
+            Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+            # تحقق فعلي: ملف جوه المجلد بياخد نفس الصلاحية، ومفيش حساب تاني؟
+            $probe = Join-Path $path "probe.tmp"
+            Set-Content -LiteralPath $probe -Value "x" -Encoding ASCII -ErrorAction Stop
+            $probeAcl = Get-Acl -LiteralPath $probe
+            Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+            $others = @()
+            foreach ($ace in $probeAcl.Access) {
+                if ($ace.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+                $aceSid = $null
+                try { $aceSid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $aceSid = $null }
+                if ($aceSid -eq $sid.Value) { continue }
+                $others += ($ace.IdentityReference.Value + " [" + $aceSid + "]")
+            }
+            if ($others.Count -gt 0) {
+                throw ("صلاحيات المجلد المؤقت مش مقفولة: " + ($others -join ", "))
+            }
+        } else {
+            & chmod 700 $path
+            if ($LASTEXITCODE -ne 0) { throw "chmod 700 فشل على المجلد المؤقت." }
+        }
+    } catch {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue }
+        throw ("تعذّر تأمين مجلد مؤقت خاص: " + $_.Exception.Message)
+    }
+    Write-ToolkitLog ("مجلد مؤقت خاص: " + $path)
+    return $path
+}
+
 function New-ErpBackup {
     <#
       نسخة مشفرة لقاعدة بيانات. تُعيد مسار الملف المشفر.
@@ -921,15 +980,15 @@ function New-ErpBackup {
     # مفتاح تشفير الحقول بيتحفظ مع المفاتيح، وتحذير صريح لو مش موجود
     $null = Save-ErpFieldKeySnapshot -OnLine $OnLine
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    # النسخة غير المشفرة في مجلد مؤقت خاص باسم عشوائي: اسم متوقع في %TEMP%
-    # يخلّي أي برنامج على الجهاز يقرا القاعدة كاملة قبل التشفير.
-    $plainDir = Join-Path ([System.IO.Path]::GetTempPath()) ("erp-bak-" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Force -Path $plainDir | Out-Null
-    try { & chmod 700 $plainDir 2>$null } catch { }
-    $plain = Join-Path $plainDir ("dump-" + [guid]::NewGuid().ToString("N") + ".dump")
-    $encrypted = Join-Path $Destination ("erp-v3-$Database-$stamp.dump")
+    # النسخة غير المشفرة في مجلد مؤقت خاص: صلاحية للمالك وحده، مش اسم عشوائي بس.
+    # المجلد جوه try: أي استثناء بين إنشائه وأول سطر في الجسم مايسيبش مجلد ورا
+    $plainDir = $null
+    $plain = $null
     $env = @{ PGPASSWORD = $script:PgAdminPassword; PGCLIENTENCODING = "UTF8" }
     try {
+        $plainDir = New-PrivateTempDir -Prefix "erp-bak-"
+        $plain = Join-Path $plainDir ("dump-" + [guid]::NewGuid().ToString("N") + ".dump")
+        $encrypted = Join-Path $Destination ("erp-v3-$Database-$stamp.dump")
         if ($OnLine) { & $OnLine "أخذ نسخة من القاعدة $Database ..." }
         $dump = Invoke-Process -FilePath $tools.pg_dump -Arguments @(
             "-Fc", "--no-owner", "--no-privileges",
@@ -1006,9 +1065,14 @@ function Restore-ErpBackup {
     $existing = Invoke-Psql -Sql ("SELECT 1 FROM pg_database WHERE datname = " + (Quote-PgLiteral $TargetDatabase) + ";") -Quiet
     if (-not [string]::IsNullOrWhiteSpace($existing)) { throw "توجد قاعدة بيانات بالاسم $TargetDatabase — اختر اسمًا جديدًا." }
 
-    $plain = Join-Path ([System.IO.Path]::GetTempPath()) ("erp-restore-" + [guid]::NewGuid().ToString("N") + ".dump")
+    # ملف النسخة الصريحة وقت الاستعادة في مجلد خاص كمان: نفس الخطر بالظبط،
+    # والمجلد جوه try عشان أي استثناء مايسيبش مجلد ورا.
+    $plainDir = $null
+    $plain = $null
     $env = @{ PGPASSWORD = $script:PgAdminPassword; PGCLIENTENCODING = "UTF8" }
     try {
+        $plainDir = New-PrivateTempDir -Prefix "erp-restore-"
+        $plain = Join-Path $plainDir ("dump-" + [guid]::NewGuid().ToString("N") + ".dump")
         if ($OnLine) { & $OnLine "فك تشفير النسخة والتحقق منها ..." }
         if ([string]::IsNullOrWhiteSpace($BackupKey) -and -not (Test-BackupKeyForFile -File $File)) {
             # جملة واحدة تسمّي الملف المتوقع: ملف المفتاح المضبوط، وإلا الافتراضي
@@ -1053,6 +1117,7 @@ function Restore-ErpBackup {
         return $TargetDatabase
     } finally {
         if (Test-Path -LiteralPath $plain) { Remove-Item -LiteralPath $plain -Force -ErrorAction SilentlyContinue }
+        if ($plainDir -and (Test-Path -LiteralPath $plainDir)) { Remove-Item -LiteralPath $plainDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 

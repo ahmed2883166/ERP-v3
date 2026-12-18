@@ -2395,7 +2395,17 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 {"branch": "لا يمكن تغيير فرع أو نوع تسوية مرحّلة — اعكس التسوية أو أنشئ معاكسة."}
             )
         with transaction.atomic():
-            adjustment = super().update(instance, validated_data)
+            # القفل داخل المعاملة ثم إعادة الفحص على الصف المقفول: فحص
+            # `validate()` يجري على نسخة غير مقفولة، فترحيل متزامن بين
+            # الفحص والحفظ كان يعدّل رأس تسوية رُحّلت للتو وقيدها كما هو.
+            locked = StockAdjustment.objects.select_for_update().get(pk=instance.pk)
+            if locked.status != StockAdjustment.Status.DRAFT:
+                raise serializers.ValidationError("لا يمكن تعديل تسوية غير مسودة — أنشئ تسوية معاكسة.")
+            if structural and locked.status != StockAdjustment.Status.DRAFT:
+                raise serializers.ValidationError(
+                    {"branch": "لا يمكن تغيير فرع أو نوع تسوية مرحّلة — اعكس التسوية أو أنشئ معاكسة."}
+                )
+            adjustment = super().update(locked, validated_data)
             if adjustment.branch_id != old_branch.pk:
                 # لقطة جديدة من الفرع الجديد — نفس منطق الإنشاء تمامًا.
                 for line in adjustment.lines.select_related("product", "batch"):

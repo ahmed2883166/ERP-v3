@@ -302,3 +302,56 @@ class BackupSettings(models.Model):
 
     def __str__(self):
         return f"نسخ {self.company}: {self.secondary_dir or 'بدون وجهة ثانية'}"
+
+
+class CompanyBackup(models.Model):
+    """نسخة احتياطية لشركة واحدة — فهرس الملفات المحفوظة على الخادم.
+
+    النسخة الكاملة (BackupRun) تخص قاعدة البيانات كلها. هذه تخص شركة
+    واحدة: تُصدَّر من صفوفها وحدها، وتُسترجع إلى شركة جديدة (أو استبدال
+    برمز تأكيد)، فلا ترى شركة بيانات شركة أخرى ولا العكس.
+
+    الملف نفسه يُحفظ في مجلد نسخ الشركة (backup_dir()/companies/c<id>/)
+    خارج مجلد البرنامج، وهذا الصف يحمل بصمته وحجمه ونتيجة آخر استرجاع
+    منه. لا يُحفظ أي سر في الملف: كلمات المرور والتوكنات مستثناة.
+    """
+
+    STATUS_OK = "OK"
+    STATUS_FAILED = "FAILED"
+    STATUS_CHOICES = (
+        (STATUS_OK, "ناجحة"),
+        (STATUS_FAILED, "فاشلة"),
+    )
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="company_backups",
+    )
+    filename = models.CharField("اسم الملف", max_length=255)
+    size_bytes = models.BigIntegerField("الحجم (بايت)", default=0)
+    sha256 = models.CharField("بصمة الملف SHA-256", max_length=64, blank=True, default="")
+    scope = models.CharField("النطاق", max_length=16, default="company")
+    rows_count = models.PositiveIntegerField("عدد الصفوف", default=0)
+    files_count = models.PositiveIntegerField("عدد المرفقات", default=0)
+    status = models.CharField("الحالة", max_length=10, choices=STATUS_CHOICES, default=STATUS_OK)
+    error = models.TextField("الخطأ", blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="company_backups",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    restored_at = models.DateTimeField("آخر استرجاع منها", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "نسخة احتياطية لشركة"
+        verbose_name_plural = "نسخ الشركات الاحتياطية"
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"{self.filename} — {self.company}"

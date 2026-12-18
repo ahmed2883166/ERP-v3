@@ -98,8 +98,9 @@ def _session_row(user):
 
 
 class FullDatabaseDownloadTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
 
     def test_company_admin_cannot_download_whole_database(self):
         client = APIClient()
@@ -140,18 +141,19 @@ class FullDatabaseDownloadTests(TestCase):
 
 
 class BranchDeleteGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
         # فرع ثانٍ بلا أي إسناد دور: الحارس الأول (إسنادات الأدوار) لا يعترض،
         # فيبقى الحارس المطلوب هو وجود مستندات على الفرع.
         from core.models import Branch
 
-        self.branch = Branch.objects.create(company=self.company, name="فرع الأصول")
-        seed_asset_categories(self.company)
-        category = AssetCategory.objects.get(company=self.company, code="equipment")
-        self.asset = Asset.objects.create(
-            company=self.company,
-            branch=self.branch,
+        cls.branch = Branch.objects.create(company=cls.company, name="فرع الأصول")
+        seed_asset_categories(cls.company)
+        category = AssetCategory.objects.get(company=cls.company, code="equipment")
+        cls.asset = Asset.objects.create(
+            company=cls.company,
+            branch=cls.branch,
             category=category,
             code="A-100",
             name_ar="معدة بقيمة 100 ألف",
@@ -159,11 +161,11 @@ class BranchDeleteGuardTests(TestCase):
             depreciation_start_date=datetime.date(2027, 1, 1),
             original_cost=Decimal("100000"),
             useful_life_months=60,
-            asset_account=get_account(self.company, "1000"),
-            accumulated_depreciation_account=get_account(self.company, "1010"),
-            depreciation_expense_account=get_account(self.company, "5000"),
-            disposal_gain_account=get_account(self.company, "4000"),
-            disposal_loss_account=get_account(self.company, "5100"),
+            asset_account=get_account(cls.company, "1000"),
+            accumulated_depreciation_account=get_account(cls.company, "1010"),
+            depreciation_expense_account=get_account(cls.company, "5000"),
+            disposal_gain_account=get_account(cls.company, "4000"),
+            disposal_loss_account=get_account(cls.company, "5100"),
         )
 
     def test_branch_with_asset_is_not_deleted(self):
@@ -206,11 +208,12 @@ class WipeCleansAccountsTests(TestCase):
 
 
 class MfaAttemptLimitTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.user, self.roles = make_company()
-        self.user.set_password("pass1234")
-        self.user.save(update_fields=["password"])
-        MfaDevice.objects.create(user=self.user, secret=mfa.generate_secret(), confirmed_at=timezone.now())
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company()
+        cls.user.set_password("pass1234")
+        cls.user.save(update_fields=["password"])
+        MfaDevice.objects.create(user=cls.user, secret=mfa.generate_secret(), confirmed_at=timezone.now())
 
     def _statuses(self, call, attempts=8):
         statuses = []
@@ -325,10 +328,11 @@ class CompanyWideAssignmentTests(TestCase):
 
 
 class CompanySettingsScopeTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
         role = make_role(
-            self.company,
+            cls.company,
             "branch_settings",
             [
                 ("core", "view"),
@@ -341,7 +345,9 @@ class CompanySettingsScopeTests(TestCase):
                 ("hr", "delete"),
             ],
         )
-        self.sub = make_user(self.company, self.branch, "branch-settings", role, self.branch)
+        cls.sub = make_user(cls.company, cls.branch, "branch-settings", role, cls.branch)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(self.sub)
 

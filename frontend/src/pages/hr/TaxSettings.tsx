@@ -459,7 +459,7 @@ export default function TaxSettingsPage() {
                     {current.bracket_groups.map((group, groupIndex) =>
                       group.brackets.map((bracket, bracketIndex) => (
                         <tr key={`${groupIndex}-${bracketIndex}`}>
-                          <td>{group.income_max ? fmtMoney(group.income_max) : "أعلى من الكل"}</td>
+                          <td className="num">{group.income_max ? fmtMoney(group.income_max) : "أعلى من الكل"}</td>
                           <td className="num">{bracket.up_to ? fmtMoney(bracket.up_to) : "بلا حد"}</td>
                           <td className="num">{bracket.rate}%</td>
                         </tr>

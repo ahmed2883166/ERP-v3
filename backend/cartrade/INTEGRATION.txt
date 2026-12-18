@@ -1,0 +1,8 @@
+1) backend/modules/registry.py — داخل MODULE_APPS أضف:
+    "cartrade",
+
+2) backend/permissions/services.py — داخل PER_MODULE_ACTIONS أضف:
+    "cartrade": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+
+المسارات تلقائيًا تحت /api/cartrade/:
+vehicles, expenses, reservations

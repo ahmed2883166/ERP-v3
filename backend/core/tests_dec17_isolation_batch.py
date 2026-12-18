@@ -68,27 +68,32 @@ def _setup_company(country="EG", currency="EGP"):
 class CompanyWideEntityWriteTests(TestCase):
     """كيان بلا فرع = كتابة تحتاج صلاحية كل الفروع."""
 
-    def setUp(self):
-        self.company, roles = _setup_company()
-        self.main_branch = self.company.branches.filter(is_main=True).first()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-
-        self.admin = User.objects.create_user(
-            username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.main_branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, roles = _setup_company()
+        cls.main_branch = cls.company.branches.filter(is_main=True).first()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.admin = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.main_branch
         )
-        assign_role(self.admin, roles["admin"], self.company, self.main_branch)
-
-        role = _make_role(self.company, "branch_supervisor", "مشرف فرع", BRANCH_SUPERVISOR_PERMISSIONS)
-        self.branch_user = User.objects.create_user(
+        assign_role(cls.admin, roles["admin"], cls.company, cls.main_branch)
+        role = _make_role(cls.company, "branch_supervisor", "مشرف فرع", BRANCH_SUPERVISOR_PERMISSIONS)
+        cls.branch_user = User.objects.create_user(
             username="branch-supervisor",
             password="x",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch2,
+            company=cls.company,
+            branch=cls.branch2,
         )
-        assign_role(self.branch_user, role, self.company, self.branch2)
+        assign_role(cls.branch_user, role, cls.company, cls.branch2)
 
+    def setUp(self):
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.admin.refresh_from_db()
+        self.branch2.refresh_from_db()
+        self.branch_user.refresh_from_db()
+        self.main_branch.refresh_from_db()
 
     def _as(self, user):
         self.client.force_authenticate(user=user)
@@ -211,27 +216,31 @@ class CompanyWideEntityWriteTests(TestCase):
 class ZakatReturnCompanyWideTests(TestCase):
     """إقرار الزكاة بند خليجي للشركة كلها: إنشاؤه واعتماده وسداده ليس عمل فرع."""
 
-    def setUp(self):
-        self.company, roles = _setup_company(country="SA", currency="SAR")
-        self.main_branch = self.company.branches.filter(is_main=True).first()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-
-        self.admin = User.objects.create_user(
-            username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.main_branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, roles = _setup_company(country="SA", currency="SAR")
+        cls.main_branch = cls.company.branches.filter(is_main=True).first()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.admin = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.main_branch
         )
-        assign_role(self.admin, roles["admin"], self.company, self.main_branch)
-
-        role = _make_role(self.company, "branch_supervisor", "مشرف فرع", BRANCH_SUPERVISOR_PERMISSIONS)
-        self.branch_user = User.objects.create_user(
+        assign_role(cls.admin, roles["admin"], cls.company, cls.main_branch)
+        role = _make_role(cls.company, "branch_supervisor", "مشرف فرع", BRANCH_SUPERVISOR_PERMISSIONS)
+        cls.branch_user = User.objects.create_user(
             username="branch-supervisor",
             password="x",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch2,
+            company=cls.company,
+            branch=cls.branch2,
         )
-        assign_role(self.branch_user, role, self.company, self.branch2)
+        assign_role(cls.branch_user, role, cls.company, cls.branch2)
+        cls.payload = {"period_start": "2026-01-01", "period_end": "2026-12-31", "equity": "1000000"}
+
+    def setUp(self):
         self.client = APIClient()
-        self.payload = {"period_start": "2026-01-01", "period_end": "2026-12-31", "equity": "1000000"}
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.admin.refresh_from_db()
+        self.branch_user.refresh_from_db()
 
     def test_branch_supervisor_cannot_create_zakat_return(self):
         self.client.force_authenticate(user=self.branch_user)
@@ -249,8 +258,9 @@ class ZakatReturnCompanyWideTests(TestCase):
 class SeededPermissionHygieneTests(TestCase):
     """٦/١٩: لا صلاحية مزروعة لا يفحصها أي مسار."""
 
-    def setUp(self):
-        self.company, _roles = _setup_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, _roles = _setup_company()
 
     def test_modules_view_stays_seeded_even_though_the_server_never_checks_it(self):
         # الخادم لا يفحص modules:* (شاشتها محمية بـcore:manage)، لكن بند
@@ -290,14 +300,20 @@ class IntegrationScreensReachabilityTests(TestCase):
     integrations:view أبدًا، لكن الواجهة تفعل.
     """
 
-    def setUp(self):
-        self.company, roles = _setup_company(country="SA", currency="SAR")
-        self.main_branch = self.company.branches.filter(is_main=True).first()
-        self.admin = User.objects.create_user(
-            username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=self.main_branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, roles = _setup_company(country="SA", currency="SAR")
+        cls.main_branch = cls.company.branches.filter(is_main=True).first()
+        cls.admin = User.objects.create_user(
+            username="admin", password="x", role=User.Role.ADMIN, company=cls.company, branch=cls.main_branch
         )
-        assign_role(self.admin, roles["admin"], self.company, self.main_branch)
+        assign_role(cls.admin, roles["admin"], cls.company, cls.main_branch)
+
+    def setUp(self):
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.admin.refresh_from_db()
+        self.main_branch.refresh_from_db()
 
     def test_integration_menus_are_present_and_carry_the_integrations_module(self):
         from modules.services import get_company_menus

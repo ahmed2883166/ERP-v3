@@ -39,8 +39,11 @@ def _other_currency(company):
 
 
 class CompanyBaseSettingsFreezeTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.admin = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 
@@ -72,15 +75,20 @@ class CompanyBaseSettingsFreezeTests(TestCase):
 
 
 class UserBranchGuardTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
-        self.limited = _branch_limited_manager(self, "br_manager", self.branch)
-        self.target = User.objects.create_user(
-            username="staffer", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.branch2 = Branch.objects.create(company=cls.company, name="فرع ثانٍ")
+        cls.limited = _branch_limited_manager(cls, "br_manager", cls.branch)
+        cls.target = User.objects.create_user(
+            username="staffer", password="x", role=User.Role.ACCOUNTANT, company=cls.company, branch=cls.branch
         )
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.limited)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.target.refresh_from_db()
 
     def test_manager_cannot_move_own_branch(self):
         resp = self.client.patch(f"{USERS_URL}{self.limited.pk}/", {"branch": self.branch2.pk}, format="json")
@@ -116,8 +124,9 @@ class UserBranchGuardTests(TestCase):
 
 
 class SingleMainBranchTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
 
     def test_second_main_branch_is_rejected_by_the_database(self):
         Branch.objects.filter(pk=self.branch.pk).update(is_main=True)
@@ -129,23 +138,28 @@ class SingleMainBranchTests(TestCase):
 class FiscalYearPreviewCloseGuardTests(TestCase):
     """معاينة إقفال السنة ترجع أرقام الشركة كلها: تحتاج نفس حارس close."""
 
-    def setUp(self):
+    @classmethod
+    def setUpTestData(cls):
         from accounting.services import seed_default_chart
         from core.services import create_fiscal_year
 
-        self.company, self.branch, self.admin = make_company()
-        seed_default_chart(self.company)
-        self.fy = create_fiscal_year(self.company, 2025)
-        role = Role.objects.create(company=self.company, code="acc_viewer", name_ar="محاسب فرع")
+        cls.company, cls.branch, cls.admin = make_company()
+        seed_default_chart(cls.company)
+        cls.fy = create_fiscal_year(cls.company, 2025)
+        role = Role.objects.create(company=cls.company, code="acc_viewer", name_ar="محاسب فرع")
         for permission in Permission.objects.filter(module__code="accounting"):
             if permission.action == "branch_all":
                 continue
             RolePermission.objects.create(role=role, permission=permission)
-        self.accountant = User.objects.create_user(
-            username="acc_branch", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+        cls.accountant = User.objects.create_user(
+            username="acc_branch", password="x", role=User.Role.ACCOUNTANT, company=cls.company, branch=cls.branch
         )
-        assign_role(self.accountant, role, self.company, self.branch)
+        assign_role(cls.accountant, role, cls.company, cls.branch)
+
+    def setUp(self):
         self.client = APIClient()
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.accountant.refresh_from_db()
 
     def test_branch_accountant_cannot_preview_the_close(self):
         self.client.force_authenticate(user=self.accountant)

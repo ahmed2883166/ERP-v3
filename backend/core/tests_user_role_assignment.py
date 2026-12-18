@@ -51,8 +51,11 @@ def make_role(company, code, name_ar, pairs):
 class UserScreenCreatesAssignmentTests(TestCase):
     """بند 4: حفظ الدور من شاشة المستخدمين يُنشئ إسنادًا حقيقيًا."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 
@@ -142,22 +145,25 @@ class UserScreenCreatesAssignmentTests(TestCase):
 class AdminAccountGuardTests(TestCase):
     """بند 8: حساب المشرف العام/المدير محمي، وآخر مدير لا يُحذف ولا يُوقف."""
 
-    def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
         manager_role = make_role(
-            self.company,
+            cls.company,
             "user_manager",
             "مدير مستخدمين",
             [("core", "view"), ("core", "manage")],
         )
-        self.manager = User.objects.create_user(
+        cls.manager = User.objects.create_user(
             username="manager",
             password=PASSWORD,
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.manager, manager_role, self.company, self.branch)
+        assign_role(cls.manager, manager_role, cls.company, cls.branch)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.manager)
 
@@ -294,41 +300,47 @@ class EffectiveAdminGuardTests(TestCase):
     بلا أثر — فالحراسة تتبع الإسناد، والحقل وحده لا يمنح شيئًا.
     """
 
-    def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
         manager_role = make_role(
-            self.company,
+            cls.company,
             "user_manager",
             "مدير مستخدمين",
             [("core", "view"), ("core", "manage")],
         )
-        self.manager = User.objects.create_user(
+        cls.manager = User.objects.create_user(
             username="manager",
             password=PASSWORD,
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.manager, manager_role, self.company, self.branch)
+        assign_role(cls.manager, manager_role, cls.company, cls.branch)
         # مدير قديم: حقل الدور admin بلا أي إسناد داخل الشركة.
-        self.legacy_admin = User.objects.create_user(
+        cls.legacy_admin = User.objects.create_user(
             username="legacy_admin",
             password=PASSWORD,
             role=User.Role.ADMIN,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
         # مدير بالإسناد الصريح: ما تحوّلت إليه هجرة 0017.
-        self.assigned_admin = User.objects.create_user(
+        cls.assigned_admin = User.objects.create_user(
             username="assigned_admin",
             password=PASSWORD,
             role=User.Role.ADMIN,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.assigned_admin, self.roles["admin"], self.company, self.branch)
+        assign_role(cls.assigned_admin, cls.roles["admin"], cls.company, cls.branch)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.manager)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.assigned_admin.refresh_from_db()
+        self.legacy_admin.refresh_from_db()
 
     def _assigned_admin_client(self):
         client = APIClient()
@@ -415,8 +427,11 @@ class EffectiveAdminGuardTests(TestCase):
 class SoleAdminRecoveryTests(TestCase):
     """استعادة المدير الوحيد: إعادة تعيين كلمة المرور لا تُغلق باب الإدارة."""
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin, cls.roles = make_company()
+
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 

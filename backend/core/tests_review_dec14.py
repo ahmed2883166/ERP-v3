@@ -27,28 +27,33 @@ def _make_role(company, code, name_ar, pairs):
 
 
 class CompanyWideAccountTakeoverTests(TestCase):
-    def setUp(self):
-        self.company, self.branch, self.admin = make_company()
-        role = _make_role(self.company, "branch_manager", "مدير فرع", BRANCH_MANAGER_PERMISSIONS)
-        self.manager = User.objects.create_user(
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        role = _make_role(cls.company, "branch_manager", "مدير فرع", BRANCH_MANAGER_PERMISSIONS)
+        cls.manager = User.objects.create_user(
             username="branch-manager",
             password="pass12345",
             role=User.Role.VIEWER,
-            company=self.company,
-            branch=self.branch,
+            company=cls.company,
+            branch=cls.branch,
         )
-        assign_role(self.manager, role, self.company, self.branch)
+        assign_role(cls.manager, role, cls.company, cls.branch)
         # حساب على مستوى الشركة (بلا فرع) — يظهر في نطاق كل فرع.
-        self.company_user = User.objects.create_user(
+        cls.company_user = User.objects.create_user(
             username="company-wide",
             password="OriginalPass!2026",
             role=User.Role.ACCOUNTANT,
-            company=self.company,
+            company=cls.company,
             branch=None,
         )
-        assign_role(self.company_user, role, self.company, None)
+        assign_role(cls.company_user, role, cls.company, None)
+
+    def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.manager)
+        # كائنات تُعدَّل داخل الاختبارات: تُقرأ من جديد قبل كل اختبار.
+        self.company_user.refresh_from_db()
 
     def test_branch_manager_cannot_reset_company_wide_password(self):
         resp = self.client.post(

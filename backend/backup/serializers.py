@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import BackupRun, BackupSchedule
+from .models import BackupRun, BackupSchedule, CompanyBackup
 
 SAFE_RUN_ERROR = "فشل تشغيل النسخة — التفاصيل في سجل التدقيق."
 SAFE_SECONDARY_ERROR = "فشل النسخ إلى الوجهة الثانية — التفاصيل في سجل التدقيق."
@@ -127,3 +127,43 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "finished_at",
         ]
         read_only_fields = fields
+
+
+class CompanyBackupSerializer(serializers.ModelSerializer):
+    """صف نسخة شركة — للعرض في الشاشة (بلا مسار ملف على الخادم)."""
+
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    size_display = serializers.SerializerMethodField()
+    created_by_name = serializers.CharField(source="created_by.username", read_only=True, default="")
+    download_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CompanyBackup
+        fields = [
+            "id",
+            "company",
+            "filename",
+            "size_bytes",
+            "size_display",
+            "rows_count",
+            "files_count",
+            "status",
+            "status_display",
+            "error",
+            "created_by",
+            "created_by_name",
+            "created_at",
+            "restored_at",
+            "download_url",
+        ]
+        read_only_fields = fields
+
+    def get_size_display(self, obj):
+        size = obj.size_bytes or 0
+        for unit, factor in (("م.ب", 1024 * 1024), ("ك.ب", 1024)):
+            if size >= factor:
+                return f"{size / factor:.1f} {unit}"
+        return f"{size} بايت"
+
+    def get_download_url(self, obj):
+        return f"/api/backup/company-backups/{obj.pk}/download/"

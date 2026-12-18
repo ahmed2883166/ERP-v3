@@ -1,0 +1,652 @@
+from decimal import Decimal, ROUND_HALF_UP
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.utils import timezone
+from accounting.services import get_account, post_journal, resolve_tree_account, reverse_journal
+from audit.services import log_action
+from core.numbering import assign_number, assert_not_before_last_numbered
+from treasury.models import TreasuryTransaction
+from treasury.services import post_treasury_transaction
+from .models import Vehicle, VehicleExpense, VehicleReservation, VehicleSupplier
+
+CENT = Decimal("0.01")
+
+# العربون التزام على الشركة تجاه العميل، لا ضمانًا لمقاول باطن:
+# كان يُرحَّل على 2300 «محجوز ضمان مقاولي الباطن» — حساب وحدة المقاولات —
+# فيختلط رصيد 2300 بين الموديولين. الجذر هنا هو نفس جذر دفعات العملاء في
+# المبيعات (retail.services.DEFERRED_REVENUE_CODE = 2140)، والشركة تختار
+# حسابًا فرعيًا تحته فيُحفظ على الحجز ويُستعمل في القبض والرد والتطبيق.
+CUSTOMER_ADVANCE_CODE = "2140"
+
+
+def deposit_account_for(company, chosen=None):
+    """حساب العربون: اختيار الشركة داخل شجرة 2140، أو جذرها."""
+    return resolve_tree_account(company, CUSTOMER_ADVANCE_CODE, chosen, label="عربون الحجز: ")
+
+
+def money(v):
+    return Decimal(str(v or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def check(obj, company, label):
+    if obj is not None and getattr(obj, "company_id", None) != company.pk:
+        raise ValueError(f"{label} لا ينتمي إلى هذه الشركة.")
+
+
+def scope(doc, branch_scope=None):
+    if not doc.branch_id:
+        raise ValueError("الفرع إلزامي.")
+    if doc.branch.company_id != doc.company_id:
+        raise ValueError("الفرع من شركة أخرى.")
+    if branch_scope and doc.branch_id != branch_scope.pk:
+        raise ValueError("خارج نطاق فرعك.")
+
+
+def audit(obj, user, action, details=None):
+    log_action(
+        user=user,
+        company=obj.company,
+        action=action,
+        resource_type=obj._meta.model_name,
+        object_id=obj.pk,
+        branch=obj.branch,
+        label=getattr(obj, "display_number", str(obj)),
+        details=details or {},
+    )
+
+
+@transaction.atomic
+def get_or_create_individual_supplier(*, company, name, phone="", national_id="", user=None):
+    """مورّد فرد (بائع عربية): يفضّل الموسوم كفرد، ولا يختار واحدًا عشوائيًا.
+
+    1) مورد موسوم كفرد بنفس الاسم (ونفس التليفون لو أُدخل) → هو.
+    2) بلا تليفون وأكتر من مورد بنفس الاسم → خطأ صريح بدل ربط العربية بمورد غلط.
+    3) مورد واحد فقط بنفس الاسم → هو.
+    4) لا شيء → سجل جديد موسوم auto_created.
+    """
+    from partners.models import Supplier
+
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("اسم بائع العربية مطلوب.")
+    qs = Supplier.objects.filter(company=company, name=name)
+    if phone:
+        qs = qs.filter(phone=phone)
+    supplier = qs.filter(cartrade_profile__is_individual=True).order_by("id").first()
+    if supplier is None:
+        candidates = list(qs.order_by("id")[:2])
+        if len(candidates) > 1:
+            raise ValueError("فيه أكتر من مورد بالاسم ده — اكتب التليفون لتحديد بائع العربية.")
+        supplier = candidates[0] if candidates else None
+    auto = False
+    if supplier is None:
+        supplier = Supplier.objects.create(company=company, name=name, phone=phone or "")
+        auto = True
+    profile, created = VehicleSupplier.objects.get_or_create(
+        company=company,
+        supplier=supplier,
+        defaults={"is_individual": True, "national_id": national_id or "", "auto_created": auto},
+    )
+    if not created and national_id and not profile.national_id:
+        profile.national_id = national_id
+        profile.save(update_fields=["national_id"])
+    return supplier
+
+
+@transaction.atomic
+def create_vehicle(
+    *,
+    company,
+    branch,
+    product=None,
+    product_name=None,
+    sku=None,
+    chassis_number,
+    make,
+    model_name="",
+    year=None,
+    color="",
+    odometer_km=0,
+    engine_number="",
+    sale_price_asked=0,
+    notes="",
+    tax_code=None,
+    user=None,
+    branch_scope=None,
+):
+    if branch_scope and branch.pk != branch_scope.pk:
+        raise ValueError("خارج نطاق فرعك.")
+    if product is None:
+        from retail.models import Product
+
+        if not product_name or not sku:
+            raise ValueError("الصنف أو اسمه وكوده مطلوب.")
+        product, _ = Product.objects.get_or_create(
+            company=company,
+            sku=sku,
+            defaults={
+                "name": product_name,
+                "tracking_mode": Product.TrackingMode.SERIAL,
+                "unit": "عربية",
+                "tax_code": tax_code,
+                "tax_rate": tax_code.rate if tax_code else Decimal("0"),
+            },
+        )
+    check(product, company, "الصنف")
+    if product.tracking_mode != "SERIAL":
+        raise ValueError("صنف العربية يجب أن يكون متتبعًا بالسيريال.")
+    vehicle = Vehicle(
+        company=company,
+        branch=branch,
+        product=product,
+        chassis_number=str(chassis_number).strip(),
+        make=make,
+        model_name=model_name,
+        year=year,
+        color=color,
+        odometer_km=odometer_km,
+        engine_number=engine_number,
+        sale_price_asked=money(sale_price_asked),
+        notes=notes,
+        created_by=user,
+    )
+    vehicle.full_clean()
+    vehicle.save()
+    audit(vehicle, user, "create")
+    return vehicle
+
+
+@transaction.atomic
+def receive_vehicle_purchase(
+    vehicle, *, supplier, purchase_date, unit_cost, tax_code=None, tax_rate=None, user=None, branch_scope=None
+):
+    from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
+    from purchasing.services import post_purchase_invoice
+
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "product")
+        .get(pk=vehicle.pk)
+    )
+    scope(v, branch_scope)
+    check(supplier, v.company, "المورد")
+    check(tax_code, v.company, "الكود الضريبي")
+    if v.purchase_invoice_line_id:
+        raise ValueError("العربية مستلمة بفاتورة شراء بالفعل.")
+    if v.status in (Vehicle.Status.SOLD, Vehicle.Status.CANCELLED):
+        raise ValueError("لا استلام لعربية مباعة أو ملغاة.")
+    rate = tax_code.rate if tax_code else Decimal(str(tax_rate or "0"))
+    invoice = PurchaseInvoice.objects.create(
+        company=v.company, branch=v.branch, supplier=supplier, invoice_date=purchase_date
+    )
+    line = PurchaseInvoiceLine.objects.create(
+        invoice=invoice,
+        product=v.product,
+        quantity=Decimal("1"),
+        unit_cost=money(unit_cost),
+        tax_rate=rate,
+        tax_code=tax_code,
+        serial_numbers=[v.chassis_number],
+    )
+    invoice = post_purchase_invoice(invoice, user=user)
+    line.refresh_from_db()
+    v.purchase_invoice_line = line
+    if v.status != Vehicle.Status.RESERVED:
+        v.status = Vehicle.Status.AVAILABLE
+    v.save(update_fields=["purchase_invoice_line", "status", "updated_at"])
+    audit(v, user, "post", {"purchase_invoice": invoice.number})
+    return v
+
+
+@transaction.atomic
+def add_vehicle_expense(
+    vehicle, *, kind, amount, expense_date, supplier=None, description="", user=None, branch_scope=None
+):
+    expense = VehicleExpense(
+        company=vehicle.company,
+        branch=vehicle.branch,
+        vehicle=vehicle,
+        kind=kind,
+        amount=money(amount),
+        expense_date=expense_date,
+        supplier=supplier,
+        description=description,
+        created_by=user,
+    )
+    expense.full_clean()
+    expense.save()
+    return post_vehicle_expense(expense, user=user, branch_scope=branch_scope)
+
+
+@transaction.atomic
+def post_vehicle_expense(expense, user=None, branch_scope=None):
+    from procurement.models import LandedCostDocument, LandedCostLine
+    from procurement.services import post_landed_cost
+
+    doc = (
+        VehicleExpense.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "vehicle", "supplier")
+        .get(pk=expense.pk)
+    )
+    scope(doc, branch_scope)
+    if doc.status != doc.Status.DRAFT:
+        raise ValueError("المصروف ليس مسودة.")
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("purchase_invoice_line__invoice")
+        .get(pk=doc.vehicle_id)
+    )
+    if v.status in (Vehicle.Status.SOLD, Vehicle.Status.CANCELLED):
+        raise ValueError("لا مصروف على عربية مباعة أو ملغاة.")
+    if not v.purchase_invoice_line_id or v.purchase_invoice_line.invoice.status != "POSTED":
+        raise ValueError("العربية بلا فاتورة شراء مرحّلة.")
+    supplier = doc.supplier or v.purchase_invoice_line.invoice.supplier
+    check(supplier, doc.company, "المورد")
+    assert_not_before_last_numbered(
+        doc.company, VehicleExpense, "expense_date", doc.expense_date, exclude_pk=doc.pk, label="مصروف عربية"
+    )
+    assign_number(doc, "cartrade_expense_counter", "VEXP")
+    kind_map = {VehicleExpense.Kind.TRANSPORT: LandedCostLine.Kind.FREIGHT}
+    landed = LandedCostDocument.objects.create(
+        company=doc.company,
+        branch=doc.branch,
+        purchase_invoice=v.purchase_invoice_line.invoice,
+        supplier=supplier,
+        document_date=doc.expense_date,
+        allocation_basis=LandedCostDocument.Basis.VALUE,
+        notes=doc.description,
+        created_by=user,
+    )
+    LandedCostLine.objects.create(
+        document=landed,
+        kind=kind_map.get(doc.kind, LandedCostLine.Kind.OTHER),
+        description=doc.description or doc.get_kind_display(),
+        amount=doc.amount,
+    )
+    landed.total_amount = doc.amount
+    landed.save(update_fields=["total_amount"])
+    post_landed_cost(landed, user=user)
+    doc.supplier = supplier
+    doc.landed_cost_document = landed
+    doc.status = doc.Status.POSTED
+    doc.save()
+    audit(doc, user, "post", {"amount": str(doc.amount)})
+    return doc
+
+
+@transaction.atomic
+def reverse_vehicle_expense(expense, user=None, branch_scope=None):
+    from procurement.services import reverse_landed_cost
+
+    doc = (
+        VehicleExpense.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "vehicle", "landed_cost_document")
+        .get(pk=expense.pk)
+    )
+    scope(doc, branch_scope)
+    if doc.status != doc.Status.POSTED:
+        raise ValueError("لا يُعكس إلا مصروف مرحّل.")
+    if doc.vehicle.status == Vehicle.Status.SOLD:
+        raise ValueError("لا يُعكس مصروف عربية مباعة؛ اعكس البيع أولًا.")
+    reverse_landed_cost(doc.landed_cost_document, user=user)
+    doc.status = doc.Status.REVERSED
+    doc.save(update_fields=["status", "updated_at"])
+    audit(doc, user, "reverse")
+    return doc
+
+
+@transaction.atomic
+def reserve_vehicle(
+    vehicle,
+    *,
+    customer,
+    deposit_amount,
+    reserved_until,
+    treasury_account,
+    deposit_account=None,
+    reserved_from=None,
+    user=None,
+    branch_scope=None,
+):
+    v = Vehicle.objects.select_for_update(of=("self",)).select_related("company", "branch").get(pk=vehicle.pk)
+    scope(v, branch_scope)
+    check(customer, v.company, "العميل")
+    check(treasury_account, v.company, "حساب الخزينة")
+    if v.status != Vehicle.Status.AVAILABLE:
+        raise ValueError("العربية غير متاحة للحجز.")
+    doc = VehicleReservation(
+        company=v.company,
+        branch=v.branch,
+        vehicle=v,
+        customer=customer,
+        deposit_amount=money(deposit_amount),
+        reserved_from=reserved_from,
+        reserved_until=reserved_until,
+        treasury_account=treasury_account,
+        created_by=user,
+    )
+    advance = deposit_account_for(v.company, deposit_account)
+    try:
+        doc.full_clean()
+    except DjangoValidationError as exc:
+        # خطأ تحقق النموذج (تاريخ نهاية قبل البداية) يصل للشاشة كرسالة عربية لا كخطأ خادم.
+        raise ValueError("؛ ".join(exc.messages)) from exc
+    doc.deposit_account = advance
+    doc.save()
+    assign_number(doc, "cartrade_reservation_counter", "VRES")
+    txn = post_treasury_transaction(
+        company=v.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=doc.deposit_amount,
+        transaction_date=timezone.localdate(),
+        description=f"عربون حجز عربية {v.chassis_number}",
+        counterpart_account=advance,
+        created_by=user,
+        branch=v.branch,
+        journal_source_type="cartrade_reservation",
+        journal_source_id=str(doc.pk),
+    )
+    doc.treasury_transaction = txn
+    doc.journal_entry = txn.journal_entry
+    doc.save()
+    v.status = Vehicle.Status.RESERVED
+    v.save(update_fields=["status", "updated_at"])
+    audit(doc, user, "post")
+    return doc
+
+
+@transaction.atomic
+def cancel_reservation(reservation, user=None, branch_scope=None):
+    doc = (
+        VehicleReservation.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "vehicle", "treasury_account")
+        .get(pk=reservation.pk)
+    )
+    scope(doc, branch_scope)
+    if doc.status != doc.Status.ACTIVE:
+        raise ValueError("لا يُلغى إلا حجز فعّال.")
+    txn = post_treasury_transaction(
+        company=doc.company,
+        treasury_account=doc.treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=doc.deposit_amount,
+        transaction_date=timezone.localdate(),
+        description=f"رد عربون حجز عربية {doc.vehicle.chassis_number}",
+        counterpart_lines=[
+            {
+                "account": deposit_account_for(doc.company, doc.deposit_account),
+                "debit": doc.deposit_amount,
+                "credit": Decimal("0"),
+            }
+        ],
+        created_by=user,
+        branch=doc.branch,
+        journal_source_type="cartrade_reservation_cancel",
+        journal_source_id=str(doc.pk),
+    )
+    doc.reversal_transaction = txn
+    doc.reversal_entry = txn.journal_entry
+    doc.status = doc.Status.CANCELLED
+    doc.save()
+    doc.vehicle.status = Vehicle.Status.AVAILABLE
+    doc.vehicle.save(update_fields=["status", "updated_at"])
+    audit(doc, user, "cancel")
+    return doc
+
+
+@transaction.atomic
+def cancel_vehicle(vehicle, user=None, branch_scope=None):
+    """إلغاء عربية: بلا حجز فعّال وبلا شراء مرحّل — وإلا فُقد أثر الفاتورة والسيريال."""
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "purchase_invoice_line__invoice")
+        .get(pk=vehicle.pk)
+    )
+    scope(v, branch_scope)
+    if v.status == Vehicle.Status.CANCELLED:
+        raise ValueError("العربية ملغاة بالفعل.")
+    if v.status == Vehicle.Status.SOLD:
+        raise ValueError("العربية مباعة — لا تُلغى.")
+    if v.reservations.filter(status=VehicleReservation.Status.ACTIVE).exists():
+        raise ValueError("العربية محجوزة — حرّر الحجز أولًا ثم ألغِها.")
+    if v.purchase_invoice_line_id and v.purchase_invoice_line.invoice.status == "POSTED":
+        raise ValueError("العربية مستلمة بفاتورة شراء مرحّلة — لا تُلغى بعد الاستلام.")
+    v.status = Vehicle.Status.CANCELLED
+    v.save(update_fields=["status", "updated_at"])
+    audit(v, user, "cancel")
+    return v
+
+
+@transaction.atomic
+def convert_reservation_to_sale(
+    reservation,
+    *,
+    sale_price,
+    sale_date,
+    payment_method="CASH",
+    treasury_account=None,
+    tax_code=None,
+    tax_rate=None,
+    user=None,
+    branch_scope=None,
+):
+    """تحويل حجز فعّال إلى بيع: نفس خدمة البيع حتى لا يتفرّع منطق الفاتورة."""
+    doc = (
+        VehicleReservation.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "vehicle", "customer")
+        .get(pk=reservation.pk)
+    )
+    scope(doc, branch_scope)
+    if doc.status != doc.Status.ACTIVE:
+        raise ValueError("لا يُحوّل إلا حجز فعّال.")
+    vehicle = sell_vehicle(
+        doc.vehicle,
+        customer=doc.customer,
+        sale_price=sale_price,
+        sale_date=sale_date,
+        payment_method=payment_method,
+        treasury_account=treasury_account,
+        tax_code=tax_code,
+        tax_rate=tax_rate,
+        user=user,
+        branch_scope=branch_scope,
+    )
+    doc.refresh_from_db()
+    if vehicle.status != Vehicle.Status.SOLD:
+        raise ValueError("لم تُسجّل العربية مباعة.")
+    return doc
+
+
+def expired_reservations(company, branch=None):
+    qs = VehicleReservation.objects.filter(
+        company=company, status=VehicleReservation.Status.ACTIVE, reserved_until__lt=timezone.localdate()
+    )
+    return qs.filter(branch=branch) if branch else qs
+
+
+@transaction.atomic
+def sell_vehicle(
+    vehicle,
+    *,
+    customer,
+    sale_price,
+    sale_date,
+    payment_method="CASH",
+    treasury_account=None,
+    tax_code=None,
+    tax_rate=None,
+    user=None,
+    branch_scope=None,
+):
+    from retail.models import InvoiceLineSerial, ProductSerial, SalesInvoice, SalesInvoiceLine
+    from retail.services import create_customer_receipt, post_sales_invoice
+
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "product", "purchase_invoice_line__invoice")
+        .get(pk=vehicle.pk)
+    )
+    scope(v, branch_scope)
+    check(customer, v.company, "العميل")
+    check(tax_code, v.company, "الكود الضريبي")
+    check(treasury_account, v.company, "حساب الخزينة")
+    reservation = v.reservations.filter(status=VehicleReservation.Status.ACTIVE).select_for_update().first()
+    deposit = Decimal("0")
+    if reservation:
+        if reservation.customer_id != customer.pk:
+            raise ValueError("العربية محجوزة لعميل آخر؛ ألغِ الحجز أولًا.")
+        deposit = money(reservation.deposit_amount)
+    elif v.status != Vehicle.Status.AVAILABLE:
+        raise ValueError("العربية غير متاحة للبيع.")
+    if not v.purchase_invoice_line_id or v.purchase_invoice_line.invoice.status != "POSTED":
+        raise ValueError("العربية بلا شراء مرحّل.")
+    method = str(payment_method).upper()
+    invoice_method = (
+        SalesInvoice.PaymentMethod.CREDIT
+        if method in ("CREDIT", "CHEQUES") or reservation
+        else SalesInvoice.PaymentMethod.CASH
+    )
+    if invoice_method == SalesInvoice.PaymentMethod.CASH and not treasury_account:
+        raise ValueError("حساب الخزينة مطلوب للبيع النقدي.")
+    rate = tax_code.rate if tax_code else Decimal(str(tax_rate if tax_rate is not None else v.product.tax_rate))
+    invoice = SalesInvoice.objects.create(
+        company=v.company,
+        branch=v.branch,
+        customer=customer,
+        invoice_date=sale_date,
+        payment_method=invoice_method,
+        treasury_account=treasury_account if invoice_method == SalesInvoice.PaymentMethod.CASH else None,
+    )
+    line = SalesInvoiceLine.objects.create(
+        invoice=invoice,
+        product=v.product,
+        quantity=Decimal("1"),
+        unit_price=money(sale_price),
+        tax_rate=rate,
+        tax_code=tax_code,
+        description=f"عربية {v.chassis_number}",
+    )
+    serial = ProductSerial.objects.get(
+        company=v.company, serial_number=v.chassis_number, product=v.product, branch=v.branch
+    )
+    InvoiceLineSerial.objects.create(invoice_line=line, serial=serial)
+    invoice = post_sales_invoice(invoice, created_by=user)
+    line.refresh_from_db()
+    invoice.refresh_from_db()
+    if reservation:
+        if deposit > invoice.total:
+            raise ValueError("العربون أكبر من إجمالي البيع.")
+        reservation.deposit_application_entry = post_journal(
+            company=v.company,
+            entry_date=sale_date,
+            description=f"تطبيق عربون حجز عربية {v.chassis_number}",
+            lines=[
+                {
+                    "account": deposit_account_for(v.company, reservation.deposit_account),
+                    "debit": deposit,
+                    "credit": Decimal("0"),
+                },
+                {"account": get_account(v.company, "1100"), "debit": Decimal("0"), "credit": deposit},
+            ],
+            source_type="cartrade_reservation_apply",
+            source_id=str(reservation.pk),
+            created_by=user,
+            branch=v.branch,
+        )
+        reservation.status = VehicleReservation.Status.CONVERTED
+        reservation.sale_invoice = invoice
+        reservation.save(update_fields=["deposit_application_entry", "sale_invoice", "status", "updated_at"])
+        remainder = money(invoice.total - deposit)
+        if method == "CASH" and remainder > 0:
+            if not treasury_account:
+                raise ValueError("حساب الخزينة مطلوب لتحصيل باقي البيع.")
+            create_customer_receipt(
+                company=v.company,
+                branch=v.branch,
+                customer=customer,
+                treasury_account=treasury_account,
+                amount=remainder,
+                receipt_date=sale_date,
+                # التخصيص يُتحقق بمعرّفات الفواتير لا بكائناتها (_validate_allocations).
+                allocations=[{"invoice": invoice.pk, "amount": remainder}],
+                created_by=user,
+            )
+    v.sale_invoice_line = line
+    v.status = Vehicle.Status.SOLD
+    v.save(update_fields=["sale_invoice_line", "status", "updated_at"])
+    audit(v, user, "post", {"sale_invoice": invoice.number})
+    return v
+
+
+@transaction.atomic
+def reverse_vehicle_sale(vehicle, user=None, branch_scope=None):
+    from retail.services import reverse_sales_invoice
+
+    v = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "sale_invoice_line__invoice")
+        .get(pk=vehicle.pk)
+    )
+    scope(v, branch_scope)
+    if v.status != Vehicle.Status.SOLD or not v.sale_invoice_line_id:
+        raise ValueError("العربية ليست مباعة بفاتورة مرتبطة.")
+    invoice = v.sale_invoice_line.invoice
+    # reverse_sales_invoice itself refuses posted receipts/returns.
+    reverse_sales_invoice(invoice, created_by=user, reason="عكس بيع عربية")
+    reservation = v.reservations.filter(status=VehicleReservation.Status.CONVERTED).order_by("-id").first()
+    if reservation and reservation.deposit_application_entry_id:
+        reverse_journal(reservation.deposit_application_entry, created_by=user)
+        reservation.deposit_application_entry = None
+        reservation.sale_invoice = None
+        reservation.status = VehicleReservation.Status.ACTIVE
+        reservation.save(update_fields=["deposit_application_entry", "sale_invoice", "status", "updated_at"])
+        v.status = Vehicle.Status.RESERVED
+    else:
+        v.status = Vehicle.Status.AVAILABLE
+    v.sale_invoice_line = None
+    v.save(update_fields=["sale_invoice_line", "status", "updated_at"])
+    audit(v, user, "reverse")
+    return v
+
+
+def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
+    qs = Vehicle.objects.filter(company=company).select_related(
+        "purchase_invoice_line__invoice", "sale_invoice_line__invoice"
+    )
+    if branch:
+        qs = qs.filter(branch=branch)
+    rows = []
+    for v in qs:
+        sale = v.sale_invoice_line
+        sale_date = sale.invoice.invoice_date if sale else None
+        if date_from and (not sale_date or str(sale_date) < str(date_from)):
+            continue
+        if date_to and (not sale_date or str(sale_date) > str(date_to)):
+            continue
+        purchase = money(v.purchase_cost)
+        landed = money(v.landed_cost_total)
+        total = money(purchase + landed)
+        price = money(sale.line_total) if sale else Decimal("0.00")
+        tax = money(price * money(sale.tax_rate) / Decimal("100")) if sale else Decimal("0.00")
+        profit = money(price - total) if sale else Decimal("0.00")
+        rows.append(
+            {
+                "vehicle_id": v.pk,
+                "chassis_number": v.chassis_number,
+                "make": v.make,
+                "model_name": v.model_name,
+                "year": v.year,
+                "purchase_date": str(v.purchase_invoice_line.invoice.invoice_date)
+                if v.purchase_invoice_line_id
+                else None,
+                "purchase_cost": str(purchase),
+                "landed_cost_total": str(landed),
+                "total_cost": str(total),
+                "sale_price": str(price),
+                "tax_amount": str(tax),
+                "profit": str(profit),
+                "margin_percent": str(money(profit * 100 / price)) if price else "0.00",
+            }
+        )
+    return rows

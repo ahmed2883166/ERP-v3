@@ -185,7 +185,7 @@ export default function SettlementsPage() {
               <thead>
                 <tr>
                   <th>التاريخ</th>
-                  <th>المبلغ</th>
+                  <th className="num">المبلغ</th>
                   <th>الدورة</th>
                   <th>البيان</th>
                   <th>الحالة</th>

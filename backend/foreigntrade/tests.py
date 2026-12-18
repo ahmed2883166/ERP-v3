@@ -286,6 +286,14 @@ class CustomsTests(TradeBase):
         # ضريبة المدخلات كاملة مدينًا على 2100.
         self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
 
+        receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+
+        # بعد الاستلام: الرسم ٥٠٠ رسمل داخل المخزون (مدين 2120 يُقاصّ الرسم
+        # المستحق)، وغير المدفوع ١٥٠٠ (٥٠٠ رسم + ١٠٠٠ ضريبة) يبقى التزامًا
+        # ظاهرًا — لا يتكرر ولا يختفي.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-1000.00"))
+        self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
+
     def test_paid_above_assessed_is_refused(self):
         shipment = self.make_shipment()
         declaration = self._declaration(shipment, duty="500", paid="600")

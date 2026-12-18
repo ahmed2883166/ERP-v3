@@ -28,9 +28,12 @@
   2. الاستعادة في قاعدة بيانات مؤقتة جديدة، والتحقق منها (جداول
      البرنامج موجودة + جدول django_migrations فيه صفوف).
   3. التبديل فقط بعد نجاح التحقق: إنهاء الاتصالات بالقاعدة الحالية،
-     إعادة تسمية الحالية إلى `<db>_prev_<وقت>` (نسخة أمان محفوظة لا
-     تُحذف)، ثم إعادة تسمية المؤقتة إلى اسم القاعدة. إن فشلت إعادة
-     التسمية الثانية، تُعاد الأولى فورًا فتبقى البيانات القديمة.
+     إعادة تسمية الحالية إلى `<db>_prev_c<شركة>_<عشوائي>` (نسخة أمان
+     محفوظة لا تُحذف)، ثم إعادة تسمية المؤقتة إلى اسم القاعدة. إن
+     فشلت إعادة التسمية الثانية، تُعاد الأولى فورًا فتبقى البيانات
+     القديمة. أسماء القواعد المؤقتة والرجوع تحمل معرّف الشركة وجزءًا
+     عشوائيًا، والاستعادة كلها تحت قفل عام واحد: استعادتان متزامنتان
+     لا تتزاحم على اسم واحد.
   4. تُغلق اتصالات Django بالقاعدة قبل التبديل وبعده، حتى لا يكتب
      السجل (أو أي استعلام) في القاعدة القديمة بعد إعادة تسميتها.
 
@@ -1037,6 +1040,66 @@ def _maintenance_conn(dbname="postgres"):
     )
 
 
+# ---------------------------------------------------------------------------
+# قفل الاستعادة العام وأسماء القواعد الفريدة
+# ---------------------------------------------------------------------------
+
+# مفتاح واحد ثابت لكل عمليات الاستعادة: استعادتان لا تتزامنان أبدًا،
+# حتى لو جاءتا من جلستين مختلفتين أو من عملية أخرى على نفس السيرفر.
+RESTORE_SYSTEM_LOCK_KEY = "erp-v3-restore-system-wide"
+RESTORE_BUSY_MESSAGE = (
+    "استعادة أخرى جارية الآن على قاعدة البيانات هذه — انتظر انتهاءها ثم أعد المحاولة. "
+    "لم يُمسّ شيء في قاعدة البيانات الحالية."
+)
+# حد PostgreSQL لطول اسم القاعدة (63 بايت).
+DB_NAME_MAX_BYTES = 63
+
+
+@contextmanager
+def restore_system_lock():
+    """قفل عام يمنع استعادتين متزامنتين على مستوى القاعدة كلها.
+
+    قفل استشاري (pg_try_advisory_lock) على اتصال صيانة مستقل، لا على
+    اتصال Django: مسار التبديل يغلق اتصال Django عمدًا قبل إعادة
+    التسمية، وقفل الجلسة يُحرَّر مع إغلاق جلسته — فلو حُمل القفل على
+    اتصال Django لانفكّ في أخطر لحظة (بين بناء القاعدة المؤقتة
+    والتبديل). الاتصال المستقل يبقى مفتوحًا طوال العملية، ويُحرَّر القفل
+    صراحة في النهاية، أو تلقائيًا لو ماتت العملية أو انقطع اتصالها — فلا
+    يبقى الاستعادة مقفولة للأبد.
+
+    استعادة ثانية أثناء الأولى تُرفض فورًا بـBackupError برسالة صريحة،
+    بدل أن تتصادم معها على اسم قاعدة الاستعادة أو قاعدة الرجوع.
+    """
+    with _maintenance_conn() as conn:
+        acquired = conn.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,)).fetchone()[0]
+        if not acquired:
+            logger.warning("رُفضت استعادة ثانية — استعادة أخرى جارية الآن")
+            raise BackupError(RESTORE_BUSY_MESSAGE)
+        try:
+            yield
+        finally:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (RESTORE_SYSTEM_LOCK_KEY,))
+            except Exception:
+                # إغلاق الاتصال يحرر قفل الجلسة تلقائيًا في PostgreSQL.
+                logger.warning("تعذّر تحرير قفل الاستعادة صراحة", exc_info=True)
+
+
+def _restore_db_name(target, kind, *, company_id=None):
+    """اسم فريد لقاعدة الاستعادة أو الرجوع: معرّف الشركة + جزء عشوائي.
+
+    الاسم كان يُبنى من التوقيت بدقة الثانية (target_restore_TIMESTAMP)،
+    فطلبان في الثانية نفسها يبنيان الاسم نفسه: يتصادمان على قاعدة
+    الاستعادة المؤقتة أو على اسم قاعدة الرجوع، وقد يمحو أحدهما قاعدة
+    الآخر. الجزء العشوائي (64 بت) يجعل التصادم غير واقعي، ومعرّف الشركة
+    يبيّن مصدر الاستعادة في قائمة قواعد السيرفر.
+    """
+    tag = f"c{company_id}" if company_id is not None else "sys"
+    suffix = f"{kind}_{tag}_{secrets.token_hex(8)}"
+    base = target[: max(1, DB_NAME_MAX_BYTES - len(suffix) - 1)]
+    return f"{base}_{suffix}"
+
+
 def _terminate_backends(conn, dbname):
     conn.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
@@ -1219,23 +1282,29 @@ def perform_restore(path, *, actor):
 
     الملف المشفر يُفك ويُتحقق من سلامته ومطابقته للمفتاح أولًا؛ أي
     رفض يحدث قبل تحرير اتصال Django وقبل أي قاعدة مؤقتة أو تبديل.
+
+    العملية كلها تحت قفل عام واحد (restore_system_lock): استعادة ثانية
+    تصل أثناءها تُرفض برسالة صريحة ولا تلمس شيئًا.
     """
     assert_system_backup_admin(actor, getattr(actor, "company", None), action=ACTION_RESTORE)
-    with plain_backup(path) as (plain, was_encrypted):
-        result = _perform_restore_plain(plain, Path(path).name)
+    company_id = getattr(actor, "company_id", None)
+    with restore_system_lock():
+        with plain_backup(path) as (plain, was_encrypted):
+            result = _perform_restore_plain(plain, Path(path).name, company_id=company_id)
     result["encrypted"] = was_encrypted
     result["legacy_unencrypted"] = not was_encrypted
     return result
 
 
-def _perform_restore_plain(path, restored_from):
+def _perform_restore_plain(path, restored_from, *, company_id=None):
     ok, reason = validate_backup(path)
     if not ok:
         raise BackupError(reason)
     target = db_settings()["NAME"]
-    stamp = timezone.now().strftime("%Y%m%d_%H%M%S")
-    tmp_db = f"{target}_restore_{stamp}"
-    prev_db = f"{target}_prev_{stamp}"
+    # أسماء فريدة (معرّف الشركة + جزء عشوائي) بدل توقيت بالثانية: طلبان
+    # في الثانية نفسها كانا يتصادمان على القاعدة المؤقتة أو قاعدة الرجوع.
+    tmp_db = _restore_db_name(target, "restore", company_id=company_id)
+    prev_db = _restore_db_name(target, "prev", company_id=company_id)
     # تحرير اتصال Django بالقاعدة الحالية قبل أي عملية تبديل.
     connection.close()
     swapped = False

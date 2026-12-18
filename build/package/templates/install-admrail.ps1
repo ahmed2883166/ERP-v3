@@ -153,35 +153,30 @@ try {
         Say "مفيش كلمة سر مدير في الإجابات — تخطّينا إنشاء الحساب. أنشئه من داخل البرنامج أو من الأداة."
     }
 
-    # ————— النسخ الاحتياطي التلقائي: فحص كل ساعة (نسخة يومية ٢:٠٠ ص) —————
+    # ————— مهام المجدول: نسخ (فحص كل ساعة) + فواتير الخدمات (٣:٠٠) + أحداث التأمين (٣:٣٠) —————
+    # ثلاث مهام مستقلة، كل واحدة على أمر لوحدها: إيقاف أو فشل واحدة ما يوقفش التانية.
     # فشل التسجيل ما يفشّلش التثبيت: البرنامج شغال، بس العميل لازم يعرف بالعربي
-    # إن النسخ التلقائي مش متظبط وإيه اللي يعمله — مش خطأ صامت.
+    # إن المهام مش متظبطة وإيه اللي يعمله — مش خطأ صامت.
     $scheduler = Join-Path $AppRoot "install-backup-scheduler.ps1"
     $schedulerManual = 'powershell -ExecutionPolicy Bypass -File "' + $scheduler + '"'
-    $taskName = "ERP-v3 Scheduled Backups"
     $expectedWorkDir = Join-Path $AppRoot "backend"
+    $expectations = @(
+        @{ Name = "ERP-v3 Scheduled Backups";    Command = "run_scheduled_backups";        Label = "فحص النسخ (كل ساعة — النسخة اليومية ٢:٠٠ ص)"; Required = $true },
+        @{ Name = "ERP-v3 Due Service Invoices"; Command = "generate_due_service_invoices"; Label = "فواتير الخدمات المستحقة (يومي ٣:٠٠ ص)"; Required = $true },
+        @{ Name = "ERP-v3 Due Insurance Events"; Command = "apply_due_insurance_events";   Label = "أحداث التأمين المستحقة (يومي ٣:٣٠ ص)"; Required = $false }
+    )
     if (-not (Test-Path -LiteralPath $scheduler -PathType Leaf)) {
-        Say "تنبيه: ملف تسجيل النسخ التلقائي مش موجود في الحزمة — النسخ التلقائي مش متظبط. أعد بناء الحزمة أو سجّله يدويًا."
+        Say "تنبيه: ملف تسجيل مهام المجدول مش موجود في الحزمة — المهام مش متظبطة. أعد بناء الحزمة أو سجّلها يدويًا."
     } else {
         $isAdmin = $false
         try {
             $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         } catch { $isAdmin = $false }
         if (-not $isAdmin) {
-            Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — التثبيت بيشتغل بصلاحية مستخدم عادي، وتسجيل مهمة فحص كل ساعة محتاج صلاحية مسؤول."
+            Say "تنبيه: مهام المجدول ما اتظبطتش — التثبيت بيشتغل بصلاحية مستخدم عادي، وتسجيل مهام يومية محتاج صلاحية مسؤول."
             Say ("سجّلها مرة واحدة من PowerShell مفتوح «كمسؤول»: " + $schedulerManual)
         } else {
-            # مهمة قديمة من تثبيت سابق: بنسجّل فوقها بـ-Force، فممكن «تنجح» وهي
-            # لسه شايلة مسار النسخة القديمة. المقارنة بمسار العمل هي اللي بتفرّق.
-            $oldWorkDir = ""
-            try {
-                $oldTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-                if ($oldTask -and $oldTask.Actions -and $oldTask.Actions.Count -gt 0) { $oldWorkDir = [string]$oldTask.Actions[0].WorkingDirectory }
-            } catch { $oldWorkDir = "" }
-            if ($oldWorkDir -and $oldWorkDir -ne $expectedWorkDir) {
-                Say ("تنبيه: فيه مهمة نسخ قديمة من مسار تاني (" + $oldWorkDir + ") — هنسجّل فوقها بمسار النسخة الحالية.")
-            }
-            Say "تسجيل فحص النسخ التلقائي (كل ساعة — النسخة اليومية ٢:٠٠ ص) ..."
+            Say "تسجيل مهام المجدول (نسخ كل ساعة، فواتير الخدمات ٣:٠٠، أحداث التأمين ٣:٣٠ لو الأمر موجود) ..."
             $psExe = "powershell.exe"
             try { $psExe = (Get-Process -Id $PID).Path } catch { }
             $outFile = Join-Path ([System.IO.Path]::GetTempPath()) ("admrail-scheduler-" + [guid]::NewGuid().ToString("N") + ".log")
@@ -206,32 +201,44 @@ try {
                 try { $logText = ((([string]$stdout.GetAwaiter().GetResult()) + " " + ([string]$stderr.GetAwaiter().GetResult())).Trim()) } catch { }
                 if ($logText) { try { Set-Content -LiteralPath $outFile -Value $logText -Encoding UTF8 } catch { } }
             } catch {
-                Say ("تنبيه: تعذّر تشغيل سكربت تسجيل النسخ التلقائي — " + $_.Exception.Message)
+                Say ("تنبيه: تعذّر تشغيل سكربت تسجيل مهام المجدول — " + $_.Exception.Message)
             }
-            $registered = $false
-            $newWorkDir = ""
-            try {
-                $newTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-                if ($newTask) {
-                    $registered = $true
-                    if ($newTask.Actions -and $newTask.Actions.Count -gt 0) { $newWorkDir = [string]$newTask.Actions[0].WorkingDirectory }
-                }
-            } catch { $registered = $false }
-            # المهمة لازم تشاور على مسار النسخة دي، مش على تثبيت قديم
-            if ($registered -and $newWorkDir -and ($newWorkDir -ne $expectedWorkDir)) { $registered = $false }
             if ($timedOut) {
-                Say "تنبيه: تسجيل النسخ التلقائي أخد أكتر من ٥ دقايق واتوقف — النسخ التلقائي مش متظبط."
-                # ممكن تكون اتسجلت فعلًا قبل ما نقفل العملية: نقول الحالة مش نفترضها
-                $stateNote = if ($registered) { "موجودة وبمسار النسخة الحالية" } else { "غير مسجّلة أو بمسار نسخة قديمة" }
-                Say ("حالة المهمة بعد التوقف: " + $stateNote)
-                Say ("سجّلها بإيدك مرة واحدة من PowerShell «كمسؤول»: " + $schedulerManual)
-            } elseif ($registered) {
-                Say "النسخ الاحتياطي التلقائي: مهمة فحص كل ساعة مسجّلة (النسخة اليومية ٢:٠٠ ص)."
-            } else {
-                Say "تنبيه: النسخ الاحتياطي التلقائي ما اتظبطش — مهمة الفحص مش موجودة بمسار النسخة الحالية. البرنامج شغال عادي، بس مفيش فحص تلقائي للنسخ المجدولة."
-                if ($newWorkDir -and ($newWorkDir -ne $expectedWorkDir)) {
-                    Say ("المهمة الموجودة بتشاور على مسار تاني: " + $newWorkDir)
+                Say "تنبيه: تسجيل مهام المجدول أخد أكتر من ٥ دقايق واتوقف — الحالة تحت بتقول إيه اللي اتسجل."
+            }
+            # فحص كل مهمة على حدة: موجودة؟ وشاورة على مسار النسخة دي؟
+            $okList = @()
+            $problems = @()
+            foreach ($exp in $expectations) {
+                $cmdFile = Get-ChildItem -LiteralPath (Join-Path $AppRoot "backend") -Recurse -File -Filter ($exp.Command + ".py") -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match "[\\/]management[\\/]commands[\\/]" } |
+                    Select-Object -First 1
+                if (-not $cmdFile) {
+                    if ($exp.Required) {
+                        $problems += ($exp.Label + ": الأمر " + $exp.Command + " مش موجود في الحزمة")
+                    } else {
+                        Say ("تخطي: " + $exp.Label + " — الأمر " + $exp.Command + " لسه مش في الحزمة (بيتضاف في تحديث جاي).")
+                    }
+                    continue
                 }
+                $task = $null
+                try { $task = Get-ScheduledTask -TaskName $exp.Name -ErrorAction SilentlyContinue } catch { $task = $null }
+                if (-not $task) {
+                    $problems += ($exp.Label + ": المهمة " + $exp.Name + " مش مسجّلة")
+                    continue
+                }
+                $workDir = ""
+                if ($task.Actions -and $task.Actions.Count -gt 0) { $workDir = [string]$task.Actions[0].WorkingDirectory }
+                if ($workDir -and ($workDir -ne $expectedWorkDir)) {
+                    $problems += ($exp.Label + ": مسجّلة على مسار قديم (" + $workDir + ")")
+                    continue
+                }
+                $okList += $exp.Label
+            }
+            if ($okList.Count -gt 0) { Say ("مسجّل: " + ($okList -join " · ")) }
+            if ($problems.Count -gt 0) {
+                Say "تنبيه: مهام المجدول ما اتظبطتش كلها — البرنامج شغال عادي، بس دي مش متسجلة:"
+                foreach ($problem in $problems) { Say ("  - " + $problem) }
                 if (Test-Path -LiteralPath $outFile) {
                     $tail = @(Get-Content -LiteralPath $outFile -ErrorAction SilentlyContinue | Select-Object -Last 3)
                     if ($tail.Count -gt 0) { Say ("تفاصيل: " + ($tail -join " ")) }

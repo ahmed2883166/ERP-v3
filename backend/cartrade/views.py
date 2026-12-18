@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from core.permissions import CompanyScopedMixin, BranchScopedMixin, branch_from_request, write_branch_from_request
 from .models import Vehicle, VehicleExpense, VehicleReservation
 from .serializers import (
+    ConvertReservationSerializer,
     ReceiveSerializer,
     ReserveSerializer,
     SellSerializer,
@@ -40,6 +41,8 @@ class Base(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
         "reverse_sale": REVERSE,
         "reserve": POST,
         "cancel": REVERSE,
+        "cancel_vehicle": EDIT,
+        "convert": POST,
         "expired": READ,
         "profitability": READ,
     }
@@ -79,9 +82,13 @@ class Base(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
 
 
 class VehicleViewSet(Base):
-    queryset = Vehicle.objects.select_related(
-        "company", "branch", "product", "purchase_invoice_line__invoice", "sale_invoice_line__invoice"
-    ).all()
+    queryset = (
+        Vehicle.objects.select_related(
+            "company", "branch", "product", "purchase_invoice_line__invoice", "sale_invoice_line__invoice"
+        )
+        .prefetch_related("reservations__customer")
+        .all()
+    )
     serializer_class = VehicleSerializer
     # فلترة الخادم: كانت الشاشة تجيب كل العربيات وتفلتر في المتصفح، فمع ٢٠٠
     # عربية يبقى التحميل زائدًا والترقيم بلا معنى.
@@ -142,6 +149,10 @@ class VehicleViewSet(Base):
             raise ValidationError({"detail": str(e)}) from e
         return Response(VehicleReservationSerializer(result).data, status=201)
 
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel_vehicle(self, request, pk=None):
+        return self.run(services.cancel_vehicle, self.get_object())
+
     @action(detail=False, methods=["get"])
     def profitability(self, request):
         return Response(
@@ -172,9 +183,32 @@ class VehicleReservationViewSet(Base):
     serializer_class = VehicleReservationSerializer
     http_method_names = ["get", "post", "head", "options"]
 
+    def create(self, request, *args, **kwargs):
+        """الحجز يُنشأ عبر خدمة الحجز: تربط العربون بالخزينة وتقفل العربية.
+
+        الإنشاء الافتراضي كان يحفظ المستند وحده بلا عربون ولا تغيير حالة العربية.
+        """
+        s = ReserveSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        d = dict(s.validated_data)
+        vehicle = d.pop("vehicle")
+        try:
+            doc = services.reserve_vehicle(
+                vehicle, user=request.user, branch_scope=write_branch_from_request(request), **d
+            )
+        except ValueError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        return Response(self.get_serializer(doc).data, status=201)
+
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         return self.run(services.cancel_reservation, self.get_object())
+
+    @action(detail=True, methods=["post"])
+    def convert(self, request, pk=None):
+        s = ConvertReservationSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        return self.run(services.convert_reservation_to_sale, self.get_object(), **s.validated_data)
 
     @action(detail=False, methods=["get"])
     def expired(self, request):

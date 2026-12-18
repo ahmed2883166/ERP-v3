@@ -145,6 +145,8 @@ class VehicleReservation(NumberedDocumentMixin, models.Model):
     customer = models.ForeignKey("partners.Customer", on_delete=models.PROTECT, related_name="cartrade_reservations")
     number = models.CharField(max_length=32, blank=True)
     deposit_amount = models.DecimalField(**MONEY)
+    # تاريخ بداية الحجز: الحجز كان له تاريخ انتهاء فقط، فلا يُعرف متى بدأ.
+    reserved_from = models.DateField("تاريخ بداية الحجز", null=True, blank=True)
     reserved_until = models.DateField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
     treasury_account = models.ForeignKey(
@@ -176,6 +178,11 @@ class VehicleReservation(NumberedDocumentMixin, models.Model):
     deposit_application_entry = models.ForeignKey(
         "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
     )
+    # فاتورة البيع الناتجة عن تحويل الحجز: كانت الحالة وحدها تقول «محوّل لبيع»
+    # بلا رابط يُفتح منه المستند.
+    sale_invoice = models.ForeignKey(
+        "retail.SalesInvoice", on_delete=models.PROTECT, null=True, blank=True, related_name="cartrade_reservations"
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
     )
@@ -189,7 +196,16 @@ class VehicleReservation(NumberedDocumentMixin, models.Model):
             models.UniqueConstraint(
                 fields=["vehicle"], condition=models.Q(status="ACTIVE"), name="cartrade_one_active_reservation"
             ),
+            models.CheckConstraint(
+                condition=models.Q(reserved_from__isnull=True)
+                | models.Q(reserved_until__gte=models.F("reserved_from")),
+                name="cartrade_reservation_dates_order",
+            ),
         ]
+
+    def clean(self):
+        if self.reserved_from and self.reserved_until and self.reserved_from > self.reserved_until:
+            raise ValidationError({"reserved_until": "تاريخ نهاية الحجز يجب أن يكون بعد تاريخ بدايته."})
 
 
 class VehicleSupplier(models.Model):

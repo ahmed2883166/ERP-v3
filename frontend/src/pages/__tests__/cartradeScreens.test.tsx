@@ -96,6 +96,31 @@ beforeEach(() => {
   post.mockResolvedValue({});
 });
 
+/** عربية واحدة بالحالة المطلوبة — لإجراءات صف العربية. */
+function mockVehicles(status: "AVAILABLE" | "RESERVED") {
+  get.mockImplementation((path: string) =>
+    Promise.resolve(
+      path.startsWith("/cartrade/vehicles") && !path.includes("profitability")
+        ? [
+            {
+              id: 1,
+              chassis_number: "CH-1",
+              make: "مان",
+              model_name: "TGS",
+              status,
+              total_cost: "100000",
+              sale_price_asked: "130000",
+              active_reservation:
+                status === "RESERVED"
+                  ? { id: 9, display_number: "RES-9", customer_name: "عميل" }
+                  : null,
+            },
+          ]
+        : route(path),
+    ),
+  );
+}
+
 describe("cartrade screens", () => {
   it("lists vehicles and creates one", async () => {
     render(
@@ -134,8 +159,75 @@ describe("cartrade screens", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByText("RES-1")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "إلغاء" }));
+    // «إلغاء» إجراء ثانوي داخل قائمة الصف، و«تحويل لبيع» هو الأساسي.
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
+    fireEvent.click(await screen.findByRole("button", { name: "إلغاء" }));
     await waitFor(() => expect(post).toHaveBeenCalledWith("/cartrade/reservations/3/cancel/", {}));
+  });
+
+  it("creates a reservation with deposit and treasury account", async () => {
+    render(
+      <MemoryRouter>
+        <CartradeReservationsPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("RES-1")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("العربية"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("العميل"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("تاريخ نهاية الحجز"), { target: { value: "2026-12-30" } });
+    fireEvent.change(screen.getByLabelText("العربون"), { target: { value: "15000" } });
+    fireEvent.change(screen.getByLabelText("حساب الخزينة"), { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "تسجيل الحجز" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        "/cartrade/reservations/",
+        expect.objectContaining({ vehicle: 1, customer: 2, deposit_amount: 15000, treasury_account: 9 }),
+      ),
+    );
+  });
+
+  it("converts an active reservation to a sale", async () => {
+    render(
+      <MemoryRouter>
+        <CartradeReservationsPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("RES-1")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "تحويل لبيع" }));
+    fireEvent.change(screen.getByLabelText("سعر البيع"), { target: { value: "130000" } });
+    fireEvent.click(screen.getByRole("button", { name: "تحويل لبيع وترحيل الفاتورة" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        "/cartrade/reservations/3/convert/",
+        expect.objectContaining({ sale_price: 130000 }),
+      ),
+    );
+  });
+
+  it("releases a reservation from the vehicle row", async () => {
+    mockVehicles("RESERVED");
+    render(
+      <MemoryRouter>
+        <CartradeVehiclesPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("CH-1")).toBeTruthy());
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
+    fireEvent.click(await screen.findByRole("button", { name: "تحرير الحجز" }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/cartrade/reservations/9/cancel/", {}));
+  });
+
+  it("cancels an available vehicle from its row", async () => {
+    mockVehicles("AVAILABLE");
+    render(
+      <MemoryRouter>
+        <CartradeVehiclesPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("CH-1")).toBeTruthy());
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
+    fireEvent.click(await screen.findByRole("button", { name: "إلغاء" }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/cartrade/vehicles/1/cancel/", {}));
   });
 
   it("shows the profitability report", async () => {

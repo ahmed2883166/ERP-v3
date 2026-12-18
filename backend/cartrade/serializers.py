@@ -19,6 +19,21 @@ class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
     purchase_cost = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
     landed_cost_total = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
     total_cost = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    # الحجز الفعّال على العربية: الشاشة تحتاج رقمه لتحريره من صف العربية.
+    active_reservation = serializers.SerializerMethodField()
+
+    def get_active_reservation(self, obj):
+        for reservation in obj.reservations.all():
+            if reservation.status == VehicleReservation.Status.ACTIVE:
+                return {
+                    "id": reservation.pk,
+                    "display_number": reservation.display_number,
+                    "customer_name": reservation.customer.name,
+                    "reserved_from": str(reservation.reserved_from),
+                    "reserved_until": str(reservation.reserved_until),
+                    "deposit_amount": str(reservation.deposit_amount),
+                }
+        return None
 
     class Meta:
         model = Vehicle
@@ -87,9 +102,13 @@ class VehicleReservationSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     customer_phone = serializers.CharField(source="customer.phone", read_only=True)
     vehicle_code = serializers.CharField(source="vehicle.chassis_number", read_only=True)
     vehicle_label = serializers.SerializerMethodField()
+    sale_invoice_number = serializers.SerializerMethodField()
 
     def get_vehicle_label(self, obj):
         return vehicle_label(obj.vehicle)
+
+    def get_sale_invoice_number(self, obj):
+        return obj.sale_invoice.number if obj.sale_invoice_id else ""
 
     class Meta:
         model = VehicleReservation
@@ -141,11 +160,32 @@ class SellSerializer(serializers.Serializer):
 
 
 class ReserveSerializer(serializers.Serializer):
+    vehicle = serializers.PrimaryKeyRelatedField(queryset=Vehicle.objects.all())
     customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
     deposit_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    reserved_from = serializers.DateField(required=False)
     reserved_until = serializers.DateField()
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     # حساب العربون اختياري: فارغ = جذر شجرة «إيرادات مقدمة من العملاء» (2140).
     deposit_account = serializers.PrimaryKeyRelatedField(
         queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
     )
+
+    def validate(self, attrs):
+        start = attrs.get("reserved_from")
+        if start and attrs["reserved_until"] and start > attrs["reserved_until"]:
+            raise serializers.ValidationError({"reserved_until": "تاريخ نهاية الحجز يجب أن يكون بعد تاريخ بدايته."})
+        return attrs
+
+
+class ConvertReservationSerializer(serializers.Serializer):
+    """بيانات البيع عند تحويل حجز قائم — العميل من الحجز نفسه لا من الطلب."""
+
+    sale_price = serializers.DecimalField(max_digits=18, decimal_places=2)
+    sale_date = serializers.DateField()
+    payment_method = serializers.ChoiceField(choices=["CASH", "CREDIT", "CHEQUES"], default="CASH")
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    tax_code = serializers.PrimaryKeyRelatedField(queryset=TaxCode.objects.all(), required=False, allow_null=True)
+    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)

@@ -282,6 +282,116 @@ class CartradeTests(TestCase):
         self.assertEqual(reservation_data["customer_name"], "عميل")
         self.assertEqual(reservation_data["vehicle_code"], "CH9")
 
+    def test_convert_reservation_creates_invoice_and_links_it(self):
+        """تحويل حجز فعّال لبيع: فاتورة بيع مرحّلة، رابط على الحجز، والعربية مباعة."""
+        from .services import convert_reservation_to_sale
+
+        v = self.vehicle("CH-CONV")
+        r = reserve_vehicle(
+            v,
+            customer=self.customer,
+            deposit_amount=Decimal("50000"),
+            reserved_from=datetime.date(2026, 1, 3),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        self.assertEqual(r.reserved_from, datetime.date(2026, 1, 3))
+        doc = convert_reservation_to_sale(
+            r,
+            sale_price=Decimal("600000"),
+            sale_date=datetime.date(2026, 1, 5),
+            payment_method="CASH",
+            treasury_account=self.cash,
+            tax_code=self.tax,
+            user=self.user,
+        )
+        v.refresh_from_db()
+        self.assertEqual(v.status, Vehicle.Status.SOLD)
+        self.assertEqual(doc.status, VehicleReservation.Status.CONVERTED)
+        self.assertIsNotNone(doc.sale_invoice_id)
+        self.assertEqual(doc.sale_invoice.total, v.sale_invoice_line.invoice.total)
+        with self.assertRaises(ValueError):
+            convert_reservation_to_sale(
+                doc,
+                sale_price=Decimal("1"),
+                sale_date=datetime.date(2026, 1, 6),
+                payment_method="CASH",
+                treasury_account=self.cash,
+                user=self.user,
+            )
+
+    def test_cancel_vehicle_rules(self):
+        """الإلغاء: مسموح لعربية غير مستلمة، ومرفوض للمباعة والمستلمة بفاتورة مرحّلة والمحجوزة."""
+        from .services import cancel_vehicle
+
+        v = self.vehicle("CH-CAN", receive=False)
+        cancel_vehicle(v, user=self.user)
+        v.refresh_from_db()
+        self.assertEqual(v.status, Vehicle.Status.CANCELLED)
+        with self.assertRaises(ValueError):
+            cancel_vehicle(v, user=self.user)
+
+        received = self.vehicle("CH-CAN2")
+        with self.assertRaises(ValueError):
+            cancel_vehicle(received, user=self.user)
+
+        sold = self.vehicle("CH-CAN3")
+        sell_vehicle(
+            sold,
+            customer=self.customer,
+            sale_price=Decimal("600000"),
+            sale_date=datetime.date(2026, 1, 5),
+            payment_method="CREDIT",
+            user=self.user,
+        )
+        with self.assertRaises(ValueError):
+            cancel_vehicle(sold, user=self.user)
+
+        reserved = self.vehicle("CH-CAN4")
+        reserve_vehicle(
+            reserved,
+            customer=self.customer,
+            deposit_amount=Decimal("1000"),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        with self.assertRaises(ValueError):
+            cancel_vehicle(reserved, user=self.user)
+
+    def test_reservation_dates_must_be_ordered(self):
+        """تاريخ نهاية الحجز قبل بدايته مرفوض برسالة عربية لا بخطأ خادم."""
+        v = self.vehicle("CH-DATE")
+        with self.assertRaises(ValueError):
+            reserve_vehicle(
+                v,
+                customer=self.customer,
+                deposit_amount=Decimal("1000"),
+                reserved_from=datetime.date(2026, 2, 1),
+                reserved_until=datetime.date(2026, 1, 20),
+                treasury_account=self.cash,
+                user=self.user,
+            )
+
+    def test_vehicle_serializer_exposes_active_reservation(self):
+        """صف العربية يحمل حجزه الفعّال ليتحرر من نفس الشاشة."""
+        from .serializers import VehicleSerializer
+
+        v = self.vehicle("CH-ACT")
+        self.assertIsNone(VehicleSerializer(v).data["active_reservation"])
+        reservation = reserve_vehicle(
+            v,
+            customer=self.customer,
+            deposit_amount=Decimal("5000"),
+            reserved_until=datetime.date(2026, 1, 20),
+            treasury_account=self.cash,
+            user=self.user,
+        )
+        data = VehicleSerializer(Vehicle.objects.prefetch_related("reservations__customer").get(pk=v.pk)).data
+        self.assertEqual(data["active_reservation"]["id"], reservation.pk)
+        self.assertEqual(data["active_reservation"]["customer_name"], "عميل")
+
     def test_deposit_posts_to_customer_advances_not_subcontractor_retention(self):
         """عربون العربية التزام للعميل: يُرحَّل على 2140 لا على 2300 «ضمان مقاولي الباطن».
 

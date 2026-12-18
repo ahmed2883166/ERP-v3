@@ -335,7 +335,8 @@ class ChequeTests(TestCase):
         res = self.client.post(f"/api/cheques/cheques/{cid}/clear/", {"confirm_early_collection": True}, format="json")
         self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(res.data["status"], "CLEARED")
-        res = self.client.post(f"/api/cheques/cheques/{cid}/bounce/", {}, format="json")
+        # الارتداد يحتاج سببًا مكتوبًا (إجراء يغيّر مصير ورقة الدفع).
+        res = self.client.post(f"/api/cheques/cheques/{cid}/bounce/", {"reason": "رصيد غير كافٍ"}, format="json")
         self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(res.data["status"], "BOUNCED")
         self.client.force_authenticate(user=self.viewer)

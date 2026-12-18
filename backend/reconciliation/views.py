@@ -34,10 +34,13 @@ from .services import (
     match_statement_line,
     preview_statement_import,
     reopen_reconciliation,
+    create_entry_from_statement_line,
     unmatch_statement_line,
 )
 
 READ = ("reconciliation", "view")
+# نفس أعلام النظام في tax/views: "1"/"true"/"yes" فقط تُقرأ صحيحة.
+_TRUE_FLAGS = {"1", "true", "yes"}
 
 
 def _service_error(func):
@@ -126,6 +129,7 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
                 year=int(request.data.get("year") or 0),
                 month=int(request.data.get("month") or 0),
                 statement_balance=request.data.get("statement_balance"),
+                opening_statement_balance=request.data.get("opening_statement_balance"),
                 created_by=request.user,
             )
         except (TypeError, ValueError) as exc:
@@ -142,12 +146,24 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
                 status=status.HTTP_400_BAD_REQUEST,
             )
         balance = request.data.get("statement_balance")
-        if balance is None:
-            return Response({"detail": "أدخل رصيد كشف البنك."}, status=status.HTTP_400_BAD_REQUEST)
+        opening = request.data.get("opening_statement_balance")
+        if balance is None and opening is None:
+            return Response(
+                {"detail": "أدخل رصيد كشف البنك أو رصيد بداية الفترة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        updated = []
         try:
-            recon.statement_balance = Decimal(str(balance))
+            if balance is not None:
+                recon.statement_balance = Decimal(str(balance))
+                updated.append("statement_balance")
+            if opening is not None:
+                # رصيد بداية الفترة المعتمد: يُدخَل صراحةً لشهر بلا مطابقة
+                # سابقة مكتملة، فيصير مرجع الاستمرارية بدل رفض الإكمال.
+                recon.opening_statement_balance = None if str(opening).strip() == "" else Decimal(str(opening))
+                updated.append("opening_statement_balance")
             recon.full_clean(exclude=["treasury_account", "company"])
-            recon.save(update_fields=["statement_balance"])
+            recon.save(update_fields=updated)
         except (DjangoValidationError, ValueError, InvalidOperation) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(BankReconciliationSerializer(recon).data)
@@ -203,6 +219,32 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         return Response(StatementLineSerializer(line).data)
 
     @_service_error
+    @action(detail=True, methods=["post"], url_path="create-entry")
+    def create_entry(self, request, pk=None):
+        """إنشاء قيد من بند الكشف (رسوم/فوائد بنكية) ومطابقته فورًا."""
+        recon = self.get_object()
+        try:
+            line = StatementLine.objects.get(pk=request.data.get("statement_line"))
+        except (StatementLine.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        from accounting.models import ChartOfAccount
+
+        try:
+            account = ChartOfAccount.objects.get(pk=request.data.get("counterpart_account"), company=recon.company)
+        except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "الحساب المقابل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        create_entry_from_statement_line(
+            recon=recon,
+            line=line,
+            counterpart_account=account,
+            user=request.user,
+            description=request.data.get("description") or "",
+            exchange_rate=request.data.get("exchange_rate"),
+        )
+        line.refresh_from_db()
+        return Response(StatementLineSerializer(line).data)
+
+    @_service_error
     @action(detail=True, methods=["post"])
     def unmatch(self, request, pk=None):
         recon = self.get_object()
@@ -217,7 +259,12 @@ class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
     @action(detail=True, methods=["post"])
     def complete(self, request, pk=None):
         recon = self.get_object()
-        recon = complete_reconciliation(recon, user=request.user)
+        # نص "false"/"0" كان يُقرأ True بـ bool()؛ التحليل نفس أعلام بقية النظام.
+        recon = complete_reconciliation(
+            recon,
+            user=request.user,
+            confirm_gap=str(request.data.get("confirm_gap", "")).strip().lower() in _TRUE_FLAGS,
+        )
         summary = compute_summary(recon)
         return Response(
             {

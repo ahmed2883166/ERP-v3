@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -50,11 +50,20 @@ export default function ReconciliationPage() {
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth() + 1);
   const [statementBalance, setStatementBalance] = useState("");
+  // رصيد بداية الفترة: يُدخَل صراحةً لشهر بلا مطابقة سابقة مكتملة.
+  const [openingBalance, setOpeningBalance] = useState("");
+  const [editOpening, setEditOpening] = useState("");
+  // سعر الصرف لإنشاء قيد من بند كشف على حساب بعملة أجنبية.
+  const [entryRate, setEntryRate] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // إنشاء قيد من بند الكشف (رسوم/فوائد بنكية) — L-033.
+  const [entryLineId, setEntryLineId] = useState<number | "">("");
+  const [entryAccountId, setEntryAccountId] = useState<number | "">("");
+  const [entryAccounts, setEntryAccounts] = useState<{ id: number; code: string; name: string }[]>([]);
   const [lineDate, setLineDate] = useState(todayISO());
   const [lineDesc, setLineDesc] = useState("");
   const [lineAmount, setLineAmount] = useState("");
@@ -68,6 +77,16 @@ export default function ReconciliationPage() {
     [companyId],
   );
   const bankAccounts = (accounts.data ?? []).filter((a) => a.kind === "BANK");
+
+  // حسابات الدليل للحساب المقابل (رسوم/فوائد) — تُحمَّل عند الحاجة فقط.
+  useEffect(() => {
+    if (entryLineId === "" || entryAccounts.length > 0) return;
+    apiGet<{ id: number; code: string; name: string }[]>(
+      `/accounting/accounts/?company=${companyId}`,
+    )
+      .then((rows) => setEntryAccounts(rows))
+      .catch(() => setEntryAccounts([]));
+  }, [entryLineId, entryAccounts.length, companyId]);
 
   const recons = useLoad<BankReconciliation[]>(
     () =>
@@ -110,6 +129,7 @@ export default function ReconciliationPage() {
           year,
           month,
           statement_balance: statementBalance,
+          ...(openingBalance ? { opening_statement_balance: openingBalance } : {}),
         },
       );
       setSelectedId(created.id);
@@ -182,6 +202,28 @@ export default function ReconciliationPage() {
     }
   };
 
+  const doCreateEntry = async () => {
+    if (!selected || !entryLineId || !entryAccountId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/reconciliation/reconciliations/${selected.id}/create-entry/`, {
+        statement_line: entryLineId,
+        counterpart_account: entryAccountId,
+        ...(entryRate ? { exchange_rate: entryRate } : {}),
+      });
+      setEntryLineId("");
+      setEntryAccountId("");
+      setEntryRate("");
+      setMsg("أُنشئ القيد من بند الكشف وطوبق.");
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر إنشاء القيد من البند.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const doUnmatch = async (lineId: number) => {
     if (!selected) return;
     if (!window.confirm("فك مطابقة هذا البند؟ سيعود إلى قائمة غير المطابَق.")) return;
@@ -215,20 +257,18 @@ export default function ReconciliationPage() {
     }
   };
 
-  const doComplete = async () => {
+  const doComplete = async (confirmGap = false) => {
     if (!selected) return;
-    if (
-      !window.confirm(
-        `إكمال المطابقة يقفل الكشف ولا يُضاف بند أو يُطابَق بعده إلا بإعادة فتح. متابعة؟`,
-      )
-    )
-      return;
+    const question = confirmGap
+      ? "اعتماد رصيد بداية الفترة وتجاوز الشهر الناقص؟ يُسجَّل التجاوز في التدقيق. متابعة؟"
+      : `إكمال المطابقة يقفل الكشف ولا يُضاف بند أو يُطابَق بعده إلا بإعادة فتح. متابعة؟`;
+    if (!window.confirm(question)) return;
     setBusy(true);
     setError(null);
     try {
       await apiPost(
         `/reconciliation/reconciliations/${selected.id}/complete/`,
-        {},
+        confirmGap ? { confirm_gap: true } : {},
       );
       setMsg("اكتملت المطابقة بفرق صفر.");
       reload();
@@ -269,6 +309,24 @@ export default function ReconciliationPage() {
       reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر حفظ الرصيد.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveOpening = async () => {
+    if (!selected || !editOpening) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPatch(`/reconciliation/reconciliations/${selected.id}/`, {
+        opening_statement_balance: editOpening,
+      });
+      setEditOpening("");
+      setMsg("حُفظ رصيد بداية الفترة المعتمد.");
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر حفظ رصيد بداية الفترة.");
     } finally {
       setBusy(false);
     }
@@ -354,6 +412,16 @@ export default function ReconciliationPage() {
               value={statementBalance}
               onChange={(e) => setStatementBalance(e.target.value)}
               placeholder="كما في كشف البنك"
+            />
+          </label>
+          <label>
+            رصيد بداية الفترة (اختياري)
+            <input
+              type="number"
+              step="0.01"
+              value={openingBalance}
+              onChange={(e) => setOpeningBalance(e.target.value)}
+              placeholder="رصيد أول الشهر المعتمد — لشهر بلا مطابقة سابقة"
             />
           </label>
           <Button variant="primary" type="button" disabled={busy || !canCreate} onClick={createRecon}>
@@ -476,6 +544,40 @@ export default function ReconciliationPage() {
                       الكشف المدخَل — راجع البنود قبل الإكمال.
                     </p>
                   )}
+                {selected.continuity && selected.continuity.gap && selected.status === "DRAFT" && (
+                  <div className="alert alert-warning">
+                    لا مطابقة مكتملة لشهر {selected.continuity.expected_month ?? "سابق"} (آخر مكتمل{" "}
+                    {selected.continuity.previous_year}-{selected.continuity.previous_month}). إما أكمل الشهر
+                    الناقص، أو اعتمد رصيد بداية الفترة صراحةً ثم أكمل بالتجاوز.
+                  </div>
+                )}
+                {selected.continuity && selected.continuity.accepted_opening && (
+                  <p className="muted">
+                    مرجع الاستمرارية رصيد بداية معتمد: {fmtMoney(selected.continuity.previous_balance)} + بنود
+                    الشهر {fmtMoney(selected.continuity.lines_total)} = {fmtMoney(selected.continuity.expected_balance)}.
+                  </p>
+                )}
+                {selected.status === "DRAFT" && (
+                  <div className="form-grid">
+                    <label>
+                      رصيد بداية الفترة المعتمد
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={editOpening}
+                        onChange={(e) => setEditOpening(e.target.value)}
+                        placeholder={
+                          selected.opening_statement_balance
+                            ? String(selected.opening_statement_balance)
+                            : "فارغ — لا مرجع معتمد"
+                        }
+                      />
+                    </label>
+                    <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !editOpening} onClick={saveOpening}>
+                      حفظ رصيد البداية
+                    </Button>
+                  </div>
+                )}
                 {selected.status === "DRAFT" && (
                   <div className="form-grid">
                     <label>
@@ -524,12 +626,22 @@ export default function ReconciliationPage() {
                 )}
                 <div className="form-grid">
                   {selected.status === "DRAFT" ? (
-                    <Button variant="primary" type="button" disabled={busy || !canManage || !summary.can_complete} onClick={doComplete}>
+                    <Button variant="primary" type="button" disabled={busy || !canManage || !summary.can_complete} onClick={() => doComplete(false)}>
                       إكمال المطابقة
                     </Button>
                   ) : (
                     <Button variant="primary" type="button" disabled={busy || !canManage} onClick={doReopen}>
                       إعادة فتح المطابقة
+                    </Button>
+                  )}
+                  {selected.status === "DRAFT" && selected.continuity?.gap && (
+                    <Button
+                      variant="outline-secondary"
+                      type="button"
+                      disabled={busy || !canManage || !summary.can_complete}
+                      onClick={() => doComplete(true)}
+                    >
+                      اعتماد رصيد البداية وتجاوز الفجوة
                     </Button>
                   )}
                   {!summary.can_complete && selected.status === "DRAFT" && (
@@ -679,6 +791,67 @@ export default function ReconciliationPage() {
                 </label>
                 <Button variant="primary" type="button" disabled={busy || !matchLineId || !matchEntryId} onClick={doMatch}>
                   طابِق
+                </Button>
+              </div>
+            )}
+            {selected.status === "DRAFT" && unmatchedLines.length > 0 && (
+              <div className="form-grid" style={{ marginTop: "0.75rem" }}>
+                <label>
+                  بند بلا قيد (رسوم/فوائد بنكية)
+                  <select
+                    value={entryLineId}
+                    onChange={(e) =>
+                      setEntryLineId(e.target.value ? Number(e.target.value) : "")
+                    }
+                  >
+                    <option value="">— اختر —</option>
+                    {unmatchedLines.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {fmtDateDMY(l.line_date)} — {l.description || "بند"} ({fmtMoney(l.amount)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  الحساب المقابل
+                  <select
+                    value={entryAccountId}
+                    onChange={(e) =>
+                      setEntryAccountId(e.target.value ? Number(e.target.value) : "")
+                    }
+                  >
+                    <option value="">— اختر —</option>
+                    {entryAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} — {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {summary?.currency_code && (
+                  <label>
+                    سعر الصرف ({summary.currency_code} → عملة الشركة)
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={entryRate}
+                      onChange={(e) => setEntryRate(e.target.value)}
+                      placeholder="مطلوب لحساب بعملة أجنبية"
+                    />
+                  </label>
+                )}
+                <Button
+                  variant="primary"
+                  type="button"
+                  disabled={
+                    busy ||
+                    !entryLineId ||
+                    !entryAccountId ||
+                    Boolean(summary?.currency_code && !entryRate)
+                  }
+                  onClick={doCreateEntry}
+                >
+                  إنشاء قيد من البند
                 </Button>
               </div>
             )}

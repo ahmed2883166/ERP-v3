@@ -20,12 +20,12 @@ import calendar
 import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import effective_journal_lines
+from accounting.services import effective_journal_lines, post_journal
 from audit.services import log_action
 from treasury.models import TreasuryAccount
 
@@ -680,7 +680,9 @@ def _lock_recon_and_line(recon, line):
 
 @transaction.atomic
 @transaction.atomic
-def create_reconciliation(*, company, treasury_account, year, month, statement_balance, created_by=None):
+def create_reconciliation(
+    *, company, treasury_account, year, month, statement_balance, opening_statement_balance=None, created_by=None
+):
     """إنشاء مطابقة شهرية جديدة لحساب بنكي.
 
     رصيد الكشف يُقرأ رقمًا صريحًا: نص غير رقمي كان يرفع InvalidOperation
@@ -711,12 +713,48 @@ def create_reconciliation(*, company, treasury_account, year, month, statement_b
         month=month,
     ).exists():
         raise ValueError("توجد مطابقة بالفعل لهذا الحساب وهذا الشهر.")
+    opening = None
+    if opening_statement_balance not in (None, ""):
+        try:
+            opening = Decimal(str(opening_statement_balance))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("رصيد بداية الفترة غير صحيح — أدخل رقمًا.") from None
+    # شهر سابق ناقص: لا تُفتح مطابقة بلا مرجع ولا بلا اعتماد صريح لرصيد
+    # بداية الفترة — وإلا صار الفرق صفرًا على رقم بنك غير موثّق.
+    previous_month_end = datetime.date(year, month, 1) - datetime.timedelta(days=1)
+    prior = (
+        BankReconciliation.objects.filter(
+            company=company,
+            treasury_account=treasury_account,
+            status=BankReconciliation.Status.COMPLETED,
+        )
+        .filter(
+            models.Q(year__lt=previous_month_end.year)
+            | models.Q(year=previous_month_end.year, month__lte=previous_month_end.month)
+        )
+        .order_by("-year", "-month")
+        .first()
+    )
+    if (
+        opening is None
+        and prior is not None
+        and (prior.year, prior.month)
+        != (
+            previous_month_end.year,
+            previous_month_end.month,
+        )
+    ):
+        raise ValueError(
+            f"لا مطابقة مكتملة لشهر {previous_month_end.year}-{previous_month_end.month:02d} — "
+            "أكمل الشهر الناقص أولًا، أو أدخل رصيد بداية الفترة المعتمد صراحةً (opening_statement_balance)."
+        )
     recon = BankReconciliation.objects.create(
         company=company,
         treasury_account=treasury_account,
         year=year,
         month=month,
         statement_balance=statement_balance,
+        opening_statement_balance=opening,
         created_by=created_by,
     )
     log_action(
@@ -865,6 +903,103 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
 
 
 @transaction.atomic
+def create_entry_from_statement_line(
+    *, recon, line, counterpart_account, user=None, description="", exchange_rate=None
+):
+    """إنشاء القيد الدفتري من بند الكشف نفسه (رسوم/فوائد بنكية) ومطابقته.
+
+    بلا هذا المسار كان المستخدم مضطرًا لإنشاء القيد يدويًا من اليومية
+    ثم الرجوع لمطابقته؛ والرسوم البنكية تُنسى فيبقى الفرق معلّقًا (L-033).
+    القيد: بند سالب (رسوم) ⇒ مدين الحساب المقابل / دائن البنك، وبند موجب
+    (فوائد) ⇒ مدين البنك / دائن الحساب المقابل. التاريخ تاريخ بند الكشف.
+    """
+    recon, line = _lock_recon_and_line(recon, line)
+    if line.matched_entry_id:
+        raise ValueError("هذا البند مطابَق بالفعل — فكّ المطابقة أولًا.")
+    if counterpart_account.company_id != recon.company_id:
+        raise ValueError("الحساب المقابل لا ينتمي إلى هذه الشركة.")
+    bank_account = recon.treasury_account.account
+    if counterpart_account.pk == bank_account.pk:
+        raise ValueError("الحساب المقابل لا يكون حساب البنك نفسه.")
+    # بند بتاريخ خارج الفترة كان يُنشئ قيدًا خارج بنود المطابقة فيظهر
+    # «مطابَق» ورصيد المطابقة لا يشمله.
+    if not (recon.period_start <= line.line_date <= recon.period_end):
+        raise ValueError(
+            f"تاريخ بند الكشف ({line.line_date}) خارج فترة المطابقة ({recon.period_start} — {recon.period_end})."
+        )
+    amount = abs(Decimal(line.amount))
+    if amount <= 0:
+        raise ValueError("بند الكشف بمبلغ صفر — لا قيد له.")
+    # حساب بنك بعملة أجنبية: مبلغ البند بعملة البنك، والقيد بالعملة
+    # الأساسية، فيحتاج سعر الصرف — يُمرَّر صراحةً من المستدعي لا يُخمَّن.
+    currency = None
+    rate = None
+    account_currency = getattr(recon.treasury_account, "currency", None)
+    if account_currency is not None and account_currency.pk != recon.company.currency_id:
+        currency = account_currency
+        if exchange_rate in (None, ""):
+            raise ValueError("حساب البنك بعملة أجنبية — أدخل سعر الصرف لإنشاء القيد من بند الكشف.")
+        try:
+            rate = Decimal(str(exchange_rate))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("سعر الصرف غير صحيح — أدخل رقمًا.") from None
+        if rate <= 0:
+            raise ValueError("سعر الصرف يجب أن يكون أكبر من صفر.")
+    # العملة الأجنبية: المبلغ الأساسي = مبلغ البند × السعر، ويُمرَّر
+    # المبلغان (أساسي + أجنبي) فيتحقق post_journal من اتساقهما بدل أن
+    # يقرأ مبلغ البند الأساسي بالعملة الأجنبية (50 دولارًا = 2,500 جنيه).
+    base_amount = amount if rate is None else (amount * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+
+    def _side(account, debit, credit):
+        """سطر بالعملة الأساسية، ومعه المبلغ الأجنبي إن كان الحساب أجنبيًا."""
+        line_dict = {"account": account, "debit": debit, "credit": credit}
+        if rate is not None:
+            line_dict["debit_fc"] = debit / rate if debit else ZERO
+            line_dict["credit_fc"] = credit / rate if credit else ZERO
+        return line_dict
+
+    if line.amount < 0:
+        lines = [
+            _side(counterpart_account, base_amount, ZERO),
+            _side(bank_account, ZERO, base_amount),
+        ]
+    else:
+        lines = [
+            _side(bank_account, base_amount, ZERO),
+            _side(counterpart_account, ZERO, base_amount),
+        ]
+    entry = post_journal(
+        company=recon.company,
+        entry_date=line.line_date,
+        description=description or f"{line.description} — من كشف البنك",
+        lines=lines,
+        created_by=user,
+        source_type="bank_statement_line",
+        branch=recon.treasury_account.branch,
+        currency=currency,
+        exchange_rate=rate,
+    )
+    line.matched_entry = entry
+    line.save(update_fields=["matched_entry"])
+    log_action(
+        user=user,
+        company=recon.company,
+        action="create",
+        resource_type="bank_reconciliation",
+        object_id=recon.pk,
+        label=f"بند كشف {line.pk}",
+        details={
+            "event": "statement_line_entry_created",
+            "line": line.pk,
+            "amount": str(line.amount),
+            "journal_entry": entry.pk,
+            "counterpart_account": counterpart_account.code,
+        },
+    )
+    return entry
+
+
+@transaction.atomic
 def unmatch_statement_line(*, recon, line, user=None):
     """فك مطابقة بند كشف (مطابقة مسودة فقط)."""
     _recon, line = _lock_recon_and_line(recon, line)
@@ -891,7 +1026,72 @@ def unmatch_statement_line(*, recon, line, user=None):
 
 
 @transaction.atomic
-def complete_reconciliation(recon, *, user=None):
+def statement_continuity(recon):
+    """استمرارية رصيد الكشف: رصيد المطابقة السابقة + بنود هذا الشهر = رصيده.
+
+    رصيد الكشف ليس رقمًا حرًّا: هو رصيد الشهر السابق بعد حركة بنود الشهر.
+    إدخال رصيد لا يطابق ذلك يجعل «الفرق صفرًا» في المطابقة صحيحًا شكليًا
+    ورقم البنك خاطئًا (LM-004). تُرجع None لو لا مطابقة سابقة مكتملة
+    (أول مطابقة للحساب: لا مرجع).
+    """
+    previous = (
+        BankReconciliation.objects.filter(
+            company=recon.company,
+            treasury_account=recon.treasury_account,
+            status=BankReconciliation.Status.COMPLETED,
+            year__lte=recon.year,
+        )
+        .exclude(pk=recon.pk)
+        .filter(
+            # الفترة السابقة زمنيًا فقط
+            models.Q(year__lt=recon.year) | models.Q(year=recon.year, month__lt=recon.month)
+        )
+        .order_by("-year", "-month")
+        .first()
+    )
+    if recon.opening_statement_balance is not None:
+        lines_total = sum((line.amount for line in recon.statement_lines.all()), ZERO).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        expected = (recon.opening_statement_balance + lines_total).quantize(CENT, rounding=ROUND_HALF_UP)
+        actual = (recon.statement_balance or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+        return {
+            "previous_year": None,
+            "previous_month": None,
+            "previous_balance": str(recon.opening_statement_balance),
+            "lines_total": str(lines_total),
+            "expected_balance": str(expected),
+            "statement_balance": str(actual),
+            "gap": False,
+            "expected_month": None,
+            "accepted_opening": True,
+            "ok": expected == actual,
+        }
+    if previous is None:
+        return None
+    lines_total = sum((line.amount for line in recon.statement_lines.all()), ZERO).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+    # هل السابقة هي الشهر السابق مباشرة؟ شهر مفقود يجعل المقارنة برصيد
+    # شهر أقدم مضلِّلة، فيُميَّز في الرسالة بدل رفض مبهم.
+    expected_month = recon.period_start - datetime.timedelta(days=1)
+    gap = (previous.year, previous.month) != (expected_month.year, expected_month.month)
+    expected = (previous.statement_balance + lines_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    actual = (recon.statement_balance or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    return {
+        "previous_year": previous.year,
+        "previous_month": previous.month,
+        "previous_balance": str(previous.statement_balance),
+        "lines_total": str(lines_total),
+        "expected_balance": str(expected),
+        "statement_balance": str(actual),
+        "gap": gap,
+        "expected_month": f"{expected_month.year}-{expected_month.month:02d}",
+        "ok": expected == actual,
+    }
+
+
+def complete_reconciliation(recon, *, user=None, confirm_gap=False):
     """إكمال المطابقة وقفلها.
 
     الشروط: مسودة + بلا قيود مسودة معلّقة على الحساب داخل الفترة
@@ -911,6 +1111,49 @@ def complete_reconciliation(recon, *, user=None):
     if summary["difference"] != 0:
         raise ValueError(
             f"لا يمكن الإكمال — الفرق ليس صفرًا ({summary['difference']})؛ سجّل البنود الناقصة في الدفاتر أولًا."
+        )
+    # استمرارية رصيد الكشف: الفرق صفر لا يعني أن رقم البنك صحيح.
+    chain = statement_continuity(recon)
+    gap_confirmed = False
+    if chain is not None and chain["gap"] and not confirm_gap:
+        raise ValueError(
+            f"لا يمكن الإكمال — لا مطابقة مكتملة لشهر {chain['expected_month']} (آخر مكتمل "
+            f"{chain['previous_year']}-{chain['previous_month']:02d}). أكمل الشهر الناقص، أو اعتمد رصيد بداية "
+            "الفترة صراحةً ثم أعد المحاولة."
+        )
+    if chain is not None and chain["gap"] and confirm_gap:
+        # تجاوز صريح للفجوة التاريخية: شركة بدأت المطابقة في نص السنة لا
+        # تُقفل إلى الأبد. الاعتماد يعني قبول رصيد الكشف لهذا الشهر بلا
+        # مرجع سابق — ويُسجَّل في التدقيق بالأرصدة التي قُبلت.
+        gap_confirmed = True
+        log_action(
+            user=user,
+            company=recon.company,
+            action="update",
+            resource_type="bank_reconciliation",
+            object_id=recon.pk,
+            label=f"{recon.treasury_account.name} {recon.year}/{recon.month:02d}",
+            details={
+                "event": "statement_gap_confirmed",
+                "expected_month": chain.get("expected_month"),
+                "previous_year": chain.get("previous_year"),
+                "previous_month": chain.get("previous_month"),
+                "previous_balance": chain.get("previous_balance"),
+                "lines_total": chain.get("lines_total"),
+                "expected_balance": chain.get("expected_balance"),
+                "statement_balance": chain.get("statement_balance"),
+                "arithmetic_ok": chain.get("ok"),
+            },
+        )
+    # فحص الرصيد يبقى شغّالًا: مع رصيد بداية معتمد هو تحقق حسابي كامل
+    # (بداية + بنود = رصيد الكشف). يُتخطى فقط للمقارنة عبر فجوة معتمدة،
+    # لأن مرجعها شهر أقدم ورصيده لا يخص هذا الشهر.
+    if chain is not None and not gap_confirmed and not chain["ok"]:
+        raise ValueError(
+            f"لا يمكن الإكمال — رصيد الكشف ({chain['statement_balance']}) لا يساوي رصيد المطابقة السابقة "
+            f"({chain['previous_balance']}) + بنود هذا الشهر ({chain['lines_total']}) = "
+            f"{chain['expected_balance']}. صحّح رصيد الكشف أو البنود، أو تحقق من بنود أُضيفت لشهر مكتمل "
+            "فظهر أثرها في هذا الشهر."
         )
     recon.book_balance = summary["book_balance"]
     recon.adjusted_balance = summary["adjusted_balance"]

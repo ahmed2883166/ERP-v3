@@ -1044,6 +1044,8 @@ export interface BankReconciliation {
   month: number;
   period: string;
   statement_balance: string;
+  /** رصيد بداية الفترة المعتمد صراحةً لشهر بلا مطابقة سابقة مكتملة. */
+  opening_statement_balance?: string | null;
   status: string;
   status_display?: string;
   book_balance?: string | null;
@@ -1052,7 +1054,23 @@ export interface BankReconciliation {
   completed_at?: string | null;
   created_at?: string;
   summary?: ReconciliationSummary;
+  continuity?: ReconciliationContinuity | null;
   carried_items?: CarriedOutstanding[];
+}
+
+export interface ReconciliationContinuity {
+  previous_year: number | null;
+  previous_month: number | null;
+  previous_balance: string;
+  lines_total: string;
+  expected_balance: string;
+  statement_balance: string;
+  /** فجوة: آخر مطابقة مكتملة ليست الشهر السابق مباشرة. */
+  gap: boolean;
+  expected_month: string | null;
+  /** مرجع الاستمرارية رصيد بداية معتمد صراحةً لا مطابقة سابقة. */
+  accepted_opening?: boolean;
+  ok: boolean;
 }
 
 export interface Cheque {

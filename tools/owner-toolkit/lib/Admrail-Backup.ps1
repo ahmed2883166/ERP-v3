@@ -913,6 +913,9 @@ function Remove-StalePrivateTempDirs {
     foreach ($dir in $candidates) {
         $name = $dir.Name
         if (-not ($name.StartsWith("erp-bak-") -or $name.StartsWith("erp-restore-"))) { continue }
+        # نقطة إعادة تحليل (junction) باسم من عندنا بتشاور على مكان تاني:
+        # Remove-Item -Recurse كان ممكن يمشي على الهدف ويحذف ملفات مش بتاعتنا.
+        if ($dir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
         try {
             if ($dir.LastWriteTime -gt $cutoff) { continue }
             Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
@@ -1011,7 +1014,7 @@ function New-ErpBackup {
     }
     $null = Assert-BackupKeyStoredOutsideApp -Key $guardSource.Key -Source $guardSource.Source -KeyFilePath $guardSource.KeyFilePath -OnLine $OnLine
     # تحقق فعلي قبل pg_dump: المفتاح محفوظ في ملف موجود ومقروء ومطابق للمفتاح اللي هيشفّر
-    $null = Assert-BackupKeyCopyUsable -Key $guardSource.Key
+    $null = Assert-BackupKeyCopyUsable -Key $guardSource.Key -OnLine $OnLine
     # مفتاح تشفير الحقول بيتحفظ مع المفاتيح، وتحذير صريح لو مش موجود
     $null = Save-ErpFieldKeySnapshot -OnLine $OnLine
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"

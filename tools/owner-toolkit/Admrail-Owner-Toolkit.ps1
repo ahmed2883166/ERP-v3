@@ -727,13 +727,8 @@ function Show-BackupKeyNoteUi {
     $saveKey.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
     $saveKey.Add_Click({
         try {
-            $default = Get-BackupKeySavePath
-            if (-not $default) {
-                $keyDir = ""
-                if (Get-Command Get-KeyDirectory -ErrorAction SilentlyContinue) { $keyDir = Get-KeyDirectory }
-                if (-not $keyDir) { $keyDir = Get-DefaultKeyDirectory }
-                $default = Join-Path $keyDir "backup_encryption.key"
-            }
+            # الافتراضي لازم يعدّي نفس حارس الحفظ، وإلا أول ضغطة تترفض
+            $default = Get-BackupKeySuggestedPath
             $target = Show-InputDialog -Title "مكان حفظ مفتاح النسخ" -Prompt "مسار ملف المفتاح:" -Default $default -Note "لازم يكون بره مجلد البرنامج وبره مجلد النسخ (فلاشة أو مجلد مستندات منفصل). الملف ده بيفك كل النسخ — خد منه نسخة على فلاشة."
             if ([string]::IsNullOrWhiteSpace($target)) { return }
             $savedKey = Save-BackupKeyToUserPath -Path $target.Trim() -Key $script:__backupKeyNote

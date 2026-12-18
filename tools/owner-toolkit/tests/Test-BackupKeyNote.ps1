@@ -142,19 +142,41 @@ try {
         [System.IO.File]::WriteAllText($gone, $key, $utf8)
         Remove-Item -LiteralPath $gone -Force
         $threw = $false
-        try { $null = Assert-BackupKeyCopyUsable -Path $gone -Key $key } catch { $threw = $_.Exception.Message -match "غير موجود" }
+        try { $null = Assert-BackupKeyCopyUsable -Path $gone -Key $key } catch { $threw = $_.Exception.Message -match "مش موجود" }
         $threw
     }
     Check "التحقق يرفض ملفًا بمفتاح تاني" {
         $wrong = Join-Path $notes "wrong.key"
         [System.IO.File]::WriteAllText($wrong, "AnotherKeyValue-987654321", $utf8)
         $threw = $false
-        try { $null = Assert-BackupKeyCopyUsable -Path $wrong -Key $key } catch { $threw = $_.Exception.Message -match "مش مطابق" }
+        try { $null = Assert-BackupKeyCopyUsable -Path $wrong -Key $key } catch { $threw = $_.Exception.Message -match "مفتاح مختلف" }
         $threw
     }
     Check "الملاحظة فيها مكان المفتاح وخطوات الاستعادة بلا قيمة المفتاح" {
         $text = New-BackupKeyNoteText -Key $key -KeyFilePath $script:savedPath
         (-not $text.Contains($key)) -and $text.Contains($script:savedPath) -and $text.Contains("خطوات الاستعادة")
+    }
+    # البوابة اللينة: المفتاح محفوظ في مكان تاني => تحذير وتكمّل؛ مفيش أي نسخة => رفض
+    $script:__keyDir = Join-Path $root "keydir"
+    New-Item -ItemType Directory -Force -Path $script:__keyDir | Out-Null
+    function Get-KeyDirectory { return $script:__keyDir }
+    Check "غياب المسار المختار مع نسخة في مجلد المفاتيح => تحذير وتكمّل" {
+        $copy = Join-Path $script:__keyDir "backup_encryption.key"
+        [System.IO.File]::WriteAllText($copy, $key, $utf8)
+        $script:__warn = ""
+        $used = Assert-BackupKeyCopyUsable -Path (Join-Path $root "missing-usb\key.key") -Key $key -OnLine { param($line) $script:__warn = [string]$line }
+        ($used -eq $copy) -and ($script:__warn -match "هتكمّل")
+    }
+    Check "مفيش أي نسخة صالحة => رفض قاطع" {
+        Remove-Item -LiteralPath (Join-Path $script:__keyDir "backup_encryption.key") -Force
+        $threw = $false
+        try { $null = Assert-BackupKeyCopyUsable -Path (Join-Path $root "missing-usb\key.key") -Key $key } catch { $threw = $_.Exception.Message -match "النسخة اتوقفت" }
+        $threw
+    }
+    Check "المسار المقترح في الشاشة يعدّي حارس الحفظ" {
+        $suggested = Get-BackupKeySuggestedPath
+        if (-not $suggested) { return $false }
+        try { $null = Assert-BackupKeySavePathAllowed -Path $suggested; return $true } catch { return $false }
     }
     Check "قراءة المسار المختار من .env" {
         $envFile = Join-Path $root "path.env"

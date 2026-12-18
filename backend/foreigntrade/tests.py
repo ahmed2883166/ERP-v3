@@ -244,9 +244,10 @@ class CustomsTests(TradeBase):
         self.assertEqual(_balances(self.company, "1000"), Decimal("99550.00"))
         # ضريبة المدخلات كاملة ١٠٠٠ مدين على 2100 — لا تُقاصّ بالالتزام.
         self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
-        # الالتزام: الرسم ٥٠٠ مدين (سيُرسمل) مقابل غير مدفوع ١٠٥٠ دائن
-        # (٥٠ رسم + ١٠٠٠ ضريبة) ← صافي ٥٥٠ دائنًا قبل الاستلام.
-        self.assertEqual(_balances(self.company, "2120"), Decimal("-550.00"))
+        # الرسم لا يلمس 2120 وقت البيان: مدين على الحساب العابر 6100 (يُقاصّه
+        # الاستلام)، والالتزام على 2120 هو غير المدفوع فقط: ٥٠ رسم + ١٠٠٠ ضريبة.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-1050.00"))
+        self.assertEqual(_balances(self.company, "6100"), Decimal("500.00"))
         # لا شيء على 5990: الرسم لا يُرحَّل مصروفًا ثم يُرسمل مرة أخرى.
         self.assertEqual(_balances(self.company, "5990"), Decimal("0.00"))
 
@@ -255,6 +256,8 @@ class CustomsTests(TradeBase):
         receive_shipment(shipment.pk, company=self.company, actor=self.admin)
         self.assertEqual(_balances(self.company, "2120"), Decimal("-1050.00"))
         self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
+        # الحساب العابر صفر بعد الاستلام — الرسم انتقل للمخزون مرة واحدة.
+        self.assertEqual(_balances(self.company, "6100"), Decimal("0.00"))
 
     def test_fully_paid_declaration_leaves_no_liability_after_receipt(self):
         shipment = self.make_shipment()
@@ -268,8 +271,10 @@ class CustomsTests(TradeBase):
 
         receive_shipment(shipment.pk, company=self.company, actor=self.admin)
 
-        # بعد الاستلام: الرسم كله رسمل داخل المخزون ولا يبقى التزام جمركي.
+        # بعد الاستلام: الرسم كله رسمل داخل المخزون ولا يبقى التزام جمركي،
+        # والحساب العابر يُقاصّ فيرجع صفرًا.
         self.assertEqual(_balances(self.company, "2120"), Decimal("0.00"))
+        self.assertEqual(_balances(self.company, "6100"), Decimal("0.00"))
 
     def test_unpaid_declaration_posts_no_cash_and_full_liability(self):
         shipment = self.make_shipment()
@@ -281,10 +286,36 @@ class CustomsTests(TradeBase):
 
         # لا نقد خرج: الرصيد الافتتاحي كما هو.
         self.assertEqual(_balances(self.company, "1000"), Decimal("100000.00"))
-        # الرسم ٥٠٠ مدين مقابل غير مدفوع ١٥٠٠ دائن (٥٠٠ رسم + ١٠٠٠ ضريبة).
-        self.assertEqual(_balances(self.company, "2120"), Decimal("-1000.00"))
+        # الالتزام على 2120: غير مدفوع ١٥٠٠ (٥٠٠ رسم + ١٠٠٠ ضريبة) — والرسم
+        # مدين على الحساب العابر 6100 لا على 2120.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-1500.00"))
+        self.assertEqual(_balances(self.company, "6100"), Decimal("500.00"))
         # ضريبة المدخلات كاملة مدينًا على 2100.
         self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
+
+    def test_duty_is_posted_to_2120_once_across_declaration_and_receipt(self):
+        """الرسم على 2120 مرة واحدة: كان يُدائن وقت البيان ووقت الاستلام معًا،
+        فيتضاعف المستحق على المخلص بضعف الرسم."""
+        shipment = self.make_shipment()
+        declaration = self._declaration(shipment, duty="500", paid="0", vat="0")
+        post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
+
+        # بعد البيان: التزام ٥٠٠ فقط، والحساب العابر شايل الرسم.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-500.00"))
+        self.assertEqual(_balances(self.company, "6100"), Decimal("500.00"))
+
+        shipment = receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+
+        # بعد الاستلام: المخزون شايل ٥٠٠، والالتزام ٥٠٠ كما هو (مش ١٠٠٠)،
+        # والحساب العابر صفر.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-500.00"))
+        self.assertEqual(_balances(self.company, "6100"), Decimal("0.00"))
+        self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("50500.00"))
+        entry = shipment.journal_entry
+        self.assertEqual(
+            entry.lines.aggregate(total=Sum("debit"))["total"],
+            entry.lines.aggregate(total=Sum("credit"))["total"],
+        )
 
     def test_paid_above_assessed_is_refused(self):
         shipment = self.make_shipment()

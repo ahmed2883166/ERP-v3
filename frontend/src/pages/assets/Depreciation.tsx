@@ -7,7 +7,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -134,7 +134,7 @@ export default function DepreciationPage() {
                 <thead>
                   <tr>
                     <th>الأصل</th>
-                    <th>المبلغ</th>
+                    <th className="num">المبلغ</th>
                     <th>القيد</th>
                   </tr>
                 </thead>
@@ -179,7 +179,7 @@ export default function DepreciationPage() {
                   <th>الأصل</th>
                   <th>المكوّن</th>
                   <th>التاريخ</th>
-                  <th>المبلغ</th>
+                  <th className="num">المبلغ</th>
                   <th>جزئي</th>
                   <th>القيد</th>
                 </tr>
@@ -191,7 +191,7 @@ export default function DepreciationPage() {
                     <td>{d.component_code ?? "الجزء الأساسي"}</td>
                     <td className="nowrap">{fmtDateDMY(d.period_date)}</td>
                     <td className="num">{fmtMoney(d.amount)}</td>
-                    <td>{d.is_partial ? "نعم" : "لا"}</td>
+                    <td>{d.is_partial ? <StatusBadge tone="amber">جزئي</StatusBadge> : <StatusBadge tone="green">كامل</StatusBadge>}</td>
                     <td>{d.journal_number ?? "—"}</td>
                   </tr>
                 ))}

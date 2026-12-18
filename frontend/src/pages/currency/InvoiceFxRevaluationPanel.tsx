@@ -3,7 +3,7 @@
 // يُحسب الفرق مرتين. المنسّق يركّب هذا المكوّن في صفحة العملات.
 import { useState } from "react";
 import { apiGet, apiPost, fmtMoney } from "../../api";
-import { Card, ErrorBox } from "../../components/ui";
+import { Card, ErrorBox, StatusBadge } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
@@ -142,11 +142,15 @@ export function InvoiceFxRevaluationPanel({
           <DateInput value={date} onChange={setDate} />
         </label>
         <div className="form-actions">
-          <button className="btn" type="button" disabled={!currency || busy} onClick={loadPreview}>معاينة</button>
+          <Button plain className="btn" type="button" disabled={!currency || busy} onClick={loadPreview}>
+            معاينة
+          </Button>
           <Button variant="primary" type="button" disabled={!currency || !canManage || busy} onClick={post}>
             ترحيل فروق الفواتير
           </Button>
-          <button className="btn" type="button" disabled={busy} onClick={loadRows}>السجل</button>
+          <Button plain className="btn" type="button" disabled={busy} onClick={loadRows}>
+            السجل
+          </Button>
         </div>
       </div>
       {error && <ErrorBox message={error} />}
@@ -181,19 +185,23 @@ export function InvoiceFxRevaluationPanel({
       {rows.length > 0 && (
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الفرق</th><th>التراكمي</th><th>القيد</th><th>الحالة</th><th /></tr></thead>
+            <thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الفرق</th><th>التراكمي</th><th>القيد</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id}>
                   <td>{r.invoice_kind === "SALES" ? "بيع" : "شراء"} {r.invoice_number}</td>
                   <td className="nowrap">{fmtDateDMY(r.as_of_date)}</td><td className="num">{fmtMoney(r.difference)}</td>
                   <td className="num">{fmtMoney(r.cumulative_difference)}</td><td>{r.journal_number ?? "—"}</td>
-                  <td>{r.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
+                  <td>
+                    <StatusBadge tone={r.status === "POSTED" ? "blue" : "grey"}>
+                      {r.status === "POSTED" ? "مرحّلة" : "معكوسة"}
+                    </StatusBadge>
+                  </td>
                   <td>
                     {r.status === "POSTED" && (
-                      <button className="btn btn-ghost" type="button" disabled={!canManage || busy} onClick={() => reverse(r.id)}>
+                      <Button plain className="btn btn-ghost" type="button" disabled={!canManage || busy} onClick={() => reverse(r.id)}>
                         عكس
-                      </button>
+                      </Button>
                     )}
                   </td>
                 </tr>

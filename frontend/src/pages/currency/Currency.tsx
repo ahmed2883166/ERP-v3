@@ -268,7 +268,7 @@ export function CurrencyPage() {
                   <th>العملة</th>
                   <th>ساري من</th>
                   <th>السعر</th>
-                  {canManage && <th />}
+                  {canManage && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -281,13 +281,14 @@ export function CurrencyPage() {
                     <td className="num">{r.rate}</td>
                     {canManage && (
                       <td>
-                        <button
+                        <Button
+                          plain
                           className="btn btn-ghost"
                           type="button"
                           onClick={() => removeRate(r.id)}
                         >
                           حذف
-                        </button>
+                        </Button>
                       </td>
                     )}
                   </tr>
@@ -357,7 +358,7 @@ export function CurrencyPage() {
                         <td>
                           {d.account_code} — {d.account_name}
                         </td>
-                        <td>
+                        <td className="num">
                           {d.balance_fc} {preview.currency}
                         </td>
                         <td className="num">{fmtMoney(d.balance_base)}</td>
@@ -370,7 +371,7 @@ export function CurrencyPage() {
                         <strong>الإجمالي</strong>
                       </td>
                       <td colSpan={3}>—</td>
-                      <td>
+                      <td className="num">
                         <strong>{fmtMoney(preview.total_difference)}</strong>
                       </td>
                     </tr>

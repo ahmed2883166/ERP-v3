@@ -80,21 +80,21 @@ export default function AnnualLedgerPage() {
             </table></div>
             <h3 className="card-subtitle">المرتبات الشهرية</h3>
             <div className="table-wrap"><table className="table">
-              <thead><tr><th>الفترة</th><th>الأساسي</th><th>الاستحقاقات</th><th>الاستقطاعات</th><th>الصافي</th><th>تكلفة الشركة</th></tr></thead>
+              <thead><tr><th>الفترة</th><th className="num">الأساسي</th><th className="num">الاستحقاقات</th><th className="num">الاستقطاعات</th><th className="num">الصافي</th><th className="num">تكلفة الشركة</th></tr></thead>
               <tbody>
                 {data.monthly_payroll.map((m, i) => (
                   <tr key={i}>
                     <td>{m.period_start} — {m.period_end}</td><td className="num">{fmtMoney(m.basic_salary)}</td>
                     <td className="num">{fmtMoney(m.earnings)}</td><td className="num">{fmtMoney(m.deductions)}</td>
-                    <td><strong>{fmtMoney(m.net)}</strong></td><td className="num">{fmtMoney(m.company_cost)}</td>
+                    <td className="num"><strong>{fmtMoney(m.net)}</strong></td><td className="num">{fmtMoney(m.company_cost)}</td>
                   </tr>
                 ))}
                 <tr>
                   <td><strong>الإجمالي</strong></td><td></td>
-                  <td><strong>{fmtMoney(data.payroll_totals.earnings)}</strong></td>
-                  <td><strong>{fmtMoney(data.payroll_totals.deductions)}</strong></td>
-                  <td><strong>{fmtMoney(data.payroll_totals.net)}</strong></td>
-                  <td><strong>{fmtMoney(data.payroll_totals.company_cost)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(data.payroll_totals.earnings)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(data.payroll_totals.deductions)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(data.payroll_totals.net)}</strong></td>
+                  <td className="num"><strong>{fmtMoney(data.payroll_totals.company_cost)}</strong></td>
                 </tr>
               </tbody>
             </table></div>
@@ -119,7 +119,7 @@ export default function AnnualLedgerPage() {
             <p className="muted">مسدد خلال السنة: {fmtMoney(data.loan_repayments_total)} — إجمالي المتبقي: {fmtMoney(data.loans_outstanding_total)}</p>
             <h3 className="card-subtitle">المكافآت (الإجمالي {fmtMoney(data.bonuses_total)})</h3>
             <div className="table-wrap"><table className="table">
-              <thead><tr><th>التاريخ</th><th>المبلغ</th><th>السبب</th></tr></thead>
+              <thead><tr><th>التاريخ</th><th className="num">المبلغ</th><th>السبب</th></tr></thead>
               <tbody>
                 {data.bonuses.map((b, i) => (
                   <tr key={i}><td className="nowrap">{fmtDateDMY(b.date)}</td><td className="num">{fmtMoney(b.amount)}</td><td>{b.reason}</td></tr>

@@ -581,14 +581,18 @@ def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decima
         "id", "net_payable", "status", "offset_settled_at"
     )
     for prior_return in prior:
-        # مقاصة قررها المحاسب قبل نهاية الفترة: استهلكت الرصيد الدائن في
-        # الشهر نفسه، فلا يُستبعد الالتزام (قاعدة قائمة قبل هذا الإصلاح،
-        # ومراجعتها في ورقة المقاصة المنفصلة).
-        if (
-            prior_return.status == VatReturn.Status.OFFSET
-            and prior_return.offset_settled_at is not None
-            and prior_return.offset_settled_at.date() <= period_end
-        ):
+        # إقرار أُقفل مقابل رصيد دائن (OFFSET): لا مستحق عليه بعد الآن،
+        # فلا يُحتسب في الافتتاحي **مهما تأخر قرار المقاصة**.
+        #
+        # كان الشرط يتطلب أن يكون قرار المقاصة داخل الفترة نفسها
+        # (offset_settled_at <= period_end): فإقرار يناير المقفل في مارس
+        # بعد إنشاء إقرار فبراير كان يُحتسب مستحقًا كاملًا في افتتاحي
+        # مارس، بينما إقرار فبراير سبق أن استهلك الرصيد الدائن نفسه في
+        # صافي سالب — فيُخصم الرصيد مرتين: صافي فبراير −1,400 ومارس صفر،
+        # ومجموع الإقرارات لا يساوي رصيد 2100 (يبقى 1,400 بلا إقرار
+        # يطالب به). المقاصة تُقفل الالتزام نهائيًا (لا رجوع من OFFSET)،
+        # فاستبعاده من الافتتاحي هو الصحيح في أي تاريخ قُرر فيه.
+        if prior_return.status == VatReturn.Status.OFFSET:
             continue
         paid_before = VatReturnPayment.objects.filter(
             vat_return=prior_return,
@@ -1880,7 +1884,16 @@ def pay_wht_settlement(
     if amount <= 0:
         raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
     payment_date = _parse_settlement_date(payment_date)
+    # تاريخ سداد مستقبلي يُخرج نقدًا لتاريخ لم يأتِ، وسداد قبل نهاية فترة
+    # الخصم يجعل 2130 مدينًا قبل وجود الالتزام (خصم الشهر لم يُقفل بعد).
+    if payment_date > timezone.localdate():
+        raise ValueError("تاريخ السداد لا يمكن أن يكون في المستقبل.")
     locked = WhtSettlement.objects.select_for_update().get(pk=settlement.pk)
+    if payment_date < locked.period_end:
+        raise ValueError(
+            f"تاريخ السداد ({payment_date}) يسبق نهاية فترة الخصم ({locked.period_end}) — "
+            "الخصم يُسدَّد بعد انتهاء فترته لا قبلها."
+        )
     if locked.status == WhtSettlement.Status.PAID:
         raise ValueError("هذا المستند مسدد بالكامل.")
     paid = wht_settlement_paid_total(locked)

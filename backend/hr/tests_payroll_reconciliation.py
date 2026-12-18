@@ -12,6 +12,7 @@ from django.test import override_settings
 from decimal import Decimal
 
 from accounting.services import get_account, trial_balance
+from core.services import create_fiscal_year
 from hr.models import (
     AttendanceRecord,
     EmployeeComponent,
@@ -28,6 +29,13 @@ AS_OF = datetime.date(2027, 12, 31)
 
 @override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class PayrollReconciliationTests(HrTestBase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        # السلفة تُصرف في ديسمبر: أول قسط يستحق بعد شهر من الصرف (بند 18/12
+        # M-050)، فيقع 2027-01-05 داخل دورة يناير التي يطابقها الاختبار.
+        create_fiscal_year(cls.company, 2026)
+
     def _gl(self, code):
         tb = trial_balance(self.company, date_to=AS_OF)
         for row in tb["rows"]:
@@ -76,20 +84,28 @@ class PayrollReconciliationTests(HrTestBase):
             overtime_hours=Decimal("1"),
             friday_worked=True,
         )
-        # سلفة 6,000 على 6 أقساط × 1,000 — أول قسط مستحق في يناير.
+        # سلفة 6,000 على 6 أقساط × 1,000 — تُصرف 2026-12-05، فأول قسط
+        # مستحق 2027-01-05 (بعد شهر من الصرف) داخل دورة يناير.
         loan = EmployeeLoan.objects.create(
             employee=emp,
             company=self.company,
             reference="L-REC",
-            issue_date=datetime.date(2027, 1, 5),
+            issue_date=datetime.date(2026, 12, 5),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("6000"),
         )
-        # تاريخ الصرف = تاريخ الإصدار: القاعدة تمنع الصرف قبله، والجدول
-        # والأقساط تبقى على نفس الخط الزمني (أول قسط في يناير).
-        disburse_loan(loan, self.cash, actor=self.user, disbursement_date=loan.issue_date)
+        # تاريخ الصرف = تاريخ الإصدار: القاعدة تمنع الصرف قبله، والأقساط
+        # تبدأ بعد شهر من الصرف (أول قسط 2027-01-05).
+        # الصرف يسبق تمويل الصندوق (المؤرخ 2027-01-01)، فيُسمح برصيد سالب مؤقت.
+        disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            disbursement_date=loan.issue_date,
+            confirm_negative_treasury=True,
+        )
         self.assertEqual(self._gl("1150"), Decimal("6000.00"))
 
         cycle_id = self._cycle()

@@ -13,6 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db.models import Sum
 
 from accounting.models import ChartOfAccount, JournalLine
+from core.services import create_fiscal_year
 from hr.models import (
     EmployeeLoan,
     RecruitmentCandidate,
@@ -278,12 +279,19 @@ class DisbursedLoanLockTests(HrTestBase):
 class MissedInstallmentCarryTests(HrTestBase):
     """HR-05: قسط في شهر إجازة بدون راتب كان يُسقط ولا يُحمَّل على دورة تالية."""
 
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        # أول قسط يستحق بعد شهر من الصرف (بند 18/12 M-050)، فالسلفة تُصرف في
+        # ديسمبر حتى يستحق قسطها الأول 2027-01-01 داخل الدورة الأولى.
+        create_fiscal_year(cls.company, 2026)
+
     def _loan(self, employee):
         loan = EmployeeLoan.objects.create(
             employee=employee,
             company=self.company,
             reference="L-CARRY",
-            issue_date=datetime.date(2027, 1, 1),
+            issue_date=datetime.date(2026, 12, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
@@ -293,7 +301,7 @@ class MissedInstallmentCarryTests(HrTestBase):
             loan,
             self.cash,
             actor=self.user,
-            disbursement_date=datetime.date(2027, 1, 1),
+            disbursement_date=datetime.date(2026, 12, 1),
             confirm_negative_treasury=True,
         )
         return loan

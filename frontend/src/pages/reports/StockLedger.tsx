@@ -45,6 +45,10 @@ interface Mismatch {
 interface ValuationRow {
   product_id: number;
   product_name: string;
+  branch_id: number | null;
+  branch_name: string;
+  warehouse_id: number | null;
+  warehouse_name: string;
   quantity: string;
   cost_value: string;
   nrv_per_unit: string | null;
@@ -311,6 +315,7 @@ export function StockLedgerPage() {
               <thead>
                 <tr>
                   <th>الصنف</th>
+                  <th>المخزن</th>
                   <th className="num">الكمية</th>
                   <th className="num">تكلفة الرصيد</th>
                   <th className="num">NRV للوحدة</th>
@@ -321,8 +326,9 @@ export function StockLedgerPage() {
               </thead>
               <tbody>
                 {valuation.map((row) => (
-                  <tr key={row.product_id}>
+                  <tr key={`${row.product_id}-${row.warehouse_id ?? 0}`}>
                     <td>{row.product_name}</td>
+                    <td>{row.warehouse_name || "—"}</td>
                     <td className="num">{fmtQty(row.quantity)}</td>
                     <td className="num">{fmtMoney(row.cost_value)}</td>
                     <td className="num">{row.nrv_per_unit ? fmtMoney(row.nrv_per_unit) : "—"}</td>
@@ -411,6 +417,7 @@ export function StockLedgerPage() {
                     title: "التقييم: تكلفة الرصيد مقابل صافي القيمة البيعية",
                     columns: [
                       "الصنف",
+                      "المخزن",
                       "الكمية",
                       "تكلفة الرصيد",
                       "NRV للوحدة",
@@ -420,6 +427,7 @@ export function StockLedgerPage() {
                     ],
                     rows: valuation.map((row) => [
                       row.product_name,
+                      row.warehouse_name || "—",
                       fmtQty(row.quantity),
                       fmtMoney(row.cost_value),
                       row.nrv_per_unit ? fmtMoney(row.nrv_per_unit) : "—",
@@ -431,7 +439,7 @@ export function StockLedgerPage() {
                           ? "التكلفة أعلى من NRV"
                           : "مطابق أو أقل",
                     ]),
-                    numericFrom: 1,
+                    numericFrom: 2,
                   },
                 ]
               : []),

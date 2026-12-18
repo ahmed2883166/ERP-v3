@@ -1996,13 +1996,16 @@ def stock_ledger(
     (كمية وقيمة الحركة كما سُجّلت) وتُضاف تخفيضات NRV المؤرخة بعده، فيظهر
     رصيد الفترة السابقة وقيمته كما كانا حينها. بلا date_to لا شيء يُعكس.
 
-    التقييم: تكلفة الرصيد من الطبقات مقابل NRV من آخر تقييم مرحّل لكل صنف —
-    تُجلب كل التقييمات في استعلام واحد ثم يُختار الأحدث لكل صنف في الذاكرة،
-    فلا استعلام لكل حساب. تقييم مؤرخ بعد date_to لا يُقرأ.
+    التقييم: تكلفة الرصيد من الطبقات مقابل NRV من آخر تقييم مرحّل لكل
+    (صنف، مخزن) — تُجلب كل التقييمات في استعلام واحد ثم يُختار الأحدث لكل
+    صف في الذاكرة، فلا استعلام لكل حساب. تقييم مخزن يخص مخزنه (أو فرعه إن
+    كان تقييمًا شاملًا بمخزن فارغ) ولا يُطبّق على مخزن آخر. تقييم مؤرخ بعد
+    date_to لا يُقرأ.
     """
     from django.db.models import F, Q, Sum
     from django.db.models.functions import Coalesce
 
+    from core.models import Branch
     from retail.models import InventoryValuationAssessment, StockCostLayer, StockMovement
     from warehouses.models import Warehouse
 
@@ -2021,6 +2024,17 @@ def stock_ledger(
         if warehouse is not None:
             queryset = queryset.filter(warehouse=warehouse)
         return queryset
+
+    def _nrv_in_scope(queryset):
+        """تقييمات NRV الواقعة في نطاق المخزن المطلوب.
+
+        تقييم بمخزن محدد يخص مخزنه وحده، وتقييم بمخزن فارغ يخص كل
+        مخازن فرعه. فلترة `warehouse=...` وحدها كانت تُسقط التقييم
+        الشامل للفرع، فيُقرأ رصيد المخزن بعد التخفيض بلا استعادة.
+        """
+        if warehouse is None:
+            return queryset
+        return queryset.filter(Q(warehouse=warehouse) | Q(warehouse__isnull=True, branch_id=warehouse.branch_id))
 
     # تاريخ الحركة الفعلي (تاريخ المستند) لا تاريخ الترحيل: مستند مؤرخ في
     # الماضي رُحّل متأخرًا يظهر في فترته هو، والترتيب والرصيد الجاري عليه.
@@ -2045,7 +2059,14 @@ def stock_ledger(
     # تاريخ التقرير. بلا date_to (التقرير حتى اليوم) لا شيء يُعكس.
     movement_value_expr = F("quantity") * F("unit_cost")
     after_totals = {}
-    nrv_after_by_product = {}
+    # تخفيضات NRV المؤرخة بعد تاريخ التقرير (والمعكوسة بعده)، لكل
+    # (صنف، مخزن) على حدة، وللتقييم الشامل للفرع (مخزن فارغ) على حدة.
+    # تجميعها على مستوى الصنف كان يجعل تخفيض مخزن واحد يُضاف مرة لكل
+    # مخزن فيه الصنف، فتزيد قيمة تاريخ التقرير بلا سبب.
+    nrv_after_by_key = {}
+    nrv_after_by_branch = {}
+    # مخزن ← فرعه: التقييم الشامل (مخزن فارغ) يخص مخازن فرعه وحده.
+    warehouse_branch = dict(Warehouse.objects.filter(company=company).values_list("id", "branch_id"))
     if date_to is not None:
         after = movements.filter(ledger_date__gt=date_to)
         for row in after.values("product_id", "warehouse_id").annotate(
@@ -2058,35 +2079,59 @@ def stock_ledger(
             )
         # تخفيضات NRV بعد تاريخ التقرير خُفّضت بها طبقات/متوسطات الآن:
         # تُضاف قيمتها مرة أخرى ليظهر تقييم تاريخ التقرير كما كان.
-        nrv_after_scope = InventoryValuationAssessment.objects.filter(
-            company=company,
-            status=InventoryValuationAssessment.Status.POSTED,
-            assessment_date__gt=date_to,
+        nrv_after_scope = _nrv_in_scope(
+            InventoryValuationAssessment.objects.filter(
+                company=company,
+                status=InventoryValuationAssessment.Status.POSTED,
+                assessment_date__gt=date_to,
+            )
         )
-        if warehouse is not None:
-            nrv_after_scope = nrv_after_scope.filter(warehouse=warehouse)
-        for row in nrv_after_scope.values("product_id").annotate(
+        for row in nrv_after_scope.values("product_id", "warehouse_id", "branch_id").annotate(
             total=Coalesce(Sum("adjustment_amount"), Decimal("0"))
         ):
-            nrv_after_by_product[row["product_id"]] = row["total"] or Decimal("0")
+            amount = row["total"] or Decimal("0")
+            if row["warehouse_id"] is None:
+                key = (row["branch_id"], row["product_id"])
+                nrv_after_by_branch[key] = nrv_after_by_branch.get(key, Decimal("0")) + amount
+            else:
+                key = (row["product_id"], row["warehouse_id"])
+                nrv_after_by_key[key] = nrv_after_by_key.get(key, Decimal("0")) + amount
         # تقييم كان ساريًا في تاريخ التقرير ثم عُكس بعده: الطبقات اليوم
         # رُدَّت بقيمته، فتظهر قيمة تاريخ التقرير أعلى من حقيقتها بقيمة
         # تخفيضه — تُخصم مرة أخرى ليُقرأ الرصيد كما كان حينها.
-        nrv_reversed_after = InventoryValuationAssessment.objects.filter(
-            company=company,
-            status=InventoryValuationAssessment.Status.REVERSED,
-            assessment_date__lte=date_to,
-            reversal_journal_entry__entry_date__gt=date_to,
+        nrv_reversed_after = _nrv_in_scope(
+            InventoryValuationAssessment.objects.filter(
+                company=company,
+                status=InventoryValuationAssessment.Status.REVERSED,
+                assessment_date__lte=date_to,
+                reversal_journal_entry__entry_date__gt=date_to,
+            )
         )
-        if warehouse is not None:
-            nrv_reversed_after = nrv_reversed_after.filter(warehouse=warehouse)
-        for row in nrv_reversed_after.values("product_id").annotate(
+        for row in nrv_reversed_after.values("product_id", "warehouse_id", "branch_id").annotate(
             total=Coalesce(Sum("adjustment_amount"), Decimal("0"))
         ):
-            product_id = row["product_id"]
-            nrv_after_by_product[product_id] = nrv_after_by_product.get(product_id, Decimal("0")) - (
-                row["total"] or Decimal("0")
+            amount = row["total"] or Decimal("0")
+            if row["warehouse_id"] is None:
+                key = (row["branch_id"], row["product_id"])
+                nrv_after_by_branch[key] = nrv_after_by_branch.get(key, Decimal("0")) - amount
+            else:
+                key = (row["product_id"], row["warehouse_id"])
+                nrv_after_by_key[key] = nrv_after_by_key.get(key, Decimal("0")) - amount
+
+    def _nrv_restore(product_id, warehouse_id):
+        """مبلغ تخفيض NRV المؤرخ بعد تاريخ التقرير الذي يخص صف (صنف، مخزن).
+
+        يخصه تقييم مخزنه نفسه، والتقييم الشامل لفرع مخزنه (مخزن فارغ).
+        تقييم مخزن آخر لا يخصه ولا يُضاف إليه. صف بلا مخزن (رصيد قديم)
+        يُقرأ على مستوى الشركة، فيأخذ التقييمات الشاملة لكل الفروع.
+        """
+        total = nrv_after_by_key.get((product_id, warehouse_id), Decimal("0"))
+        if warehouse_id is None:
+            return total + sum(
+                (amount for (branch_id, pid), amount in nrv_after_by_branch.items() if pid == product_id),
+                Decimal("0"),
             )
+        return total + nrv_after_by_branch.get((warehouse_branch.get(warehouse_id), product_id), Decimal("0"))
 
     totals = period.aggregate(
         count=Coalesce(Sum("quantity", filter=Q(quantity__gte=0)), Decimal("0")),
@@ -2220,7 +2265,7 @@ def stock_ledger(
         method = _cost_method(product_id)
         # عكس حركات ما بعد تاريخ التقرير: الرصيد الآن ناقص صافي حركة ما بعده.
         net_quantity, net_value = after_totals.get(key, (Decimal("0"), Decimal("0")))
-        nrv_restore = nrv_after_by_product.get(product_id, Decimal("0"))
+        nrv_restore = _nrv_restore(product_id, warehouse_id)
         if method == "FIFO":
             quantity, value = layer_totals.get(key, (Decimal("0"), Decimal("0")))
             balance_totals[key] = (quantity - net_quantity, value - net_value + nrv_restore)
@@ -2272,16 +2317,17 @@ def stock_ledger(
             )
 
     valuation = []
-    per_product = {}
-    for (product_id, _warehouse_id), (quantity, value) in balance_totals.items():
-        qty, cost = per_product.get(product_id, (Decimal("0"), Decimal("0")))
-        per_product[product_id] = (qty + quantity, cost + value)
-    # أحدث تقييم مرحّل لكل صنف — استعلام واحد ثم اختيار الأحدث في الذاكرة.
+    balance_product_ids = {product_id for product_id, _warehouse_id in balance_totals}
+    # أحدث تقييم مرحّل لكل (صنف، مخزن)، ولكل تقييم شامل للفرع (مخزن
+    # فارغ) على حدة — استعلام واحد ثم اختيار الأحدث في الذاكرة.
+    # تجميعه على مستوى الصنف كان يختار تقييم مخزن واحد ويطبّقه على
+    # كل مخازن الصنف.
     posted = InventoryValuationAssessment.Status.POSTED
     reversed_status = InventoryValuationAssessment.Status.REVERSED
-    assessment_scope = InventoryValuationAssessment.objects.filter(company=company, product_id__in=list(per_product))
-    if warehouse is not None:
-        assessment_scope = assessment_scope.filter(warehouse=warehouse)
+    assessment_scope = InventoryValuationAssessment.objects.filter(
+        company=company, product_id__in=list(balance_product_ids)
+    )
+    assessment_scope = _nrv_in_scope(assessment_scope)
     if date_to is not None:
         # ما كان ساريًا في تاريخ التقرير: المرحّل، أو المعكوس بعد ذلك
         # التاريخ — تخفيض كان قائمًا حينها ثم رُدَّ لاحقًا لا يختفي من
@@ -2297,19 +2343,56 @@ def stock_ledger(
         )
     else:
         assessment_scope = assessment_scope.filter(status=posted)
-    latest_assessments = {}
+    latest_by_warehouse = {}
+    latest_by_branch = {}
     for row in assessment_scope.order_by("product_id", "-assessment_date", "-pk").values(
-        "product_id", "nrv_per_unit", "assessment_date"
+        "pk", "product_id", "warehouse_id", "branch_id", "nrv_per_unit", "assessment_date"
     ):
-        latest_assessments.setdefault(row["product_id"], row)
-    for product_id, (quantity, cost_value) in sorted(per_product.items()):
-        assessment = latest_assessments.get(product_id)
+        if row["warehouse_id"] is None:
+            latest_by_branch.setdefault((row["branch_id"], row["product_id"]), row)
+        else:
+            latest_by_warehouse.setdefault((row["product_id"], row["warehouse_id"]), row)
+
+    def _applicable_assessment(product_id, warehouse_id):
+        """التقييم الساري على صف (صنف، مخزن): الأحدث بين تقييم المخزن
+        نفسه والتقييم الشامل لفرعه (مخزن فارغ). تقييم مخزن آخر لا ينطبق
+        عليه ولو كان هو الأحدث للصنف.
+        """
+        candidates = []
+        exact = latest_by_warehouse.get((product_id, warehouse_id))
+        if exact is not None:
+            candidates.append(exact)
+        if warehouse_id is None:
+            candidates.extend(row for (branch_id, pid), row in latest_by_branch.items() if pid == product_id)
+        else:
+            branch_wide = latest_by_branch.get((warehouse_branch.get(warehouse_id), product_id))
+            if branch_wide is not None:
+                candidates.append(branch_wide)
+        if not candidates:
+            return None
+        return max(candidates, key=lambda row: (row["assessment_date"], row["pk"]))
+
+    branch_names = dict(Branch.objects.filter(company=company).values_list("id", "name"))
+    for (product_id, warehouse_id), (quantity, cost_value) in sorted(
+        balance_totals.items(),
+        key=lambda item: (
+            product_names.get(item[0][0], ""),
+            warehouse_names.get(item[0][1], "") or "",
+            item[0][1] or 0,
+        ),
+    ):
+        assessment = _applicable_assessment(product_id, warehouse_id)
         nrv_per_unit = assessment["nrv_per_unit"] if assessment else None
         nrv_value = (quantity * nrv_per_unit).quantize(Decimal("0.01")) if nrv_per_unit is not None else None
+        branch_id = warehouse_branch.get(warehouse_id)
         valuation.append(
             {
                 "product_id": product_id,
                 "product_name": product_names.get(product_id, ""),
+                "branch_id": branch_id,
+                "branch_name": branch_names.get(branch_id, ""),
+                "warehouse_id": warehouse_id,
+                "warehouse_name": warehouse_names.get(warehouse_id, ""),
                 "quantity": str(quantity),
                 "cost_value": str(cost_value.quantize(Decimal("0.01"))),
                 "nrv_per_unit": str(nrv_per_unit) if nrv_per_unit is not None else None,

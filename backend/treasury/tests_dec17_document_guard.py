@@ -13,7 +13,8 @@ from hr.models import EmployeeLoan
 from hr.services import disburse_loan
 from hr.tests import HrTestBase
 
-from .services import reverse_treasury_transaction
+from .models import TreasuryTransaction
+from .services import post_treasury_transaction, reverse_treasury_transaction
 
 
 class DocumentOwnedReversalGuardTests(HrTestBase):
@@ -31,10 +32,24 @@ class DocumentOwnedReversalGuardTests(HrTestBase):
         )
 
     def test_employee_loan_transaction_cannot_be_reversed_from_treasury(self):
-        self._fund("100000")
+        # التمويل هنا بتاريخ ماضي مقصود: حارس «لا تاريخ مستقبلي» في صرف السلفة
+        # بيرفض أي صرف بعد النهارده، والتمويل المشترك (_fund) تاريخه 2027-01-01.
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal("100000"),
+            transaction_date=datetime.date(2026, 1, 1),
+            description="تمويل الصندوق",
+        )
         loan = self._loan()
         txn, _installments = disburse_loan(
-            loan, self.cash, actor=self.user, disbursement_date=datetime.date(2027, 1, 2)
+            # حارس التواريخ المستقبلية بيرفض الصرف بتاريخ لسه ما جاء؛
+            # الغرض هنا حارس العكس، فالتاريخ بقى في الماضي.
+            loan,
+            self.cash,
+            actor=self.user,
+            disbursement_date=datetime.date(2026, 1, 2),
         )
 
         with self.assertRaisesMessage(ValueError, "اعكس أو ألغِ المستند"):

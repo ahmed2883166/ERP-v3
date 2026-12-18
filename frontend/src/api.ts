@@ -1751,6 +1751,8 @@ export interface Quotation {
 }
 
 export interface SalesOrderLine extends QuotationLine {
+  // الكمية المفوترة من البند — المتبقي = quantity − invoiced_quantity.
+  invoiced_quantity?: number;
   delivered_quantity?: number;
   delivered_cost?: number;
   delivered_invoiced_quantity?: number;

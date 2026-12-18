@@ -158,8 +158,16 @@ class CancelShipmentWithPostedDeclarationTests(TradeBase):
             entry_date=datetime.date(2026, 11, 20),
             description="استحقاق مستقل",
             lines=[
-                {"account": get_or_create_account(self.company, "5990"), "debit": Decimal("100"), "credit": Decimal("0")},
-                {"account": get_or_create_account(self.company, "2120"), "debit": Decimal("0"), "credit": Decimal("100")},
+                {
+                    "account": get_or_create_account(self.company, "5990"),
+                    "debit": Decimal("100"),
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": get_or_create_account(self.company, "2120"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("100"),
+                },
             ],
             created_by=self.admin,
         )

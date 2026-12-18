@@ -322,7 +322,8 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
         shipment_id = CustomsDeclaration.objects.filter(pk=declaration_id).values_list("shipment_id", flat=True).first()
         if shipment_id is None:
             raise ValueError("البيان الجمركي غير موجود.")
-        shipment = _locked_shipment(shipment_id, company)
+        # القفل على الشحنة مقصود (يمنع الإلغاء المتوازي) — القيمة نفسها مش مستخدمة هنا.
+        _locked_shipment(shipment_id, company)
         declaration = (
             CustomsDeclaration.objects.select_for_update(of=("self",))
             .select_related("shipment")

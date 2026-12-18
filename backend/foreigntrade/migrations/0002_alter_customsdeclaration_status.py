@@ -4,15 +4,19 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('foreigntrade', '0001_initial'),
+        ("foreigntrade", "0001_initial"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='customsdeclaration',
-            name='status',
-            field=models.CharField(choices=[('DRAFT', 'مسودة'), ('POSTED', 'مرحّل'), ('REVERSED', 'معكوس')], default='DRAFT', max_length=12, verbose_name='الحالة'),
+            model_name="customsdeclaration",
+            name="status",
+            field=models.CharField(
+                choices=[("DRAFT", "مسودة"), ("POSTED", "مرحّل"), ("REVERSED", "معكوس")],
+                default="DRAFT",
+                max_length=12,
+                verbose_name="الحالة",
+            ),
         ),
     ]

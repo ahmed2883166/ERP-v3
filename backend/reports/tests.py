@@ -202,7 +202,9 @@ class ReportTests(TestCase):
         """L-034: افتتاحي ساريًا من ٢٠٠ يوم يقع في +90، لا شريحة جارية."""
         from accounting.models import JournalEntry
 
-        cust = create_customer_with_opening(company=self.company, name="عميل افتتاحي قديم", opening_balance=Decimal("5000"))
+        cust = create_customer_with_opening(
+            company=self.company, name="عميل افتتاحي قديم", opening_balance=Decimal("5000")
+        )
         old_date = self.today - datetime.timedelta(days=200)
         JournalEntry.objects.filter(source_type="customer_opening", source_id=str(cust.pk)).update(entry_date=old_date)
 

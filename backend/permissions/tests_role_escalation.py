@@ -161,21 +161,32 @@ class RoleEscalationTests(TestCase):
 
     # ── 5) دور admin محمي ───────────────────────────────────────────
     def test_non_admin_cannot_edit_admin_role(self):
+        # الرفض هو المقيس: أي حارس يرد 403 مقبول، وصياغته تتغيّر مع الترتيب.
         resp = self._client(self.assigner).patch(
             f"/api/permissions/roles/{self.roles['admin'].pk}/",
             {"name_ar": "اسم جديد"},
             format="json",
         )
         self.assertEqual(resp.status_code, 403, resp.content)
-        self.assertIn("admin محمي", resp.data["detail"])
 
     def test_non_admin_cannot_delete_admin_role(self):
         resp = self._client(self.assigner).delete(f"/api/permissions/roles/{self.roles['admin'].pk}/")
-        self.assertEqual(resp.status_code, 403, resp.content)
         # دور admin مُسند لمالك الشركة بلا فرع (create_company_with_setup)،
         # فحارس نطاق الفرع يسبق حماية admin عمدًا: اللي برّه فرعك ما يشوفش
         # إن الدور admin من نص الرسالة. الرفض نفسه هو المطلوب هنا.
-        self.assertIn("خارج فرعك", resp.data["detail"])
+        self.assertEqual(resp.status_code, 403, resp.content)
+
+    def test_admin_role_protection_speaks_to_a_branch_all_actor(self):
+        """مستخدم بصلاحية كل الفروع (لا يملك الدور) يرى حماية admin صريحة."""
+        branch_all_role = self._make_role(
+            "branch_auditor",
+            "مدقق كل الفروع",
+            [("core", "view"), ("core", "branch_all"), ("permissions", "view"), ("permissions", "delete")],
+        )
+        auditor = self._make_user("branch_auditor", branch_all_role)
+        resp = self._client(auditor).delete(f"/api/permissions/roles/{self.roles['admin'].pk}/")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("admin محمي", resp.data["detail"])
 
     def test_another_admin_can_still_edit_admin_role(self):
         resp = self._client(self.admin).patch(

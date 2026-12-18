@@ -198,7 +198,7 @@ export default function AdjustmentsPage() {
                   <span className="line-total">
                     {sys == null ? "رصيد النظام: —" : `رصيد النظام: ${sys}`}
                     {diff != null && diff !== 0 && (
-                      <> — الفرق: <strong>{diff > 0 ? `+${diff}` : diff}</strong></>
+                      <>, الفرق: <strong><bdi dir="ltr">{diff > 0 ? `+${diff}` : diff}</bdi></strong></>
                     )}
                   </span>
                   <Button variant="outline-secondary" size="sm" type="button" onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== i))}

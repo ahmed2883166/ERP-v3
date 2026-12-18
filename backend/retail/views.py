@@ -743,6 +743,21 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             details={"total": str(invoice.total)},
         )
 
+    def destroy(self, request, *args, **kwargs):
+        invoice = self.get_object()
+        self.perform_destroy(invoice)
+        warning = getattr(invoice, "order_reservation_warning", None)
+        if warning:
+            return Response({"order_reservation_warning": warning})
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def _invoice_action_response(self, invoice):
+        data = self.get_serializer(invoice).data
+        warning = getattr(invoice, "order_reservation_warning", None)
+        if warning:
+            data["order_reservation_warning"] = warning
+        return Response(data)
+
     def perform_destroy(self, instance):
         # حذف المسودة يحرّر حجز كميات أمر البيع؛ غير المسودة تُرفض.
         try:
@@ -799,7 +814,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(self.get_serializer(invoice).data)
+        return self._invoice_action_response(invoice)
 
     @action(detail=True, methods=["post"], url_path="return-to-draft")
     def return_to_draft(self, request, pk=None):
@@ -871,7 +886,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             reverse_sales_invoice(invoice, created_by=request.user, reason=reason)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(self.get_serializer(invoice).data)
+        return self._invoice_action_response(invoice)
 
     @action(detail=True, methods=["post"], url_path="reverse-with-returns")
     def reverse_with_returns(self, request, pk=None):
@@ -883,7 +898,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             reverse_sales_invoice_and_returns(invoice, created_by=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(self.get_serializer(invoice).data)
+        return self._invoice_action_response(invoice)
 
     @action(detail=True, methods=["get"])
     def receipt(self, request, pk=None):
@@ -1228,11 +1243,18 @@ class SalesOrderViewSet(
         order = self.get_object()
         previous = order.status
         try:
+            payload = _validated(SalesOrderConvertSerializer, request)
+            quantities = None
+            # is not None لا truthiness: lines: [] طلب صريح بلا بنود
+            # يُرفض في الخدمة، ولا يسقط إلى «فوتر الأمر كله».
+            if payload.get("lines") is not None:
+                quantities = {row["line"]: row["quantity"] for row in payload["lines"]}
             invoice = convert_order_to_invoice(
                 order,
                 created_by=request.user,
-                invoice_date=_validated(SalesOrderConvertSerializer, request).get("invoice_date") or None,
+                invoice_date=payload.get("invoice_date") or None,
                 branch=self.get_active_branch(),
+                quantities=quantities,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

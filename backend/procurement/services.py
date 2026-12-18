@@ -406,7 +406,13 @@ def compute_landed_allocations(doc) -> list:
                 if stock_key in virtual_avg:
                     old_avg = virtual_avg[stock_key]
                 else:
-                    old_avg = stock.average_cost if stock is not None else Decimal("0")
+                    # متوسط الرصيد القديم غير المهيأ ليس صفرًا: محرك
+                    # التكلفة يقيّمه بسعر الشراء (_avg_unit_cost). القراءة
+                    # المباشرة كانت تحسب الزيادة على أساس صفر فتمحو قيمة
+                    # المخزون (١٠ × ١٠٠ تصير ١٠ × ٥ بعد إضافة ٥٠).
+                    from retail.costing import _avg_unit_cost
+
+                    old_avg = _avg_unit_cost(stock, product) if stock is not None else Decimal("0")
                 if stock is not None and stock.quantity > 0:
                     new_avg = ((stock.quantity * old_avg + unit_extra * remaining) / stock.quantity).quantize(
                         COST4, rounding=ROUND_HALF_UP
@@ -549,7 +555,10 @@ def post_landed_cost(doc, user=None):
             )
             if stock is not None:
                 stock.average_cost = alloc["new_unit_cost"]
-                stock.save(update_fields=["average_cost"])
+                # المتوسط بقى محسوبًا فعليًا: بلا العلم كان الرصيد يظل
+                # «غير مهيأ» فيعود محرك التكلفة لسعر الشراء ويتجاهل الزيادة.
+                stock.average_cost_initialized = True
+                stock.save(update_fields=["average_cost", "average_cost_initialized"])
         if alloc["batch_number"] and alloc["batch_unit_delta"]:
             from retail.tracking import adjust_batch_unit_cost
 

@@ -147,6 +147,8 @@ from .services import (
     reverse_payroll_payment,
     reverse_payroll_posting,
     send_cycle_to_review,
+    payroll_entity_dues,
+    settle_entity_liability,
     settle_payroll_liability,
 )
 
@@ -2467,6 +2469,22 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
                 cycle = PayrollCycle.objects.get(pk=cycle_id, company=company)
             except PayrollCycle.DoesNotExist:
                 raise DRFValidationError("الدورة غير موجودة.") from None
+        liability = (request.data.get("liability") or "net").strip()
+        if liability in ("tax", "insurance"):
+            # سداد الجهة: مستند مستقل بسقف مستحق الحساب (2110/2210).
+            settlement = settle_entity_liability(
+                company=company,
+                treasury_account=treasury_account,
+                liability=liability,
+                amount=Decimal(str(amount)),
+                settlement_date=settlement_date,
+                description=request.data.get("description") or "",
+                created_by=request.user,
+                branch=branch_from_request(request),
+            )
+            return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)
+        if liability != "net":
+            raise DRFValidationError("liability يجب أن تكون net أو tax أو insurance.")
         settlement = settle_payroll_liability(
             company=company,
             treasury_account=treasury_account,
@@ -2481,6 +2499,14 @@ class PayrollLiabilitySettlementViewSet(HrAuditMixin, BranchScopedMixin, Company
             self.get_serializer(settlement).data,
             status=status.HTTP_201_CREATED,
         )
+
+    @action(detail=False, methods=["get"])
+    def dues(self, request):
+        """مستحق الجهة لكل حساب على حدة (2110/2210) — للسقف المعروض في الشاشة."""
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        return Response(payroll_entity_dues(company, branch_from_request(request)))
 
     @_service_error
     @action(detail=True, methods=["post"])

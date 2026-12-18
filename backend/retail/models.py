@@ -1547,6 +1547,7 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1594,6 +1595,17 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         verbose_name="القيد",
         related_name="stock_adjustment",
     )
+    # مستند العكس المرتبط (M-089): العكس مستند مستقل برقمه وقيده،
+    # ويشير للأصل هنا فلا يُعكس الأصل مرتين.
+    reversal_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عكس التسوية",
+        related_name="reversals",
+    )
+    reversal_reason = models.CharField("سبب العكس", max_length=255, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1652,6 +1664,12 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uq_retail_stockadjustment_company_number",
+            ),
+            # تسوية واحدة تُعكس مرة واحدة — قيد قاعدة لا فحص خدمة فقط.
+            models.UniqueConstraint(
+                fields=["reversal_of"],
+                condition=models.Q(reversal_of__isnull=False),
+                name="uq_retail_stockadjustment_reversal_once",
             ),
         ]
         ordering = ["-adjustment_date", "-id"]
@@ -1736,6 +1754,21 @@ class StockAdjustmentLine(models.Model):
         verbose_name="التشغيلة",
         related_name="adjustment_lines",
     )
+
+    # المخزن الذي طُبِّق عليه الفرق فعلًا — يلزم لعكس الزيادة بدقة:
+    # مستند واحد قد يحمل سطرين لنفس الصنف في مخزنين، والمصدر وحده لا
+    # يفصل بينهما.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مخزن التطبيق",
+        related_name="adjustment_lines",
+    )
+    # تفصيل الشرائح المستهلَكة عند ترحيل بند العجز — يُستخدم في العكس
+    # الدقيق (M-089) فلا يرجع المخزون من أقدم طبقة.
+    consumed_breakdown = models.JSONField("تفصيل شرائح العجز", default=list, blank=True)
 
     class Meta:
         verbose_name = "بند تسوية مخزون"

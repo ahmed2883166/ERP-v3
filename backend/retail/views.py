@@ -1750,6 +1750,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "approve"),
+        "reverse": ("retail", "approve"),
     }
 
     def get_queryset(self):
@@ -1844,6 +1845,20 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         except (TypeError, ValueError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(adjustment).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تسوية مرحّلة بمستند عكسي مرتبط (M-089)."""
+        from .serializers import StockAdjustmentReverseSerializer
+        from .services import reverse_stock_adjustment
+
+        adjustment = self.get_object()
+        try:
+            reason = _validated(StockAdjustmentReverseSerializer, request).get("reason", "")
+            reversal = reverse_stock_adjustment(adjustment, user=request.user, reason=reason)
+        except (TypeError, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(reversal).data, status=status.HTTP_201_CREATED)
 
 
 class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

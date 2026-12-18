@@ -3311,6 +3311,12 @@ class StockAdjustmentPostSerializer(CompanyScopedRelatedFieldsMixin, serializers
     location = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
 
+class StockAdjustmentReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تسوية مرحّلة: سبب إلزامي يُسجَّل في سجل التدقيق."""
+
+    reason = serializers.CharField(max_length=255)
+
+
 class StockCountAddLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """بند جلسة جرد: المنتج والكمية المعدودة والتشغيلة إن لزمت."""
 

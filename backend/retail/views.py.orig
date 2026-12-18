@@ -1,0 +1,2491 @@
+from django.db import transaction
+from django.db.models import Case, DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum, When
+from django.db.models.lookups import IsNull
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.filters import SearchFilter
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from audit.history import DocumentHistoryMixin
+from audit.services import audit_values, log_action, log_model_change
+from core.list_filters import filter_by_date_range, filter_by_status
+from core.numbering import assign_number, display_number
+from core.models import Branch
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    branch_from_request,
+    branch_read_scope,
+    can_view_all_branches,
+    company_from_request,
+    fill_branch,
+)
+from permissions.services import user_has_permission, user_has_permission_in_request
+from reports.exporting import export_response
+from reports.invoice_export import invoice_export_response
+
+from .models import (
+    Category,
+    CustomerAdvance,
+    CustomerAdvanceAllocation,
+    CustomerAdvanceRecognition,
+    CustomerAdvanceRefund,
+    CustomerReceipt,
+    DeliveryNote,
+    InventoryValuationAssessment,
+    OpeningStock,
+    PosSession,
+    Product,
+    ProductBatch,
+    ProductSerial,
+    SalesInvoice,
+    SalesInvoiceAdjustment,
+    SalesInvoiceAdjustmentItem,
+    SalesOrder,
+    SalesQuotation,
+    SalesReturn,
+    Stock,
+    StockAdjustment,
+    StockCountSession,
+    StockCostLayer,
+    StockMovement,
+    StockTransfer,
+    StockTransferReceipt,
+)
+from .serializers import (
+    CategorySerializer,
+    CustomerAdvanceAllocateSerializer,
+    CustomerAdvanceAutoAllocationLockSerializer,
+    CustomerAdvanceRecognizeSerializer,
+    CustomerAdvanceRefundRequestSerializer,
+    CustomerAdvanceSerializer,
+    CustomerReceiptSerializer,
+    DeliveryNoteSerializer,
+    InventoryValuationAssessmentSerializer,
+    OpeningStockReverseSerializer,
+    OpeningStockSerializer,
+    PosPreviewSerializer,
+    PosSaleSerializer,
+    PosSessionCloseSerializer,
+    PosSessionSerializer,
+    ProductBatchSerializer,
+    ProductSerializer,
+    ProductSerialSerializer,
+    SalesInvoiceAdjustmentItemSerializer,
+    SalesInvoiceAdjustmentSerializer,
+    SalesInvoicePostSerializer,
+    SalesInvoiceReasonSerializer,
+    SalesInvoiceSerializer,
+    SalesOrderConvertSerializer,
+    SalesOrderSerializer,
+    SalesQuotationSerializer,
+    SalesReturnSerializer,
+    StockAdjustmentSerializer,
+    StockAdjustmentPostSerializer,
+    StockCountAddLineSerializer,
+    StockCountApproveSerializer,
+    StockCountSessionSerializer,
+    StockCountSubmitSerializer,
+    StockCostLayerSerializer,
+    StockTransferPostSerializer,
+    StockTransferReceiveSerializer,
+    StockTransferShipSerializer,
+    StockMovementSerializer,
+    StockSerializer,
+    StockTransferReceiptSerializer,
+    StockTransferSerializer,
+)
+from .services import (
+    accept_quotation,
+    approve_count_session,
+    approve_sales_invoice,
+    cancel_count_session,
+    cancel_delivery_note,
+    close_pos_session,
+    compute_invoice_totals,
+    create_opening_stock,
+    reverse_opening_stock,
+    convert_order_to_invoice,
+    delete_sales_invoice_draft,
+    convert_quotation_to_order,
+    count_session_variances,
+    post_delivery_note,
+    post_sales_invoice,
+    post_sales_return,
+    post_nrv_assessment,
+    post_stock_adjustment,
+    post_stock_transfer,
+    receive_stock_transfer,
+    reverse_nrv_assessment,
+    ship_stock_transfer,
+    pos_sale,
+    preview_pos_sale,
+    reject_sales_invoice,
+    reverse_sales_invoice,
+    reverse_sales_return,
+    save_counted_quantities,
+    start_count_session,
+    stock_movement_ledger,
+    submit_count_session,
+    submit_sales_invoice,
+    z_report,
+    cancel_approved_sales_invoice,
+    return_sales_invoice_to_draft,
+)
+from django.utils import timezone
+
+RETAIL_READ = ("retail", "view")
+
+# حقول فئة المنتج التي يُتتبَّع تعديلها: الفئة تصنّف الأصناف وتحدد
+# تقاريرها، فتغييرها تغيير إداري يجب أن يُعرف فاعله.
+_CATEGORY_AUDIT_FIELDS = ("name", "parent", "description")
+
+
+class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = Category.objects.all()
+    serializer_class = CategorySerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "unlinked": RETAIL_READ,
+        "adopt": ("retail", "create"),
+    }
+
+    @action(detail=False, methods=["get"])
+    def unlinked(self, request):
+        """حسابات دليل في شجرة المخزون/التكلفة/الإيراد بلا تصنيف يربطها."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        from .accounts import unlinked_product_accounts
+
+        return Response(unlinked_product_accounts(company))
+
+    @action(detail=False, methods=["post"])
+    def adopt(self, request):
+        """إنشاء تصنيف من حساب دليل غير مربوط (فردي أو «ربط الكل»)."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        from accounting.models import ChartOfAccount
+        from .accounts import PRODUCT_ACCOUNT_FIELDS, unlinked_product_accounts
+
+        if request.data.get("all"):
+            rows = unlinked_product_accounts(company)
+        else:
+            account = (
+                ChartOfAccount.objects.filter(pk=request.data.get("account"), company=company).first()
+                if request.data.get("account")
+                else None
+            )
+            if account is None:
+                return Response({"detail": "حساب الدليل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+            field = request.data.get("field")
+            if field not in PRODUCT_ACCOUNT_FIELDS:
+                return Response({"detail": "حدّد الحقل الذي يُربط به الحساب."}, status=status.HTTP_400_BAD_REQUEST)
+            rows = [{"id": account.pk, "code": account.code, "name_ar": account.name_ar, "field": field}]
+        created = []
+        for row in rows:
+            category, _is_new = Category.objects.get_or_create(
+                company=company, name=row["name_ar"], defaults={row["field"]: ChartOfAccount.objects.get(pk=row["id"])}
+            )
+            if _is_new:
+                log_model_change(
+                    instance=category,
+                    fields=_CATEGORY_AUDIT_FIELDS,
+                    action="create",
+                    resource_type="product_category",
+                    user=request.user,
+                    label=category.name,
+                )
+            created.append(CategorySerializer(category, context=self.get_serializer_context()).data)
+        if not created:
+            return Response({"detail": "لا توجد حسابات غير مربوطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(created, status=status.HTTP_201_CREATED)
+
+    def perform_create(self, serializer):
+        """إنشاء فئة يُسجَّل بلقطة كاملة وفاعل — كبيانات الصنف نفسها."""
+        super().perform_create(serializer)
+        category = serializer.instance
+        log_model_change(
+            instance=category,
+            fields=_CATEGORY_AUDIT_FIELDS,
+            action="create",
+            resource_type="product_category",
+            user=self.request.user,
+            label=category.name,
+        )
+
+    def perform_update(self, serializer):
+        """تعديل الفئة يُسجَّل بالقيم القديمة والجديدة، ولا حدث إن لم يتغيّر شيء."""
+        before = audit_values(serializer.instance, _CATEGORY_AUDIT_FIELDS)
+        category = serializer.save()
+        log_model_change(
+            instance=category,
+            fields=_CATEGORY_AUDIT_FIELDS,
+            action="update",
+            resource_type="product_category",
+            user=self.request.user,
+            label=category.name,
+            before=before,
+        )
+
+    def perform_destroy(self, instance):
+        # المعرّف والوسم يُحفظان قبل الحذف لأن الصف يختفي بعده.
+        category_id, company, label = instance.pk, instance.company, instance.name
+        super().perform_destroy(instance)
+        log_model_change(
+            instance=instance,
+            fields=_CATEGORY_AUDIT_FIELDS,
+            action="delete",
+            resource_type="product_category",
+            user=self.request.user,
+            company=company,
+            object_id=category_id,
+            label=label,
+        )
+
+
+class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = Product.objects.all()
+    serializer_class = ProductSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "sku", "barcode"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        barcode = self.request.query_params.get("barcode")
+        if barcode:
+            qs = qs.filter(barcode=barcode)
+        return qs
+
+
+class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = Stock.objects.select_related("product", "branch", "warehouse").all()
+    serializer_class = StockSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["product__name", "product__sku", "product__barcode"]
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+
+    def get_queryset(self):
+        # الفرع النشط (ترويسة/معامل/فرع المستخدم) يحل محل مرشح ?branch=
+        # القديم — نفس المعامل يقرأه المزيج، فلا ازدواج.
+        qs = self.apply_branch_filter(super().get_queryset())
+        # حد إعادة الطلب على المنتج، فيُقارن بإجمالي الفرع عبر مخازنه.
+        branch_totals = (
+            Stock.objects.filter(
+                company_id=OuterRef("company_id"),
+                branch_id=OuterRef("branch_id"),
+                product_id=OuterRef("product_id"),
+            )
+            .values("company_id", "branch_id", "product_id")
+            .annotate(total=Sum("quantity"))
+            .values("total")
+        )
+        qs = qs.annotate(
+            branch_quantity=Subquery(branch_totals, output_field=DecimalField(max_digits=14, decimal_places=3))
+        )
+        # احسب مجموع طبقات FIFO ضمن نفس استعلام القائمة؛ المخزن الفارغ
+        # يطابق الطبقات القديمة ذات المخزن الفارغ فقط (NULL لا يساوي NULL).
+        layers = (
+            StockCostLayer.objects.filter(
+                company_id=OuterRef("company_id"),
+                branch_id=OuterRef("branch_id"),
+                product_id=OuterRef("product_id"),
+                quantity__gt=0,
+            )
+            .filter(
+                Q(warehouse_id=OuterRef("warehouse_id"))
+                | Q(IsNull(OuterRef("warehouse_id"), True), warehouse_id__isnull=True)
+            )
+            .order_by()
+            .values("product_id")
+            .annotate(qty=Sum("quantity"), value=Sum(F("quantity") * F("unit_cost")))
+        )
+        fallback = Q(average_cost_initialized=False, average_cost__lte=0)
+        qs = qs.annotate(
+            layer_cost_qty=Case(When(fallback, then=Subquery(layers.values("qty")))),
+            layer_cost_value=Case(When(fallback, then=Subquery(layers.values("value")))),
+        )
+        low = self.request.query_params.get("low_stock")
+        if low == "1":
+            qs = qs.filter(
+                product__reorder_level__gt=0,
+                branch_quantity__lte=F("product__reorder_level"),
+            )
+        warehouse = self.request.query_params.get("warehouse")
+        if warehouse:
+            qs = qs.filter(warehouse_id=warehouse)
+        in_transit = self.request.query_params.get("in_transit")
+        if in_transit in ("0", "1"):
+            # مخزون في الطريق: أرصدة المخازن العابرة (تحويلات مشحونة
+            # لم تُستلم) ظاهرة هنا ولا تُحتسب متاحة للبيع.
+            qs = qs.filter(warehouse__is_transit=(in_transit == "1"))
+        return qs
+
+
+def _validated(serializer_class, request, context=None):
+    """حمولة الطلب عبر مسلسل: تحقق نوعي ورفض الحقول المجهولة."""
+    serializer = serializer_class(data=request.data, context=context or {})
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
+class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """افتتاح مخزون مخصص — إنشاء بالخدمة، لا تعديل/حذف مباشر، العكس موثق."""
+
+    queryset = OpeningStock.objects.select_related("product", "branch", "warehouse").all()
+    serializer_class = OpeningStockSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "reverse": ("retail", "edit"),
+    }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            entry = create_opening_stock(
+                company=self.get_company(),
+                branch=data["branch"],
+                product=data["product"],
+                quantity=data["quantity"],
+                unit_cost=data["unit_cost"],
+                opening_date=data["opening_date"],
+                warehouse=data.get("warehouse"),
+                notes=data.get("notes", ""),
+                created_by=request.user,
+                batch_number=data.get("batch_number", ""),
+                expiry_date=data.get("expiry_date"),
+                serial_numbers=data.get("serial_numbers") or [],
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(entry).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        try:
+            entry = reverse_opening_stock(
+                self.get_object(),
+                reason=_validated(OpeningStockReverseSerializer, request).get("reason", ""),
+                created_by=request.user,
+                branch=self.get_active_branch(),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(entry).data)
+
+
+class StockCostLayerViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """طبقات التكلفة: نطاق الفرع النشط لا مرشح ?branch= حر.
+
+    الشركة وحدها كانت النطاق، فمستخدم فرع يقرأ تكلفة وحركة فرع آخر
+    بمرشح ?branch= أو بمعرفة رقم السجل.
+    """
+
+    queryset = StockCostLayer.objects.select_related("product", "branch", "warehouse").all()
+    serializer_class = StockCostLayerSerializer
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        warehouse = self.request.query_params.get("warehouse")
+        if warehouse:
+            qs = qs.filter(warehouse_id=warehouse)
+        return qs
+
+
+class StockMovementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """حركات المخزون: نطاق الفرع النشط لا مرشح ?branch= حر.
+
+    حركة فرع آخر تحمل تكلفتها ومصدرها (نوع المستند ورقمه)؛ فالمرشح
+    الحر أو معرف السجل المباشر كانا يكشفان حركة وتكلفة فرع آخر.
+    """
+
+    queryset = StockMovement.objects.select_related("product", "branch", "warehouse", "location").all()
+    serializer_class = StockMovementSerializer
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ, "ledger": RETAIL_READ}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        warehouse = self.request.query_params.get("warehouse")
+        if warehouse:
+            qs = qs.filter(warehouse_id=warehouse)
+        location = self.request.query_params.get("location")
+        if location:
+            qs = qs.filter(location_id=location)
+        kind = self.request.query_params.get("kind")
+        if kind:
+            qs = qs.filter(kind=kind)
+        # تاريخ الحركة (تاريخ المستند) كتاريخ (لا وقت) حتى يشمل يوم
+        # النهاية كاملًا، والحركة بلا تاريخ مستند تُقرأ بتاريخ إنشائها.
+        from django.db.models.functions import Coalesce, TruncDate
+
+        qs = qs.annotate(ledger_date=Coalesce("movement_date", TruncDate("created_at")))
+        qs = filter_by_date_range(qs, self.request, "ledger_date")
+        return qs.order_by("ledger_date", "id")
+
+    @action(detail=False, methods=["get"], url_path="ledger")
+    def ledger(self, request):
+        """سجل حركة مخزون: رصيد افتتاحي + كل حركة (داخل/خارج) + رصيد جارٍ.
+        ?product=<id>&date_from=&date_to=&branch=&kind= — المنتج اختياري:
+        بلا منتج يعرض حركات كل الأصناف في الفترة (الفلتر اختياري لا شرط)."""
+
+        product_id = request.query_params.get("product")
+        product = None
+        if product_id:
+            try:
+                product = Product.objects.get(pk=product_id, company=self.get_company())
+            except Product.DoesNotExist:
+                return Response({"detail": "المنتج غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        params = request.query_params
+        # الفرع النشط (ترويسة/معامل/فرع المستخدم): فرع آخر يُرفض، و?branch=
+        # ليس مرشحًا حرًا يُقرأ به دفتر حركة فرع آخر.
+        branch = branch_from_request(request)
+        warehouse = None
+        warehouse_id = params.get("warehouse")
+        if warehouse_id:
+            from warehouses.models import Warehouse
+
+            warehouse = Warehouse.objects.filter(pk=warehouse_id, company=self.get_company()).first()
+        location = None
+        location_id = params.get("location")
+        if location_id:
+            from warehouses.models import StorageLocation
+
+            location = StorageLocation.objects.filter(pk=location_id, company=self.get_company()).first()
+        return Response(
+            stock_movement_ledger(
+                company=self.get_company(),
+                product=product,
+                date_from=params.get("date_from"),
+                date_to=params.get("date_to"),
+                branch=branch,
+                kind=params.get("kind"),
+                warehouse=warehouse,
+                location=location,
+            )
+        )
+
+
+def _invoice_snapshot(invoice):
+    """لقطة فاتورة قبل التعديل — لمقارنة قديم ← جديد في سجل التدقيق."""
+    return {
+        "customer": invoice.customer_id,
+        "payment_method": invoice.payment_method,
+        "treasury_account": invoice.treasury_account_id,
+        "invoice_date": str(invoice.invoice_date),
+        "notes": invoice.notes or "",
+        "discount_total": str(invoice.discount_total),
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name if line.product_id else "",
+                "quantity": str(line.quantity),
+                "unit_price": str(line.unit_price),
+                "tax_rate": str(line.tax_rate),
+                "discount_amount": str(line.discount_amount),
+            }
+            for line in invoice.lines.all()
+        ],
+    }
+
+
+_HEADER_LABELS = {
+    "customer": "العميل",
+    "payment_method": "طريقة الدفع",
+    "treasury_account": "حساب الخزينة",
+    "invoice_date": "التاريخ",
+    "notes": "الملاحظات",
+    "discount_total": "خصم الفاتورة",
+}
+
+
+def _invoice_diff(old, new):
+    """قائمة تغييرات قديم ← جديد بين لقطتين (رأس + بنود)."""
+    changes = []
+    for field, label in _HEADER_LABELS.items():
+        if str(old.get(field)) != str(new.get(field)):
+            changes.append(
+                {
+                    "field": label,
+                    # مفتاح الحقل في الموديل: يترجمه سجل المستند إلى اسم
+                    # العميل/حساب الخزينة بدل معرّفه الرقمي.
+                    "key": field,
+                    "old": "" if old.get(field) is None else str(old.get(field)),
+                    "new": "" if new.get(field) is None else str(new.get(field)),
+                }
+            )
+    old_lines = {line["product"]: line for line in old["lines"]}
+    new_lines = {line["product"]: line for line in new["lines"]}
+    for product_id in sorted(set(old_lines) | set(new_lines)):
+        before = old_lines.get(product_id)
+        after = new_lines.get(product_id)
+        name = (after or before or {}).get("product_name", "")
+        if before is None:
+            changes.append(
+                {
+                    "field": f"بند «{name}»",
+                    "old": "",
+                    "new": f"كمية {after['quantity']} × سعر {after['unit_price']}",
+                }
+            )
+        elif after is None:
+            changes.append(
+                {
+                    "field": f"بند «{name}»",
+                    "old": f"كمية {before['quantity']} × سعر {before['unit_price']}",
+                    "new": "",
+                }
+            )
+        else:
+            for attr, label in (
+                ("quantity", "الكمية"),
+                ("unit_price", "السعر"),
+                ("tax_rate", "الضريبة %"),
+                ("discount_amount", "الخصم"),
+            ):
+                if before[attr] != after[attr]:
+                    changes.append(
+                        {
+                            "field": f"بند «{name}» — {label}",
+                            "old": before[attr],
+                            "new": after[attr],
+                        }
+                    )
+    return changes
+
+
+class SalesInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SalesInvoiceAdjustmentItem.objects.select_related("customer", "account").all()
+    serializer_class = SalesInvoiceAdjustmentItemSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        customer = self.request.query_params.get("customer")
+        return qs.filter(customer_id=customer) if customer else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    def perform_destroy(self, instance):
+        if instance.applied_adjustments.exists():
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("البند مستخدم على فواتير — لا يُحذف، أوقفه بدلًا من حذفه.")
+        instance.delete()
+
+
+class SalesInvoiceAdjustmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """بنود إضافة/خصم الفواتير: نطاق الفرع يُقرأ من فاتورة البند.
+
+    البند مربوط بفاتورة فرع بعينه ولا حقل فرع له؛ بلا هذا النطاق
+    كان مستخدم فرع يقرأ بند فرع آخر ويعدّل مبلغه (فيُعاد حساب
+    إجمالي فاتورة الفرع الآخر) أو يحذفه وهو مسودة.
+    """
+
+    queryset = SalesInvoiceAdjustment.objects.select_related("invoice", "item", "account").all()
+    serializer_class = SalesInvoiceAdjustmentSerializer
+    company_field = "invoice__company"
+    branch_field = "invoice__branch"
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        invoice = self.request.query_params.get("invoice")
+        return qs.filter(invoice_id=invoice) if invoice else qs
+
+    def _recompute(self, invoice):
+        compute_invoice_totals(invoice)
+        invoice.save(
+            update_fields=[
+                "subtotal",
+                "discount_total",
+                "tax_total",
+                "total",
+                "subtotal_fc",
+                "discount_total_fc",
+                "tax_total_fc",
+                "total_fc",
+                "wht_amount",
+                "wht_amount_fc",
+            ]
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        self._recompute(instance.invoice)
+
+    def perform_destroy(self, instance):
+        if instance.invoice.status not in (SalesInvoice.Status.DRAFT, SalesInvoice.Status.REJECTED):
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف بند فاتورة غير مسودة.")
+        invoice = instance.invoice
+        instance.delete()
+        self._recompute(invoice)
+
+
+class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "sales_invoice"
+    queryset = (
+        SalesInvoice.objects.select_related(
+            "customer",
+            "branch",
+            "journal_entry",
+            "einvoice_record",
+            "company",
+            "approved_by",
+            "created_by",
+            "price_list",
+        )
+        .prefetch_related("lines__product", "lines__serials__serial", "payments", "adjustments")
+        .all()
+    )
+    serializer_class = SalesInvoiceSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name", "notes"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
+        "reverse_with_returns": ("retail", "reverse"),
+        "submit": ("retail", "edit"),
+        "approve": ("retail", "approve"),
+        "reject": ("retail", "approve"),
+        "return_to_draft": ("retail", "approve"),
+        "cancel": ("retail", "approve"),
+        "pending_approval": ("retail", "approve"),
+        "history": RETAIL_READ,
+        "receipt": RETAIL_READ,
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "invoice_date")
+        customer = self.request.query_params.get("customer")
+        if customer:
+            qs = qs.filter(customer_id=customer)
+        return qs
+
+    def list(self, request, *args, **kwargs):
+        # تصدير القائمة بفلاترها (?export=xlsx|csv) قبل أي ترقيم صفحات.
+        exported = invoice_export_response(
+            request,
+            self.filter_queryset(self.get_queryset()),
+            "sales",
+            company=self.get_company(),
+            branch=branch_read_scope(request),
+        )
+        if exported is not None:
+            return exported
+        return super().list(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        invoice = serializer.save(company=company, created_by=self.request.user)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="sales_invoice",
+            object_id=invoice.pk,
+            branch=getattr(invoice, "branch", None),
+            label=display_number(invoice),
+            details={"total": str(invoice.total)},
+        )
+
+    def destroy(self, request, *args, **kwargs):
+        invoice = self.get_object()
+        self.perform_destroy(invoice)
+        warning = getattr(invoice, "order_reservation_warning", None)
+        if warning:
+            return Response({"order_reservation_warning": warning})
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def _invoice_action_response(self, invoice):
+        data = self.get_serializer(invoice).data
+        warning = getattr(invoice, "order_reservation_warning", None)
+        if warning:
+            data["order_reservation_warning"] = warning
+        return Response(data)
+
+    def perform_destroy(self, instance):
+        # حذف المسودة يحرّر حجز كميات أمر البيع؛ غير المسودة تُرفض.
+        try:
+            delete_sales_invoice_draft(instance, created_by=self.request.user)
+        except ValueError as exc:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"detail": str(exc)})
+
+    def perform_update(self, serializer):
+        old = _invoice_snapshot(self.get_object())
+        invoice = serializer.save()
+        fresh = SalesInvoice.objects.prefetch_related("lines__product").get(pk=invoice.pk)
+        changes = _invoice_diff(old, _invoice_snapshot(fresh))
+        if changes:
+            log_action(
+                user=self.request.user,
+                company=invoice.company,
+                action="update",
+                resource_type="sales_invoice",
+                object_id=invoice.pk,
+                branch=getattr(invoice, "branch", None),
+                label=display_number(invoice),
+                details={"changes": changes},
+            )
+
+    @action(detail=True, methods=["post"])
+    def submit(self, request, pk=None):
+        invoice = self.get_object()
+        try:
+            submit_sales_invoice(invoice, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        invoice = self.get_object()
+        try:
+            approve_sales_invoice(invoice, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء فاتورة معتمدة لم تُرحَّل (سبب إلزامي) — تخرج من موانع الإقفال."""
+        invoice = self.get_object()
+        try:
+            cancel_approved_sales_invoice(
+                invoice,
+                user=request.user,
+                reason=_validated(SalesInvoiceReasonSerializer, request).get("reason", ""),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return self._invoice_action_response(invoice)
+
+    @action(detail=True, methods=["post"], url_path="return-to-draft")
+    def return_to_draft(self, request, pk=None):
+        """إرجاع فاتورة معتمدة لم تُرحَّل إلى مسودة (سبب إلزامي)."""
+        invoice = self.get_object()
+        try:
+            return_sales_invoice_to_draft(
+                invoice,
+                user=request.user,
+                reason=_validated(SalesInvoiceReasonSerializer, request).get("reason", ""),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        invoice = self.get_object()
+        try:
+            reject_sales_invoice(
+                invoice,
+                user=request.user,
+                reason=_validated(SalesInvoiceReasonSerializer, request).get("reason", ""),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=False, methods=["get"], url_path="pending-approval")
+    def pending_approval(self, request):
+        """قائمة انتظار الاعتماد: فواتير بانتظار مدير يعتمدها."""
+        invoices = (
+            self.get_queryset()
+            .filter(
+                status=SalesInvoice.Status.PENDING_APPROVAL,
+            )
+            .order_by("invoice_date", "pk")
+        )
+        return Response(self.get_serializer(invoices, many=True).data)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        invoice = self.get_object()
+        # التجاوز الصريح لحد الائتمان: يحتاج إذن اعتماد المبيعات
+        # (retail:approve) + إقرار واضح من المستخدم.
+        allow_over_limit = _validated(SalesInvoicePostSerializer, request).get("allow_over_limit", False)
+        if allow_over_limit and not user_has_permission(request.user, invoice.company, "retail", "approve"):
+            return Response(
+                {"detail": "تجاوز حد الائتمان يحتاج صلاحية اعتماد المبيعات."}, status=status.HTTP_403_FORBIDDEN
+            )
+        try:
+            post_sales_invoice(invoice, created_by=request.user, allow_over_limit=allow_over_limit)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        # العكس قرار خطير: سبب مكتوب مطلوب ويُسجَّل في التدقيق (الترحيل
+        # نفسه يطلب تأكيدًا؛ العكس كان يمرّ بلا سبب ولا أثر في السجل).
+        reason = str(_validated(SalesInvoiceReasonSerializer, request).get("reason") or "").strip()
+        if not reason:
+            return Response(
+                {"detail": "عكس الفاتورة يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        invoice = self.get_object()
+        try:
+            reverse_sales_invoice(invoice, created_by=request.user, reason=reason)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return self._invoice_action_response(invoice)
+
+    @action(detail=True, methods=["post"], url_path="reverse-with-returns")
+    def reverse_with_returns(self, request, pk=None):
+        """عكس فاتورة مع مرتجعاتها المرحّلة في مسار واحد."""
+        from .services import reverse_sales_invoice_and_returns
+
+        invoice = self.get_object()
+        try:
+            reverse_sales_invoice_and_returns(invoice, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return self._invoice_action_response(invoice)
+
+    @action(detail=True, methods=["get"])
+    def receipt(self, request, pk=None):
+        """بيانات إيصال الطباعة: الفاتورة + البنود + الدفعات + الشركة."""
+
+        invoice = self.get_object()
+        company = invoice.company
+        data = self.get_serializer(invoice).data
+        data["company_name"] = company.name
+        data["company_tax_number"] = company.tax_number
+        data["company_phone"] = company.phone
+        data["company_address"] = company.address
+        return Response(data)
+
+
+class PosSaleView(APIView):
+    """بيع سريع: {company, branch, payment_method, treasury_account,
+    items:[{product, quantity, discount_amount?}], payments?:[{method, treasury_account, amount}],
+    invoice_discount?}."""
+
+    required_permission = ("retail", "post")
+
+    def post(self, request):
+        from core.permissions import company_from_request
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = _validated(PosSaleSerializer, request, context={"request": request})
+        branch = payload["branch"]
+        if not can_view_all_branches(request.user, company) and branch.pk != request.user.branch_id:
+            return Response({"detail": "ليس لديك صلاحية البيع في هذا الفرع."}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            invoice = pos_sale(
+                company=company,
+                branch=branch,
+                payment_method=payload["payment_method"],
+                treasury_account=payload.get("treasury_account"),
+                items=payload["items"],
+                payments=payload.get("payments"),
+                customer=payload.get("customer"),
+                invoice_discount=payload.get("invoice_discount") or "0",
+                created_by=request.user,
+                can_override_price=user_has_permission(request.user, company, "retail", "approve"),
+                price_overrides=payload.get("price_overrides"),
+            )
+        except (ValueError, Product.DoesNotExist) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+
+
+class PosPreviewView(APIView):
+    """إجماليات سلة نقطة البيع قبل البيع: {branch?, items, invoice_discount?, customer?,
+    price_overrides?}.
+
+    الشاشة تعرض ما سيُسجَّل في الدفتر لا نسخة محلية من المعادلة (FE-04):
+    التحليل هنا هو نفسه الذي يجريه الترحيل، والسعر والنسبة من الكتالوج.
+    لا يكتب شيئًا ولا يفتح جلسة.
+    """
+
+    required_permission = ("retail", "post")
+
+    def post(self, request):
+        from core.permissions import company_from_request
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = _validated(PosPreviewSerializer, request, context={"request": request})
+        try:
+            totals = preview_pos_sale(
+                company=company,
+                items=payload["items"],
+                customer=payload.get("customer"),
+                invoice_discount=payload.get("invoice_discount") or "0",
+                price_overrides=payload.get("price_overrides"),
+                can_override_price=user_has_permission(request.user, company, "retail", "approve"),
+            )
+        except (ValueError, Product.DoesNotExist) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(totals)
+
+
+# ---------------------------------------------------------------------------
+# سجل التدقيق لمستندات سلسلة البيع (عرض سعر، أمر بيع، مرتجع)
+# ---------------------------------------------------------------------------
+
+
+class AuditedDocumentMixin:
+    """إنشاء/تعديل/حذف مستند ببنود يمر عبر الهوك الموحد log_model_change.
+
+    القيم القديمة والجديدة تشمل رأس المستند وبنوده (سطر نصي لكل بند).
+    تسجيل التدقيق لا يغيّر سلوك الحفظ أو الحذف؛ فشله يُرجع الطلب كله.
+    """
+
+    audit_resource = None
+    audit_fields = ()
+    audit_line_fields = ("quantity", "unit_price", "tax_rate", "discount_amount", "line_total")
+
+    def _audit_fields(self):
+        return tuple(self.audit_fields) + ("audit_lines",)
+
+    def _audit_prepare(self, obj):
+        """أرفق ببنود المستند قواميس منظمة بترتيب الإدخال قبل أخذ اللقطة."""
+        rows = []
+        for line in obj.lines.select_related("product").order_by("pk"):
+            row = {"product": line.product_id, "product_name": line.product.name if line.product_id else ""}
+            for name in self.audit_line_fields:
+                row[name] = getattr(line, name)
+            rows.append(row)
+        obj.audit_lines = rows
+        return obj
+
+    def audit_document_log(
+        self, obj, action, *, user=None, before=None, details=None, object_id=None, label=None, resource_type=None
+    ):
+        self._audit_prepare(obj)
+        return log_model_change(
+            instance=obj,
+            fields=self._audit_fields(),
+            action=action,
+            resource_type=resource_type or self.audit_resource,
+            user=user or self.request.user,
+            company=obj.company,
+            object_id=object_id,
+            label=label if label is not None else display_number(obj),
+            before=before,
+            details=details,
+        )
+
+    def perform_create(self, serializer):
+        super().perform_create(serializer)
+        obj = type(serializer.instance).objects.get(pk=serializer.instance.pk)
+        self.audit_document_log(obj, "create")
+
+    def perform_update(self, serializer):
+        current = type(serializer.instance).objects.get(pk=serializer.instance.pk)
+        before = audit_values(self._audit_prepare(current), self._audit_fields())
+        super().perform_update(serializer)
+        obj = type(serializer.instance).objects.get(pk=serializer.instance.pk)
+        self.audit_document_log(obj, "update", before=before)
+
+    def perform_destroy(self, instance):
+        # بعد الترحيل لا حذف: التصحيح بالعكس أو الإلغاء (قرار المالك ١٢/٢٠٢٦).
+        # المستند اللي لم يُرقَّم بعد (مسودة أو مرفوض قبل الإرسال) يُحذف بحرية.
+        if (getattr(instance, "number", "") or "").strip():
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف مستند بعد ترحيله — اعكسه أو ألغِه بدل الحذف.")
+        self.audit_document_log(instance, "delete")
+        super().perform_destroy(instance)
+
+    def audit_status_change(self, obj, action, from_status, **extra):
+        """حدث انتقال حالة (إرسال/قبول/رفض/تأكيد/إلغاء) بعد نجاحه."""
+        details = {"from_status": from_status, "to_status": obj.status}
+        details.update(extra)
+        return self.audit_document_log(obj, action, details=details)
+
+
+class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource = "sales_quotation"
+    audit_fields = (
+        "customer",
+        "branch",
+        "quotation_date",
+        "valid_until",
+        "price_list",
+        "status",
+        "subtotal",
+        "discount_total",
+        "tax_total",
+        "total",
+        "notes",
+    )
+    queryset = SalesQuotation.objects.select_related("customer", "branch").prefetch_related("lines__product").all()
+    serializer_class = SalesQuotationSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "send": ("retail", "edit"),
+        "accept": ("retail", "approve"),
+        "reject": ("retail", "edit"),
+        "convert_to_order": ("retail", "create"),
+    }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    @action(detail=True, methods=["post"])
+    def send(self, request, pk=None):
+        quotation = self.get_object()
+        if quotation.status != SalesQuotation.Status.DRAFT:
+            return Response(
+                {"detail": "لا يمكن إرسال عرض بهذه الحالة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        previous = quotation.status
+        # رقم العرض يُمنح عند الإرسال (أول خروج من المسودة).
+        assign_number(quotation, "quotation_counter", "QUOT")
+        quotation.status = SalesQuotation.Status.SENT
+        quotation.save(update_fields=["number", "status"])
+        self.audit_status_change(quotation, "send", previous)
+        return Response(self.get_serializer(quotation).data)
+
+    @action(detail=True, methods=["post"])
+    def accept(self, request, pk=None):
+        quotation = self.get_object()
+        previous = quotation.status
+        try:
+            accept_quotation(quotation, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        self.audit_status_change(quotation, "accept", previous)
+        return Response(self.get_serializer(quotation).data)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        quotation = self.get_object()
+        if quotation.status not in (
+            SalesQuotation.Status.DRAFT,
+            SalesQuotation.Status.SENT,
+        ):
+            return Response(
+                {"detail": "لا يمكن رفض عرض بهذه الحالة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        previous = quotation.status
+        quotation.status = SalesQuotation.Status.REJECTED
+        quotation.save(update_fields=["status"])
+        self.audit_status_change(quotation, "reject", previous)
+        return Response(self.get_serializer(quotation).data)
+
+    @action(detail=True, methods=["post"])
+    def convert_to_order(self, request, pk=None):
+        from .serializers import SalesOrderSerializer
+
+        quotation = self.get_object()
+        previous = quotation.status
+        try:
+            order = convert_quotation_to_order(quotation, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        self.audit_status_change(
+            quotation,
+            "convert",
+            previous,
+            target={"resource_type": "sales_order", "object_id": order.pk, "number": order.number},
+        )
+        # الأمر المُنشأ يُسجَّل إنشاؤه بمصدره (العرض) كأي مستند جديد.
+        self.audit_document_log(
+            order,
+            "create",
+            resource_type="sales_order",
+            details={"source": "sales_quotation", "quotation": quotation.number},
+        )
+        return Response(SalesOrderSerializer(order).data, status=status.HTTP_201_CREATED)
+
+
+class SalesOrderViewSet(
+    DocumentHistoryMixin, AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    audit_resource = "sales_order"
+    history_resource_type = "sales_order"
+    audit_fields = (
+        "customer",
+        "branch",
+        "quotation",
+        "order_date",
+        "price_list",
+        "status",
+        "subtotal",
+        "discount_total",
+        "tax_total",
+        "total",
+        "notes",
+    )
+    queryset = (
+        SalesOrder.objects.select_related("customer", "branch", "quotation").prefetch_related("lines__product").all()
+    )
+    serializer_class = SalesOrderSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "confirm": ("retail", "edit"),
+        "cancel": ("retail", "edit"),
+        "convert_to_invoice": ("retail", "create"),
+        "history": RETAIL_READ,
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "order_date")
+        return self.apply_branch_filter(qs)
+
+    @action(detail=True, methods=["post"])
+    def confirm(self, request, pk=None):
+        order = self.get_object()
+        if order.status != SalesOrder.Status.DRAFT:
+            return Response(
+                {"detail": "لا يمكن تأكيد أمر بهذه الحالة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        previous = order.status
+        # رقم الأمر يُمنح عند التأكيد (أول خروج من المسودة).
+        assign_number(order, "sales_order_counter", "SO")
+        order.status = SalesOrder.Status.CONFIRMED
+        order.save(update_fields=["number", "status"])
+        self.audit_status_change(order, "confirm", previous)
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        order = self.get_object()
+        # إلغاء أمر فُوتر أو سُلّم منه جزء يترك فواتير/مخزونًا على أمر ملغي.
+        if (
+            order.status == SalesOrder.Status.INVOICED
+            or order.lines.filter(Q(invoiced_quantity__gt=0) | Q(delivered_quantity__gt=0)).exists()
+        ):
+            return Response(
+                {"detail": "لا يمكن إلغاء أمر تم فوترته أو تسليم جزء منه."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        previous = order.status
+        order.status = SalesOrder.Status.CANCELLED
+        order.save(update_fields=["status"])
+        self.audit_status_change(order, "cancel", previous)
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"])
+    def convert_to_invoice(self, request, pk=None):
+        order = self.get_object()
+        previous = order.status
+        try:
+            payload = _validated(SalesOrderConvertSerializer, request)
+            quantities = None
+            # is not None لا truthiness: lines: [] طلب صريح بلا بنود
+            # يُرفض في الخدمة، ولا يسقط إلى «فوتر الأمر كله».
+            if payload.get("lines") is not None:
+                quantities = {row["line"]: row["quantity"] for row in payload["lines"]}
+            invoice = convert_order_to_invoice(
+                order,
+                created_by=request.user,
+                invoice_date=payload.get("invoice_date") or None,
+                branch=self.get_active_branch(),
+                quantities=quantities,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        order.refresh_from_db()
+        self.audit_status_change(
+            order,
+            "convert",
+            previous,
+            target={"resource_type": "sales_invoice", "object_id": invoice.pk, "number": invoice.number},
+        )
+        return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+
+
+class SalesReturnViewSet(
+    DocumentHistoryMixin, AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    history_resource_type = "sales_return"
+    audit_resource = "sales_return"
+    audit_fields = (
+        "customer",
+        "branch",
+        "sales_invoice",
+        "treasury_account",
+        "return_date",
+        "status",
+        "subtotal",
+        "discount_total",
+        "tax_total",
+        "total",
+        "notes",
+    )
+    queryset = (
+        SalesReturn.objects.select_related("customer", "branch", "journal_entry")
+        .prefetch_related("lines__product")
+        .all()
+    )
+    serializer_class = SalesReturnSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name", "sales_invoice__number"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "return_date")
+        return self.apply_branch_filter(qs)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        sales_return = self.get_object()
+        try:
+            post_sales_return(sales_return, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(sales_return).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        sales_return = self.get_object()
+        try:
+            reverse_sales_return(sales_return, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(sales_return).data)
+
+
+class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "customer_receipt"
+    queryset = CustomerReceipt.objects.select_related("customer", "branch", "treasury_account").all()
+    serializer_class = CustomerReceiptSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
+        "create": ("retail", "create"),
+        "reverse": ("retail", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_date_range(qs, self.request, "receipt_date")
+        return self.apply_branch_filter(qs)
+
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        company = self.get_company()
+        receipt = serializer.save(company=company)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="customer_receipt",
+            object_id=receipt.pk,
+            branch=getattr(receipt, "branch", None),
+            label=display_number(receipt),
+            details={"amount": str(receipt.amount), "customer": receipt.customer.name if receipt.customer_id else ""},
+        )
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس إيصال تحصيل: القيد والخزينة والمستند في معاملة واحدة."""
+        from .services import reverse_customer_receipt
+
+        try:
+            receipt = reverse_customer_receipt(self.get_object(), created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(receipt).data)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+
+# ---------------------------------------------------------------------------
+# لقطات سجل التدقيق لمستندات المخزون: مسودة التحويل، والتسوية، وجلسة الجرد
+# — قديم ← جديد على مستوى الرأس والبنود معًا (تعديل البنود وحده حدث).
+# ---------------------------------------------------------------------------
+_TRANSFER_AUDIT_FIELDS = (
+    "from_branch",
+    "to_branch",
+    "from_warehouse",
+    "to_warehouse",
+    "transfer_date",
+    "notes",
+)
+_TRANSFER_HEADER_LABELS = {
+    "from_branch": "من فرع",
+    "to_branch": "إلى فرع",
+    "from_warehouse": "من مخزن",
+    "to_warehouse": "إلى مخزن",
+    "transfer_date": "التاريخ",
+    "notes": "الملاحظات",
+}
+_TRANSFER_LINE_LABELS = (
+    ("quantity", "الكمية"),
+    ("batch", "التشغيلة"),
+    ("serial_numbers", "السيريالات"),
+)
+
+_ADJUSTMENT_AUDIT_FIELDS = ("branch", "kind", "reason_kind", "warehouse", "adjustment_date", "notes")
+_ADJUSTMENT_HEADER_LABELS = {
+    "reason_kind": "سبب الفرق",
+    "warehouse": "مخزن التسوية",
+    "branch": "الفرع",
+    "kind": "النوع",
+    "adjustment_date": "التاريخ",
+    "notes": "الملاحظات",
+}
+_ADJUSTMENT_LINE_LABELS = (
+    ("system_quantity", "الكمية الدفترية"),
+    ("counted_quantity", "الكمية الفعلية"),
+)
+
+_COUNT_AUDIT_FIELDS = ("branch", "count_date", "notes")
+_COUNT_HEADER_LABELS = {
+    "branch": "الفرع",
+    "count_date": "التاريخ",
+    "notes": "الملاحظات",
+}
+_COUNT_LINE_LABELS = (("counted_quantity", "الكمية المعدودة"),)
+
+
+def _line_text(line, line_labels):
+    """نص بند واحد للعرض في قائمة التغييرات."""
+    return "، ".join(f"{label} {line.get(attr) or '—'}" for attr, label in line_labels)
+
+
+def _snapshot_changes(old, new, header_labels, line_labels, line_key=("product", "batch")):
+    """قائمة تغييرات قديم ← جديد بين لقطتين (رأس + بنود) بأسماء عربية."""
+    changes = []
+    for field, label in header_labels.items():
+        if str(old.get(field)) != str(new.get(field)):
+            changes.append(
+                {
+                    "field": label,
+                    "old": "" if old.get(field) is None else str(old.get(field)),
+                    "new": "" if new.get(field) is None else str(new.get(field)),
+                }
+            )
+    old_lines = {tuple(line.get(key) for key in line_key): line for line in old.get("lines", [])}
+    new_lines = {tuple(line.get(key) for key in line_key): line for line in new.get("lines", [])}
+    for key in sorted(set(old_lines) | set(new_lines), key=str):
+        before = old_lines.get(key)
+        after = new_lines.get(key)
+        name = (after or before or {}).get("product_name", "")
+        if before is None:
+            changes.append({"field": f"بند «{name}»", "old": "", "new": _line_text(after, line_labels)})
+        elif after is None:
+            changes.append({"field": f"بند «{name}»", "old": _line_text(before, line_labels), "new": ""})
+        else:
+            for attr, label in line_labels:
+                if str(before.get(attr)) != str(after.get(attr)):
+                    changes.append(
+                        {
+                            "field": f"بند «{name}» — {label}",
+                            "old": str(before.get(attr) or ""),
+                            "new": str(after.get(attr) or ""),
+                        }
+                    )
+    return changes
+
+
+def _transfer_snapshot(transfer) -> dict:
+    """لقطة تحويل مخزون (رأس + بنود) لمقارنة قديم ← جديد في سجل التدقيق."""
+    return {
+        "from_branch": transfer.from_branch_id,
+        "to_branch": transfer.to_branch_id,
+        "from_warehouse": transfer.from_warehouse_id,
+        "to_warehouse": transfer.to_warehouse_id,
+        "transfer_date": str(transfer.transfer_date),
+        "notes": transfer.notes or "",
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name,
+                "quantity": str(line.quantity),
+                "batch": line.batch_id,
+                "serial_numbers": sorted(str(serial) for serial in (line.serial_numbers or [])),
+            }
+            for line in transfer.lines.select_related("product").all()
+        ],
+    }
+
+
+def _adjustment_snapshot(adjustment) -> dict:
+    """لقطة تسوية مخزون (رأس + بنود بكمياتها الدفترية والفعلية)."""
+    return {
+        "branch": adjustment.branch_id,
+        "kind": adjustment.kind,
+        "reason_kind": adjustment.reason_kind,
+        "warehouse": adjustment.warehouse_id,
+        "adjustment_date": str(adjustment.adjustment_date),
+        "notes": adjustment.notes or "",
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name,
+                "batch": line.batch_id,
+                "system_quantity": str(line.system_quantity),
+                "counted_quantity": str(line.counted_quantity),
+            }
+            for line in adjustment.lines.select_related("product").all()
+        ],
+    }
+
+
+def _count_session_snapshot(session) -> dict:
+    """لقطة جلسة جرد (رأس + بنود بكمياتها الدفترية والمعدودة)."""
+    return {
+        "branch": session.branch_id,
+        "count_date": str(session.count_date),
+        "notes": session.notes or "",
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name,
+                "batch": line.batch_id,
+                "system_quantity": str(line.system_quantity),
+                "counted_quantity": "" if line.counted_quantity is None else str(line.counted_quantity),
+            }
+            for line in session.lines.select_related("product").all()
+        ],
+    }
+
+
+class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = (
+        StockTransfer.objects.select_related(
+            "from_branch", "to_branch", "from_warehouse", "to_warehouse", "transit_warehouse"
+        )
+        .prefetch_related("lines__product")
+        .all()
+    )
+    serializer_class = StockTransferSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "ship": ("retail", "post"),
+        "receive": ("retail", "post"),
+        "receipts": RETAIL_READ,
+    }
+
+    def apply_branch_filter(self, qs):
+        # التحويل يخص فرعين: يظهر لمستخدم الفرع المحدود إذا كان فرعه
+        # هو المصدر أو الوجهة، ولا يظهر تحويل بين فرعين آخرين أصلًا
+        # (فيكون فتحه بمعرّفه 404 عبر get_object أيضًا).
+        branch = self.get_active_branch()
+        if branch is None:
+            if can_view_all_branches(self.request.user, company_from_request(self.request)):
+                return qs
+            return qs.none()
+        return qs.filter(Q(from_branch=branch) | Q(to_branch=branch))
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def perform_create(self, serializer):
+        # مسودة تحويل: تُسجّل بمن أنشأها وبنودها — الترحيل والشحن
+        # والاستلام لهم سجلاتهم المنفصلة كما هي.
+        super().perform_create(serializer)
+        transfer = serializer.instance
+        log_model_change(
+            instance=transfer,
+            fields=_TRANSFER_AUDIT_FIELDS,
+            action="create",
+            resource_type="stock_transfer",
+            user=self.request.user,
+            label=display_number(transfer),
+            details={"lines": _transfer_snapshot(transfer)["lines"]},
+        )
+
+    def perform_update(self, serializer):
+        # تعديل المسودة (وغالبًا تعديل البنود وحدها) حدث مستقل: تُقارن
+        # اللقطة قبل الحفظ بالحالة بعده، فالكميات القديمة والجديدة محفوظة.
+        before = _transfer_snapshot(self.get_object())
+        transfer = serializer.save()
+        fresh = StockTransfer.objects.prefetch_related("lines__product").get(pk=transfer.pk)
+        changes = _snapshot_changes(
+            before,
+            _transfer_snapshot(fresh),
+            _TRANSFER_HEADER_LABELS,
+            _TRANSFER_LINE_LABELS,
+        )
+        if changes:
+            log_action(
+                user=self.request.user,
+                company=transfer.company,
+                action="update",
+                resource_type="stock_transfer",
+                object_id=transfer.pk,
+                branch=getattr(transfer, "branch", None),
+                label=display_number(transfer),
+                details={"changes": changes},
+            )
+
+    def perform_destroy(self, instance):
+        if instance.status != StockTransfer.Status.DRAFT:
+            # ValidationError → 400؛ ValueError كان يصل 500 بلا رسالة مفهومة.
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"detail": "لا يمكن حذف تحويل بعد ترحيله أو شحنه."})
+        # اللقطة قبل الحذف: البنود تُحذف معه، والحدث يبقى بعدها.
+        snapshot = _transfer_snapshot(instance)
+        transfer_id, company, label = instance.pk, instance.company, display_number(instance)
+        result = super().perform_destroy(instance)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="delete",
+            resource_type="stock_transfer",
+            object_id=transfer_id,
+            label=label,
+            details={"snapshot": snapshot},
+        )
+        return result
+
+    def _branch_guard(self, request, required_branch_id, message):
+        if not can_view_all_branches(request.user, company_from_request(request)) and (
+            request.user.branch_id != required_branch_id
+        ):
+            return Response({"detail": message}, status=status.HTTP_403_FORBIDDEN)
+        return None
+
+    @action(detail=True, methods=["post"])
+    def ship(self, request, pk=None):
+        """شحن التحويل (خطوة أولى): إلى المخزن العابر «في الطريق»."""
+        transfer = self.get_object()
+        denied = self._branch_guard(request, transfer.from_branch_id, "الشحن من فرع المصدر فقط.")
+        if denied is not None:
+            return denied
+        try:
+            ship_stock_transfer(
+                transfer,
+                created_by=request.user,
+                shipped_date=_validated(StockTransferShipSerializer, request).get("shipped_date") or None,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def receive(self, request, pk=None):
+        """استلام التحويل المشحون (خطوة ثانية): تأكيد كميات الوجهة.
+
+        الجسم: {receipt_date?, received_by_name?, close_transfer?,
+        notes?, lines: [{transfer_line, quantity_received,
+        serial_numbers?}]}
+        """
+        transfer = self.get_object()
+        denied = self._branch_guard(request, transfer.to_branch_id, "الاستلام في فرع الوجهة فقط.")
+        if denied is not None:
+            return denied
+        try:
+            payload = _validated(StockTransferReceiveSerializer, request)
+            receipt = receive_stock_transfer(
+                transfer,
+                lines_data=payload["lines"],
+                receipt_date=payload.get("receipt_date") or None,
+                received_by=request.user,
+                received_by_name=payload.get("received_by_name") or "",
+                close_transfer=payload.get("close_transfer", False),
+                notes=payload.get("notes") or "",
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        data = self.get_serializer(self.get_object()).data
+        data["receipt"] = StockTransferReceiptSerializer(receipt).data
+        return Response(data)
+
+    @action(detail=True, methods=["get"])
+    def receipts(self, request, pk=None):
+        transfer = self.get_object()
+        qs = (
+            StockTransferReceipt.objects.filter(transfer=transfer)
+            .prefetch_related("lines__transfer_line__product")
+            .order_by("receipt_date", "id")
+        )
+        return Response(StockTransferReceiptSerializer(qs, many=True).data)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        transfer = self.get_object()
+        denied = self._branch_guard(request, transfer.from_branch_id, "ترحيل التحويل من فرع المصدر فقط.")
+        if denied is not None:
+            return denied
+        try:
+            from warehouses.models import Warehouse
+
+            company = self.get_company()
+
+            payload = _validated(StockTransferPostSerializer, request)
+
+            def explicit_warehouse(key, branch, label):
+                # مخزن صريح غير صالح يُرفض — لا يتحول لافتراضي بصمت.
+                warehouse_id = payload.get(key)
+                if not warehouse_id:
+                    return None
+                warehouse = Warehouse.objects.filter(pk=warehouse_id, company=company).first()
+                if warehouse is None:
+                    raise ValueError(f"{label} غير موجود في هذه الشركة.")
+                if warehouse.branch_id != branch.pk:
+                    raise ValueError(f"{label} لا ينتمي إلى فرع التحويل.")
+                return warehouse
+
+            from_warehouse = explicit_warehouse("from_warehouse", transfer.from_branch, "مخزن المصدر")
+            to_warehouse = explicit_warehouse("to_warehouse", transfer.to_branch, "مخزن الوجهة")
+            post_stock_transfer(
+                transfer, created_by=request.user, from_warehouse=from_warehouse, to_warehouse=to_warehouse
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(transfer).data)
+
+
+class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = (
+        StockAdjustment.objects.select_related("branch", "journal_entry", "warehouse")
+        .prefetch_related("lines__product")
+        .all()
+    )
+    serializer_class = StockAdjustmentSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "approve"),
+    }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    @transaction.atomic
+    def destroy(self, request, *args, **kwargs):
+        # المرحّلة لا تُحذف: القيد وحركات المخزون تبقى معلّقة بلا مستند
+        # يفسرها. التسوية الخاطئة تُعالج بتسوية معاكسة، لا بمحو المستند.
+        instance = StockAdjustment.objects.select_for_update().get(pk=self.get_object().pk)
+        if instance.status != StockAdjustment.Status.DRAFT:
+            return Response(
+                {"detail": "لا يمكن حذف تسوية مرحّلة — لها قيد وحركات مخزون. أنشئ تسوية معاكسة بدل الحذف."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        adjustment = serializer.save(company=self.get_company(), created_by=self.request.user)
+        log_model_change(
+            instance=adjustment,
+            fields=_ADJUSTMENT_AUDIT_FIELDS,
+            action="create",
+            resource_type="stock_adjustment",
+            user=self.request.user,
+            label=display_number(adjustment),
+            details={"lines": _adjustment_snapshot(adjustment)["lines"]},
+        )
+
+    def perform_update(self, serializer):
+        before = _adjustment_snapshot(self.get_object())
+        adjustment = serializer.save()
+        fresh = StockAdjustment.objects.prefetch_related("lines__product").get(pk=adjustment.pk)
+        changes = _snapshot_changes(
+            before,
+            _adjustment_snapshot(fresh),
+            _ADJUSTMENT_HEADER_LABELS,
+            _ADJUSTMENT_LINE_LABELS,
+        )
+        if changes:
+            log_action(
+                user=self.request.user,
+                company=adjustment.company,
+                action="update",
+                resource_type="stock_adjustment",
+                object_id=adjustment.pk,
+                branch=getattr(adjustment, "branch", None),
+                label=display_number(adjustment),
+                details={"changes": changes},
+            )
+
+    def perform_destroy(self, instance):
+        snapshot = _adjustment_snapshot(instance)
+        adjustment_id, company, label = instance.pk, instance.company, display_number(instance)
+        result = super().perform_destroy(instance)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="delete",
+            resource_type="stock_adjustment",
+            object_id=adjustment_id,
+            label=label,
+            details={"snapshot": snapshot},
+        )
+        return result
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        adjustment = self.get_object()
+        from core.services import assert_not_self_approval
+
+        try:
+            assert_not_self_approval(
+                adjustment.company_id,
+                adjustment.created_by_id,
+                request.user,
+                "لا يجوز أن يعتمد منشئ تسوية المخزون تسويته.",
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            # تمرير المعرفات كما هي للخدمة: هي تتحقق من وجود المخزن
+            # والموقع وتبعيتهما، فلا يتحول معرف خاطئ صامتًا إلى تسوية فرع.
+            payload = _validated(StockAdjustmentPostSerializer, request)
+            post_stock_adjustment(
+                adjustment,
+                created_by=request.user,
+                warehouse=payload.get("warehouse") or None,
+                location=payload.get("location") or None,
+            )
+        except (TypeError, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(adjustment).data)
+
+
+class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = PosSession.objects.select_related("branch", "treasury_account").all()
+    serializer_class = PosSessionSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "close": ("retail", "post"),
+    }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def perform_create(self, serializer):
+        from rest_framework.exceptions import ValidationError
+
+        from core.models import Branch
+
+        company = self.get_company()
+        branch = serializer.validated_data["branch"]
+        with transaction.atomic():
+            # قفل الفرع يُسلسل فتح ورديتين متزامنتين: الثانية ترى الأولى
+            # بعد الالتزام فتُرفض (لا فحص بلا قفل ولا قيد فريد جزئي).
+            Branch.objects.select_for_update().get(pk=branch.pk)
+            if PosSession.objects.filter(
+                company=company,
+                branch_id=branch.pk,
+                status=PosSession.Status.OPEN,
+            ).exists():
+                raise ValidationError("توجد جلسة مفتوحة بالفعل لهذا الفرع.")
+            serializer.save(company=company, opened_by=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def close(self, request, pk=None):
+
+        session = self.get_object()
+        counted = _validated(PosSessionCloseSerializer, request)["counted_cash"]
+        try:
+            close_pos_session(session, counted_cash=counted, closed_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(session).data)
+
+
+class ZReportView(APIView):
+    """تقرير الإغلاق اليومي (Z): GET ?company=&branch=&date=YYYY-MM-DD"""
+
+    required_permission = ("retail", "view")
+
+    def get(self, request):
+        import datetime
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch_id = request.query_params.get("branch")
+        if not branch_id:
+            return Response({"detail": "الفرع مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            branch = Branch.objects.get(pk=branch_id, company=company)
+        except Branch.DoesNotExist:
+            return Response({"detail": "الفرع غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        # الفرع المطلوب داخل نطاق المستخدم: فحص تبعية الفرع للشركة وحده
+        # كان يسمح لمستخدم فرع بقراءة مبيعات ونقدية فرع آخر برقمه.
+        active_branch = branch_from_request(request)
+        if active_branch is not None and active_branch.pk != branch.pk:
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied("ليس لديك صلاحية عرض بيانات فرع آخر.")
+        date_str = request.query_params.get("date") or str(timezone.localdate())
+        try:
+            report_date = datetime.date.fromisoformat(date_str)
+        except ValueError:
+            return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = z_report(company=company, branch=branch, report_date=report_date)
+        exported = export_response(request, payload, "z-report", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): تشغيلات/سيريالات، أذونات تسليم، جرد فعلي
+# ---------------------------------------------------------------------------
+
+
+class ProductBatchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """تشغيلات المنتجات: نطاق الفرع النشط.
+
+    التشغيلة تحمل كمية وتاريخ انتهاء وفرعًا؛ والشركة وحدها كانت
+    النطاق فتُقرأ تشغيلة فرع آخر وكميته وتاريخ انتهائه.
+    """
+
+    queryset = ProductBatch.objects.select_related("product", "branch").all()
+    serializer_class = ProductBatchSerializer
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        expiring = self.request.query_params.get("expiring")
+        if expiring == "1":
+            import datetime
+
+            qs = qs.filter(
+                quantity__gt=0,
+                expiry_date__isnull=False,
+                expiry_date__lte=timezone.localdate() + datetime.timedelta(days=30),
+            )
+        return qs.order_by("expiry_date", "id")
+
+
+class ProductSerialViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """سيريالات المنتجات: نطاق الفرع النشط (السيريال مملوك لفرع)."""
+
+    queryset = ProductSerial.objects.select_related("product", "branch").all()
+    serializer_class = ProductSerialSerializer
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        stat = self.request.query_params.get("status")
+        if stat:
+            qs = qs.filter(status=stat)
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(serial_number__icontains=search)
+        return qs.order_by("serial_number")
+
+
+class DeliveryNoteViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = DeliveryNote.objects.select_related("sales_order", "branch").prefetch_related("lines__product").all()
+    serializer_class = DeliveryNoteSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "cancel": ("retail", "edit"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "delivery_date")
+        order = self.request.query_params.get("sales_order")
+        if order:
+            qs = qs.filter(sales_order_id=order)
+        return self.apply_branch_filter(qs.order_by("-delivery_date", "-id"))
+
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        serializer.save(company=self.get_company())
+
+    def perform_destroy(self, instance):
+        if instance.status != DeliveryNote.Status.DRAFT:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف إذن تسليم مرحّل أو ملغى — التصحيح بالعكس.")
+        return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        note = self.get_object()
+        try:
+            post_delivery_note(note, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(note).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        note = self.get_object()
+        try:
+            cancel_delivery_note(note, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(note).data)
+
+
+class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """جلسات الجرد: نطاق الفرع النشط قراءة وإنشاءً وتعديلًا.
+
+    مرشح ?branch= الاختياري لم يكن قيدًا أمنيًا، والفرع كان يُقبل كما
+    يُرسل، فتفتح جلسة جرد على فرع آخر (واعتمادها يسوّي مخزونه).
+    """
+
+    queryset = (
+        StockCountSession.objects.select_related("branch").prefetch_related("lines__product", "lines__batch").all()
+    )
+    serializer_class = StockCountSessionSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "start": ("retail", "post"),
+        "submit_count": ("retail", "edit"),
+        "approve": ("retail", "approve"),
+        "cancel": ("retail", "edit"),
+        "variances": RETAIL_READ,
+        "add_line": ("retail", "edit"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "count_date")
+        return qs.order_by("-count_date", "-id")
+
+    def perform_create(self, serializer):
+        session = serializer.save(company=self.get_company(), created_by=self.request.user)
+        log_model_change(
+            instance=session,
+            fields=_COUNT_AUDIT_FIELDS,
+            action="create",
+            resource_type="stock_count_session",
+            user=self.request.user,
+            label=display_number(session),
+            details={"lines": _count_session_snapshot(session)["lines"]},
+        )
+
+    def perform_update(self, serializer):
+        before = _count_session_snapshot(self.get_object())
+        session = serializer.save()
+        fresh = StockCountSession.objects.prefetch_related("lines__product").get(pk=session.pk)
+        changes = _snapshot_changes(
+            before,
+            _count_session_snapshot(fresh),
+            _COUNT_HEADER_LABELS,
+            _COUNT_LINE_LABELS,
+        )
+        if changes:
+            log_action(
+                user=self.request.user,
+                company=session.company,
+                action="update",
+                resource_type="stock_count_session",
+                object_id=session.pk,
+                branch=getattr(session, "branch", None),
+                label=display_number(session),
+                details={"changes": changes},
+            )
+
+    def perform_destroy(self, instance):
+        if instance.status != StockCountSession.Status.DRAFT:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف جلسة جرد بعد بدء العدّ — ألغِها بدل حذفها.")
+        snapshot = _count_session_snapshot(instance)
+        session_id, company, label = instance.pk, instance.company, display_number(instance)
+        result = super().perform_destroy(instance)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="delete",
+            resource_type="stock_count_session",
+            object_id=session_id,
+            label=label,
+            details={"snapshot": snapshot},
+        )
+        return result
+
+    @action(detail=True, methods=["post"], url_path="lines")
+    def add_line(self, request, pk=None):
+        """إضافة بند لجلسة مسودة بعد إنشائها."""
+        from .models import Product, ProductBatch, StockCountLine
+
+        session = self.get_object()
+        if session.status != StockCountSession.Status.DRAFT:
+            return Response({"detail": "لا تُضاف بنود لجلسة جرد ليست مسودة."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = _validated(StockCountAddLineSerializer, request)
+        product = Product.objects.filter(pk=payload["product"], company=session.company).first()
+        if product is None:
+            return Response({"detail": "المنتج غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        batch = None
+        if payload.get("batch"):
+            batch = ProductBatch.objects.filter(pk=payload["batch"], company=session.company).first()
+            if batch is None:
+                return Response({"detail": "التشغيلة غير موجودة في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+            if batch.product_id != product.pk:
+                return Response(
+                    {"detail": "تشغيلة بند الجرد لا تخص المنتج المختار."}, status=status.HTTP_400_BAD_REQUEST
+                )
+            if batch.branch_id != session.branch_id:
+                return Response({"detail": "تشغيلة بند الجرد ليست في فرع الجلسة."}, status=status.HTTP_400_BAD_REQUEST)
+        if product.tracking_mode == Product.TrackingMode.BATCH and batch is None:
+            return Response(
+                {"detail": "المنتج متتبع بالتشغيلة — حدّد التشغيلة في بند الجرد."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        existing = StockCountLine.objects.filter(session=session, product=product, batch=batch).first()
+        old_counted = existing.counted_quantity if existing is not None else None
+        line, _created = StockCountLine.objects.update_or_create(
+            session=session,
+            product=product,
+            batch=batch,
+            defaults={"counted_quantity": payload.get("counted_quantity")},
+        )
+        # بند يُضاف أو كميته تتغيّر في مسودة الجرد حدث مستقل — لا تعديل
+        # على مستند جرد بلا أثر.
+        log_action(
+            user=request.user,
+            company=session.company,
+            action="update",
+            resource_type="stock_count_session",
+            object_id=session.pk,
+            branch=getattr(session, "branch", None),
+            label=display_number(session),
+            details={
+                "changes": [
+                    {
+                        "field": f"بند «{product.name}» — الكمية المعدودة",
+                        "old": "" if old_counted is None else str(old_counted),
+                        "new": "" if line.counted_quantity is None else str(line.counted_quantity),
+                    }
+                ]
+            },
+        )
+        session.refresh_from_db()
+        return Response(self.get_serializer(session).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def start(self, request, pk=None):
+        session = self.get_object()
+        try:
+            start_count_session(session, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(session).data)
+
+    @action(detail=True, methods=["post"], url_path="submit-count")
+    def submit_count(self, request, pk=None):
+        """إدخال الكميات المعدودة (أعمى): [{line_id, counted_quantity}] —
+        يحفظ العدّ ثم ينقل الجلسة للمراجعة."""
+        session = self.get_object()
+        counts = _validated(StockCountSubmitSerializer, request)["counts"]
+        try:
+            save_counted_quantities(session, counts=counts, user=request.user)
+            submit_count_session(session, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(session).data)
+
+    @action(detail=True, methods=["get"])
+    def variances(self, request, pk=None):
+        session = self.get_object()
+        return Response(count_session_variances(session))
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        session = self.get_object()
+        try:
+            approve_count_session(
+                session,
+                created_by=request.user,
+                reason=str(_validated(StockCountApproveSerializer, request).get("reason") or "").strip(),
+                branch=self.get_active_branch(),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        session.refresh_from_db()
+        return Response(
+            {
+                "session": self.get_serializer(session).data,
+                "adjustment_id": session.adjustment_id,
+                "adjustment_number": session.adjustment.number if session.adjustment_id else None,
+            }
+        )
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        session = self.get_object()
+        try:
+            cancel_count_session(session, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(session).data)
+
+
+class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """تقييمات مخزون NRV: إنشاء مسودة ثم ترحيل (تخفيض + قيد) أو عكس دقيق."""
+
+    queryset = InventoryValuationAssessment.objects.select_related(
+        "branch", "warehouse", "product", "journal_entry"
+    ).all()
+    serializer_class = InventoryValuationAssessmentSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_destroy(self, instance):
+        if instance.status != InventoryValuationAssessment.Status.DRAFT:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف تقييم NRV بعد ترحيله — اعكسه بدلًا من ذلك.")
+        return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        assessment = self.get_object()
+        try:
+            post_nrv_assessment(assessment, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(assessment).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        assessment = self.get_object()
+        try:
+            reverse_nrv_assessment(assessment, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(assessment).data)
+
+
+class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """دفعات مقدمة من العملاء: إنشاء + اعتراف بالإيراد + عكس."""
+
+    queryset = (
+        CustomerAdvance.objects.select_related("customer", "branch", "treasury_account")
+        .prefetch_related(
+            "recognitions",
+            "refunds",
+            Prefetch(
+                "allocations",
+                queryset=CustomerAdvanceAllocation.objects.select_related("invoice", "created_by").order_by(
+                    "-allocation_date", "-id"
+                ),
+            ),
+        )
+        .all()
+    )
+    serializer_class = CustomerAdvanceSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "recognize": ("retail", "post"),
+        "allocate": ("retail", "post"),
+        "refund": ("retail", "post"),
+        "auto_allocation_lock": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
+        "reverse_allocation": ("retail", "reverse"),
+        "reverse_refund": ("retail", "reverse"),
+        "reverse_recognition": ("retail", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        return self.apply_branch_filter(filter_by_date_range(qs, self.request, "advance_date"))
+
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        company = self.get_company()
+        advance = serializer.save(company=company)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="customer_advance",
+            object_id=advance.pk,
+            branch=getattr(advance, "branch", None),
+            label=display_number(advance),
+            details={"amount": str(advance.amount), "customer": advance.customer.name},
+        )
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    @action(detail=True, methods=["post"])
+    def recognize(self, request, pk=None):
+        from .services import recognize_customer_advance
+
+        advance = self.get_object()
+        try:
+            payload = _validated(CustomerAdvanceRecognizeSerializer, request, context=self.get_serializer_context())
+            # الاعتراف بلا فاتورة مستند إليها يحتاج صلاحية «اعتماد»،
+            # ومع الفاتورة يكفي صلاحية الإنشاء (المسار القديم شغال).
+            invoice = payload.get("sales_invoice")
+            allow_unlinked = user_has_permission_in_request(request, advance.company, "retail", "approve")
+            recognize_customer_advance(
+                advance,
+                amount=payload["amount"],
+                recognition_date=payload.get("recognition_date") or None,
+                revenue_account_code=payload.get("revenue_account_code") or "4000",
+                notes=payload.get("notes") or "",
+                created_by=request.user,
+                sales_invoice=invoice,
+                allow_unlinked=allow_unlinked,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def allocate(self, request, pk=None):
+        """تخصيص جزء/كل الدفعة على فاتورة مرحّلة: مدين 2140 / دائن 1100."""
+        from .services import allocate_customer_advance
+
+        advance = self.get_object()
+        try:
+            payload = _validated(CustomerAdvanceAllocateSerializer, request, context=self.get_serializer_context())
+            invoice = payload["invoice"]
+            if invoice.company_id != advance.company_id:
+                raise ValueError("فاتورة التخصيص لا تنتمي إلى شركة الدفعة المقدمة.")
+            allocate_customer_advance(
+                advance,
+                invoice=invoice,
+                amount=payload["amount"],
+                allocation_date=payload.get("allocation_date") or None,
+                notes=payload.get("notes") or "",
+                created_by=request.user,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="auto-allocation-lock")
+    def auto_allocation_lock(self, request, pk=None):
+        """قفل/فتح خروج الدفعة من التخصيص التلقائي (يُسجَّل في التدقيق)."""
+        from .services import set_customer_advance_auto_allocation_lock
+
+        advance = self.get_object()
+        try:
+            payload = _validated(
+                CustomerAdvanceAutoAllocationLockSerializer, request, context=self.get_serializer_context()
+            )
+            set_customer_advance_auto_allocation_lock(advance, locked=payload["locked"], created_by=request.user)
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def refund(self, request, pk=None):
+        """رد جزئي/كلي من الدفعة المقدمة: مدين 2140 / دائن الخزينة."""
+        from .services import refund_customer_advance
+
+        advance = self.get_object()
+        try:
+            payload = _validated(CustomerAdvanceRefundRequestSerializer, request, context=self.get_serializer_context())
+            refund_customer_advance(
+                advance,
+                amount=payload["amount"],
+                refund_date=payload.get("refund_date") or None,
+                treasury_account=payload.get("treasury_account"),
+                notes=payload.get("notes") or "",
+                created_by=request.user,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="allocations/(?P<allocation_id>[0-9]+)/reverse")
+    def reverse_allocation(self, request, pk=None, allocation_id=None):
+        from .services import reverse_customer_advance_allocation
+
+        advance = self.get_object()
+        allocation = CustomerAdvanceAllocation.objects.filter(pk=allocation_id, advance=advance).first()
+        if allocation is None:
+            return Response({"detail": "التخصيص غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            reverse_customer_advance_allocation(allocation, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="refunds/(?P<refund_id>[0-9]+)/reverse")
+    def reverse_refund(self, request, pk=None, refund_id=None):
+        from .services import reverse_customer_advance_refund
+
+        advance = self.get_object()
+        refund = CustomerAdvanceRefund.objects.filter(pk=refund_id, advance=advance).first()
+        if refund is None:
+            return Response({"detail": "الرد غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            reverse_customer_advance_refund(refund, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        from .services import reverse_customer_advance
+
+        advance = self.get_object()
+        try:
+            reverse_customer_advance(advance, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="recognitions/(?P<recognition_id>[0-9]+)/reverse")
+    def reverse_recognition(self, request, pk=None, recognition_id=None):
+        from .services import reverse_customer_advance_recognition
+
+        advance = self.get_object()
+        recognition = CustomerAdvanceRecognition.objects.filter(pk=recognition_id, advance=advance).first()
+        if recognition is None:
+            return Response({"detail": "الاعتراف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            reverse_customer_advance_recognition(recognition, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)

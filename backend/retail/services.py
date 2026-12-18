@@ -38,7 +38,6 @@ from .costing import (
     allocate_breakdown,
     allocate_by_ratio,
     apply_nrv_write_down,
-    consume_stock,
     consume_stock_at_cost,
     consume_stock_detail,
     consume_stock_layers,
@@ -5264,6 +5263,13 @@ def _batch_warehouse_quantities(*, company, branch, product, batch):
     return parts
 
 
+def _warehouse_id_or_none(warehouse_arg):
+    """معرّف المخزن من وسيط قد يكون كائنًا أو معرّفًا أو _NO_WAREHOUSE."""
+    if warehouse_arg is None or warehouse_arg is _NO_WAREHOUSE:
+        return None
+    return getattr(warehouse_arg, "pk", warehouse_arg)
+
+
 def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created_by=None, location=None):
     """عجز تشغيلة موزَّعة على أكثر من مخزن: يخصم من مخازن التشغيلة
     نفسها بنسبة كمياتها (أكبر البواقي) لا من المخزن الافتراضي.
@@ -5278,6 +5284,7 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
             f"({quantity}) — المتاح {available}."
         )
     total_cost = Decimal("0")
+    breakdown: list[dict] = []
     for warehouse_id, take in allocate_by_ratio(quantity, parts):
         warehouse_arg = _NO_WAREHOUSE if warehouse_id is None else warehouse_id
         if batch.unit_cost > 0:
@@ -5289,7 +5296,7 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 unit_cost=batch.unit_cost,
                 kind=StockMovement.Kind.ADJUSTMENT_LOSS,
                 source_type="stock_adjustment",
-                source_id=adjustment.number,
+                source_id=str(adjustment.pk),
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 location=location,
@@ -5298,25 +5305,35 @@ def _consume_batch_shortage(*, adjustment, line, batch, parts, quantity, created
                 entry_date=adjustment.adjustment_date,
                 movement_date=adjustment.adjustment_date,
             )
+            # صرف بتكلفة تشغيلة معروفة: الشريحة تُحفظ بالتكلفة والمخزن
+            # نفسهما (بلا طبقة أصلية) فيُرجعها العكس بنفس القيمة.
+            breakdown.append(
+                {
+                    "layer_id": None,
+                    "warehouse_id": _warehouse_id_or_none(warehouse_arg),
+                    "quantity": str(take),
+                    "unit_cost": str(batch.unit_cost),
+                }
+            )
         else:
-            cost = consume_stock(
+            cost, chunks = consume_stock_detail(
                 company=adjustment.company,
                 branch=adjustment.branch,
                 product=line.product,
                 quantity=take,
                 kind=StockMovement.Kind.ADJUSTMENT_LOSS,
                 source_type="stock_adjustment",
-                source_id=adjustment.number,
+                source_id=str(adjustment.pk),
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 location=location,
                 allow_inactive_warehouse=True,
                 batch=batch,
-                entry_date=adjustment.adjustment_date,
                 movement_date=adjustment.adjustment_date,
             )
+            breakdown.extend(chunks)
         total_cost += cost
-    return total_cost
+    return total_cost, breakdown
 
 
 def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
@@ -5347,18 +5364,19 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
     )
     remaining = quantity
     total_cost = Decimal("0")
+    breakdown: list[dict] = []
     for row in rows:
         if remaining <= 0:
             break
         take = min(row.quantity, remaining)
-        total_cost += consume_stock(
+        cost, chunks = consume_stock_detail(
             company=adjustment.company,
             branch=adjustment.branch,
             product=line.product,
             quantity=take,
             kind=StockMovement.Kind.ADJUSTMENT_LOSS,
             source_type="stock_adjustment",
-            source_id=adjustment.number,
+            source_id=str(adjustment.pk),
             created_by=created_by,
             warehouse=row.warehouse if row.warehouse_id is not None else _NO_WAREHOUSE,
             # تصحيح جرد لا حركة تشغيلية: رصيد مخزن عُطِّل بعد الاستلام
@@ -5368,8 +5386,10 @@ def _consume_branch_shortage(*, adjustment, line, quantity, created_by=None):
             # يناير تبقى حركاته في ديسمبر مع قيده.
             movement_date=adjustment.adjustment_date,
         )
+        total_cost += cost
+        breakdown.extend(chunks)
         remaining -= take
-    return total_cost
+    return total_cost, breakdown
 
 
 @transaction.atomic
@@ -5897,12 +5917,13 @@ def post_stock_adjustment(
                     )
                 unit_cost = explicit_cost
             line.unit_cost = unit_cost
-            line.save(update_fields=["unit_cost"])
+            line.save(update_fields=["unit_cost", "warehouse"])
             # زيادة تشغيلة: تُستلم في مخزنها (أكبر كمية من التشغيلة)
             # لا في المخزن الافتراضي الذي قد لا تحمل طبقةً لها.
             gain_warehouse = resolved_wh
             if batch_parts:
                 gain_warehouse = _NO_WAREHOUSE if batch_parts[0][0] is None else batch_parts[0][0]
+            line.warehouse = None if gain_warehouse is _NO_WAREHOUSE else gain_warehouse
             receive_stock(
                 company=adjustment.company,
                 branch=adjustment.branch,
@@ -5911,7 +5932,7 @@ def post_stock_adjustment(
                 unit_cost=unit_cost,
                 kind=StockMovement.Kind.ADJUSTMENT_GAIN,
                 source_type="stock_adjustment",
-                source_id=adjustment.number,
+                source_id=str(adjustment.pk),
                 created_by=created_by,
                 warehouse=gain_warehouse,
                 location=location,
@@ -5925,7 +5946,7 @@ def post_stock_adjustment(
         elif explicit_warehouse is None and locked_batch is not None and batch_parts:
             # عجز تشغيلة بلا مخزن محدد: من مخازن التشغيلة نفسها بنسبة
             # كمياتها — لا من المخزن الافتراضي.
-            cogs = _consume_batch_shortage(
+            cogs, breakdown = _consume_batch_shortage(
                 adjustment=adjustment,
                 line=line,
                 batch=locked_batch,
@@ -5935,16 +5956,22 @@ def post_stock_adjustment(
                 location=location,
             )
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            line.save(update_fields=["unit_cost"])
+            line.consumed_breakdown = breakdown
+            line.warehouse = None if resolved_wh is _NO_WAREHOUSE else resolved_wh
+            line.save(update_fields=["unit_cost", "consumed_breakdown", "warehouse"])
             loss_value += cogs
             if cogs:
                 loss_entries.append((line.product, cogs))
         elif explicit_warehouse is None and locked_batch is None:
             # عجز على مستوى الفرع: توزيع على مخازن الفرع لا الافتراضي وحده.
             # بند التشغيلة المحددة لا يدخل هنا: عجزه بتكلفة تشغيلته.
-            cogs = _consume_branch_shortage(adjustment=adjustment, line=line, quantity=-diff, created_by=created_by)
+            cogs, breakdown = _consume_branch_shortage(
+                adjustment=adjustment, line=line, quantity=-diff, created_by=created_by
+            )
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            line.save(update_fields=["unit_cost"])
+            line.consumed_breakdown = breakdown
+            line.warehouse = None if resolved_wh is _NO_WAREHOUSE else resolved_wh
+            line.save(update_fields=["unit_cost", "consumed_breakdown", "warehouse"])
             loss_value += cogs
             if cogs:
                 loss_entries.append((line.product, cogs))
@@ -5969,7 +5996,9 @@ def post_stock_adjustment(
                     movement_date=adjustment.adjustment_date,
                 )
             else:
-                cogs = consume_stock(
+                # تفصيل الشرائح محفوظ على البند: بدونه لا يمكن عكس العجز
+                # بدقة (M-089) — العكس بلا تفصيل يرجع من أقدم طبقة.
+                cogs, breakdown = consume_stock_detail(
                     company=adjustment.company,
                     branch=adjustment.branch,
                     product=line.product,
@@ -5982,8 +6011,10 @@ def post_stock_adjustment(
                     location=location,
                     movement_date=adjustment.adjustment_date,
                 )
+                line.consumed_breakdown = breakdown
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            line.save(update_fields=["unit_cost"])
+            line.warehouse = None if resolved_wh is _NO_WAREHOUSE else resolved_wh
+            line.save(update_fields=["unit_cost", "consumed_breakdown", "warehouse"])
             loss_value += cogs
             if cogs:
                 loss_entries.append((line.product, cogs))
@@ -8566,3 +8597,158 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
         details={"amount": str(receipt.amount), "reversal_entry": reversal.number},
     )
     return receipt
+
+
+@transaction.atomic
+def reverse_stock_adjustment(adjustment, *, user=None, reason=""):
+    """عكس تسوية/جرد مرحّلة بمستند عكسي مرتبط (M-089).
+
+    - بند زيادة: تُخصم الطبقات التي أنشأها ترحيل الأصل بعينه (مصدر
+      المستند نفسه) — لا أقدم طبقة في المخزن.
+    - بند عجز: تُرجَّع الشرائح المحفوظة في `consumed_breakdown` إلى
+      طبقاتها ومخازنها، فإن لم يكن التفصيل محفوظًا يُرفض العكس برسالة
+      صريحة بدل تقدير.
+    - القيد يُعكس بقيد عكسي مرتبط، والأصل يصير REVERSED فلا يُعكس مرتين.
+    """
+    from accounting.services import reverse_journal
+    from retail.costing import restore_stock_layers
+
+    locked = StockAdjustment.objects.select_for_update().get(pk=adjustment.pk)
+    adjustment.__dict__.update(locked.__dict__)
+    adjustment._state.fields_cache.clear()
+    if locked.status == StockAdjustment.Status.REVERSED:
+        raise ValueError("التسوية معكوسة بالفعل.")
+    if locked.status != StockAdjustment.Status.POSTED:
+        raise ValueError("لا تُعكس إلا تسوية مرحّلة.")
+    if StockAdjustment.objects.filter(reversal_of=locked).exists():
+        raise ValueError("لهذه التسوية مستند عكس بالفعل — لا تُعكس مرتين.")
+    if not (reason or "").strip():
+        raise ValueError("سبب عكس التسوية مطلوب.")
+    if not locked.journal_entry_id:
+        raise ValueError("التسوية بلا قيد — لا يمكن عكسها.")
+    lines = list(locked.lines.select_related("product", "batch").all())
+    if not lines:
+        raise ValueError("التسوية بلا بنود.")
+
+    # تحقق كامل قبل أي أثر: كل زيادة يجب أن تكون طبقاتها الموسومة
+    # بالمستند كافية، وكل عجز يجب أن يكون له تفصيل محفوظ.
+    from retail.models import ProductBatch, Stock, StockAdjustmentLine, StockCostLayer
+
+    gain_layers = {}
+    for line in lines:
+        diff = line.counted_quantity - line.system_quantity
+        if diff > 0:
+            base = StockCostLayer.objects.select_for_update().filter(
+                company=locked.company,
+                branch=locked.branch,
+                product=line.product,
+                source_type="stock_adjustment",
+                quantity__gt=0,
+            )
+            if line.warehouse_id is not None:
+                # بند مرحّل بعد وجود الحقل: مخزنه معروف فيُقصّ عليه.
+                base = base.filter(warehouse_id=line.warehouse_id)
+            # بند تاريخي بلا مخزن: يبقى السلوك القديم (المصدر وحده) بدل
+            # رفض عكس كل التسويات القديمة.
+            layers = list(base.filter(source_id=str(locked.pk)).order_by("received_date", "id"))
+            if not layers and locked.number:
+                # سجل قديم وُسم برقم المستند لا بالمعرّف: يُقبل فقط إن كان
+                # الرقم لا يخص تسوية أخرى، وإلا العكس قد يسحب طبقات غيرها.
+                if StockAdjustment.objects.filter(company=locked.company, number=locked.number).count() == 1:
+                    layers = list(base.filter(source_id=locked.number).order_by("received_date", "id"))
+            available = sum((layer.quantity for layer in layers), Decimal("0"))
+            if available < diff:
+                raise ValueError(
+                    f"طبقات الزيادة الأصلية من {line.product.name} غير كافية للعكس "
+                    f"(المتاح {available}، المطلوب {diff}) — صُرف جزء منها بعد التسوية؛ "
+                    "اعكس الحركات اللاحقة أولًا."
+                )
+            gain_layers[line.pk] = (diff, layers)
+        elif diff < 0 and not line.consumed_breakdown:
+            raise ValueError(
+                f"بند العجز في {line.product.name} بلا تفصيل شرائح محفوظ — "
+                "لا يمكن عكس العجز بدقة. راجع حركة التسوية أو اعكس الحركات اللاحقة يدويًا."
+            )
+
+    reversal = StockAdjustment.objects.create(
+        company=locked.company,
+        branch=locked.branch,
+        kind=locked.kind,
+        adjustment_date=timezone.localdate(),
+        status=StockAdjustment.Status.POSTED,
+        reversal_of=locked,
+        reversal_reason=reason.strip()[:255],
+        notes=reason.strip(),
+        created_by=user,
+    )
+    assign_number(reversal, "adjustment_counter", "ADJ")
+    for line in lines:
+        StockAdjustmentLine.objects.create(
+            adjustment=reversal,
+            product=line.product,
+            system_quantity=line.counted_quantity,
+            counted_quantity=line.system_quantity,
+            unit_cost=line.unit_cost,
+            batch=line.batch,
+        )
+
+    for line in lines:
+        diff = line.counted_quantity - line.system_quantity
+        if diff > 0:
+            needed, layers = gain_layers[line.pk]
+            remaining = needed
+            for layer in layers:
+                if remaining <= 0:
+                    break
+                take = min(layer.quantity, remaining)
+                layer.quantity -= take
+                layer.save(update_fields=["quantity"])
+                stock = (
+                    Stock.objects.select_for_update()
+                    .filter(
+                        company=locked.company,
+                        branch=locked.branch,
+                        warehouse_id=layer.warehouse_id,
+                        product=line.product,
+                    )
+                    .first()
+                )
+                if stock is not None:
+                    stock.quantity -= take
+                    stock.save(update_fields=["quantity"])
+                remaining -= take
+            if line.batch_id:
+                batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+                batch.quantity -= needed
+                batch.save(update_fields=["quantity"])
+        elif diff < 0:
+            restore_stock_layers(
+                company=locked.company,
+                branch=locked.branch,
+                product=line.product,
+                breakdown=line.consumed_breakdown,
+                kind=StockMovement.Kind.ADJUSTMENT_GAIN,
+                source_type="stock_adjustment_reversal",
+                source_id=reversal.number,
+                created_by=user,
+                movement_date=reversal.adjustment_date,
+            )
+            if line.batch_id:
+                batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+                batch.quantity += -diff
+                batch.save(update_fields=["quantity"])
+
+    reverse_journal(locked.journal_entry, created_by=user)
+    locked.status = StockAdjustment.Status.REVERSED
+    locked.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=locked.company,
+        action="reverse",
+        resource_type="stock_adjustment",
+        object_id=locked.pk,
+        branch=locked.branch,
+        label=locked.display_number,
+        details={"reason": reason.strip()[:255], "reversal_id": reversal.pk},
+    )
+    return reversal

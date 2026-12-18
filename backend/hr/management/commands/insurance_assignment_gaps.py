@@ -28,7 +28,10 @@ def _parse_date(value, label):
 
 
 class Command(BaseCommand):
-    help = "يعرض الموظفين المؤمَّن عليهم الناقص إسنادهم النظامي (INS-EMP/INS-EMPR)."
+    help = (
+        "يعرض الموظفين المؤمَّن عليهم الناقص إسنادهم النظامي (INS-EMP/INS-EMPR). "
+        "بلا خيارات: كل الشركات وبتاريخ اليوم — الافتراضي هو اليوم."
+    )
 
     def add_arguments(self, parser):
         parser.add_argument("--company", type=int, default=None, help="رقم الشركة (افتراضي: كل الشركات)")

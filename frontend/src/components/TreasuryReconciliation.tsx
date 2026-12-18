@@ -1,5 +1,6 @@
 import { fmtMoney, type TreasuryReconRow } from "../api";
 import { Card, ErrorBox, Loading } from "./ui";
+import { EmptyState } from "./EmptyState";
 
 /** «٣ خزائن» بصيغة عربية صحيحة حسب العدد. */
 function treasuryCountLabel(count: number): string {
@@ -51,9 +52,9 @@ export function TreasuryReconciliation({
             </div>
           )}
           {rows.length === 0 ? (
-            <p className="muted">لا توجد خزائن مرتبطة بحسابات دليل بعد.</p>
+            <EmptyState title="لا توجد خزائن مرتبطة بحسابات دليل بعد." description="اربط كل خزينة بحساب في دليل الحسابات ليظهر الفرق بين الرصيدين." />
           ) : (
-            <div className="table-wrap">
+            <div className="table-wrap" style={{ maxWidth: "100%", minWidth: 0 }}>
               <table className="table">
                 <thead>
                   <tr>

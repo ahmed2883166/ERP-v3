@@ -1,0 +1,78 @@
+// بند ٧/٧: نشاط «استيراد وتصدير» كان بلا تعريف مجموعة في NAV_GROUP_DEFS،
+// فبنوده الأربعة تسقط في قسم «أخرى» اليتيم آخر القائمة بدل قسم نشاطها.
+// الاختبار يبني القوائم من كل موديولات السجل كما يعيدها /api/modules/my-menus/
+// ويرفض أي بند بلا مجموعة مسمّاة.
+import { describe, expect, it } from "vitest";
+
+import type { MenuItem } from "../api";
+import { groupMenus } from "../nav";
+
+const menu = (module: string, path: string, label: string): MenuItem =>
+  ({ key: path.replace(/\//g, "-"), label_ar: label, path, module }) as MenuItem;
+
+// القوائم كما يعيدها الخادم للموديولات النشطة (سجل الموديولات).
+const MENUS: MenuItem[] = [
+  menu("foreigntrade", "/foreigntrade/shipments", "الشحنات"),
+  menu("foreigntrade", "/foreigntrade/lcs", "الاعتمادات المستندية"),
+  menu("foreigntrade", "/foreigntrade/customs", "البيانات الجمركية"),
+  menu("foreigntrade", "/foreigntrade/profitability", "ربحية الشحنات"),
+  menu("retail", "/retail/invoices", "فواتير المبيعات"),
+  menu("purchasing", "/purchasing/orders", "أوامر الشراء"),
+  menu("warehouses", "/warehouses/warehouses", "المخازن"),
+  menu("accounting", "/accounting/journals", "القيود اليومية"),
+  menu("treasury", "/treasury/accounts", "الخزينة"),
+  menu("hr", "/hr/employees", "الموظفون"),
+  menu("assets", "/assets/register", "سجل الأصول"),
+  menu("contracting", "/contracting/projects", "المشاريع"),
+  menu("logistics", "/logistics/trips", "الرحلات"),
+  menu("medical", "/medical/patients", "المرضى"),
+  menu("services", "/services/contracts", "عقود الخدمة"),
+  menu("restaurant", "/restaurant/orders", "طلبات المطعم"),
+  menu("partners", "/partners", "الشركاء"),
+  menu("reports", "/reports/income-statement", "قائمة الدخل"),
+  menu("alerts", "/alerts", "مركز التنبيهات"),
+  menu("audit", "/audit-log", "سجل التدقيق"),
+  menu("backup", "/backup", "النسخ الاحتياطي"),
+  menu("import_export", "/import-export", "استيراد وتصدير Excel"),
+  menu("modules", "/modules", "إدارة الموديولات"),
+  menu("permissions", "/permissions/roles", "الأدوار والصلاحيات"),
+];
+
+/** كل بند معروض داخل المجموعات (بما فيها المجموعات الفرعية). */
+function allPaths(groups: ReturnType<typeof groupMenus>): string[] {
+  const paths: string[] = [];
+  for (const group of groups) {
+    for (const item of group.items) paths.push(item.path);
+    for (const child of group.children ?? []) {
+      for (const item of child.items) paths.push(item.path);
+    }
+  }
+  return paths;
+}
+
+describe("تجميع القائمة الجانبية", () => {
+  it("لا يترك أي بند نشط في قسم «أخرى»", () => {
+    const groups = groupMenus(MENUS);
+    const other = groups.find((g) => g.key === "other");
+    expect(other?.items ?? []).toEqual([]);
+  });
+
+  it("بنود الاستيراد والتصدير تحت قسم نشاطها لا آخر القائمة", () => {
+    const groups = groupMenus(MENUS);
+    const ops = groups.find((g) => g.key === "ops");
+    const child = ops?.children?.find((c) => c.key === "foreigntrade");
+    expect(child).toBeTruthy();
+    expect(child?.label).toBe("الاستيراد والتصدير");
+    expect(child?.items.map((i) => i.path)).toEqual([
+      "/foreigntrade/shipments",
+      "/foreigntrade/lcs",
+      "/foreigntrade/customs",
+      "/foreigntrade/profitability",
+    ]);
+  });
+
+  it("لا يضيع أي بند من القوائم المعروضة", () => {
+    const shown = allPaths(groupMenus(MENUS));
+    for (const item of MENUS) expect(shown).toContain(item.path);
+  });
+});

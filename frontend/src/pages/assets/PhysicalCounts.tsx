@@ -18,6 +18,7 @@ import {
 import { DateInput } from "../../components/DateInput";
 import { AssetCountCard } from "./Assets";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 
 interface LineDraft {
   counted_branch: string;
@@ -328,14 +329,15 @@ export default function PhysicalCountsPage() {
               {inv.branch_name ?? "كل الفروع"} — {inv.status_label} — موجود{" "}
               {inv.found_count ?? 0} / مفقود {inv.missing_count ?? 0} / منقول{" "}
               {inv.moved_count ?? 0} / بلا تسوية {inv.unresolved_count ?? 0}{" "}
-              <button type="button" onClick={() => expand(inv)}>
+              <Button variant="outline-secondary" size="sm" type="button" onClick={() => expand(inv)}>
                 {expandedId === inv.id ? "إخفاء الأسطر" : "عرض الأسطر"}
-              </button>{" "}
+              </Button>{" "}
               {inv.status === "DRAFT" && canPost && (
-                <button type="button" onClick={() => complete(inv)}>إتمام الجرد</button>
+                <Button variant="primary" size="sm" type="button" onClick={() => complete(inv)}>إتمام الجرد</Button>
               )}
             </div>
             {expandedId === inv.id && (
+              <div className="table-wrap">
               <table className="table" style={{ marginTop: 12 }}>
                 <thead>
                   <tr>
@@ -428,9 +430,9 @@ export default function PhysicalCountsPage() {
                         <td>
                           {inv.status === "DRAFT" ? (
                             dirty[line.id] ? (
-                              <button type="button" onClick={() => saveLine(inv, line)}>
+                              <Button variant="primary" size="sm" type="button" onClick={() => saveLine(inv, line)}>
                                 حفظ العدّ
-                              </button>
+                              </Button>
                             ) : (
                               <span className="muted">محفوظ</span>
                             )
@@ -446,20 +448,22 @@ export default function PhysicalCountsPage() {
                               <>
                                 {line.result === "MOVED" && (
                                   <>
-                                    <button type="button"
-                                      onClick={() =>
-                                        resolve(inv, line, "CONFIRM_MOVE")
-                                      }
+                                    <Button
+                                      variant="outline-secondary"
+                                      size="sm"
+                                      type="button"
+                                      onClick={() => resolve(inv, line, "CONFIRM_MOVE")}
                                     >
                                       تأكيد النقل
-                                    </button>{" "}
-                                    <button type="button"
-                                      onClick={() =>
-                                        resolve(inv, line, "CORRECT_COUNT")
-                                      }
+                                    </Button>{" "}
+                                    <Button
+                                      variant="outline-secondary"
+                                      size="sm"
+                                      type="button"
+                                      onClick={() => resolve(inv, line, "CORRECT_COUNT")}
                                     >
                                       تصحيح العدّ
-                                    </button>
+                                    </Button>
                                   </>
                                 )}
                                 {line.result === "MISSING" && (
@@ -476,13 +480,14 @@ export default function PhysicalCountsPage() {
                                       placeholder="ملاحظة الفقدان (إلزامية)"
                                       size={18}
                                     />{" "}
-                                    <button type="button"
-                                      onClick={() =>
-                                        resolve(inv, line, "MARK_MISSING")
-                                      }
+                                    <Button
+                                      variant="outline-danger"
+                                      size="sm"
+                                      type="button"
+                                      onClick={() => resolve(inv, line, "MARK_MISSING")}
                                     >
                                       تثبيت الفقدان
-                                    </button>
+                                    </Button>
                                   </>
                                 )}
                               </>
@@ -494,10 +499,11 @@ export default function PhysicalCountsPage() {
                   })}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
         ))}
-        {(list.data ?? []).length === 0 && <p>لا توجد جلسات جرد.</p>}
+        {(list.data ?? []).length === 0 && <EmptyState title="لا توجد جلسات جرد بعد." />}
       </Card>
         </>
       )}

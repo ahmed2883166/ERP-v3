@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useMatch, useNavigate } from "react-router-dom";
 import {
   companyIdOf,
+  fmtMoney,
   hrApi,
   type Department,
   type JobGrade,
@@ -9,15 +10,47 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, CreateLink } from "../../components/ui";
+import {
+  Card,
+  CreateLink,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  type BadgeTone,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
+import { ListFilters } from "../../components/ListFilters";
+import { RowActions } from "../../components/RowActions";
 
 // شاشات الهيكل التنظيمي: الإدارات، الدرجات، المسميات الوظيفية.
 // كل واحدة بنمط واحد: قائمة + شاشة إنشاء/تعديل مستقلة، وبعد الحفظ رجوع
 // للقائمة مع رسالة نجاح.
 
 type Flash = { flash?: string };
+
+/** شارة الحالة: نشط أخضر، موقوف رمادي — نفس دلالات باقي قوائم البرنامج. */
+const ACTIVE_TONE: BadgeTone = "green";
+const INACTIVE_TONE: BadgeTone = "grey";
+const STATUS_OPTIONS = [
+  { value: "active", label: "نشطة" },
+  { value: "inactive", label: "موقوفة" },
+];
+
+/** فلترة القائمة على العميل: بحث بالكود/الاسم + شيبس الحالة. */
+function filterRows<T extends { code: string; name_ar: string; is_active?: boolean }>(
+  rows: T[],
+  search: string,
+  status: string,
+): T[] {
+  return rows.filter((row) => {
+    if (status === "active" && row.is_active === false) return false;
+    if (status === "inactive" && row.is_active !== false) return false;
+    const needle = search.trim();
+    return !needle || row.code.includes(needle) || row.name_ar.includes(needle);
+  });
+}
 
 function useFlash() {
   const location = useLocation();
@@ -42,6 +75,9 @@ export function DepartmentsPage() {
   const editId = editMatch ? Number(editMatch.params.id) : null;
 
   const [rows, setRows] = useState<Department[]>([]);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const filtered = filterRows(rows, search, statusFilter);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -150,6 +186,19 @@ export function DepartmentsPage() {
             <CreateLink className="btn btn-primary" to="/hr/departments/new">+ إدارة جديدة</CreateLink>
           </div>
           <FlashBox text={flash} />
+          <ListFilters
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="ابحث بالكود أو اسم الإدارة…"
+            statusOptions={STATUS_OPTIONS}
+            status={statusFilter}
+            onStatusChange={setStatusFilter}
+            count={filtered.length}
+            onClear={() => {
+              setSearch("");
+              setStatusFilter("");
+            }}
+          />
           {loading ? (
             <Loading />
           ) : (
@@ -164,17 +213,29 @@ export function DepartmentsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.length === 0 && (
+                  {filtered.length === 0 && (
                     <TableEmpty colSpan={canEdit ? 4 : 3} text="لا توجد إدارات بعد." />
                   )}
-                  {rows.map((row) => (
+                  {filtered.map((row) => (
                     <tr key={row.id}>
                       <td>{row.code}</td>
                       <td>{row.name_ar}</td>
-                      <td>{row.is_active === false ? "موقوفة" : "نشطة"}</td>
-                      {canEdit && <td>
-                        <Link className="btn btn-sm" to={`/hr/departments/${row.id}/edit`}>تعديل</Link>
-                      </td>}
+                      <td>
+                        <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
+                          {row.is_active === false ? "موقوفة" : "نشطة"}
+                        </StatusBadge>
+                      </td>
+                      {canEdit && (
+                        <td className="row-actions">
+                          <RowActions
+                            primary={
+                              <Link className="btn btn-sm btn-outline-secondary" to={`/hr/departments/${row.id}/edit`}>
+                                تعديل
+                              </Link>
+                            }
+                          />
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -199,6 +260,9 @@ export function JobGradesPage() {
   const editId = editMatch ? Number(editMatch.params.id) : null;
 
   const [rows, setRows] = useState<JobGrade[]>([]);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const filtered = filterRows(rows, search, statusFilter);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -328,6 +392,19 @@ export function JobGradesPage() {
             <CreateLink className="btn btn-primary" to="/hr/job-grades/new">+ درجة جديدة</CreateLink>
           </div>
           <FlashBox text={flash} />
+          <ListFilters
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="ابحث بالكود أو اسم الدرجة…"
+            statusOptions={STATUS_OPTIONS}
+            status={statusFilter}
+            onStatusChange={setStatusFilter}
+            count={filtered.length}
+            onClear={() => {
+              setSearch("");
+              setStatusFilter("");
+            }}
+          />
           {loading ? (
             <Loading />
           ) : (
@@ -337,26 +414,38 @@ export function JobGradesPage() {
                   <tr>
                     <th>الكود</th>
                     <th>الاسم</th>
-                    <th>أقل راتب</th>
-                    <th>أعلى راتب</th>
+                    <th className="num">أقل راتب</th>
+                    <th className="num">أعلى راتب</th>
                     <th>الحالة</th>
                     {canEdit && <th>إجراءات</th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.length === 0 && (
+                  {filtered.length === 0 && (
                     <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد درجات بعد." />
                   )}
-                  {rows.map((row) => (
+                  {filtered.map((row) => (
                     <tr key={row.id}>
                       <td>{row.code}</td>
                       <td>{row.name_ar}</td>
-                      <td>{row.min_salary ? row.min_salary : "—"}</td>
-                      <td>{row.max_salary ? row.max_salary : "—"}</td>
-                      <td>{row.is_active === false ? "موقوفة" : "نشطة"}</td>
-                      {canEdit && <td>
-                        <Link className="btn btn-sm" to={`/hr/job-grades/${row.id}/edit`}>تعديل</Link>
-                      </td>}
+                      <td className="num">{row.min_salary ? fmtMoney(row.min_salary) : "—"}</td>
+                      <td className="num">{row.max_salary ? fmtMoney(row.max_salary) : "—"}</td>
+                      <td>
+                        <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
+                          {row.is_active === false ? "موقوفة" : "نشطة"}
+                        </StatusBadge>
+                      </td>
+                      {canEdit && (
+                        <td className="row-actions">
+                          <RowActions
+                            primary={
+                              <Link className="btn btn-sm btn-outline-secondary" to={`/hr/job-grades/${row.id}/edit`}>
+                                تعديل
+                              </Link>
+                            }
+                          />
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -381,6 +470,9 @@ export function JobPositionsPage() {
   const editId = editMatch ? Number(editMatch.params.id) : null;
 
   const [rows, setRows] = useState<JobPosition[]>([]);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const filtered = filterRows(rows, search, statusFilter);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [grades, setGrades] = useState<JobGrade[]>([]);
   const [loading, setLoading] = useState(true);
@@ -534,6 +626,19 @@ export function JobPositionsPage() {
             <CreateLink className="btn btn-primary" to="/hr/job-positions/new">+ مسمى جديد</CreateLink>
           </div>
           <FlashBox text={flash} />
+          <ListFilters
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="ابحث بالكود أو المسمى…"
+            statusOptions={STATUS_OPTIONS}
+            status={statusFilter}
+            onStatusChange={setStatusFilter}
+            count={filtered.length}
+            onClear={() => {
+              setSearch("");
+              setStatusFilter("");
+            }}
+          />
           {loading ? (
             <Loading />
           ) : (
@@ -550,19 +655,31 @@ export function JobPositionsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.length === 0 && (
+                  {filtered.length === 0 && (
                     <TableEmpty colSpan={canEdit ? 6 : 5} text="لا توجد مسميات بعد." />
                   )}
-                  {rows.map((row) => (
+                  {filtered.map((row) => (
                     <tr key={row.id}>
                       <td>{row.code}</td>
                       <td>{row.name_ar}</td>
                       <td>{deptName(row.department)}</td>
                       <td>{gradeName(row.grade)}</td>
-                      <td>{row.is_active === false ? "موقوف" : "نشط"}</td>
-                      {canEdit && <td>
-                        <Link className="btn btn-sm" to={`/hr/job-positions/${row.id}/edit`}>تعديل</Link>
-                      </td>}
+                      <td>
+                        <StatusBadge tone={row.is_active === false ? INACTIVE_TONE : ACTIVE_TONE} dot>
+                          {row.is_active === false ? "موقوف" : "نشط"}
+                        </StatusBadge>
+                      </td>
+                      {canEdit && (
+                        <td className="row-actions">
+                          <RowActions
+                            primary={
+                              <Link className="btn btn-sm btn-outline-secondary" to={`/hr/job-positions/${row.id}/edit`}>
+                                تعديل
+                              </Link>
+                            }
+                          />
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

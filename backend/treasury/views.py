@@ -508,21 +508,12 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         data = serializer.validated_data
         accounts = {"from_account": data["from_account"], "to_account": data["to_account"]}
         active_branch = self.get_active_branch()
-        # التحويل بين الفروع مدعوم في الخدمة (كل سطر على فرع حسابه)،
-        # فالقيد على **المصدر** وحده: مستخدم فرع لا يُخرج مالًا من خزينة
-        # فرع لا يديره، بينما الوجهة قد تكون فرعًا آخر (تحويل إلى المركز
-        # أو فرع شقيق). من يرى كل الفروع لا يُقيَّد.
-        source = accounts["from_account"]
-        if (
-            active_branch is not None
-            and source.branch_id is not None
-            and source.branch_id != active_branch.pk
-            and not can_view_all_branches(request.user, company)
-        ):
-            return Response(
-                {"detail": "حساب الخزينة المصدر تابع لفرع آخر خارج نطاقك."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        for account in accounts.values():
+            if active_branch is not None and account.branch_id is not None and account.branch_id != active_branch.pk:
+                return Response(
+                    {"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         try:
             if data.get("draft"):
                 transfer = create_treasury_transfer_draft(

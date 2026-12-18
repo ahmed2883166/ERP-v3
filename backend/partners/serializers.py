@@ -87,6 +87,9 @@ class CustomerSerializer(
     credit_status = serializers.SerializerMethodField()
     # حقل إدخال فقط: تأكيد صريح عند تكرار اسم عميل موجود (كالمورد).
     confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
+    # تاريخ قيد الرصيد الافتتاحي (إدخال فقط): بلا تمريره كان القيد يُرحَّل
+    # دائمًا بتاريخ اليوم فتقع أرصدة سنة ماضية في سنة الإدخال.
+    opening_date = serializers.DateField(write_only=True, required=False, allow_null=True)
     price_list_kind = "SALE"
 
     def validate(self, attrs):
@@ -140,6 +143,7 @@ class CustomerSerializer(
             "tax_number",
             "credit_limit",
             "opening_balance",
+            "opening_date",
             "is_active",
             "discount_percent",
             "discount_fixed",
@@ -185,6 +189,7 @@ class SupplierSerializer(
 ):
     # حقل إدخال فقط: تأكيد صريح عند تكرار اسم مورد موجود.
     confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
+    opening_date = serializers.DateField(write_only=True, required=False, allow_null=True)
     price_list_kind = "PURCHASE"
 
     def __init__(self, *args, **kwargs):
@@ -206,6 +211,7 @@ class SupplierSerializer(
             "address",
             "tax_number",
             "opening_balance",
+            "opening_date",
             "payment_term",
             "payment_terms_days",
             "price_list",
@@ -262,3 +268,5 @@ class OpeningBalanceAdjustSerializer(CompanyScopedRelatedFieldsMixin, serializer
     # دفعة مقدمة، أو مورد عليه دفعة لنا)، والإنشاء والخدمة يدعمونه.
     new_opening_balance = serializers.DecimalField(max_digits=18, decimal_places=2)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    # تاريخ قيد الفرق: اختياري، وبلا تمريره تاريخ اليوم.
+    entry_date = serializers.DateField(required=False, allow_null=True)

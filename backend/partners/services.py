@@ -115,6 +115,21 @@ def _validate_payment_term_company(company, fields):
         raise ValueError("شرط السداد تابع لشركة أخرى.")
 
 
+def _opening_entry_date(opening_date):
+    """تاريخ قيد الرصيد الافتتاحي: تاريخ صريح من المستخدم أو اليوم.
+
+    أرصدة افتتاحية لسنة ماضية كانت تُرحَّل دائمًا بتاريخ اليوم، فتقع
+    ذمم العملاء والموردين في سنة الإدخال لا في السنة التي تُرحَّل لها.
+    """
+    if opening_date is None:
+        return timezone.localdate()
+    if isinstance(opening_date, datetime.datetime):
+        opening_date = opening_date.date()
+    if opening_date > timezone.localdate():
+        raise ValueError("تاريخ الرصيد الافتتاحي لا يكون في المستقبل.")
+    return opening_date
+
+
 @transaction.atomic
 @audited(
     action="create",
@@ -125,10 +140,11 @@ def _validate_payment_term_company(company, fields):
     label_field="name",
     details=opening_balance_created,
 )
-def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
+def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields):
     """عميل + قيد افتتاحي: مدين العملاء (1100) / دائن رصيد افتتاحي (3100)."""
     from .models import Customer
 
+    entry_date = _opening_entry_date(opening_date)
     _validate_payment_term_company(company, fields)
     customer = Customer.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     opening = Decimal(str(opening_balance or "0"))
@@ -149,7 +165,7 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=timezone.localdate(),
+            entry_date=entry_date,
             description=f"رصيد افتتاحي — عميل {name}",
             lines=lines,
             source_type="customer_opening",
@@ -168,10 +184,11 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
     label_field="name",
     details=opening_balance_created,
 )
-def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
+def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields):
     """مورّد + قيد افتتاحي: مدين رصيد افتتاحي (3100) / دائن الموردون (2000)."""
     from .models import Supplier
 
+    entry_date = _opening_entry_date(opening_date)
     _validate_payment_term_company(company, fields)
     supplier = Supplier.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     opening = Decimal(str(opening_balance or "0"))
@@ -191,7 +208,7 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=timezone.localdate(),
+            entry_date=entry_date,
             description=f"رصيد افتتاحي — مورّد {name}",
             lines=lines,
             source_type="supplier_opening",
@@ -219,7 +236,7 @@ def _parse_new_opening_balance(value) -> Decimal:
 
 
 @transaction.atomic
-def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, actor=None):
+def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, actor=None, entry_date=None):
     """قلب تعديل الرصيد الافتتاحي — مشترك بين العميل والمورّد.
 
     kind: "customer" (حساب 1100) أو "supplier" (حساب 2000).
@@ -227,6 +244,7 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
     from .models import Customer, Supplier
 
     model = Customer if kind == "customer" else Supplier
+    entry_date = _opening_entry_date(entry_date)
     resource_type = "customer" if kind == "customer" else "supplier"
     partner_label = "عميل" if kind == "customer" else "مورّد"
     gl_code = "1100" if kind == "customer" else "2000"
@@ -272,7 +290,7 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
         )
     journal = post_journal(
         company=locked.company,
-        entry_date=timezone.localdate(),
+        entry_date=entry_date,
         description=f"تعديل رصيد افتتاحي — {partner_label} {locked.name}: {old_balance} ← {new_balance} — {reason}",
         lines=lines,
         source_type=f"{resource_type}_opening_adjustment",
@@ -300,7 +318,7 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
 
 
 @transaction.atomic
-def adjust_customer_opening_balance(*, customer, new_opening_balance, reason, actor=None):
+def adjust_customer_opening_balance(*, customer, new_opening_balance, reason, actor=None, entry_date=None):
     """تعديل الرصيد الافتتاحي لعميل بقيد فرق على 1100 مقابل 3100."""
     return _adjust_opening_balance(
         partner=customer,
@@ -308,11 +326,12 @@ def adjust_customer_opening_balance(*, customer, new_opening_balance, reason, ac
         new_opening_balance=new_opening_balance,
         reason=reason,
         actor=actor,
+        entry_date=entry_date,
     )
 
 
 @transaction.atomic
-def adjust_supplier_opening_balance(*, supplier, new_opening_balance, reason, actor=None):
+def adjust_supplier_opening_balance(*, supplier, new_opening_balance, reason, actor=None, entry_date=None):
     """تعديل الرصيد الافتتاحي لمورّد بقيد فرق على 2000 مقابل 3100."""
     return _adjust_opening_balance(
         partner=supplier,
@@ -320,4 +339,5 @@ def adjust_supplier_opening_balance(*, supplier, new_opening_balance, reason, ac
         new_opening_balance=new_opening_balance,
         reason=reason,
         actor=actor,
+        entry_date=entry_date,
     )

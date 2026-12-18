@@ -268,6 +268,7 @@ export default function TrialBalancePage() {
           ]}
           onClose={() => setShowPrint(false)}
         >
+          <div className="table-wrap">
           <table className="table dense">
             <thead>
               <tr>
@@ -311,6 +312,7 @@ export default function TrialBalancePage() {
               </tr>
             </tfoot>
           </table>
+          </div>
         </PrintPreview>
       )}
     </div>

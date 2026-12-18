@@ -529,6 +529,7 @@ export default function RFQsPage() {
                                   )}
                                 </p>
                               )}
+                              <div className="table-wrap">
                               <table className="table">
                                 <thead>
                                   <tr>
@@ -556,6 +557,7 @@ export default function RFQsPage() {
                                   ))}
                                 </tbody>
                               </table>
+                              </div>
                               {(comparison.lines ?? []).map((cl) => (
                                 <p key={cl.rfq_line_id} className="muted small">
                                   {cl.product_name} × {cl.quantity} — الأفضل:{" "}

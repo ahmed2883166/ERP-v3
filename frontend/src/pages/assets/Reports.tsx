@@ -237,7 +237,7 @@ export default function ReportsPage() {
           <EmptyState title="لا توجد استبعادات بعد." />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table sticky-actions">
               <thead>
                 <tr>
                   <th>الأصل</th>

@@ -243,7 +243,7 @@ export function OwnerProfilesPage() {
                   <tr key={v.id}>
                     <td className="nowrap">{v.plate_number}</td>
                     <td>{v.vehicle_type || "—"}</td>
-                    <td>{Number(v.capacity_kg ?? 0) > 0 ? fmtMoney(v.capacity_kg) : "—"}</td>
+                    <td className="num">{Number(v.capacity_kg ?? 0) > 0 ? fmtMoney(v.capacity_kg) : "—"}</td>
                     <td>{v.status_display || VEHICLE_STATUS_LABELS[String(v.status)] || v.status}</td>
                   </tr>
                 ))}

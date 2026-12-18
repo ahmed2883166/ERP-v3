@@ -2255,6 +2255,42 @@ class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 )
         return adjustment
 
+    def update(self, instance, validated_data):
+        """تعديل مسودة تسوية: بنودها تُستبدل، والدفتري يُعاد حسابه.
+
+        المسلسل بلا update كان يرمي NotImplementedError (500) عند تعديل
+        بنود تسوية عبر API. التعديل مقصور على المسودة: التسوية المرحّلة
+        لها قيد وحركات مخزون، وتصحيحها بتسوية معاكسة لا بتعديل بنودها.
+        """
+        lines_data = validated_data.pop("lines", None)
+        if instance.status != StockAdjustment.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل بنود تسوية مرحّلة — أنشئ تسوية معاكسة.")
+        with transaction.atomic():
+            for field, value in validated_data.items():
+                setattr(instance, field, value)
+            instance.save()
+            if lines_data is not None:
+                if not lines_data:
+                    raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
+                instance.lines.all().delete()
+                for line_data in lines_data:
+                    product = line_data["product"]
+                    batch = line_data.get("batch")
+                    if batch is not None:
+                        system_quantity = batch.quantity
+                    else:
+                        system_quantity = Stock.objects.filter(
+                            company=instance.company, branch=instance.branch, product=product
+                        ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+                    StockAdjustmentLine.objects.create(
+                        adjustment=instance,
+                        product=product,
+                        system_quantity=system_quantity,
+                        counted_quantity=line_data["counted_quantity"],
+                        batch=batch,
+                    )
+        return instance
+
 
 # ---------------------------------------------------------------------------
 # جلسات نقاط البيع
@@ -2892,10 +2928,21 @@ class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     allow_over_limit = serializers.BooleanField(required=False, default=False)
 
 
+class SalesOrderConvertLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """بند في طلب فوترة جزئية: معرّف بند الأمر وكمية موجبة بسقف المتبقي."""
+
+    line = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+
+
 class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل ""."""
+    """تحويل أمر بيع إلى فاتورة: تاريخ الفاتورة اختياري ويقبل "".
+
+    lines: طلب فوترة جزئية — بلا هذا الحقل تُفوتر كل الكميات المتبقية.
+    """
 
     invoice_date = BlankableDateField()
+    lines = SalesOrderConvertLineSerializer(many=True, required=False)
 
 
 class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

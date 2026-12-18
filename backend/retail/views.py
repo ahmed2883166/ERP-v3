@@ -1228,11 +1228,16 @@ class SalesOrderViewSet(
         order = self.get_object()
         previous = order.status
         try:
+            payload = _validated(SalesOrderConvertSerializer, request)
+            quantities = None
+            if payload.get("lines"):
+                quantities = {row["line"]: row["quantity"] for row in payload["lines"]}
             invoice = convert_order_to_invoice(
                 order,
                 created_by=request.user,
-                invoice_date=_validated(SalesOrderConvertSerializer, request).get("invoice_date") or None,
+                invoice_date=payload.get("invoice_date") or None,
                 branch=self.get_active_branch(),
+                quantities=quantities,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1591,7 +1596,10 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
 
     def perform_destroy(self, instance):
         if instance.status != StockTransfer.Status.DRAFT:
-            raise ValueError("لا يمكن حذف تحويل بعد ترحيله أو شحنه.")
+            # ValidationError → 400؛ ValueError كان يصل 500 بلا رسالة مفهومة.
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"detail": "لا يمكن حذف تحويل بعد ترحيله أو شحنه."})
         # اللقطة قبل الحذف: البنود تُحذف معه، والحدث يبقى بعدها.
         snapshot = _transfer_snapshot(instance)
         transfer_id, company, label = instance.pk, instance.company, display_number(instance)

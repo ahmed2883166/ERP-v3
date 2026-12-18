@@ -97,9 +97,11 @@ class MidMonthResignationTests(TestCase):
 
     def test_mid_month_resignation_prorates_allowances(self):
         result = self._result = self._cycle()
-        self.assertEqual(result.basic_salary_snapshot, Decimal("5000.0000"))
-        # 15 يومًا من 30: الأساسي 5,000 والبدل 1,000 (كان البدل 2,000 كاملًا)
-        self.assertEqual(result.earnings_total, Decimal("6000.00"))
+        # 15 يومًا من 31 يومًا: 30 × 15/31 = 14.5161 يوم استحقاق، فالأساسي
+        # 4,838.70 والبدل 967.74 (كانا 5,000 و1,000 على سقف 30 يومًا، أي
+        # 16 يومًا من الشهر مدفوعة بلا خدمة).
+        self.assertEqual(result.basic_salary_snapshot, Decimal("4838.7000"))
+        self.assertEqual(result.earnings_total, Decimal("5806.44"))
 
     def test_eos_payment_defaults_to_settlement_date(self):
         resp = self.client.post(

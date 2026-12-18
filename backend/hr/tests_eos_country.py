@@ -11,7 +11,10 @@ from django.test import TestCase
 from hr.services import end_of_service_amount
 from hr.tests_leftovers import make_company, make_employee
 
-END = datetime.date(2026, 1, 1)
+# آخر يوم خدمة (شاملًا). 2025-12-31 هو نهاية السنة الخامسة بالضبط لمن
+# عُيّن 2021-01-01: تاريخ 2026-01-01 بعده صار «5 سنوات + يوم» بعد تصحيح
+# احتساب يوم النهاية، فتغيّرت شريحة الاستقالة (ثلث ← ثلثين) بلا داعٍ.
+END = datetime.date(2025, 12, 31)
 
 
 class SaudiEosTests(TestCase):
@@ -69,11 +72,12 @@ class EgyptEosTests(TestCase):
             self.assertEqual(result["amount"], "0.00", reason)
 
     def test_retirement_post_sixty_only(self):
-        # ميلاد 1961-01-01: الستون في 2021-01-01، والعمل بعدها 5 سنوات
-        # حتى 2026-01-01 = 2.5 شهر × 10000 (م172)، لا كل الخدمة من 2018.
+        # ميلاد 1961-01-01: الستون في 2021-01-01 (آخر يوم قبل التقاعد)،
+        # ومدة ما بعد التقاعد تبدأ 2021-01-02 حتى 2025-12-31 = 4 سنوات
+        # و364 يومًا = 4.9973 سنة × نصف شهر (م172)، لا كل الخدمة من 2018.
         emp = self._emp(birth_date=datetime.date(1961, 1, 1))
         result = end_of_service_amount(emp, end_date=END, reason="retirement")
-        self.assertEqual(result["amount"], "25000.00")
+        self.assertEqual(result["amount"], "24986.30")
         self.assertEqual(result["months_due"], "2.50")
 
     def test_retirement_without_birth_date_zero_with_rule(self):

@@ -741,10 +741,17 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             for record in attendance_by_employee.get(employee.pk, [])
             if employment_start <= record.work_date <= employment_end
         ]
+        # أيام الاستحقاق على مقياس الشهر الثلاثيني المستخدم في كل الحساب
+        # (المقسّم اليومي 30): الشهر الكامل 30 يومًا، والشهر الناقص جزء من
+        # الشهر بنسبة أيام الخدمة إلى أيام الشهر الفعلية. السقف القديم عند
+        # 30 كان يعطي شهرًا من 31 يومًا كاملًا لمن عمل 30 يومًا منه (تعيين
+        # يوم 2 أو خروج يوم 30) فلا يُخصم اليوم الناقص إطلاقًا، وفي فبراير
+        # كان يدفع 30/28 من الشهر لجزء منه.
+        period_days = Decimal(max(1, (cycle.period_end - cycle.period_start).days + 1))
         base_payable_days = (
             Decimal("30")
             if full_calendar_month and employment_start == cycle.period_start and employment_end == cycle.period_end
-            else min(calendar_days, Decimal("30"))
+            else (calendar_days * Decimal("30") / period_days).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         )
         attendance_unpaid_dates = {
             record.work_date for record in attendance if record.status == AttendanceRecord.Status.UNPAID_LEAVE
@@ -2791,6 +2798,7 @@ def leave_balance(employee, year=None, as_of_date=None):
         # إنشاء السياسة في الذاكرة أول مرة، وDecimal (21.00) بعد قراءتها
         # من قاعدة البيانات — والواجهة يجب أن تعيد الشكل نفسه دائمًا.
         entitlement = Decimal(str(entitlement)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        entitlement = _leave_entitlement_for_period(employee, entitlement, date(year, 1, 1), date(year, 12, 31))
         used_days = Decimal(str(used_days)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         result[kind] = {
             "entitlement": str(entitlement),
@@ -2800,6 +2808,32 @@ def leave_balance(employee, year=None, as_of_date=None):
             "remaining": str(entitlement - used_days),
         }
     return {"employee": employee.pk, "year": year, "balances": result}
+
+
+def _leave_entitlement_for_period(employee, entitlement, period_start, period_end):
+    """استحقاق الإجازة عن فترة، متناسبًا مع أيام الخدمة داخلها.
+
+    الموظف المعيّن في ١ ديسمبر كان يأخذ استحقاق السنة كاملة (٢١ يومًا)
+    في اليوم الأول، ويعتمده الحارس بنفس الرصيد فيأخذ إجازة سنة كاملة
+    قبل أن يكمل شهر خدمة. الاستحقاق يُبنى بالخدمة: من تاريخ التعيين
+    (أو أول الفترة) إلى نهاية الفترة أو نهاية الخدمة، بنسبة أيامه من
+    أيام الفترة. من خدم الفترة كاملة يأخذ استحقاقه كاملًا كما هو.
+    """
+    entitlement = Decimal(str(entitlement))
+    hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    exits = [day for day in (employee.pension_date, employee.termination_date) if day is not None]
+    service_end = min(exits) if exits else None
+    start = max(period_start, hire) if hire else period_start
+    end = period_end if service_end is None else min(period_end, service_end)
+    total_days = (period_end - period_start).days + 1
+    served_days = (end - start).days + 1
+    if served_days <= 0:
+        return Decimal("0.00")
+    if served_days >= total_days:
+        return entitlement.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return (entitlement * Decimal(served_days) / Decimal(total_days)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def accumulated_annual_leave(employee, end_date=None) -> Decimal:
@@ -2816,27 +2850,41 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
         hire = date.fromisoformat(hire)
     if end_date < hire:
         return Decimal("0.00")
-    full_years = end_date.year - hire.year - ((end_date.month, end_date.day) < (hire.month, hire.day))
-    try:
-        anniversary = hire.replace(year=hire.year + full_years)
-    except ValueError:
-        anniversary = hire.replace(year=hire.year + full_years, day=28)
-    years = Decimal(max(0, full_years)) + Decimal(max(0, (end_date - anniversary).days)) / Decimal("365.25")
+    # نفس قاعدة سنوات الخدمة: تاريخ النهاية آخر يوم خدمة شاملًا، فلا يضيع
+    # يوم إتمام السنة من الاستحقاق المتراكم.
+    years = _service_years(hire, end_date)
     entitled = Decimal(str(policy.annual_days)) * years
     used = _approved_leave_days(employee, "annual", hire, end_date)
     return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _service_years(start, end_date) -> Decimal:
-    """سنوات خدمة تقويمية + كسر تناسبي (5 سنوات تمامًا = 5.0 لا 4.999)."""
-    if end_date <= start:
+    """سنوات خدمة تقويمية + كسر تناسبي (5 سنوات تمامًا = 5.0 لا 4.999).
+
+    ``end_date`` آخر يوم خدمة **شاملًا** (كما يُسجَّل تاريخ إنهاء الخدمة)،
+    فيُحسب حتى اليوم التالي له: طرح التاريخين كما هما كان يُسقط يوم
+    النهاية، فيقف الموظف عند 1.9966 سنة يوم إتمام السنتين (استقالة بلا
+    مكافأة، وإنهاء بمكافأة ناقصة) ويقفز في اليوم التالي.
+    """
+    if end_date < start:
         return Decimal("0")
-    full_years = end_date.year - start.year - ((end_date.month, end_date.day) < (start.month, start.day))
-    try:
-        anniversary = start.replace(year=start.year + full_years)
-    except ValueError:  # 29 فبراير في سنة غير كبيسة
-        anniversary = start.replace(year=start.year + full_years, day=28)
-    return Decimal(full_years) + Decimal((end_date - anniversary).days) / Decimal("365.25")
+    # الحد الأعلى غير الشامل: أول يوم لم يعمل فيه.
+    end_exclusive = end_date + timedelta(days=1)
+    full_years = end_exclusive.year - start.year - ((end_exclusive.month, end_exclusive.day) < (start.month, start.day))
+
+    def _anniversary(years):
+        try:
+            return start.replace(year=start.year + years)
+        except ValueError:  # 29 فبراير في سنة غير كبيسة
+            return start.replace(year=start.year + years, day=28)
+
+    anniversary = _anniversary(full_years)
+    # مقام الكسر = طول سنة الخدمة نفسها (365 أو 366) لا 365.25: بيومية
+    # 365.25 كانت السنة الكاملة غير الكبيسة تساوي 0.9993 سنة، فينقص
+    # الاستحقاق عند حدود الشهر الأخير (5 سنوات إلا 0.0037).
+    span_days = (_anniversary(full_years + 1) - anniversary).days
+    remainder_days = (end_exclusive - anniversary).days
+    return Decimal(full_years) + Decimal(remainder_days) / Decimal(span_days)
 
 
 def _half_then_full_months(years) -> Decimal:
@@ -2964,7 +3012,10 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
                 retired_on = birth.replace(year=birth.year + retirement_age)
             except ValueError:
                 retired_on = birth.replace(year=birth.year + retirement_age, day=28)
-            post_retirement_years = _service_years(max(hire, retired_on), end_date)
+            # مدة ما بعد التقاعد تبدأ من اليوم التالي لتاريخ بلوغ السن:
+            # يوم البلوغ نفسه آخر يوم خدمة قبل التقاعد، فلا يُحسب يومًا
+            # كاملًا في المدة التي تُدفع عنها المكافأة.
+            post_retirement_years = _service_years(max(hire, retired_on + timedelta(days=1)), end_date)
             months = _half_then_full_months(post_retirement_years)
             rule = (
                 f"مصر قانون 14/2025 م172: نصف شهر لأول 5 سنوات بعد سن التقاعد "

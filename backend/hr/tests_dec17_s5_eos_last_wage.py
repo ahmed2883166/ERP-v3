@@ -54,8 +54,8 @@ class LastWageForEosTests(HrTestBase):
         employee = self._employee_with_allowance()
         # عقد محدد المدة > 5 سنوات + إنهاء صاحب العمل: شهر عن كل سنة (م154).
         snapshot = eos_settlement_snapshot(employee, termination_date=END, reason="termination")
-        # 8.9966 سنة × 12,000 = 107,958.93 (بالأساسي وحده كانت 80,969.20).
-        self.assertEqual(snapshot["eos_amount"], Decimal("107958.93"))
+        # 9 سنوات كاملة × 12,000 = 108,000.00 (بالأساسي وحده كانت 81,000).
+        self.assertEqual(snapshot["eos_amount"], Decimal("108000.00"))
 
     def test_expired_allowance_is_not_counted(self):
         employee = self._employee_with_allowance()

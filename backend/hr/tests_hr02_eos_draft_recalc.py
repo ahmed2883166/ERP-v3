@@ -48,7 +48,7 @@ class SaudiEosTestBase(TestCase):
             currency=self.company.currency,
         )
 
-    def _create(self, employee, termination_date="2027-01-01", reason="termination", unused_leave_days="0"):
+    def _create(self, employee, termination_date="2026-12-31", reason="termination", unused_leave_days="0"):
         return self.client.post(
             "/api/hr/eos-settlements/",
             {

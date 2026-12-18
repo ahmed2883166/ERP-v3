@@ -415,7 +415,7 @@ def _reversal_unit_cost(*, transfer, line, reversal_source, reversal_line_costs,
 
 @transaction.atomic
 def post_warehouse_transfer(
-    transfer: WarehouseTransfer, *, created_by=None, _legacy_transit_reversal_of=None
+    transfer: WarehouseTransfer, *, created_by=None, reversal_lines=None, _legacy_transit_reversal_of=None
 ) -> WarehouseTransfer:
     """ترحيل تحويل مخازن: نقل الكمية والتكلفة بين المخزنين.
 
@@ -455,7 +455,7 @@ def post_warehouse_transfer(
             )
     if transfer.from_warehouse.branch_id != transfer.branch_id:
         raise ValueError("مخزن المصدر لا ينتمي إلى فرع التحويل.")
-    lines = list(transfer.lines.select_related("product").all())
+    lines = list(transfer.lines.select_related("product").order_by("pk"))
     if not lines:
         raise ValueError("التحويل بلا بنود.")
     for line in lines:
@@ -547,7 +547,13 @@ def post_warehouse_transfer(
                 )
             else:
                 dest_batch = line.batch
-        total = transfer_stock(
+        original_line = (reversal_lines or {}).get(line.pk)
+        trace = original_line.source_layer_dates if original_line else []
+        # السجل القديم الذي يحفظ تواريخ فقط ليس دليلًا على الطبقات الفعلية.
+        if not all("destination_layer_id" in row for row in trace):
+            trace = []
+        trace_fifo = bool(trace) or reversal_source is None
+        costing = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_warehouse.branch,
             to_branch=transfer.to_warehouse.branch,
@@ -571,7 +577,12 @@ def post_warehouse_transfer(
                 reversal_variance=reversal_variance,
             ),
             entry_date=transfer.transfer_date,
+            detail=True,
+            trace_fifo=trace_fifo,
+            fifo_reverse_trace=trace,
         )
+        total = costing["total"]
+        layer_plan = costing["fifo_trace"]
         if cross_branch:
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
@@ -625,7 +636,11 @@ def post_warehouse_transfer(
             if line.quantity
             else Decimal("0")
         )
-        line.save(update_fields=["unit_cost"])
+        if layer_plan:
+            line.source_layer_dates = layer_plan
+            line.save(update_fields=["unit_cost", "source_layer_dates"])
+        else:
+            line.save(update_fields=["unit_cost"])
         total_all += total
     if cross_branch and total_all > 0:
         from accounting.services import get_account, get_or_create_account, post_journal
@@ -747,11 +762,11 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         raise ValueError("التحويل ملغي — لا شيء يُعكس.")
     if locked.status != WarehouseTransfer.Status.POSTED:
         raise ValueError("لا يُعكس إلا تحويل مرحّل.")
-    if WarehouseTransfer.objects.filter(reverses=locked).exists():
+    if locked.reverses_id or WarehouseTransfer.objects.filter(reverses=locked).exists():
         raise ValueError("هذا التحويل معكوس بالفعل — لا يُعكس مرتين.")
     if not (reason or "").strip():
         raise ValueError("سبب عكس التحويل مطلوب.")
-    lines = list(locked.lines.select_related("product").all())
+    lines = list(locked.lines.select_related("product").order_by("pk"))
     if not lines:
         raise ValueError("التحويل بلا بنود.")
     # طبقات التحويل الأصلي في مخزن الوجهة يجب أن تغطي كل بند بالكامل:
@@ -800,14 +815,16 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         reverses=locked,
         created_by=created_by,
     )
+    reversal_lines = {}
     for line in lines:
-        WarehouseTransferLine.objects.create(
+        reversal_line = WarehouseTransferLine.objects.create(
             transfer=reversal,
             product=line.product,
             quantity=line.quantity,
             batch=line.batch,
             serial_numbers=list(line.serial_numbers or []),
         )
+        reversal_lines[reversal_line.pk] = line
     log_action(
         user=created_by,
         company=locked.company,
@@ -818,4 +835,6 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         label=display_number(locked),
         details={"reason": reason.strip(), "reversal_id": reversal.pk},
     )
-    return post_warehouse_transfer(reversal, created_by=created_by, _legacy_transit_reversal_of=locked)
+    return post_warehouse_transfer(
+        reversal, created_by=created_by, reversal_lines=reversal_lines, _legacy_transit_reversal_of=locked
+    )

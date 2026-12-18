@@ -719,6 +719,7 @@ def _consume_detail(
     allow_inactive_warehouse=False,
     batch=None,
     layer_source=None,
+    layer_ids=None,
     strict_layers=False,
     entry_date=None,
     movement_date=None,
@@ -772,6 +773,8 @@ def _consume_detail(
             # عكس مستند: الطبقات المقصودة هي طبقات المستند الأصلي
             # (source_type/source_id) لا أقدم طبقة في المخزن.
             layers_qs = layers_qs.filter(source_type=layer_source[0], source_id=str(layer_source[1]))
+        if layer_ids is not None:
+            layers_qs = layers_qs.filter(pk__in=layer_ids)
         layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by(_layer_date_expr(), "id"))
         for layer in layers:
             if remaining <= 0:
@@ -1436,6 +1439,8 @@ def transfer_stock(
     unit_cost_override=None,
     entry_date=None,
     movement_date=None,
+    trace_fifo=False,
+    fifo_reverse_trace=None,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
@@ -1453,7 +1458,11 @@ def transfer_stock(
         ):
             raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
     method = resolve_cost_method(company, product)
-    if unit_cost_override is not None:
+    fifo_trace = trace_fifo and method == "FIFO"
+    if fifo_reverse_trace and not fifo_trace:
+        raise ValueError("لا يمكن عكس التحويل بعد تغيير طريقة تقييم المخزون.")
+    restore_by_id = {row["destination_layer_id"]: row for row in fifo_reverse_trace or []}
+    if unit_cost_override is not None and not restore_by_id:
         # عكس تحويل: القيمة المحفوظة في مستند التحويل (أو القيمة الدفترية
         # الأصلية عند وجود فرق تكلفة سابق) هي التكلفة، لا متوسط الوجهة
         # الحالي ولا أقدم طبقة فيها.
@@ -1493,16 +1502,59 @@ def transfer_stock(
             warehouse=resolved_from,
             batch=batch,
             layer_source=((from_source_type, from_source_id) if from_source_type else None),
-            strict_layers=strict_layers,
+            layer_ids=restore_by_id.keys() if restore_by_id else None,
+            strict_layers=strict_layers or bool(restore_by_id),
+            movement_date=movement_date if fifo_trace else None,
         )
+    if restore_by_id:
+        # لا يكفي أن تتطابق الكمية الإجمالية: كل شريحة تعود بتكلفتها الأصلية.
+        used = {chunk["layer_id"] for chunk in chunks}
+        if used != restore_by_id.keys() or any(
+            chunk["quantity"] != Decimal(restore_by_id[chunk["layer_id"]]["quantity"])
+            or chunk["unit_cost"] != Decimal(restore_by_id[chunk["layer_id"]]["unit_cost"])
+            for chunk in chunks
+        ):
+            raise ValueError("كمية أو تكلفة طبقات التحويل الأصلية تغيّرت — راجع الحركات اللاحقة قبل العكس.")
+    source_layers = (
+        StockCostLayer.objects.in_bulk(chunk["layer_id"] for chunk in chunks if chunk["layer_id"] is not None)
+        if fifo_trace and not restore_by_id
+        else {}
+    )
     exact_total = sum(
         (Decimal(str(chunk["quantity"])) * Decimal(str(chunk["unit_cost"])) for chunk in chunks), Decimal("0")
     )
     dest_stock = _get_stock(company, to_branch, product, warehouse=resolved_to)
     # طبقة وجهة لكل شريحة دائمًا وبفرع/مخزن الوجهة — أيًا كانت
     # الطريقة، حتى لا يصل المخزون بلا طبقات تكلفة (ملحق 4.2).
+    layers_moved = []
     for chunk in chunks:
-        StockCostLayer.objects.create(
+        original = restore_by_id.get(chunk["layer_id"])
+        if original is not None and original["source_layer_id"] is not None:
+            # الاحتفاظ بمعرّف طبقة المصدر يعيد ترتيب الطبقات في اليوم نفسه أيضًا.
+            layer = (
+                StockCostLayer.objects.select_for_update()
+                .filter(
+                    pk=original["source_layer_id"],
+                    company=company,
+                    branch=to_branch,
+                    warehouse=resolved_to,
+                    product=product,
+                    batch_id=original["source_batch_id"],
+                    unit_cost=chunk["unit_cost"],
+                )
+                .first()
+            )
+            if (
+                layer is None
+                or (layer.received_date or timezone.localdate(layer.created_at)).isoformat()
+                != original["received_date"]
+            ):
+                raise ValueError("طبقة المصدر الأصلية تغيّرت أو لم تعد موجودة — لا يمكن عكس التحويل بدقة.")
+            layer.quantity += chunk["quantity"]
+            layer.save(update_fields=["quantity"])
+            continue
+        received_date = original["received_date"] if original is not None else movement_date
+        layer = StockCostLayer.objects.create(
             company=company,
             branch=to_branch,
             warehouse=resolved_to,
@@ -1512,23 +1564,33 @@ def transfer_stock(
             source_type=source_type,
             source_id=str(source_id),
             batch=to_batch,
-            received_date=_movement_date(movement_date),
+            received_date=_movement_date(received_date),
         )
-    # تكلفة تحويل واحدة دقيقة للطرفين: مجموع طبقات الوجهة يساوي
-    # القيمة المصروفة من المصدر تمامًا (بكسر القرش أيضًا)، وفرق
-    # التقريب عن القيمة المرحّلة بالقرش يُرجَع للمستدعي ليُرحَّل على
-    # 5100 فروق تكلفة عند بلوغه قرشًا — لا أن يضيع صامتًا في الأرصدة.
-    _align_layer_values(
-        StockCostLayer.objects.filter(
-            company=company,
-            branch=to_branch,
-            warehouse=resolved_to,
-            product=product,
-            source_type=source_type,
-            source_id=str(source_id),
-        ).order_by(_layer_date_expr(), "id"),
-        exact_total,
-    )
+        if fifo_trace and not restore_by_id:
+            source = source_layers.get(chunk["layer_id"])
+            effective = (source.received_date or timezone.localdate(source.created_at)) if source else None
+            layers_moved.append(
+                {
+                    "source_layer_id": chunk["layer_id"],
+                    "destination_layer_id": layer.pk,
+                    "source_batch_id": source.batch_id if source else None,
+                    "quantity": str(chunk["quantity"]),
+                    "unit_cost": str(chunk["unit_cost"]),
+                    "received_date": effective.isoformat() if effective else None,
+                }
+            )
+    if not fifo_trace:
+        _align_layer_values(
+            StockCostLayer.objects.filter(
+                company=company,
+                branch=to_branch,
+                warehouse=resolved_to,
+                product=product,
+                source_type=source_type,
+                source_id=str(source_id),
+            ).order_by(_layer_date_expr(), "id"),
+            exact_total,
+        )
     if method == "AVG":
         avg_unit = (total / Decimal(str(quantity))).quantize(COST4, rounding=ROUND_HALF_UP)
         old_qty = dest_stock.quantity
@@ -1559,6 +1621,7 @@ def transfer_stock(
             "total": total,
             "exact_total": exact_total,
             "rounding_difference": exact_total - total,
+            "fifo_trace": layers_moved,
         }
     return total
 

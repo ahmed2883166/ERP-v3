@@ -187,24 +187,34 @@ def available_balance_as_of(account, day=None, prefetched=None):
                 else Decimal("0")
             )
             balance -= now_effect - then_effect
-    if prefetched is None:
-        future_in = TreasuryTransfer.objects.filter(
-            to_account=account,
-            transfer_date__gt=day,
-            status=TreasuryTransfer.Status.POSTED,
-            reversal_entry__isnull=True,
+    # تحويلات: الأثر كما هو اليوم ناقص أثره في ذلك اليوم — نفس منطق
+    # الحركات. التحويل المعكوس لاحقًا كان فعّالًا في تاريخ أسبق لعكسه،
+    # فاستثناؤه كله (reversal_entry__isnull) كان يجعل «المتاح كما في تاريخ»
+    # ينسى تحويلًا وقع فعلًا في ذلك التاريخ.
+    transfers = list(
+        TreasuryTransfer.objects.filter(
+            Q(to_account=account) | Q(from_account=account),
+            status__in=[TreasuryTransfer.Status.POSTED, TreasuryTransfer.Status.REVERSED],
         )
-        future_out = TreasuryTransfer.objects.filter(
-            from_account=account,
-            transfer_date__gt=day,
-            status=TreasuryTransfer.Status.POSTED,
-            reversal_entry__isnull=True,
-        )
-        balance -= sum((row.amount for row in future_in), Decimal("0"))
-        balance += sum((row.amount for row in future_out), Decimal("0"))
-    else:
-        balance -= prefetched["future_in"].get(account.pk, Decimal("0"))
-        balance += prefetched["future_out"].get(account.pk, Decimal("0"))
+        .filter(Q(transfer_date__gt=day) | Q(reversal_entry__isnull=False))
+        .select_related("reversal_entry")
+    )
+    if transfers:
+        # الفعّالية تُقرأ من سلسلة عكس قيد التحويل نفسه (journal_entry):
+        # عُكس لاحقًا كان فعّالًا قبل تاريخ العكس، وعُكس ثم أُعيد عاد فعّالًا
+        # من تاريخ الإعادة — نفس دلالة الحركات.
+        transfer_flips = journal_reversal_flips([t.journal_entry_id for t in transfers if t.journal_entry_id])
+        today = clock_today()
+        for transfer in transfers:
+            effect = transfer.amount if transfer.to_account_id == account.pk else -transfer.amount
+            entry = transfer.journal_entry
+            now_active = entry_active_as_of(
+                transfer.journal_entry_id, transfer_flips, today, entry.status if entry else None
+            )
+            then_active = transfer.transfer_date <= day and entry_active_as_of(
+                transfer.journal_entry_id, transfer_flips, day, entry.status if entry else None
+            )
+            balance -= (effect if now_active else Decimal("0")) - (effect if then_active else Decimal("0"))
     return balance
 
 
@@ -1186,6 +1196,16 @@ def treasury_transaction_owner_screen(txn):
     screen = treasury_transaction_document_screen(txn)
     if screen is not None:
         return screen
+    # مستند مربوط بقيد الحركة لا بحركة الخزينة (تسوية إقرار القيمة
+    # المضافة تحمل settlement_entry لا مفتاحًا للحركة): بلا هذا الفحص
+    # تُحسب حركتها «حركة يدوية» فتُعكس من شاشة الخزينة فيرجع النقد ويرجع
+    # 2100 دائنًا والإقرار يبقى حاملًا قيد تسوية معكوس فيرفض أي تسوية تانية.
+    if txn.journal_entry_id is not None:
+        from accounting.services import document_owned_journal_screen
+
+        journal_screen = document_owned_journal_screen(txn.journal_entry)
+        if journal_screen is not None:
+            return journal_screen
     for rel in _document_relations():
         if rel.related_model._default_manager.filter(**{rel.field.name: txn.pk}).exists():
             label = rel.related_model._meta.label_lower

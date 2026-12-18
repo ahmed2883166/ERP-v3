@@ -41,6 +41,12 @@ def link_unlinked_treasury_accounts(apps, schema_editor):
 class Migration(migrations.Migration):
     dependencies = [
         ("treasury", "0010_treasuryfxrevaluationadjustment"),
+        # الهجرة تستورد موديلات Django الحيّة (core.Company، accounting.ChartOfAccount)
+        # وتستدعي خدماتها، فجدول الشركة لازم يكون كامل الأعمدة وقت تشغيلها.
+        # بلا التبعيتين دول تفشل على أي قاعدة فاضية بـ
+        # «column core_company.owner_id does not exist» — تنصيب جديد أو CI.
+        ("core", "0028_company_require_cost_center"),
+        ("accounting", "0021_chartofaccount_control_role"),
     ]
 
     operations = [

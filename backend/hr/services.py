@@ -2155,7 +2155,10 @@ def _require_past_or_today(value):
         value = date.fromisoformat(value)
     if value is None:
         raise ValidationError("تاريخ التسوية مطلوب.")
-    if value > timezone.localdate():
+    # مصدر «اليوم» واحد في المشروع: core.clock.today (توقيت الشركة).
+    from core.clock import today as clock_today
+
+    if value > clock_today():
         raise ValidationError(f"تاريخ السداد ({value}) مستقبلي — لا يُسدَّد مبلغ لم يُدفع بعد.")
     return value
 

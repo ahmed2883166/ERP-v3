@@ -1596,7 +1596,10 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
 
     def perform_destroy(self, instance):
         if instance.status != StockTransfer.Status.DRAFT:
-            raise ValueError("لا يمكن حذف تحويل بعد ترحيله أو شحنه.")
+            # ValidationError → 400؛ ValueError كان يصل 500 بلا رسالة مفهومة.
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"detail": "لا يمكن حذف تحويل بعد ترحيله أو شحنه."})
         # اللقطة قبل الحذف: البنود تُحذف معه، والحدث يبقى بعدها.
         snapshot = _transfer_snapshot(instance)
         transfer_id, company, label = instance.pk, instance.company, display_number(instance)

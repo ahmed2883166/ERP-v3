@@ -316,6 +316,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         key: "foreigntrade",
         label: "الاستيراد والتصدير",
         test: (m) => m.module === "foreigntrade",
+      },
+      {
         // موديول العربيات كان له ست شاشات مسجّلة بلا مجموعة، فكانت تسقط في
         // قسم «أخرى» اليتيم آخر القائمة بدل قسم نشاطها.
         key: "cartrade",

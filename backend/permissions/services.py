@@ -898,7 +898,19 @@ def assert_not_stripping_own_role(actor, company, role, new_codes):
 
 # صلاحيات لا يمنحها إلا المدير العام (دور admin): بيانات مرتبات أفراد،
 # فقرار منحها إداري — ولا يكفي أن يملكها الفاعل نفسه.
-ADMIN_ONLY_GRANTS = frozenset({"reports:view_payroll", "permissions:manage"})
+ADMIN_ONLY_GRANTS = frozenset(
+    {
+        "reports:view_payroll",
+        "permissions:manage",
+        # L-014: صلاحيات تتجاوز نطاق الفرع أو تمسّ النظام كله — منحها
+        # لدور غير دور المدير كان يمرّ، فيصير حاملها يرى كل الفروع أو
+        # يستعيد نسخة على كل الشركة أو يدير الحسابات العامة.
+        "core:manage",
+        "core:branch_all",
+        "branch:all",
+        "backup:restore",
+    }
+)
 
 
 def assert_admin_only_grants(actor, company, new_codes):

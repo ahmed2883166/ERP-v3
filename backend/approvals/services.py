@@ -15,7 +15,7 @@
 """
 
 import zlib
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 
 from django.db import connection, transaction
 from django.utils import timezone
@@ -89,29 +89,90 @@ def _to_cents(value: Decimal) -> Decimal:
 
 
 # ------------------------------------------------------------- حساب الخصم
+def discount_percentage(discount, gross) -> Decimal:
+    """نسبة الخصم % بتقريب واحد موحّد: لأعلى، قرشين.
+
+    البوابة في نقطة البيع كانت تقرّب لأقرب قرشين والفاتورة/المرتجع لأعلى،
+    فالسلة الواحدة (15.004%) تُحسب 15.00% عند الكاشير و15.01% عند الاعتماد
+    والمرتجع (L-017). التقريب هنا واحد للجميع: لأعلى، فلا تُخفَّض نسبة
+    تجاوزت الحد ولو بكسر، ولا تُرفض نسبة مساوية له بالضبط.
+    """
+    gross = Decimal(gross or 0)
+    if gross <= 0:
+        return Decimal("0")
+    return (Decimal(discount or 0) / gross * Decimal("100")).quantize(CENT, rounding=ROUND_CEILING)
+
+
+def invoice_discount_components(invoice):
+    """(إجمالي البنود قبل الخصم، إجمالي الخصم) بعملة الفاتورة — مصدر واحد.
+
+    الإجمالي قبل الخصم = Σ(كمية × سعر البند) + فرق السعر اليدوي، والخصم =
+    Σ خصم البند + خصم المستند + فرق السعر اليدوي. `subtotal` **لا** يصلح
+    أساسًا للإجمالي قبل الخصم: هو بعد خصومات البنود، فإضافة خصم المستند
+    وحده إليه تُسقط خصم البند (بند 10×100 بخصم 100 وخصم مستند 50 كان
+    يُحسب 950 والصحيح 1000). النسبة والإجمالي قبل الخصم يُقرآن من هنا.
+
+    بنود الإضافة/الخصم المرنة خارج الحسابين: ليست قيمة بيع ولا خصمًا على
+    السعر (بند إضافة كان يكبر المقام فيُخفّض النسبة — L-017).
+    """
+    lines = list(invoice.lines.all())
+    line_gross_fc = sum(
+        ((line.quantity or Decimal("0")) * (line.unit_price or Decimal("0")) for line in lines), Decimal("0")
+    )
+    line_discount_fc = sum((line.discount_amount or Decimal("0")) for line in lines)
+    # خصم تعديل السعر اليدوي (نقطة البيع): الفرق عن سعر الكتالوج، لا يظهر
+    # في أي حقل خصم لأن السعر نفسه هو المخفَّض (LM-001).
+    manual_fc = invoice.manual_price_discount or Decimal("0")
+    # بنود الخصم المرنة للعميل خصم فعلي أيضًا (تُطرح من الإجمالي الفرعي في
+    # compute_invoice_totals) — كانت خارج الحساب هنا بينما فحص نقطة البيع
+    # يضمّها، فتختلف نسبة المعاينة عن نسبة الفاتورة لنفس السلة.
+    adjustment_discount_fc = sum(
+        (
+            -adjustment.signed_amount
+            for adjustment in invoice.adjustments.all()
+            if (adjustment.signed_amount or Decimal("0")) < 0
+        ),
+        Decimal("0"),
+    )
+    gross_fc = line_gross_fc + manual_fc
+    discount_fc = line_discount_fc + (invoice.discount_total_fc or Decimal("0")) + manual_fc + adjustment_discount_fc
+    return gross_fc, discount_fc
+
+
+def invoice_gross_before_discount(invoice) -> Decimal:
+    """الإجمالي قبل الخصم بالعملة الأساسية — من نفس مكوّنات النسبة."""
+    gross_fc, _discount_fc = invoice_discount_components(invoice)
+    rate = invoice.exchange_rate or Decimal("1")
+    return (gross_fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def sales_invoice_discount(invoice):
     """خصم فاتورة بيع: (نسبة %، مبلغ بالعملة الأساسية).
 
-    الخصم = خصم البنود (discount_amount) + خصم المستند
-    (discount_total). النسبة من إجمالي البنود قبل أي خصم؛ المبلغ
+    الخصم = خصم البنود (discount_amount) + خصم المستند (discount_total) +
+    فرق السعر اليدوي. النسبة من إجمالي البنود قبل أي خصم، والمبلغ
     بالعملة الأساسية (خصم البنود بعملة الفاتورة يُحوَّل بسعر صرفها).
     """
+    gross_fc, discount_fc = invoice_discount_components(invoice)
+    pct = discount_percentage(discount_fc, gross_fc)
+    rate = invoice.exchange_rate or Decimal("1")
     lines = list(invoice.lines.all())
     line_discount_fc = sum((line.discount_amount or Decimal("0")) for line in lines)
-    header_fc = invoice.discount_total_fc or Decimal("0")
-    # خصم تعديل السعر اليدوي (نقطة البيع) خصم فعلي لا يظهر في أي حقل
-    # خصم آخر: السعر نفسه هو المخفَّض. بلا إضافته كانت السياسة ترى خصمًا
-    # أقل من الحقيقة، ومرتجع/اعتماد على الفاتورة يُقاس بخصم ناقص (LM-001).
     manual_fc = invoice.manual_price_discount or Decimal("0")
-    gross_fc = (invoice.subtotal_fc or Decimal("0")) + line_discount_fc + manual_fc
-    pct = Decimal("0")
-    if gross_fc > 0:
-        pct = _to_cents((line_discount_fc + header_fc + manual_fc) / gross_fc * Decimal("100"))
-    rate = invoice.exchange_rate or Decimal("1")
     # بنود الخصم بعملة الفاتورة: تحويلها للأساسي _ضرب_ في السعر، لا
     # قسمة عليه. القسمة كانت تُظهر خصم 100 دولار بسعر 50 كأنه 2 جنيه،
     # فيمر خصم كبير تحت حد الاعتماد المالي بلا اعتماد.
-    amount_base = _to_cents((invoice.discount_total or Decimal("0")) + (line_discount_fc + manual_fc) * rate)
+    adjustment_discount_fc = sum(
+        (
+            -adjustment.signed_amount
+            for adjustment in invoice.adjustments.all()
+            if (adjustment.signed_amount or Decimal("0")) < 0
+        ),
+        Decimal("0"),
+    )
+    amount_base = _to_cents(
+        (invoice.discount_total or Decimal("0")) + (line_discount_fc + manual_fc + adjustment_discount_fc) * rate
+    )
     return pct, amount_base
 
 
@@ -127,9 +188,7 @@ def sales_return_discount(sales_return):
     line_discount = sum((line.discount_amount or Decimal("0")) for line in lines)
     header = sales_return.discount_total or Decimal("0")
     gross = (sales_return.subtotal or Decimal("0")) + line_discount
-    pct = Decimal("0")
-    if gross > 0:
-        pct = _to_cents((line_discount + header) / gross * Decimal("100"))
+    pct = discount_percentage(line_discount + header, gross)
     amount = _to_cents(line_discount + header)
     refund_cash = _to_cents(sales_return.refund_cash_amount or Decimal("0"))
     return pct, max(amount, refund_cash)

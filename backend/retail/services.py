@@ -2994,11 +2994,14 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None, reason="") 
 
 
 @transaction.atomic
-def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
+def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None, reason="") -> SalesInvoice:
     """المسار المرتبط لعكس فاتورة بها مرتجعات مرحّلة: يعكس كل مرتجع
     مرحّل أولًا (فيعيد المخزون والقيود لحال ما قبل المرتجع)، ثم يعكس
     الفاتورة نفسها — فيتصفّر أثر 1200/1210/5000 ورصيد العميل 1100.
     مرتجع مسودة يرفض المسار كله (رحّله أو احذفه أولًا)."""
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("عكس الفاتورة مع مرتجعاتها يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
     returns = _invoice_returns(invoice)
@@ -3008,8 +3011,8 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None)
         raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل العكس المرتبط.")
     for sales_return in sorted(returns, key=lambda r: r.pk, reverse=True):
         if sales_return.status == SalesReturn.Status.POSTED:
-            reverse_sales_return(sales_return, created_by=created_by)
-    return reverse_sales_invoice(invoice, created_by=created_by)
+            reverse_sales_return(sales_return, created_by=created_by, reason=f"عكس مرتبط: {reason}")
+    return reverse_sales_invoice(invoice, created_by=created_by, reason=reason)
 
 
 class _TotalsLine:
@@ -3152,7 +3155,40 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
     return resolved, used_overrides
 
 
-def _pos_effective_discount(resolved_items, used_overrides, invoice_discount, adjustments=()):
+def _pos_default_adjustment_discount(company, customer, net_before_adjustments):
+    """خصم بنود العميل الافتراضية كما ستُطبَّق على الفاتورة — بلا حفظ.
+
+    المعاينة كانت تحسب بلا هذه البنود بينما البيع يطبّقها، فتعدّي الشاشة
+    المعاينة ثم يرفض البيع بـ400. نفس شروط `apply_sales_invoice_adjustments`
+    ونفس معادلة النسبة (من الصافي بعد خصم المستند وقبل الضريبة).
+    """
+    if customer is None:
+        return Decimal("0")
+    from .models import SalesInvoiceAdjustmentItem
+
+    items = SalesInvoiceAdjustmentItem.objects.filter(
+        company=company,
+        customer=customer,
+        is_active=True,
+        apply_by_default=True,
+        account__company=company,
+        account__is_active=True,
+    ).order_by("sort_order", "id")
+    discount = Decimal("0")
+    for item in items:
+        if item.kind != SalesInvoiceAdjustmentItem.Kind.DEDUCTION:
+            continue
+        if item.calc_type == SalesInvoiceAdjustmentItem.CalcType.PERCENT:
+            amount = (net_before_adjustments * item.value / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        else:
+            amount = item.value.quantize(CENT, rounding=ROUND_HALF_UP)
+        discount += amount
+    return discount
+
+
+def _pos_effective_discount(
+    resolved_items, used_overrides, invoice_discount, adjustments=(), extra_discount=Decimal("0")
+):
     """(النسبة %، مبلغ الخصم الفعلي، فرق السعر اليدوي) لسلة نقطة البيع.
 
     الخصم الفعلي = خصومات البنود + خصم الفاتورة + **فرق السعر اليدوي**
@@ -3177,12 +3213,14 @@ def _pos_effective_discount(resolved_items, used_overrides, invoice_discount, ad
         (-adjustment.signed_amount for adjustment in adjustments if (adjustment.signed_amount or 0) < 0),
         Decimal("0"),
     )
-    amount = (line_discounts + Decimal(invoice_discount or 0) + manual + adjustment_discounts).quantize(
-        CENT, rounding=ROUND_HALF_UP
-    )
-    pct = Decimal("0")
-    if gross > 0:
-        pct = (amount / gross * Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+    amount = (
+        line_discounts + Decimal(invoice_discount or 0) + manual + adjustment_discounts + Decimal(extra_discount or 0)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
+    # نفس تقريب الفاتورة والمرتجع (لأعلى) — كانت لأقرب قرشين هنا فقط،
+    # فالسلة الواحدة تُحسب 15.00% عند الكاشير و15.01% عند الاعتماد.
+    from approvals.services import discount_percentage
+
+    pct = discount_percentage(amount, gross)
     return pct, amount, manual
 
 
@@ -3238,8 +3276,6 @@ def preview_pos_sale(
         branch=None,
     )
     # نفس سقف السياسة الذي يحكم الترحيل: الشاشة تُظهر الرفض قبل البيع لا بعده.
-    preview_pct, preview_amount, _manual = _pos_effective_discount(resolved, used_overrides, invoice_discount)
-    _assert_pos_discount_within_policy(company, preview_pct, preview_amount)
     totals_lines = []
     rows = []
     for product, quantity, unit_price, tax_rate, discount_amount, _batch, _serials in resolved:
@@ -3257,6 +3293,15 @@ def preview_pos_sale(
             }
         )
     subtotal, discount_total, tax_total, total = compute_doc_totals(totals_lines, invoice_discount)
+    # نفس سقف السياسة الذي يحكم الترحيل — بعد بنود العميل الافتراضية:
+    # الشاشة تُظهر الرفض قبل البيع لا بعده.
+    preview_pct, preview_amount, _manual = _pos_effective_discount(
+        resolved,
+        used_overrides,
+        invoice_discount,
+        extra_discount=_pos_default_adjustment_discount(company, customer, subtotal - discount_total),
+    )
+    _assert_pos_discount_within_policy(company, preview_pct, preview_amount)
     return {
         "lines": rows,
         "subtotal": str(subtotal),
@@ -4563,10 +4608,12 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
 
 
 @transaction.atomic
-def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=None) -> SalesReturn:
+def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=None, reason="") -> SalesReturn:
     """عكس مرتجع مرحّل: خصم المخزون مجددًا + عكس قيده + رد مبلغ الخزينة.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — مرتجع فرع آخر مرفوض.
+    reason: سبب العكس — يُسجَّل في تدقيق المرتجع. العكس المرتبط يمرّره
+    بصيغة «عكس مرتبط: <سبب الفاتورة>» فلا يبقى في السجل حدث عكس بلا تفسير.
     """
     assert_document_branch(sales_return, branch, label="المرتجع")
     # قفل صف المرتجع قبل قراءة حالته — كترحيله تمامًا. عكسان متزامنان
@@ -4679,7 +4726,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
         resource_type="sales_return",
         object_id=sales_return.pk,
         label=display_number(sales_return),
-        details={"total": str(sales_return.total)},
+        details={"total": str(sales_return.total), "reason": str(reason or "").strip() or None},
     )
     return sales_return
 

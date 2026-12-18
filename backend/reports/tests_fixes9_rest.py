@@ -320,7 +320,7 @@ class LayerRestorationTests(Fixes9RestBase):
             sales_return=sret, product=product, invoice_line=line, quantity=Decimal("5"), unit_price=Decimal("200")
         )
         post_sales_return(sret, created_by=self.user)
-        reverse_sales_invoice_and_returns(inv, created_by=self.user)
+        reverse_sales_invoice_and_returns(inv, created_by=self.user, reason="تصحيح إداري")
         self.assertEqual(self._layers(product), before)
         stock = Stock.objects.get(company=self.company, branch=self.branch, product=product)
         self.assertEqual(stock.quantity, Decimal("20"))

@@ -266,7 +266,7 @@ class ReverseInvoiceWithLineLinkedReturnTests(_RetailBase):
         self.assertEqual(self._gl("1200"), self.before_1200)
 
     def test_linked_path_reverses_return_then_invoice(self):
-        reverse_sales_invoice_and_returns(self.invoice, created_by=self.user)
+        reverse_sales_invoice_and_returns(self.invoice, created_by=self.user, reason="تصحيح إداري")
         self.invoice.refresh_from_db()
         self.return_doc.refresh_from_db()
         self.assertEqual(self.invoice.status, SalesInvoice.Status.REVERSED)

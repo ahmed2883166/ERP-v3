@@ -45,6 +45,9 @@ class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         السجل بلا حقل فرع (رسائل لعملاء وموردين من كل الفروع)، فمدير فرع
         يقرأه كان يرى بريد كل الشركة؛ وإرسال الاختبار يرسل باسم الشركة من
         أي فرع. حتى يبقى للسجل فرع، السطح لمدير الشركة (صلاحية كل الفروع).
+
+        TODO(L-011): لما ياخد `EmailLog` حقل `branch`، يتحول الحارس إلى
+        تصفية فرع بدل «مدير الشركة بس».
         """
         company = self.get_company()
         if company is None:
@@ -55,8 +58,12 @@ class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             "سجل البريد وإرسال رسالة اختبار سطح على مستوى الشركة — يطّلع عليه مدير الشركة (صلاحية كل الفروع)."
         )
 
-    def get_queryset(self):
+    def initial(self, request, *args, **kwargs):
+        """الحارس في نقطة دخول واحدة: أي إجراء جديد (تصدير لاحقًا) لا يفلت منه."""
+        super().initial(request, *args, **kwargs)
         self._assert_company_level_surface()
+
+    def get_queryset(self):
         return super().get_queryset()
 
     def get_throttles(self):
@@ -67,7 +74,6 @@ class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=["post"], url_path="send-test")
     def send_test(self, request):
         """إرسال رسالة اختبار إلى بريد يحدده المدير (للتأكد من SMTP)."""
-        self._assert_company_level_surface()
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)

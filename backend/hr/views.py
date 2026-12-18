@@ -808,8 +808,9 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
                 raise DRFValidationError({"department": "اختر الإدارة."})
             employees = employees.filter(department_id=department)
         if not can_view_all_branches(request.user, company):
-            branch = getattr(request.user, "branch", None)
-            employees = employees.filter(branch=branch) if branch else employees.none()
+            # get_active_branch يرفع «حسابك غير مرتبط بفرع» بدل «لا موظفين
+            # في هذا النطاق» لمستخدم بلا فرع (L-013).
+            employees = employees.filter(branch=self.get_active_branch())
         employees = employees.order_by("code")
         if not employees.exists():
             raise DRFValidationError({"detail": "لا موظفين في هذا النطاق."})

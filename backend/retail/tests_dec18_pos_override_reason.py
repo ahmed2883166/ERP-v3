@@ -199,6 +199,45 @@ class PosManualPriceAndDiscountGuardTests(TestCase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("البيع مرفوض", str(resp.data))
 
+    def test_preview_percentage_matches_the_sale_percentage(self):
+        """نسبة المعاينة = نسبة البيع لنفس السلة (قفل ضد أي انحراف مستقبلي)."""
+        from approvals.services import sales_invoice_discount
+        from retail.services import _pos_effective_discount, _resolve_pos_lines, preview_pos_sale
+
+        DiscountApprovalPolicy.objects.create(
+            company=self.company, sales_max_discount_pct=Decimal("40"), is_active=True
+        )
+        self._customer_deduction(5)
+        items = [{"product": self.product, "quantity": Decimal("2")}]
+        overrides = self._override("90")
+        preview_pos_sale(
+            company=self.company,
+            items=items,
+            customer=self.customer,
+            price_overrides=overrides,
+            can_override_price=True,
+        )
+        invoice = self._sale(customer=self.customer, price_overrides=overrides, override_reason="عرض خاص")
+
+        resolved, used = _resolve_pos_lines(
+            company=self.company,
+            items=items,
+            customer=self.customer,
+            price_overrides=overrides,
+            can_override_price=True,
+            branch=self.branch,
+        )
+        preview_pct, _amount, _manual = _pos_effective_discount(
+            resolved,
+            used,
+            Decimal("0"),
+            extra_discount=Decimal("9.00"),  # 5% من صافي 180
+        )
+        sale_pct, _sale_amount = sales_invoice_discount(invoice)
+
+        self.assertEqual(preview_pct, sale_pct)
+        self.assertEqual(sale_pct, Decimal("14.50"))  # (20 فرق سعر + 9 بند خصم) / 200
+
     # ------------------------------------- بنود العميل المرنة والحد
     def _customer_deduction(self, percent):
         return SalesInvoiceAdjustmentItem.objects.create(

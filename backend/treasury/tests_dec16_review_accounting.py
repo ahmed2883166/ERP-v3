@@ -184,22 +184,24 @@ class TreasuryBalanceDateTests(Base):
                 created_by=self.user,
             )
 
-    def test_future_payment_can_be_confirmed(self):
-        """تأكيد حركة مستقبلية برصيد ناقص يمر: البوابة لا تفحص المستقبلي،
-        وpost_journal يفحصه بتاريخه ويقبل التأكيد الصريح."""
+    def test_future_payment_is_refused_even_when_confirmed(self):
+        """قاعدة ١٨ ديسمبر: التأكيد الصريح للرصيد السالب لا يفتح باب التاريخ
+        المستقبلي — الرفض قبل أي ترحيل، والرصيد كما هو."""
         self._receipt("1000", self.today)
         future = self.today + datetime.timedelta(days=10)
-        txn = post_treasury_transaction(
-            company=self.company,
-            treasury_account=self.cash,
-            kind="PAYMENT",
-            amount=Decimal("5000"),
-            transaction_date=future,
-            description="صرف مجدول مؤكَّد",
-            created_by=self.user,
-            confirm_negative_treasury=True,
-        )
-        self.assertIsNotNone(txn.journal_entry)
+        with self.assertRaises(ValueError):
+            post_treasury_transaction(
+                company=self.company,
+                treasury_account=self.cash,
+                kind="PAYMENT",
+                amount=Decimal("5000"),
+                transaction_date=future,
+                description="صرف مجدول مؤكَّد",
+                created_by=self.user,
+                confirm_negative_treasury=True,
+            )
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("1000"))
 
     def test_backdated_payment_is_not_blocked_by_todays_low_balance(self):
         """البوابة كانت تقرأ رصيد اليوم: صرف مؤرخ 30 يومًا مضت بمبلغ 5,000
@@ -227,10 +229,11 @@ class TreasuryBalanceDateTests(Base):
         )
         self.assertIsNotNone(txn.journal_entry)
 
-    def test_future_payment_checks_projected_balance_at_its_date(self):
+    def test_future_payment_is_refused_before_the_balance_check(self):
+        # الرفض سببه التاريخ نفسه، لا نقص الرصيد المتوقع في ذلك التاريخ.
         self._receipt("1000", self.today)
         future = self.today + datetime.timedelta(days=10)
-        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+        with self.assertRaises(ValueError):
             post_treasury_transaction(
                 company=self.company,
                 treasury_account=self.cash,
@@ -240,26 +243,29 @@ class TreasuryBalanceDateTests(Base):
                 description="صرف مجدول",
                 created_by=self.user,
             )
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("1000"))
 
 
 class TreasuryTransferBalanceTests(Base):
     """٣) التحويل يفحص رصيد الأستاذ حتى تاريخ التحويل."""
 
-    def test_transfer_ignores_future_outflows_in_stored_balance(self):
+    def test_future_outflow_refused_and_transfer_uses_today_balance(self):
         self._receipt("10000", self.today)
         future = self.today + datetime.timedelta(days=5)
-        post_treasury_transaction(
-            company=self.company,
-            treasury_account=self.cash,
-            kind="PAYMENT",
-            amount=Decimal("8000"),
-            transaction_date=future,
-            description="صرف مجدول",
-            created_by=self.user,
-            confirm_negative_treasury=True,
-        )
+        with self.assertRaises(ValueError):
+            post_treasury_transaction(
+                company=self.company,
+                treasury_account=self.cash,
+                kind="PAYMENT",
+                amount=Decimal("8000"),
+                transaction_date=future,
+                description="صرف مجدول",
+                created_by=self.user,
+                confirm_negative_treasury=True,
+            )
         self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, Decimal("2000"))
+        self.assertEqual(self.cash.current_balance, Decimal("10000"))
         transfer = post_treasury_transfer(
             company=self.company,
             from_account=self.cash,

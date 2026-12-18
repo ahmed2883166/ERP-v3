@@ -4,6 +4,7 @@
 import datetime
 from decimal import Decimal
 
+from django.test import override_settings
 from django.db import connection
 
 from accounting.models import JournalLine
@@ -137,6 +138,7 @@ class SalaryIncreaseTests(HrTestBase):
         )
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class EndOfServiceSettlementTests(HrTestBase):
     def test_draft_then_explicit_post_pay_and_reverse(self):
         emp = self._employee(code="E001", basic="30000", hire="2022-01-01")
@@ -267,6 +269,7 @@ class BonusRunTests(HrTestBase):
         self.assertEqual(BonusRun.objects.get(pk=run_id).status, "included")
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class BusinessTripTests(HrTestBase):
     def _trip(self, emp, advance):
         usd, _ = Currency.objects.get_or_create(code="USD", defaults={"name_ar": "دولار"})

@@ -3,7 +3,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart
@@ -16,6 +16,7 @@ from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class MidMonthResignationTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة استقالة")

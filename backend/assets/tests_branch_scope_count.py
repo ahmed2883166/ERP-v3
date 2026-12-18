@@ -60,7 +60,9 @@ class AssetCountBranchScopeTests(TestCase):
             treasury_account=cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("100000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            # تاريخ التمويل جانبي هنا (مجرد رصيد افتتاحي للصندوق) — كان 2027-01-01
+            # أي تاريخًا مستقبليًا يرفضه حارس الخزينة. الحارس مقصود.
+            transaction_date=datetime.date.today(),
             description="تمويل",
             created_by=self.admin,
         )

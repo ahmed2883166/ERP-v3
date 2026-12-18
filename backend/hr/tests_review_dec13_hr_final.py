@@ -1,6 +1,8 @@
 """بنود مراجعة 2026-12-13 — القسم الخامس، HR: الباقي (18، 20، 21، 22، 29–31، 33، 36، 38–40)."""
 
 import datetime
+
+from django.test import override_settings
 from decimal import Decimal
 
 from accounting.models import JournalLine
@@ -24,6 +26,7 @@ from hr.tests import HrTestBase
 JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
 class LiabilitySettlementGuardTests(HrTestBase):
     """18: تعديل/حذف تسوية التزام مرتبات مرحّلة."""
 

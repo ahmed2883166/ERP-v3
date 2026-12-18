@@ -104,7 +104,9 @@ class HrTestBase(TestCase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal(amount),
-            transaction_date=datetime.date(2027, 1, 1),
+            # تاريخ ماضٍ دائمًا: حركة خزينة بتاريخ مستقبلي مرفوضة مركزيًا،
+            # وتمويل الصندوق ليس حدثًا مجدولًا.
+            transaction_date=datetime.date(2026, 12, 1),
             description="تمويل الصندوق",
         )
 

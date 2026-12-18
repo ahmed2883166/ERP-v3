@@ -11,11 +11,13 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, StatusBadge } from "../../components/ui";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { fmtDateDMY, todayISO } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { ListFilters } from "../../components/ListFilters";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 function today(): string {
@@ -70,6 +72,8 @@ export default function RulesPage() {
     () => apiGet<Company[]>("/core/companies/"),
     [],
   );
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const ruleSets = useLoad<PayrollRuleSet[]>(
     () => hrApi.ruleSets.list(companyId ?? 0),
     [companyId],
@@ -173,6 +177,14 @@ export default function RulesPage() {
       setSaving(false);
     }
   };
+
+  // فلترة مجموعات القواعد على العميل: بحث بالاسم + شيبس الحالة.
+  const filtered = (ruleSets.data ?? []).filter((r) => {
+    if (statusFilter === "active" && !r.is_active) return false;
+    if (statusFilter === "inactive" && r.is_active) return false;
+    const needle = search.trim();
+    return !needle || r.name.includes(needle);
+  });
 
   return (
     <div>
@@ -293,6 +305,22 @@ export default function RulesPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/hr/rules/new" onClick={startCreate}>+ مجموعة قواعد جديدة</CreateLink>
         </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم مجموعة القواعد…"
+          statusOptions={[
+            { value: "active", label: "نشطة" },
+            { value: "inactive", label: "موقوفة" },
+          ]}
+          status={statusFilter}
+          onStatusChange={setStatusFilter}
+          count={filtered.length}
+          onClear={() => {
+            setSearch("");
+            setStatusFilter("");
+          }}
+        />
         {ruleSets.loading ? (
           <Loading />
         ) : ruleSets.error ? (
@@ -310,24 +338,32 @@ export default function RulesPage() {
                   <th>سارية حتى</th>
                   <th>سن التقاعد</th>
                   <th>نشطة</th>
-                  <th></th>
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
-                {(ruleSets.data ?? []).map((r) => (
+                {filtered.map((r) => (
                   <tr key={r.id}>
                     <td>{r.name}</td>
                     <td>{r.country === "SA" ? "السعودية" : "مصر"}</td>
                     <td className="nowrap">{fmtDateDMY(r.effective_from)}</td>
                     <td className="nowrap">{r.effective_to ? fmtDateDMY(r.effective_to) : "—"}</td>
                     <td className="num">{r.retirement_age}</td>
-                    <td>{r.is_active ? "نعم" : "لا"}</td>
                     <td>
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(r)}>
-                          تعديل
-                        </Button>
-                      )}
+                      <StatusBadge tone={r.is_active ? "green" : "grey"} dot>
+                        {r.is_active ? "نشطة" : "موقوفة"}
+                      </StatusBadge>
+                    </td>
+                    <td className="row-actions">
+                      <RowActions
+                        primary={
+                          canEdit ? (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(r)}>
+                              تعديل
+                            </Button>
+                          ) : undefined
+                        }
+                      />
                     </td>
                   </tr>
                 ))}

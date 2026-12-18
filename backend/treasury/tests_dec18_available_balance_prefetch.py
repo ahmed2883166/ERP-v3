@@ -84,3 +84,9 @@ class AvailableBalancePrefetchTests(TestCase):
         # يُخصم من متاح اليوم، والتحويل 700 عُكس فلا أثر له.
         self.assertEqual(available_balance_as_of(self.cash_a, prefetched=prefetched), Decimal("10000"))
         self.assertEqual(available_balance_as_of(self.cash_b, prefetched=prefetched), Decimal("0"))
+        # قبل العكس (أمس): التحويل 700 كان فعّالًا ⇒ 10,000 − 700 = 9,300.
+        yesterday = TODAY - datetime.timedelta(days=1)
+        self.assertEqual(
+            available_balance_as_of(self.cash_a, yesterday, prefetched=prefetched), Decimal("9300")
+        )
+        self.assertEqual(available_balance_as_of(self.cash_a, yesterday), Decimal("9300"))

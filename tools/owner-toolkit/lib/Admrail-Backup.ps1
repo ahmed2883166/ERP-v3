@@ -899,7 +899,7 @@ function Install-ErpBackupSchedule {
         Say $message
         return [pscustomobject]@{ Ok = $false; Message = $message }
     }
-    Say "ثُبّتت نسخة احتياطية تلقائية كل ساعة — تقدر تلغيها من الأداة في أي وقت."
+    Say "ثُبّتت مهمة فحص النسخ كل ساعة: بتنفّذ النسخة اليومية (٢:٠٠ ص افتراضيًا)، وبتعيد المحاولة بعد ساعة عند الفشل — تقدر تلغيها من الأداة في أي وقت."
     return [pscustomobject]@{ Ok = $true; Message = "تم تثبيت المهمة." }
 }
 

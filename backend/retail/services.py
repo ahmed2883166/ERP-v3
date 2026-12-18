@@ -3303,6 +3303,18 @@ def _validate_return_tracking(sales_return: SalesReturn, lines) -> dict:
             batch = line.batch
             if batch is None and invoice_line is not None:
                 batch = invoice_line.batch
+            if batch is None:
+                # تشغيلة غير محددة ولا تُستنتج من البيع الأصلي: إعادة الكمية
+                # إلى الرصيد العام وحده تترك رصيد التشغيلات أقل من المخزون
+                # الفعلي (فرق دائم يمنع الصرف/البيع المحدد بالتشغيلة).
+                raise ValueError(
+                    f"المنتج {line.product.name} متتبع بالتشغيلة — حدّد التشغيلة المرتجعة في بند المرتجع"
+                    + (
+                        " أو اربط البند ببند الفاتورة الأصلية لتُستنتج تشغيلتها."
+                        if invoice_line is None
+                        else " — بند الفاتورة الأصلية بلا تشغيلة محفوظة، فلا تُخترع واحدة."
+                    )
+                )
             if batch is not None:
                 if batch.company_id != sales_return.company_id:
                     raise ValueError(f"التشغيلة {batch.batch_number} تابعة لشركة أخرى.")
@@ -3735,6 +3747,10 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 locked = ProductBatch.objects.select_for_update().get(pk=batch_id)
                 locked.quantity += line.quantity
                 locked.save(update_fields=["quantity"])
+                # التشغيلة المستنتجة تُحفظ على سطر المرتجع نفسه: بلا حفظها
+                # يبقى السطر بلا تشغيلة، فتضيع تشغيلته من التقارير وتتبع
+                # التشغيلة ولو كان رصيد التشغيلة نفسه صحيحًا.
+                line.batch_id = batch_id
         elif tracking == Product.TrackingMode.SERIAL:
             numbers = tracking_plan.get(line.pk, {}).get("serial_numbers", [])
             return_serials(
@@ -3749,7 +3765,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             )
         else:
             line.cogs_amount = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
-        line.save(update_fields=["unit_cost", "cogs_amount", "layer_breakdown"])
+        line.save(update_fields=["unit_cost", "cogs_amount", "layer_breakdown", "batch"])
         cogs_total += line.cogs_amount
 
     company = sales_return.company

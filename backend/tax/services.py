@@ -1880,7 +1880,16 @@ def pay_wht_settlement(
     if amount <= 0:
         raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
     payment_date = _parse_settlement_date(payment_date)
+    # تاريخ سداد مستقبلي يُخرج نقدًا لتاريخ لم يأتِ، وسداد قبل نهاية فترة
+    # الخصم يجعل 2130 مدينًا قبل وجود الالتزام (خصم الشهر لم يُقفل بعد).
+    if payment_date > timezone.localdate():
+        raise ValueError("تاريخ السداد لا يمكن أن يكون في المستقبل.")
     locked = WhtSettlement.objects.select_for_update().get(pk=settlement.pk)
+    if payment_date < locked.period_end:
+        raise ValueError(
+            f"تاريخ السداد ({payment_date}) يسبق نهاية فترة الخصم ({locked.period_end}) — "
+            "الخصم يُسدَّد بعد انتهاء فترته لا قبلها."
+        )
     if locked.status == WhtSettlement.Status.PAID:
         raise ValueError("هذا المستند مسدد بالكامل.")
     paid = wht_settlement_paid_total(locked)

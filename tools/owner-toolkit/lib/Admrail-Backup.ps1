@@ -894,6 +894,37 @@ function Uninstall-ErpBackupSchedule {
     }
 }
 
+function Remove-StalePrivateTempDirs {
+    <#
+      تنظيف بقايا المجلدات المؤقتة الخاصة بعد kill أو انقطاع كهربا.
+
+      الشرط مزدوج: اسم بالبادئة اللي إحنا بنكتبها بالظبط، وسنّ أقدم من 24 ساعة.
+      أي مجلد حديث بيتساب — ممكن يكون نسخة شغالة دلوقتي، وحذفه يكسر نسخة جارية.
+      الفشل هنا تحذير في السجل فقط: التنضيف مش سبب لإفشال نسخة.
+    #>
+    param([int]$Hours = 24, [string]$TempRoot)
+
+    if (-not $TempRoot) { $TempRoot = [System.IO.Path]::GetTempPath() }
+    if (-not (Test-Path -LiteralPath $TempRoot -PathType Container)) { return 0 }
+    $cutoff = (Get-Date).AddHours(-1 * [math]::Abs($Hours))
+    $removed = 0
+    $candidates = @()
+    try { $candidates = @(Get-ChildItem -LiteralPath $TempRoot -Directory -ErrorAction SilentlyContinue) } catch { return 0 }
+    foreach ($dir in $candidates) {
+        $name = $dir.Name
+        if (-not ($name.StartsWith("erp-bak-") -or $name.StartsWith("erp-restore-"))) { continue }
+        try {
+            if ($dir.LastWriteTime -gt $cutoff) { continue }
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
+            $removed++
+        } catch {
+            Write-ToolkitLog ("تعذّر حذف مجلد مؤقت قديم: " + $dir.FullName + " — " + $_.Exception.Message) "WARN"
+        }
+    }
+    if ($removed -gt 0) { Write-ToolkitLog ("تنضيف مؤقت: حُذف " + $removed + " مجلد قديم من " + $TempRoot) }
+    return $removed
+}
+
 function New-PrivateTempDir {
     <#
       مجلد مؤقت خاص: اسم عشوائي + صلاحية للمالك وحده.
@@ -970,6 +1001,8 @@ function New-ErpBackup {
     if (-not $Destination) { $Destination = Get-BackupDirectory }
     # لا تُكتب نسخة داخل مجلد البرنامج في أي حال، والمجلد يُنشأ ويتحقق من الكتابة
     $Destination = Initialize-BackupDirectory -Path $Destination
+    # بقايا kill/انقطاع كهربا: تنضيف مجلداتنا المؤقتة الأقدم من 24 ساعة قبل البدء
+    try { $null = Remove-StalePrivateTempDirs } catch { Write-ToolkitLog ("تعذّر تنضيف المجلدات المؤقتة القديمة: " + $_.Exception.Message) "WARN" }
     # المفتاح لازم يكون محفوظ خارج مجلد البرنامج قبل أي نسخة مشفرة،
     # من أي مصدر جاء (.env أو ملف مفتاح).
     $guardSource = Resolve-BackupKeySource

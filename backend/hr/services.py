@@ -76,6 +76,7 @@ from .tax_packs import (
     contract_types_for_country,
     get_tax_pack,
     insurance_pack_version,
+    insurance_uses_live_pack,
     named_contract_type_codes,
     pack_insurance_config,
 )
@@ -253,7 +254,9 @@ def employer_insurance_amount(insurance, insurance_base):
     rate = Decimal(str(insurance.get("employer_rate") or 0))
     hazard_rate = Decimal(str(insurance.get("hazard_rate") or 0))
     base = min(max(insurance_base, minimum), maximum)
-    if hazard_rate <= 0 or hazard_rate > rate:
+    if hazard_rate > rate:
+        raise ValidationError("نسبة الأخطار المهنية لا تزيد عن نسبة صاحب العمل الكلية.")
+    if hazard_rate <= 0:
         return base * rate / Decimal("100")
     hazard_min = Decimal(str(insurance.get("hazard_min_base") or 0))
     hazard_max = Decimal(str(insurance.get("hazard_max_base") or 0)) or maximum
@@ -359,6 +362,28 @@ def calculate_component(
     return money(amount)
 
 
+def insurance_config_for(company, employee, on_date=None, stored=None):
+    """إعدادات التأمينات التي يحسب بها المحرك لهذا الموظف في تاريخ.
+
+    مصدر واحد لكل من يحسب أو يعرض حصة صاحب العمل: المحرك يقرأ الحزمة الحية
+    حيث تكون هي المرجع (السعودية: الجنسية وشريحة المعاش)، وإلا فإعدادات
+    الشركة المخزنة في مجموعة القواعد. أي شاشة تقرأ غير هذا المصدر تعرض
+    رقمًا يخالف القسيمة.
+    """
+    if insurance_uses_live_pack(company.country):
+        return pack_insurance_config(
+            company.country,
+            is_saudi_national=getattr(employee, "is_saudi_national", True),
+            on_date=on_date,
+            is_new_law=getattr(employee, "is_gosi_new_law", False),
+        )
+    configuration = stored if isinstance(stored, dict) else {}
+    insurance = configuration.get("insurance") or {}
+    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
+        return configuration.get("insurance_expat") or insurance
+    return insurance
+
+
 def _insurance_configuration_for(cycle, employee):
     """قواعد التأمينات لموظف في دورة — مصدر واحد لسطور INS-EMP/INS-EMPR
     وللإجماليات في كتلة الشهر الجزئي (كانت تقرأ configuration الخام فتعطي
@@ -370,19 +395,7 @@ def _insurance_configuration_for(cycle, employee):
     if rule_set is None:
         raise ValidationError("دورة المرتبات بلا مجموعة قواعد؛ اختر مجموعة قواعد سارية قبل الاحتساب.")
     configuration = rule_set.configuration if isinstance(rule_set.configuration, dict) else {}
-    if cycle.company.country == "SA":
-        # GOSI: سعودي وغير سعودي بنسب مختلفة حسب جنسية الموظف، والشريحة
-        # المتصاعدة للنظام الجديد حسب تاريخ نهاية الدورة.
-        return pack_insurance_config(
-            "SA",
-            is_saudi_national=employee.is_saudi_national,
-            on_date=cycle.period_end,
-            is_new_law=getattr(employee, "is_gosi_new_law", False),
-        )
-    insurance = configuration.get("insurance") or {}
-    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
-        return configuration.get("insurance_expat") or insurance
-    return insurance
+    return insurance_config_for(cycle.company, employee, on_date=cycle.period_end, stored=configuration)
 
 
 def _rule_configuration_for(cycle, employee):
@@ -626,15 +639,20 @@ def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config
             cycle__company=cycle.company,
             cycle__period_end__range=(year_start, year_end),
             cycle__period_end__lt=cycle.period_start,
-            cycle__status__in=(PayrollCycle.Status.CALCULATED, PayrollCycle.Status.DRAFT),
+            cycle__status__in=(
+                PayrollCycle.Status.CALCULATED,
+                PayrollCycle.Status.DRAFT,
+                PayrollCycle.Status.APPROVED,
+                PayrollCycle.Status.REVIEW,
+            ),
             employee=employee,
         )
         .exclude(cycle=cycle)
         .exists()
     ):
         raise ValidationError(
-            "لهذا الموظف دورة مرتبات غير مرحّلة (مسودة أو محسوبة) في نفس السنة الميلادية؛ "
-            "رحّلها (أو اعكسها) قبل التسوية الضريبية السنوية — التسوية على أرقام مرحلة فقط."
+            "لهذا الموظف دورة مرتبات غير مرحّلة في نفس السنة الميلادية: "
+            "احسبها واعتمدها ورحّلها، أو احذفها، قبل التسوية الضريبية السنوية — التسوية على أرقام مرحلة فقط."
         )
     # كل أكواد الضريبة في السنة بإشارتها: TAX وTAX-BONUS وTAX-SETTLE.
     prior_lines = (
@@ -664,6 +682,7 @@ def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config
     return adjustment if adjustment != 0 else None
 
 
+@transaction.atomic
 def calculate_payroll_cycle(cycle_id, actor=None):
     """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين.
 
@@ -672,12 +691,32 @@ def calculate_payroll_cycle(cycle_id, actor=None):
     أو من أمر إدارة أو مباشرة.
     """
     cycle = PayrollCycle.objects.select_for_update(of=("self",)).select_related("company", "rule_set").get(pk=cycle_id)
+    # إعادة احتساب المعتمدة مسموحة ما دام لا ترحيل حالي: عكس الترحيل يرجّع
+    # الدورة «معتمدة»، وبدون هذه السماحة كان تصحيح دورة سابقة مستحيلًا
+    # (الحارس الزمني يطلب اعكس الأحدث، والأحدث لا يُعاد احتسابه).
+    approved_without_posting = cycle.status == PayrollCycle.Status.APPROVED and not cycle.postings.filter(
+        is_current=True
+    ).exists()
     if cycle.status not in (
         PayrollCycle.Status.DRAFT,
         PayrollCycle.Status.CALCULATED,
         PayrollCycle.Status.REVIEW,
-    ):
-        raise ValidationError("لا يمكن إعادة احتساب دورة معتمدة أو مرحلة أو مصروفة.")
+    ) and not approved_without_posting:
+        raise ValidationError("لا يمكن إعادة احتساب دورة معتمدة أو مرحلة أو مصروفة؛ اعكس ترحيلها أولًا.")
+    if approved_without_posting:
+        cycle.status = PayrollCycle.Status.CALCULATED
+        cycle.approved_by = None
+        cycle.approved_at = None
+        cycle.save(update_fields=("status", "approved_by", "approved_at", "updated_at"))
+        log_action(
+            user=actor,
+            company=cycle.company,
+            action="update",
+            resource_type="payroll_cycle",
+            object_id=cycle.pk,
+            label=f"دورة مرتبات {cycle.period_start} — {cycle.period_end}",
+            details={"event": "payroll_recalculated_after_approval"},
+        )
     if cycle.rule_set_id:
         if not cycle.rule_set.is_active or cycle.rule_set.country != cycle.company.country:
             raise ValidationError("مجموعة القواعد غير نشطة أو لا تطابق بلد الشركة.")
@@ -1230,6 +1269,21 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         "taxable_base_before_employee_insurance": str(taxable_base_before_employee_insurance),
                         "taxable_base": str(taxable_base),
                         "insurance_base": str(insurance_base),
+                        # لقطة تفصيل الحصة: بلا هذه المفاتيح ما تقدرش تفرّق
+                        # بعد سنة سطر 176.25 من 166.25 ولا تعرف أي حزمة أنتجته.
+                        "employer_rate": str(rule_configuration.get("insurance", {}).get("employer_rate", "")),
+                        "hazard_rate": str(rule_configuration.get("insurance", {}).get("hazard_rate", "")),
+                        "hazard_base": str(
+                            min(
+                                max(
+                                    insurance_base,
+                                    Decimal(str(rule_configuration.get("insurance", {}).get("hazard_min_base") or 0)),
+                                ),
+                                Decimal(str(rule_configuration.get("insurance", {}).get("hazard_max_base") or 0))
+                                or Decimal("999999999"),
+                            )
+                        ),
+                        "insurance_version": str(rule_configuration.get("insurance_version") or ""),
                     },
                 )
             )
@@ -1700,8 +1754,9 @@ def post_payroll_cycle(cycle_id, actor=None):
     )
     if newer_posted is not None:
         raise ValidationError(
-            f"فيه دورة أحدث مرحّلة ({newer_posted.period_start} — {newer_posted.period_end})؛ "
-            "رحّل بالترتيب الزمني أو اعكس الأحدث الأول."
+            f"فيه دورة أحدث مرحّلة ({newer_posted.period_start} — {newer_posted.period_end}). "
+            "رحّل بالترتيب الزمني: اعكس صرفها (لو مصروفة) ثم اعكس ترحيلها، رحّل الأقدم، "
+            "أعد احتسامها، ثم رحّلها تاني."
         )
 
     def _snapshot_account(line, key):
@@ -2649,6 +2704,9 @@ def insurance_pack_status(company):
     إشارة. تُقارَن نسخة الحزمة المخزّنة بإصدارها الحالي؛ اختلافهما تنبيه
     صريح بأن القواعد تحمل أرقامًا قديمة. مجموعة قواعد قديمة بلا نسخة
     مخزّنة تُقارَن بأرقامها نفسها.
+
+    حيث يقرأ المحرك الحزمة الحية (السعودية) لا تنبيه أصلًا: الأرقام تتحدّث
+    تلقائيًا، والإجراء المقترح (مجموعة قواعد جديدة) بلا أثر.
     """
     from .models import PayrollRuleSet
 
@@ -2663,6 +2721,17 @@ def insurance_pack_status(company):
         return {"checked": False, "stale": False, "message": "", "rule_set": rule_set.pk}
     stored_version = configuration.get("insurance_version")
     stored_rates = configuration.get("insurance") or {}
+    if insurance_uses_live_pack(company.country):
+        # المحرك يقرأ الحزمة الحية ويتجاهل الأرقام المخزنة، فالتنبيه وإجراء
+        # «أنشئ مجموعة قواعد جديدة» بلا أثر — تحديث الحزمة يسري تلقائيًا.
+        return {
+            "checked": True,
+            "stale": False,
+            "message": "",
+            "rule_set": rule_set.pk,
+            "stored_version": stored_version,
+            "current_version": current_version,
+        }
     if stored_version:
         stale = str(stored_version) != str(current_version)
     else:
@@ -2904,17 +2973,16 @@ def insurance_wage_gap(employee, on_date=None):
         .first()
     )
     configuration = (rule_set.configuration or {}) if rule_set else {}
-    insurance = configuration.get("insurance") or {}
-    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
-        insurance = configuration.get("insurance_expat") or insurance
+    insurance = insurance_config_for(employee.company, employee, on_date=on_date, stored=configuration)
     minimum = Decimal(str(insurance.get("min_base") or 0))
     maximum = Decimal(str(insurance.get("max_base") or basic))
     employee_rate = Decimal(str(insurance.get("employee_rate") or 0))
-    employer_rate = Decimal(str(insurance.get("employer_rate") or 0))
 
     def contributions(value):
+        """(حصة الموظف، حصة صاحب العمل) — حصة صاحب العمل بدالة المحرك
+        نفسها (فصل الأخطار المهنية بحدها الأدنى) لا بالنسبة المسطحة."""
         base = min(max(value, minimum), maximum)
-        return money(base * employee_rate / Decimal("100")), money(base * employer_rate / Decimal("100"))
+        return money(base * employee_rate / Decimal("100")), money(employer_insurance_amount(insurance, value))
 
     employee_on_wage, employer_on_wage = contributions(insured_wage)
     employee_on_basic, employer_on_basic = contributions(basic)

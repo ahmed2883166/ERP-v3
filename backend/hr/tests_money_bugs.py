@@ -366,13 +366,19 @@ class MissedInstallmentCarryTests(HrTestBase):
 class EosPostedUnpaidLoanCycleTests(HrTestBase):
     """HR-03: نهاية خدمة بعد دورة مرحّلة غير مصروفة كانت تخصم القسط مرتين."""
 
-    def test_create_and_post_refused_while_loan_cycle_posted_unpaid(self):
-        employee = self._employee(code="E960", insured=False, insurance_wage="0")
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        # أول قسط يستحق بعد شهر من الصرف (M-050)، فالسلفة تُصرف في ديسمبر
+        # حتى يحمل قسطُها دورة يناير — وإلا اختُبر الحارس على دورة بلا قسط.
+        create_fiscal_year(cls.company, 2026)
+
+    def _loan(self, employee, reference="L-EOS"):
         loan = EmployeeLoan.objects.create(
             employee=employee,
             company=self.company,
-            reference="L-EOS",
-            issue_date=datetime.date(2027, 1, 1),
+            reference=reference,
+            issue_date=datetime.date(2026, 12, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
@@ -382,9 +388,14 @@ class EosPostedUnpaidLoanCycleTests(HrTestBase):
             loan,
             self.cash,
             actor=self.user,
-            disbursement_date=datetime.date(2027, 1, 1),
+            disbursement_date=datetime.date(2026, 12, 1),
             confirm_negative_treasury=True,
         )
+        return loan
+
+    def test_create_and_post_refused_while_loan_cycle_posted_unpaid(self):
+        employee = self._employee(code="E960", insured=False, insurance_wage="0")
+        self._loan(employee)
         # مسودة نهاية خدمة قبل ترحيل الدورة (مسموحة وقتها).
         employee.refresh_from_db()
         settlement = create_eos_settlement(

@@ -180,3 +180,86 @@ class AnnualTaxSettlementTests(HrTestBase):
             entry__source_type="payroll", entry__source_id=str(dec)
         )
         self.assertEqual(sum(line.debit for line in entries), sum(line.credit for line in entries))
+
+    def test_approved_cycle_without_posting_can_be_recalculated(self):
+        from hr.models import PayrollCycle
+
+        self._employee(code="E956", basic="30000", insured=False, insurance_wage="0")
+        dec = self._cycle(period=DEC_2027, payment="2028-01-05")
+        self._run_cycle_to(dec, "approved")
+        cycle = PayrollCycle.objects.get(pk=dec)
+        self.assertEqual(cycle.status, PayrollCycle.Status.APPROVED)
+        # إعادة الاحتساب مسموحة (مفيش ترحيل حالي) وترجّع الدورة محسوبة بلا اعتماد.
+        calculate_payroll_cycle(dec, actor=self.user)
+        cycle.refresh_from_db()
+        self.assertEqual(cycle.status, PayrollCycle.Status.CALCULATED)
+        self.assertIsNone(cycle.approved_by)
+        self.assertIsNone(cycle.approved_at)
+
+    def test_approved_unposted_cycle_blocks_the_settlement(self):
+        from django.core.exceptions import ValidationError
+
+        self._employee(code="E957", basic="30000", insured=False, insurance_wage="0")
+        nov = self._cycle(period=NOV_2027, payment="2027-12-05")
+        self._run_cycle_to(nov, "approved")
+        dec = self._cycle(period=DEC_2027, payment="2028-01-05")
+        with self.assertRaises(ValidationError):
+            calculate_payroll_cycle(dec, actor=self.user)
+
+    def test_chronological_guard_message_is_actionable(self):
+        from django.core.exceptions import ValidationError
+
+        from hr.services import post_payroll_cycle
+
+        self._employee(code="E958", basic="30000", insured=False, insurance_wage="0")
+        nov = self._cycle(period=NOV_2027, payment="2027-12-05")
+        dec = self._cycle(period=DEC_2027, payment="2028-01-05")
+        self._run_cycle_to(dec, "posted")
+        calculate_payroll_cycle(nov, actor=self.user)
+        self._run_cycle_to(nov, "approved")
+        with self.assertRaises(ValidationError) as caught:
+            post_payroll_cycle(nov, actor=self.user)
+        message = str(caught.exception)
+        self.assertIn("اعكس", message)
+        self.assertIn("أعد احتسامها", message)
+
+    def test_full_recovery_path_reorders_cycles_and_refreshes_the_settlement(self):
+        """اعكس الأحدث → رحّل الأقدم → أعد احتسام الأحدث → رحّله، والتسوية تتحدّث."""
+        from hr.models import PayrollCycle, PayrollResult
+        from hr.services import post_payroll_cycle
+
+        employee = self._employee(code="E959", basic="30000", insured=False, insurance_wage="0")
+        nov = self._cycle(period=NOV_2027, payment="2027-12-05")
+        dec = self._cycle(period=DEC_2027, payment="2028-01-05")
+
+        # الحالة الأولى: ديسمبر مرحّلة، ونوفمبر محسوبة ومعتمدة — الترحيل مرفوض.
+        self._run_cycle_to(dec, "posted")
+        calculate_payroll_cycle(nov, actor=self.user)
+        self._run_cycle_to(nov, "approved")
+        from django.core.exceptions import ValidationError
+
+        with self.assertRaises(ValidationError):
+            post_payroll_cycle(nov, actor=self.user)
+
+        # ١) اعكس ترحيل ديسمبر.
+        self.client.force_authenticate(user=self.approver)
+        resp = self.client.post(f"/api/hr/payroll-cycles/{dec}/reverse_posting/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(PayrollCycle.objects.get(pk=dec).status, PayrollCycle.Status.APPROVED)
+
+        # ٢) رحّل الأقدم (نوفمبر).
+        self._run_cycle_to(nov, "approved")
+        post_payroll_cycle(nov, actor=self.user)
+        self.assertEqual(PayrollCycle.objects.get(pk=nov).status, PayrollCycle.Status.POSTED)
+
+        # ٣) أعد احتسام ديسمبر (اعتماد ملغي) واعتمده ورحّله.
+        calculate_payroll_cycle(dec, actor=self.user)
+        self.assertEqual(PayrollCycle.objects.get(pk=dec).status, PayrollCycle.Status.CALCULATED)
+        self._run_cycle_to(dec, "approved")
+        post_payroll_cycle(dec, actor=self.user)
+        self.assertEqual(PayrollCycle.objects.get(pk=dec).status, PayrollCycle.Status.POSTED)
+
+        # ٤) التسوية في ديسمبر شافت نوفمبر المرحّلة (سطر TAX-SETTLE موجود).
+        result = PayrollResult.objects.get(cycle_id=dec, employee=employee)
+        self.assertTrue(result.lines.filter(code_snapshot="TAX-SETTLE").exists())

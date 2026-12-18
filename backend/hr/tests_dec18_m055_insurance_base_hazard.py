@@ -2,16 +2,29 @@
 
 ١. أجر تأميني معلن 10,000 يشمل السكن، مع بند سكن معلّم «يؤثر في أجر
    التأمين»: كانت القاعدة تصير 12,000 والخصم 1,170 بدل 975 بلا تحذير.
-٢. أجر 1,000: حصة صاحب العمل كانت 176.25 لأن حد الأخطار الأدنى استُخدم
-   1,500؛ الصحيح 166.25 (الأخطار ٢% على الأجر بحد أدنى 400).
+٢. أجر 1,000: حصة صاحب العمل 166.25 كانت ناقصة 10 ريال؛ حد الأخطار
+   الأدنى للسعودي الخاضع للمعاش 1,500 (GOSI FAQ10)، فالحصة 176.25.
+٣. حصة صاحب العمل في الشاشة والتنبيه تُحسب بدالة المحرك نفسها، ومن نفس
+   مصدر الإعدادات (الحزمة الحية للسعودية).
 """
 
+from datetime import date
 from decimal import Decimal
 
-from hr.models import PayrollComponent, PayrollResult
-from hr.services import calculate_component, calculate_payroll_cycle
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from hr.models import Employee, PayrollComponent, PayrollResult, PayrollRuleSet
+from hr.services import (
+    calculate_component,
+    calculate_payroll_cycle,
+    employer_insurance_amount,
+    insurance_pack_status,
+    insurance_wage_gap,
+    money,
+)
 from hr.tax_packs import pack_insurance_config
-from hr.tests import HrTestBase
+from hr.tests import HrTestBase, make_company
 
 FEB_2027 = ("2027-02-01", "2027-02-28")
 
@@ -89,8 +102,9 @@ class InsuranceBaseAndHazardTests(HrTestBase):
             None,
             {},
         )
-        # معاش/ساند 9.75% × 1,500 = 146.25 + أخطار 2% × 1,000 = 20 = 166.25
-        self.assertEqual(amount, Decimal("166.25"))
+        # السعودي خاضع للمعاش: الحد الأدنى 1500 لكل الفروع (GOSI FAQ10)،
+        # فحصة صاحب العمل 11.75% × 1,500 = 176.25.
+        self.assertEqual(amount, Decimal("176.25"))
 
     def test_hazard_contribution_is_capped_at_the_hazard_maximum(self):
         insurance = pack_insurance_config("SA", is_saudi_national=True, on_date="2026-06-30")
@@ -101,6 +115,20 @@ class InsuranceBaseAndHazardTests(HrTestBase):
         amount = employer_insurance_amount(insurance, Decimal("60000"))
         expected = Decimal("45000") * Decimal("9.75") / 100 + Decimal("45000") * Decimal("2") / 100
         self.assertEqual(amount, expected)
+
+    def test_saudi_below_the_minimum_pays_on_the_minimum_base(self):
+        insurance = pack_insurance_config("SA", is_saudi_national=True, on_date="2026-06-30")
+        from hr.services import employer_insurance_amount
+
+        # أجر 800: كل الفروع على 1,500 → 11.75% = 176.25 (لا 166.25).
+        self.assertEqual(employer_insurance_amount(insurance, Decimal("800")), Decimal("176.25"))
+
+    def test_expat_hazard_base_uses_the_400_minimum(self):
+        insurance = pack_insurance_config("SA", is_saudi_national=False, on_date="2026-06-30")
+        from hr.services import employer_insurance_amount
+
+        # غير السعودي غير خاضع للمعاش: الأخطار 2% على الأجر بحد أدنى 400.
+        self.assertEqual(employer_insurance_amount(insurance, Decimal("300")), Decimal("8.00"))
 
     def test_new_law_saudi_rate_still_splits_the_hazard(self):
         insurance = pack_insurance_config(
@@ -123,3 +151,83 @@ class InsuranceBaseAndHazardTests(HrTestBase):
             employer_insurance_amount(insurance, Decimal("10000")),
             Decimal("10000") * Decimal(str(insurance["employer_rate"])) / 100,
         )
+
+
+class InsuranceShareSingleDefinitionTests(TestCase):
+    """حصة صاحب العمل تُحسب بدالة المحرك وحدها في كل شاشة وتنبيه (M-055/٧).
+
+    شاشة إعدادات التأمينات وتنبيه «أجر التأمين أقل من الأساسي» كانا يحسبان
+    الحصة بالنسبة المسطحة ويقرآن إعدادات الشركة المخزنة، فيعرضان ١٦٦٫٢٥
+    والمحرك يحسب ١٧٦٫٢٥ — رقمان لنفس الموظف في نفس الشهر.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user, cls.roles = make_company(country="SA", currency="SAR")
+        cls.ruleset = PayrollRuleSet.objects.get(company=cls.company)
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def _saudi(self, code="SA01", basic="3000", insurance_wage="1000"):
+        return Employee.objects.create(
+            company=self.company,
+            code=code,
+            full_name_ar="موظف سعودي",
+            branch=self.branch,
+            hire_date=date(2026, 1, 1),
+            basic_salary=Decimal(basic),
+            currency=self.company.currency,
+            is_insured=True,
+            insurance_wage=Decimal(insurance_wage),
+            is_saudi_national=True,
+        )
+
+    def _old_ruleset_without_hazard_keys(self):
+        # حزمة قديمة: نسب النظام القديم بلا مفاتيح أخطار ولا إصدار حديث.
+        self.ruleset.configuration = {
+            "insurance": {
+                "min_base": "400",
+                "max_base": "45000",
+                "employee_rate": "9.75",
+                "employer_rate": "11.75",
+            },
+            "insurance_version": "2020-01-01",
+        }
+        self.ruleset.save(update_fields=("configuration",))
+
+    def test_wage_gap_uses_the_engine_employer_share_not_a_flat_rate(self):
+        employee = self._saudi()
+        gap = insurance_wage_gap(employee)
+        insurance = pack_insurance_config("SA", is_saudi_national=True)
+        employer_expected = employer_insurance_amount(
+            insurance, Decimal("3000")
+        ) - employer_insurance_amount(insurance, Decimal("1000"))
+        flat = (Decimal("3000") - Decimal("1000")) * Decimal(str(insurance["employer_rate"])) / Decimal("100")
+        self.assertEqual(gap["employer_monthly_gap"], money(employer_expected))
+        self.assertNotEqual(gap["employer_monthly_gap"], money(flat))
+        self.assertEqual(gap["monthly_gap"], money(gap["employee_monthly_gap"] + gap["employer_monthly_gap"]))
+
+    def test_settings_preview_reads_the_live_pack_not_the_stored_ruleset(self):
+        employee = self._saudi(code="SA02")
+        self._old_ruleset_without_hazard_keys()
+        resp = self.client.get(f"/api/hr/insurance-settings/?employee={employee.pk}&on=2026-06-30")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        insurance = pack_insurance_config("SA", is_saudi_national=True, on_date=date(2026, 6, 30))
+        expected = employer_insurance_amount(insurance, Decimal("1000"))
+        self.assertEqual(Decimal(resp.data["employer_share"]), money(expected))
+        self.assertEqual(Decimal(resp.data["hazard_rate"]), Decimal("2.00"))
+        # ما كانت الشاشة تعرضه من الأرقام المخزنة القديمة (بلا أخطار): 117.50
+        stored_flat = Decimal("1000") * Decimal("11.75") / Decimal("100")
+        self.assertNotEqual(Decimal(resp.data["employer_share"]), stored_flat)
+
+    def test_saudi_pack_version_change_raises_no_warning(self):
+        self._old_ruleset_without_hazard_keys()
+        status = insurance_pack_status(self.company)
+        self.assertTrue(status["checked"])
+        self.assertFalse(status["stale"])
+        self.assertEqual(status["message"], "")
+        resp = self.client.get(f"/api/hr/payroll-rule-sets/{self.ruleset.pk}/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["insurance_pack_warning"], "")

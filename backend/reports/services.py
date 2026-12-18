@@ -3715,12 +3715,30 @@ def _insurance_config(cycle, employee):
             cycle.company.country,
             is_saudi_national=employee.is_saudi_national,
         )
-    return {
+    # مفاتيح الأخطار تُقرأ من نفس المصدر؛ غيابها في حزمة قديمة = بلا أخطار
+    # منفصلة (النسبة الكاملة على حدّي المعاش).
+    live = (
+        pack_insurance_config(
+            cycle.company.country,
+            is_saudi_national=employee.is_saudi_national,
+            on_date=cycle.period_end,
+        )
+        if cycle.company.country == "SA"
+        else section
+    )
+    for key in ("hazard_rate", "hazard_min_base", "hazard_max_base"):
+        if key not in section and key in live:
+            section = {**section, key: live[key]}
+    config = {
         "min_base": Decimal(str(section["min_base"])),
         "max_base": Decimal(str(section["max_base"])),
         "employee_rate": Decimal(str(section["employee_rate"])),
         "employer_rate": Decimal(str(section["employer_rate"])),
     }
+    for key in ("hazard_rate", "hazard_min_base", "hazard_max_base"):
+        if section.get(key) not in (None, ""):
+            config[key] = Decimal(str(section[key]))
+    return config
 
 
 def _capped_insurance_base(raw_base, cfg):

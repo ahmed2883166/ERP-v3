@@ -1599,7 +1599,7 @@ class InsuranceSettingsView(APIView):
 
     def _preview(self, request, company):
         """معاينة حصة الموظف والشركة لموظف في تاريخ — بنفس دالة المحرك."""
-        from .services import calculate_component
+        from .services import calculate_component, insurance_config_for
 
         employee_id = request.query_params.get("employee")
         on = request.query_params.get("on") or timezone.localdate()
@@ -1618,7 +1618,9 @@ class InsuranceSettingsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         configuration = ruleset.configuration if isinstance(ruleset.configuration, dict) else {}
-        insurance = configuration.get("insurance") or {}
+        # نفس مصدر المحرك: الحزمة الحية حيث تكون هي المرجع (السعودية)، وإلا
+        # إعدادات الفترة المخزنة — وإلا عرضت الشاشة رقمًا يخالف القسيمة.
+        insurance = insurance_config_for(company, employee, on_date=on, stored=configuration)
         components = {
             component.method: component
             for component in PayrollComponent.objects.filter(
@@ -1664,6 +1666,7 @@ class InsuranceSettingsView(APIView):
                 "max_base": two_places(maximum),
                 "employee_rate": two_places(insurance.get("employee_rate") or 0),
                 "employer_rate": two_places(insurance.get("employer_rate") or 0),
+                "hazard_rate": two_places(insurance.get("hazard_rate") or 0),
                 "employee_share": two_places(employee_share),
                 "employer_share": two_places(employer_share),
             }

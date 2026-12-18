@@ -336,10 +336,15 @@ class ReverseSalesReturnConcurrencyTests(TransactionTestCase):
             tax_rate=Decimal("0"),
         )
         post_sales_return(ret, created_by=self.user)
-        # بعد المرتجع: مخزون 10 − 4 + 2 = 8، وخزينة 10000 − 200 = 9800.
+        # بعد المرتجع: مخزون 10 − 4 + 2 = 8.
+        # item retail/0050: الفاتورة آجلة ولم يُحصّل منها شيء، فسقف الرد النقدي
+        # صفر — المرتجع يخفّض 1100 ولا يخرج نقدًا (قبل الإصلاح كان يرد 200 من
+        # الخزينة ويترك العميل مدينًا بالثمن كاملًا). الخزينة تبقى 10000.
         self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("8"))
         self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, Decimal("9800"))
+        self.assertEqual(self.cash.current_balance, Decimal("10000"))
+        ret.refresh_from_db()
+        self.assertEqual(ret.refund_cash_amount, Decimal("0"))
 
         def reverse():
             return reverse_sales_return(SalesReturn.objects.get(pk=ret.pk), created_by=self.user).pk

@@ -436,6 +436,57 @@ def sales_return_net_amount(sales_return) -> Decimal:
     return sales_return.total
 
 
+def sales_return_ar_amount(sales_return) -> Decimal:
+    """نصيب المرتجع من 1100: صافيه ناقص الجزء المردود نقدًا.
+
+    المرتجع برد نقدًا من الخزينة لا يمس الذمة إلا بما لم يُحصّل: السقف
+    هو المحصّل فعلًا على الفاتورة الأصلية، والباقي رصيد مدين يخفّض 1100.
+    المستندات القديمة (refund_cash_amount = NULL) كل ردّها نقدي كما كانت،
+    ومرتجع بلا حساب خزينة يخصم كله من 1100.
+    """
+    net = sales_return_net_amount(sales_return)
+    if sales_return.treasury_account_id is None:
+        return net
+    cash = sales_return.refund_cash_amount
+    if cash is None:
+        return Decimal("0")
+    return (net - cash).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _sales_return_cash_refund_room(company, sales_return) -> Decimal:
+    """سقف الرد النقدي: ما حُصّل على الفاتورة الأصلية ناقص ما رُدّ نقدًا قبلها.
+
+    "محصّل" = الدفعات المباشرة + تخصيصات الإيصالات + تخصيصات الدفعات
+    المقدمة، بسقف مستحق الفاتورة الأصلي (صافي خصم المنبع). بلا هذا
+    السقف كان رد فاتورة آجلة لم تُحصّل يخرج نقدًا ويترك 1100 مدينًا
+    بالثمن كاملًا.
+    """
+    from django.db.models import F, Sum
+    from django.db.models.functions import Coalesce
+
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    if invoice is None:
+        return Decimal("0")
+    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
+    direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
+        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    advances = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
+        effective_linked_journal_q("journal_entry")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    collected = min(owed, direct + stored + advances)
+    # ردود نقدية سابقة على نفس الفاتورة تستهلك السقف (وإلا تكرر الرد).
+    already_refunded = SalesReturn.objects.filter(
+        company=company,
+        sales_invoice=invoice,
+        status=SalesReturn.Status.POSTED,
+        treasury_account__isnull=False,
+        refund_cash_amount__isnull=False,
+    ).exclude(pk=sales_return.pk).aggregate(total=Sum("refund_cash_amount"))["total"] or Decimal("0")
+    return max(Decimal("0"), (collected - already_refunded)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def _sales_returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
     """نصيب مرتجعات فاتورة بيع أجنبية من فروق إعادة التقييم التي خرجت معها.
 
@@ -601,7 +652,6 @@ def _customer_invoice_carrying_remaining(
         company=company,
         customer=customer,
         sales_invoice__isnull=False,
-        treasury_account__isnull=True,
     )
     if as_of_date is None:
         returns_qs = returns_qs.filter(status=SalesReturn.Status.POSTED).filter(
@@ -633,8 +683,12 @@ def _customer_invoice_carrying_remaining(
     # بصافي خصم المنبع لا بالإجمالي: المستحق الأصلي صافي الخصم
     # أصلًا، وقيد المرتجع دائن 1100 بالصافي فقط.
     returns = {}
+    returns_doc = {}
     for ret in returns_qs.select_related("sales_invoice"):
-        returns[ret.sales_invoice_id] = returns.get(ret.sales_invoice_id, Decimal("0")) + sales_return_net_amount(ret)
+        returns[ret.sales_invoice_id] = returns.get(ret.sales_invoice_id, Decimal("0")) + sales_return_ar_amount(ret)
+        returns_doc[ret.sales_invoice_id] = returns_doc.get(
+            ret.sales_invoice_id, Decimal("0")
+        ) + sales_return_net_amount(ret)
     # إيصالات فعّالة حتى التاريخ — نفس قاعدة تقرير الأعمار: المعكوسة
     # تخصم قبل تاريخ عكسها فقط.
     receipt_qs = CustomerReceipt.objects.filter(company=company, customer=customer)
@@ -791,7 +845,6 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     returns_qs = SalesReturn.objects.filter(
         company=company,
         sales_invoice__isnull=False,
-        treasury_account__isnull=True,
     ).select_related("sales_invoice")
     if branch is not None:
         returns_qs = returns_qs.filter(branch=branch)
@@ -811,7 +864,7 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
     for ret in return_rows:
         per_customer = returns[ret.customer_id]
         per_customer[ret.sales_invoice_id] = per_customer.get(ret.sales_invoice_id, Decimal("0")) + (
-            sales_return_net_amount(ret)
+            sales_return_ar_amount(ret)
         )
 
     # إيصالات فعّالة حتى التاريخ: المعكوسة كانت فعّالة قبل تاريخ عكسها،
@@ -1068,14 +1121,13 @@ def customer_outstanding(company, customer) -> Decimal:
             company=company,
             customer=customer,
             status=SalesReturn.Status.POSTED,
-            treasury_account__isnull=True,
         )
         .filter(effective_linked_journal_q("journal_entry"))
         .exclude(sales_invoice_id__in=posted_credit_ids)
         .select_related("sales_invoice")
     )
     # بصافي خصم المنبع كما في قيد المرتجع على 1100.
-    unlinked_returns = sum((sales_return_net_amount(ret) for ret in unlinked_returns), Decimal("0"))
+    unlinked_returns = sum((sales_return_ar_amount(ret) for ret in unlinked_returns), Decimal("0"))
     carrying = _customer_invoice_carrying_remaining(company, customer)
     opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
     refund_leftover = carrying.pop("_refund_leftover", Decimal("0"))
@@ -1147,6 +1199,7 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
     posted_ids = [inv.pk for group in posted.values() for inv in group]
 
     returns = defaultdict(dict)
+    returns_doc = defaultdict(dict)
     returns_qs = (
         SalesReturn.objects.filter(
             company=company,
@@ -1162,17 +1215,12 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
     if branch is not None:
         returns_qs = returns_qs.filter(branch=branch)
     for ret in returns_qs:
-        invoice = ret.sales_invoice
-        if (
-            ret.treasury_account_id is not None
-            and invoice is not None
-            and invoice.payment_method == SalesInvoice.PaymentMethod.CREDIT
-        ):
-            continue
         per_customer = returns[ret.customer_id]
         per_customer[ret.sales_invoice_id] = per_customer.get(ret.sales_invoice_id, Decimal("0")) + (
-            sales_return_net_amount(ret)
+            sales_return_ar_amount(ret)
         )
+        per_doc = returns_doc[ret.customer_id]
+        per_doc[ret.sales_invoice_id] = per_doc.get(ret.sales_invoice_id, Decimal("0")) + (sales_return_net_amount(ret))
 
     direct = {
         row["invoice_id"]: row["total"] or Decimal("0")
@@ -1260,7 +1308,6 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
             customer_id__in=customer_ids,
             status=SalesReturn.Status.POSTED,
             sales_invoice__isnull=True,
-            treasury_account__isnull=True,
         )
         .filter(effective_linked_journal_q("journal_entry"))
         .select_related("sales_invoice")
@@ -1270,12 +1317,13 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None):
     if branch is not None:
         unlinked_qs = unlinked_qs.filter(branch=branch)
     for ret in unlinked_qs:
-        pool_returns[ret.customer_id] += sales_return_net_amount(ret)
+        pool_returns[ret.customer_id] += sales_return_ar_amount(ret)
 
     customers = {cust.pk: cust for cust in Customer.objects.filter(company=company, pk__in=customer_ids)}
     return {
         "posted": posted,
         "returns": returns,
+        "returns_doc": returns_doc,
         "direct": direct,
         "stored": stored,
         "allocated": allocated,
@@ -1313,6 +1361,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             # نفس الحساب بلا استعلام لكل عميل — انظر _payment_map_prefetch.
             posted = prefetched["posted"].get(customer_id, [])
             returns = prefetched["returns"].get(customer_id, {})
+            returns_doc = prefetched["returns_doc"].get(customer_id, {})
             direct = prefetched["direct"]
             stored = prefetched["stored"]
             allocated_receipt_ids = prefetched["allocated"].get(customer_id, set())
@@ -1349,17 +1398,13 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             # بصافي خصم المنبع، وبنفس شروط الأعمار/الكشف/1100: مرتجع
             # الخزينة على فاتورة آجلة لا يمس الذمة فلا يخفّض مستحقها؛
             # على فاتورة نقدي/بنك/مختلط يخفّضه (حالة "مرتجعة").
-            posted_by_id = {inv.pk: inv for inv in posted}
             returns = {}
+            returns_doc = {}
             for ret in returns_qs.select_related("sales_invoice"):
-                inv = posted_by_id.get(ret.sales_invoice_id)
-                if (
-                    ret.treasury_account_id is not None
-                    and inv is not None
-                    and inv.payment_method == SalesInvoice.PaymentMethod.CREDIT
-                ):
-                    continue
                 returns[ret.sales_invoice_id] = returns.get(
+                    ret.sales_invoice_id, Decimal("0")
+                ) + sales_return_ar_amount(ret)
+                returns_doc[ret.sales_invoice_id] = returns_doc.get(
                     ret.sales_invoice_id, Decimal("0")
                 ) + sales_return_net_amount(ret)
             # الدفعات المباشرة على الفواتير.
@@ -1465,14 +1510,13 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 customer_id=customer_id,
                 status=SalesReturn.Status.POSTED,
                 sales_invoice__isnull=True,
-                treasury_account__isnull=True,
             ).filter(effective_linked_journal_q("journal_entry"))
             if as_of_date is not None:
                 unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
             if branch is not None:
                 unlinked_qs = unlinked_qs.filter(branch=branch)
             pool_returns = sum(
-                (sales_return_net_amount(ret) for ret in unlinked_qs.select_related("sales_invoice")),
+                (sales_return_ar_amount(ret) for ret in unlinked_qs.select_related("sales_invoice")),
                 Decimal("0"),
             )
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
@@ -1525,7 +1569,10 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             else:
                 owed, paid, excess = allocated.get(inv.pk, (inv.total, Decimal("0"), Decimal("0")))
                 remaining = (owed - paid).quantize(CENT, rounding=ROUND_HALF_UP)
-                if owed <= 0:
+                owed_doc = (
+                    inv.total - (inv.wht_amount or Decimal("0")) - returns_doc.get(inv.pk, Decimal("0"))
+                ).quantize(CENT, rounding=ROUND_HALF_UP)
+                if owed <= 0 or owed_doc <= 0:
                     status = PAYMENT_STATUS_RETURNED
                 elif paid <= 0:
                     status = PAYMENT_STATUS_UNPAID
@@ -1534,7 +1581,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     # عن المراجع، فيظهر إجمالي الفاتورة بلا أثر للرد.
                     status = (
                         PAYMENT_STATUS_PAID_WITH_RETURN
-                        if returns.get(inv.pk, Decimal("0")) > 0
+                        if returns_doc.get(inv.pk, Decimal("0")) > 0
                         else PAYMENT_STATUS_PAID
                     )
                 else:
@@ -3804,14 +3851,31 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         refund_account = get_account(company, "1100")
     else:
         raise ValueError("المرتجع يحتاج عميلًا أو حساب خزينة لرد المبلغ.")
+    # الرد النقدي لا يتجاوز ما حُصّل على الفاتورة: الباقي رصيد مدين يخفّض
+    # 1100. فاتورة آجلة لم تُحصّل + مرتجع نقدي كامل كانت تُخرج النقد من
+    # الخزينة وتُبقي 1100 مدينًا بالثمن — العميل مطالب به والشركة ردّته.
+    cash_refund = Decimal("0")
+    if sales_return.treasury_account is not None and ar_decrease > 0:
+        cash_refund = min(ar_decrease, _sales_return_cash_refund_room(company, sales_return))
     if ar_decrease != 0:
-        journal_lines.append(
-            {
-                "account": refund_account,
-                "debit": -ar_decrease if ar_decrease < 0 else Decimal("0"),
-                "credit": ar_decrease if ar_decrease > 0 else Decimal("0"),
-            }
-        )
+        cash_part = cash_refund if ar_decrease > 0 else ar_decrease
+        ar_part = ar_decrease - cash_part
+        if cash_part != 0:
+            journal_lines.append(
+                {
+                    "account": refund_account,
+                    "debit": -cash_part if cash_part < 0 else Decimal("0"),
+                    "credit": cash_part if cash_part > 0 else Decimal("0"),
+                }
+            )
+        if ar_part != 0:
+            journal_lines.append(
+                {
+                    "account": get_account(company, "1100"),
+                    "debit": -ar_part if ar_part < 0 else Decimal("0"),
+                    "credit": ar_part if ar_part > 0 else Decimal("0"),
+                }
+            )
     if fx_reval_share != 0:
         from accounting.services import get_or_create_account
 
@@ -3850,9 +3914,10 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     )
     if sales_return.treasury_account is not None:
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
-        locked.current_balance -= refund_total
+        locked.current_balance -= cash_refund
         locked.save(update_fields=["current_balance"])
     sales_return.journal_entry = entry
+    sales_return.refund_cash_amount = cash_refund if sales_return.treasury_account_id else None
     sales_return.status = SalesReturn.Status.POSTED
     sales_return.save(
         update_fields=[
@@ -3863,6 +3928,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             "adjustments_detail",
             "tax_total",
             "total",
+            "refund_cash_amount",
             # لقطة العملة الأجنبية: الترحيل يعيد حساب الإجماليات، وإغفال
             # حقولها هنا كان يتركها NULL في قاعدة البيانات ويُبقيها في
             # الذاكرة وحدها — فتُقرأ المرتجعات الأجنبية بلا سعر صرف.
@@ -3994,7 +4060,14 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=N
 
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
         _assert_treasury_for_document(locked, sales_return.branch, label="المرتجع")
-        locked.current_balance += sales_return_net_amount(sales_return)
+        # ما خرج نقدًا فعلًا وقت الترحيل، لا صافي المرتجع: الرد كان مسقوفًا
+        # بالمحصّل، وردّ أكثر مما خرج يُدخل نقدًا لم يخرجه المستند.
+        # المستندات القديمة (بلا حفظ للسقف) ردّها كله نقدي كما كانت.
+        locked.current_balance += (
+            sales_return.refund_cash_amount
+            if sales_return.refund_cash_amount is not None
+            else sales_return_net_amount(sales_return)
+        )
         locked.save(update_fields=["current_balance"])
     reverse_journal(sales_return.journal_entry, created_by=created_by)
     sales_return.status = SalesReturn.Status.REVERSED
@@ -4236,9 +4309,7 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
         status=SalesReturn.Status.POSTED,
         sales_invoice=invoice,
     ).filter(effective_linked_journal_q("journal_entry"))
-    if invoice.payment_method == SalesInvoice.PaymentMethod.CREDIT:
-        returns_qs = returns_qs.filter(treasury_account__isnull=True)
-    returns = sum((sales_return_net_amount(ret) for ret in returns_qs.select_related("sales_invoice")), Decimal("0"))
+    returns = sum((sales_return_ar_amount(ret) for ret in returns_qs.select_related("sales_invoice")), Decimal("0"))
     direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     from django.db.models import F
     from django.db.models.functions import Coalesce

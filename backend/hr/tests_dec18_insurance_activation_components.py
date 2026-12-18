@@ -189,3 +189,36 @@ class InsuranceAssignmentGapsCommandTests(HrTestBase):
     def test_command_reports_no_gaps_when_assignments_are_complete(self):
         self._employee(code="E821", insured=True, insurance_wage="30000")
         self.assertIn("لا يوجد", self._run())
+
+    def test_period_mode_measures_intersection_not_today(self):
+        import datetime as _dt
+
+        from hr.services import insurance_assignment_gaps
+
+        today = _dt.date.today()
+        employee = self._employee(code="E830", insured=True, insurance_wage="30000")
+        EmployeeComponent.objects.filter(employee=employee).update(effective_to=today - _dt.timedelta(days=1))
+        # اليوم: إسناده منتهٍ ⇒ ناقص.
+        self.assertIn(employee.pk, {emp.pk for emp, _ in insurance_assignment_gaps(self.company, as_of=today)})
+        # الشهر الماضي: الإسناد كان ساريًا داخل الفترة ⇒ ليس ناقصًا فيها.
+        last_day = today.replace(day=1) - _dt.timedelta(days=1)
+        period_gaps = insurance_assignment_gaps(self.company, period_start=last_day.replace(day=1), period_end=last_day)
+        self.assertNotIn(employee.pk, {emp.pk for emp, _ in period_gaps})
+
+    def test_command_period_arguments_change_the_scope_line(self):
+        import datetime as _dt
+        import io
+
+        today = _dt.date.today()
+        last_day = today.replace(day=1) - _dt.timedelta(days=1)
+        employee = self._employee(code="E831", insured=True, insurance_wage="30000")
+        EmployeeComponent.objects.filter(employee=employee).update(effective_to=today - _dt.timedelta(days=1))
+        out = io.StringIO()
+        call_command(
+            "insurance_assignment_gaps",
+            company=self.company.pk,
+            period_start=str(last_day.replace(day=1)),
+            period_end=str(last_day),
+            stdout=out,
+        )
+        self.assertIn("لا يوجد", out.getvalue())

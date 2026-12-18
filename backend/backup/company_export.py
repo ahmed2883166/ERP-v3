@@ -34,7 +34,7 @@ from django.conf import settings
 from django.db.models import Sum
 from django.utils import timezone
 
-from . import company_graph
+from . import company_graph, crypto
 
 FORMAT_NAME = "erp-v3-company-backup"
 FORMAT_VERSION = 1
@@ -281,7 +281,17 @@ def export_company(company, out_path, *, actor=None):
                 )
             manifest["checksum"] = _manifest_checksum(manifest)
             archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True))
-        os.replace(tmp_name, out_path)
+        # النسخة تُخزَّن مشفّرة: ملف ZIP صريح يحمل بيانات شركة كاملة (صفوفًا
+        # ومرفقات) ويُقرأ بأي أداة ضغط. التشفير بنفس مفتاح نسخ القاعدة،
+        # والقارئ يفكّها بشفافية (crypto.is_encrypted_file يتعرّف عليها).
+        key, _keys = crypto.load_keys()
+        encrypted_tmp = Path(str(tmp_name) + ".enc")
+        try:
+            crypto.encrypt_file(tmp_name, encrypted_tmp, key)
+            os.replace(encrypted_tmp, out_path)
+        finally:
+            Path(tmp_name).unlink(missing_ok=True)
+            encrypted_tmp.unlink(missing_ok=True)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise

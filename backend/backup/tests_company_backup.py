@@ -10,6 +10,7 @@ import json
 import shutil
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -73,6 +74,16 @@ def _add_data(company, branch, user, tag, amount="1500.25"):
     return entry, customer, attachment
 
 
+@contextmanager
+def open_backup_zip(path):
+    """يفتح نسخة الشركة المشفّرة على القرص كملف ZIP للقراءة فقط."""
+    package = company_restore.BackupPackage(path)
+    try:
+        yield package.zip
+    finally:
+        package.close()
+
+
 class CompanyBackupRestoreTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
@@ -96,7 +107,7 @@ class CompanyBackupRestoreTests(TestCase):
 
     def test_export_contains_only_that_company(self):
         manifest = export_company(self.company, self.path)
-        with zipfile.ZipFile(self.path) as archive:
+        with open_backup_zip(self.path) as archive:
             rows = [json.loads(line) for line in archive.read("data/partners.Customer.jsonl").decode().splitlines()]
         self.assertEqual({row["name"] for row in rows}, {"عميل الأولى"})
         self.assertEqual(manifest["company"]["id"], self.company.pk)
@@ -104,7 +115,7 @@ class CompanyBackupRestoreTests(TestCase):
 
     def test_export_excludes_secrets(self):
         export_company(self.company, self.path)
-        with zipfile.ZipFile(self.path) as archive:
+        with open_backup_zip(self.path) as archive:
             users = [json.loads(line) for line in archive.read("data/core.User.jsonl").decode().splitlines()]
             manifest = json.loads(archive.read("manifest.json"))
         self.assertTrue(users)
@@ -142,7 +153,7 @@ class CompanyBackupRestoreTests(TestCase):
 
     def test_corrupt_package_rejected_before_any_write(self):
         export_company(self.company, self.path)
-        with zipfile.ZipFile(self.path) as archive:
+        with open_backup_zip(self.path) as archive:
             names = archive.namelist()
             data = {name: archive.read(name) for name in names}
         payload = data["data/partners.Customer.jsonl"]

@@ -18,8 +18,11 @@
 """
 
 import json
+import shutil
+import tempfile
 import zipfile
 from hashlib import sha256
+from pathlib import Path
 
 from django.apps import apps
 from django.contrib.auth.hashers import make_password
@@ -29,7 +32,7 @@ from django.utils import timezone
 
 from audit.services import log_action
 
-from . import company_graph
+from . import company_graph, crypto
 from .company_export import (
     DATA_DIR,
     FORMAT_NAME,
@@ -54,28 +57,53 @@ class BackupPackage:
 
     def __init__(self, path):
         self.path = str(path)
+        # الملف كما هو على القرص (مشفّرًا) — رمز التأكيد يُحسب منه، فما
+        # يتغيّرش حسب ما إذا كان الملف مشفّرًا أم لا.
+        self.source_path = str(path)
+        self._plain_tmp = None
+        # النسخ الجديدة مشفّرة على القرص: تُفك إلى مجلد مؤقت خاص يُحذف عند
+        # الإغلاق. النسخ القديمة غير المشفرة تُقرأ كما هي.
+        if crypto.is_encrypted_file(Path(path)):
+            work = Path(tempfile.mkdtemp(prefix=".erp-v3-company-restore-"))
+            plain = work / "company.zip"
+            _key, keys = crypto.load_keys()
+            try:
+                crypto.decrypt_file(Path(path), plain, keys)
+            except crypto.BackupCryptoError as exc:
+                shutil.rmtree(work, ignore_errors=True)
+                raise CompanyBackupError(f"تعذّر فك تشفير نسخة الشركة: {exc}") from exc
+            self._plain_tmp = work
+            self.path = str(plain)
+        # أي فشل بعد فك التشفير (zip تالف، ترويسة ناقصة، بصمة غلط، إصدار
+        # غير مدعوم، جدول ناقص) كان يترك مجلد العمل بملف ZIP شركة صريح
+        # على القرص: المنشئ يرفع والمستدعي ما عندهوش كائن يقفل. التنظيف
+        # هنا مضمون قبل إعادة رفع الاستثناء.
         try:
-            self.zip = zipfile.ZipFile(self.path)
-        except (OSError, zipfile.BadZipFile) as exc:
-            raise CompanyBackupError(f"ملف النسخة غير صالح أو تالف: {exc}") from exc
-        try:
-            raw = self.zip.read(MANIFEST_NAME)
-        except KeyError as exc:
-            raise CompanyBackupError("الملف ليس نسخة شركة من هذا البرنامج (لا يوجد manifest.json).") from exc
-        try:
-            self.manifest = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise CompanyBackupError("ترويسة النسخة (manifest.json) تالفة.") from exc
-        if self.manifest.get("format") != FORMAT_NAME:
-            raise CompanyBackupError("نوع الملف ليس نسخة شركة من ERP-v3.")
-        if int(self.manifest.get("format_version") or 0) != FORMAT_VERSION:
-            raise CompanyBackupError(
-                f"إصدار صيغة النسخة ({self.manifest.get('format_version')}) غير مدعوم في هذا الإصدار من البرنامج."
-            )
-        if not manifest_checksum_ok(self.manifest):
-            raise CompanyBackupError("بصمة ترويسة النسخة لا تطابق محتواها — الملف عُدّل بعد إنشائه.")
-        self.rows = {}
-        self._load_tables()
+            try:
+                self.zip = zipfile.ZipFile(self.path)
+            except (OSError, zipfile.BadZipFile) as exc:
+                raise CompanyBackupError(f"ملف النسخة غير صالح أو تالف: {exc}") from exc
+            try:
+                raw = self.zip.read(MANIFEST_NAME)
+            except KeyError as exc:
+                raise CompanyBackupError("الملف ليس نسخة شركة من هذا البرنامج (لا يوجد manifest.json).") from exc
+            try:
+                self.manifest = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CompanyBackupError("ترويسة النسخة (manifest.json) تالفة.") from exc
+            if self.manifest.get("format") != FORMAT_NAME:
+                raise CompanyBackupError("نوع الملف ليس نسخة شركة من ERP-v3.")
+            if int(self.manifest.get("format_version") or 0) != FORMAT_VERSION:
+                raise CompanyBackupError(
+                    f"إصدار صيغة النسخة ({self.manifest.get('format_version')}) غير مدعوم في هذا الإصدار من البرنامج."
+                )
+            if not manifest_checksum_ok(self.manifest):
+                raise CompanyBackupError("بصمة ترويسة النسخة لا تطابق محتواها — الملف عُدّل بعد إنشائه.")
+            self.rows = {}
+            self._load_tables()
+        except BaseException:
+            self.close()
+            raise
 
     def _load_tables(self):
         tables = self.manifest.get("tables") or {}
@@ -114,10 +142,15 @@ class BackupPackage:
         return data
 
     def close(self):
-        try:
-            self.zip.close()
-        except OSError:
-            pass
+        package = getattr(self, "zip", None)
+        if package is not None:
+            try:
+                package.close()
+            except OSError:
+                pass
+        if self._plain_tmp is not None:
+            shutil.rmtree(self._plain_tmp, ignore_errors=True)
+            self._plain_tmp = None
 
 
 # ------------------------------------------------------------- ترتيب الإدراج
@@ -402,7 +435,7 @@ def _restore(package, *, target, replace, confirm, force_posted, actor, dry_run)
                 "الشركة الهدف موجودة بالفعل. للاسترجاع الآمن استخدم --target new لإنشاء شركة جديدة، "
                 "أو --replace مع رمز التأكيد للاستبدال."
             )
-        if confirm != confirmation_code(package.path, target_company.pk):
+        if confirm != confirmation_code(package.source_path, target_company.pk):
             raise CompanyBackupError(
                 "رمز تأكيد الاستبدال غير صحيح. شغّل الأمر بلا --confirm ليُطبع الرمز الصحيح، ثم أعده به."
             )

@@ -62,7 +62,7 @@ export default function CompanyBackups() {
     try {
       const record = await apiPost<CompanyBackupRow>("/backup/company-backups/", {});
       await apiDownload(`/backup/company-backups/${record.id}/download/`, record.filename);
-      setNotice(`تم إنشاء النسخة وتنزيلها: ${record.filename} (${record.size_display})`);
+      setNotice(`تم إنشاء النسخة وتنزيلها: ${record.filename} (${record.size_display}) — الملف مشفّر ويحتاج مفتاح النسخ الاحتياطي.`);
       list.retry();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : "فشل إنشاء النسخة");
@@ -257,6 +257,11 @@ export default function CompanyBackups() {
 
       {user?.is_superuser && (
       <Card title="استرجاع ملف من جهازك">
+        <p className="muted">
+          كل نسخة شركة تُخزَّن مشفّرة على القرص: التنزيل يوصّل بايتات مشفّرة (‎.zip.enc‎) تحتاج مفتاح
+          النسخ الاحتياطي، والاسترجاع من هنا يفكّها تلقائيًا. وتصدير نسخة جديدة يحتاج ضبط مفتاح
+          النسخ الاحتياطي على السيرفر.
+        </p>
         <p className="muted">ملف نسخة شركة (ZIP) سبق تنزيله. الاسترجاع دائمًا إلى شركة جديدة.</p>
         <input
           type="file"

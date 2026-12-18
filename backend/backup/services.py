@@ -86,7 +86,7 @@ from django.utils import timezone
 
 from audit.services import log_action
 
-from . import crypto
+from . import crypto, files_archive
 
 logger = logging.getLogger(__name__)
 
@@ -673,6 +673,12 @@ def create_auto_backup(company=None):
     write_encrypted_backup(path)
     size = path.stat().st_size
     secondary = copy_to_secondary(company, path, prefix=AUTO_BACKUP_PREFIX, keep=AUTO_BACKUP_KEEP)
+    # أرشيف المرفقات يُكتب مع نسخة القاعدة، وفشله لا يُسقط النسخة: قاعدة
+    # سليمة بلا مرفقات أنفع بكثير من نسخة ساقطة، والتحذير في السجل يُنبّه.
+    try:
+        files_archive.create_files_archive()
+    except Exception as exc:  # noqa: BLE001 - أي فشل أرشيف لا يُسقط نسخة القاعدة
+        logger.warning("تعذّر إنشاء أرشيف المرفقات بعد النسخة التلقائية: %s", exc)
     prune_auto_backups(company=company)
     return {
         "filename": filename,
@@ -890,6 +896,15 @@ def _run_scheduled_backup_locked(schedule):
         run.status = BackupRun.STATUS_FAILED
         run.error = str(last_error)
     run.finished_at = timezone.now()
+    # أرشيف المرفقات يُكتب مع نسخة القاعدة، وفشله لا يُسقط النسخة (القاعدة
+    # هي الأهم): يُسجّل في سطر التشغيل نفسه فيظهر في شاشة النسخ لا في
+    # السجل وحده، ويُحفظ مع بقية الحقول في run.save واحد.
+    if run.status == BackupRun.STATUS_OK:
+        try:
+            files_archive.create_files_archive()
+        except Exception as exc:  # noqa: BLE001 - أي فشل أرشيف لا يُسقط نسخة القاعدة
+            logger.warning("تعذّر إنشاء أرشيف المرفقات للنسخة المجدولة: %s", exc)
+            run.error = (run.error + " | " if run.error else "") + f"أرشيف المرفقات فشل: {exc}"
     run.save(
         update_fields=[
             "filename",
@@ -929,6 +944,8 @@ def _run_scheduled_backup_locked(schedule):
         ]
     )
     if run.status == BackupRun.STATUS_OK:
+        # تدوير الأرشيف يتبع تدوير نسخ القاعدة: أرشيف ملفات لكل نسخة محفوظة.
+        files_archive.prune_files_archives(keep=schedule.keep_n)
         prune_scheduled_backups(keep=schedule.keep_n, company=schedule.company)
     return run
 
@@ -1637,12 +1654,26 @@ def confirm_restore(user, token, password, confirmation):
             },
         )
     try:
+        # زمن النسخة نفسها (تاريخ ملفها) قبل حذف المجلد المحجوز: به يُختار
+        # أقرب أرشيف مرفقات لنفس اللحظة.
+        try:
+            import datetime as _dt
+
+            created_at = _dt.datetime.fromtimestamp(staged.stat().st_mtime)
+        except OSError:
+            created_at = None
         # actor إلزامي في perform_restore (الاستعادة تبدّل قاعدة كل الشركات
         # فلا تُترك لدور مقيّد بفرع): استدعاؤه بلا actor كان يرمي TypeError
         # فيفشل التأكيد دائمًا بعد استهلاك الرمز وحذف الملف المحجوز.
         result = perform_restore(staged, actor=user)
     finally:
         shutil.rmtree(staged.parent, ignore_errors=True)
+    # أقرب أرشيف مرفقات لنفس اللحظة — عرض فقط، بلا فك ولا كتابة: المرفقات
+    # لا تُسترجع تلقائيًا، والمستخدم يقرر ويضغط استرجاعها بنفسه.
+    try:
+        result["files_archive"] = files_archive.nearest_archive(created_at)
+    except Exception:
+        logger.warning("تعذّر قراءة أقرب أرشيف مرفقات بعد الاستعادة", exc_info=True)
     try:
         # بلا شركة عن قصد: القاعدة الجديدة قد لا تحمل الشركة أو المستخدم
         # نفسيهما، فسطر التدقيق يُحفظ بلا مفتاح خارجي ولا يُفشل الاستعادة.
@@ -1992,7 +2023,8 @@ def create_company_backup(company, *, actor=None, prefix="erp-v3-company"):
 
     stamp = timezone.localtime().strftime("%Y%m%d_%H%M%S")
     folder = company_backup_root(company)
-    path = folder / f"{prefix}-c{company.pk}-{stamp}.zip"
+    # الاسم يقول إن الملف مشفّر: مستخدم ينزّل «zip» وما يقدرش يفتحه = شكوى.
+    path = folder / f"{prefix}-c{company.pk}-{stamp}.zip.enc"
     try:
         manifest = company_export.export_company(company, path)
     except Exception as exc:

@@ -1,11 +1,16 @@
 """أمر `backup_company` — نسخة احتياطية لشركة واحدة.
 
-    python manage.py backup_company --company 3 --out D:\\backups\\acme.zip
+    python manage.py backup_company --company 3 --out D:\\backups\\acme.zip.enc
     python manage.py backup_company --company "شركة النور"            # الوجهة الافتراضية
 
 النسخة تحتوي صفوف الشركة وحدها من كل التطبيقات، ومرفقاتها وشعارها،
 بلا أي شركة أخرى وبلا أي سر (كلمات المرور والتوكنات والمفاتيح مستثناة
 ومذكورة في الترويسة). الأمر لا يلمس أي بيانات — قراءة فقط.
+
+
+ملاحظة: النسخة تُخزَّن مشفّرة بمفتاح النسخ الاحتياطي، فالتصدير يحتاج
+BACKUP_ENCRYPTION_KEY مضبوطًا على السيرفر (أو ملف مفتاح النسخ). تنصيب بلا
+مفتاح لا يستطيع تصدير نسخة شركة أصلًا.
 """
 
 from pathlib import Path
@@ -47,7 +52,7 @@ class Command(BaseCommand):
             folder = Path(backup_dir()) / "companies" / f"c{company.pk}"
             folder.mkdir(parents=True, exist_ok=True)
             stamp = timezone.localtime().strftime("%Y%m%d_%H%M%S")
-            path = folder / f"erp-v3-company-c{company.pk}-{stamp}.zip"
+            path = folder / f"erp-v3-company-c{company.pk}-{stamp}.zip.enc"
         try:
             manifest = export_company(company, path)
         except CompanyBackupError as exc:

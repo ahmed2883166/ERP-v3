@@ -2031,11 +2031,29 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         row["collected"] += paid
         row["outstanding"] += remaining if remaining is not None else max(net_total - paid, ZERO)
 
-    owners = {}
-    for wb in waybills:
-        owners[wb.owner_id] = wb.owner
+    # تعداد الأصحاب = اتحاد البوالص + المطالبات + العهد + الدفعات داخل
+    # النطاق: صاحب عربية له مطالبة/عهدة/دفعة في الفرع بلا بوليصة فيه كان
+    # يسقط من التقرير كليًا وتُفقد أرقامه صامتة.
+    from partners.models import Supplier
+
+    # branch=NULL يعني «غير منسوب»: يظهر في تقرير كل الفروع فقط ولا
+    # يتوزّع على فرع بعينه (نفس قاعدة فلتر البوالص القائم).
+    owner_ids = {wb.owner_id for wb in waybills}
+    for model in (
+        OwnerClaim,
+        DriverCustody,
+        OwnerAdvance,
+        OwnerSettlement,
+        OwnerClaimSettlement,
+        InsuranceRelease,
+    ):
+        scoped = model.objects.filter(company=company)
+        if branch is not None:
+            scoped = scoped.filter(branch=branch)
+        owner_ids.update(scoped.values_list("owner_id", flat=True))
+    owners = list(Supplier.objects.filter(pk__in=owner_ids))
     owner_balances = []
-    for owner in owners.values():
+    for owner in owners:
         unsettled = sum(
             (
                 compute_waybill_amounts(wb)["owner_gross"]
@@ -2046,10 +2064,20 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             ),
             ZERO,
         )
+        # تقرير مقيّد بفرع لا يعرض مطالبات/عهد/دفعات فرع آخر: تُصفّى هذه
+        # الأقسام بالفرع مثل البوالص، وتبقى على مستوى الشركة فقط لمن يملك
+        # كل الفروع (branch=None).
+        claims_qs = OwnerClaim.objects.filter(company=company, owner=owner)
+        custodies_qs = DriverCustody.objects.filter(company=company, owner=owner)
+        advances_qs = OwnerAdvance.objects.filter(company=company, owner=owner)
+        if branch is not None:
+            claims_qs = claims_qs.filter(branch=branch)
+            custodies_qs = custodies_qs.filter(branch=branch)
+            advances_qs = advances_qs.filter(branch=branch)
         claims_open = sum(
             (
                 c.remaining
-                for c in OwnerClaim.objects.filter(company=company, owner=owner).exclude(
+                for c in claims_qs.exclude(
                     status__in=(
                         OwnerClaim.Status.DRAFT,
                         OwnerClaim.Status.REJECTED,
@@ -2060,24 +2088,12 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             ),
             ZERO,
         )
-        # العهد والدفعات المقدمة تُجمع على مستوى الشركة (بلا تصفية بالفرع)
-        # مثل التأمين والمطالبات، وتُعرض في قسم «على مستوى الشركة».
         custody_remaining = sum(
-            (
-                c.remaining
-                for c in DriverCustody.objects.filter(company=company, owner=owner).exclude(
-                    status=DriverCustody.Status.REVERSED
-                )
-            ),
+            (c.remaining for c in custodies_qs.exclude(status=DriverCustody.Status.REVERSED)),
             ZERO,
         )
         advances_remaining = sum(
-            (
-                a.remaining
-                for a in OwnerAdvance.objects.filter(company=company, owner=owner).exclude(
-                    status=OwnerAdvance.Status.REVERSED
-                )
-            ),
+            (a.remaining for a in advances_qs.exclude(status=OwnerAdvance.Status.REVERSED)),
             ZERO,
         )
         owner_balances.append(
@@ -2095,11 +2111,10 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         )
 
     custody_rows = {}
-    for custody in (
-        DriverCustody.objects.filter(company=company)
-        .exclude(status=DriverCustody.Status.REVERSED)
-        .select_related("driver", "owner")
-    ):
+    custody_query = DriverCustody.objects.filter(company=company).exclude(status=DriverCustody.Status.REVERSED)
+    if branch is not None:
+        custody_query = custody_query.filter(branch=branch)
+    for custody in custody_query.select_related("driver", "owner"):
         row = custody_rows.setdefault(
             custody.driver_id,
             {"id": custody.driver_id, "name": custody.driver.name, "owner": custody.owner.name, "balance": ZERO},
@@ -2156,7 +2171,9 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         ],
         "owner_balances": sorted(owner_balances, key=lambda r: r["name"]),
         # أقسام على مستوى الشركة لا تتبع الفرع المختار (تُعرض معنونة كذلك).
-        "company_level_sections": ["owner_balances", "driver_custody_balances"],
+        # مع تقرير مقيّد بفرع صارت هذه الأقسام مصفّاة بالفرع، فلا تُعنون
+        # «على مستوى الشركة» بعد الآن.
+        "company_level_sections": ([] if branch is not None else ["owner_balances", "driver_custody_balances"]),
         "driver_custody_balances": [
             {**row, "balance": str(money(row["balance"]))}
             for row in sorted(custody_rows.values(), key=lambda r: r["name"])

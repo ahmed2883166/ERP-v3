@@ -34,7 +34,8 @@ class ReportBalanceKeysTests(LogisticsBase):
         rep = logistics_reports(self.company, branch=self.branch)
         self.assertIn("driver_custody_balances", rep)
         self.assertNotIn("driver_custody", rep)
-        self.assertEqual(rep["company_level_sections"], ["owner_balances", "driver_custody_balances"])
+        # التقرير مقيّد بفرع: أقسامه مصفّاة بالفرع، فلا تُعنون «على مستوى الشركة».
+        self.assertEqual(rep["company_level_sections"], [])
         row = next(r for r in rep["owner_balances"] if r["id"] == owner.pk)
         for key in ("owner_id", "insurance_balance", "claims_remaining", "custody_remaining", "advances_remaining"):
             self.assertIn(key, row)

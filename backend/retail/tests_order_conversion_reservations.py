@@ -8,10 +8,14 @@ from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
+from audit.models import AuditLog
+from audit.services import log_action
+from core.models import Currency
 from partners.services import create_customer_with_opening
 from retail.costing import receive_stock
 from retail.models import Product, SalesInvoice, SalesInvoiceLine, SalesOrder, SalesOrderLine
 from retail.services import (
+    _reload_locked_sales_invoice,
     approve_sales_invoice,
     cancel_approved_sales_invoice,
     compute_order_totals,
@@ -169,6 +173,109 @@ class OrderConversionReservationTests(TestCase):
         self.assertEqual(r.status_code, 400, r.content)
         self.line.refresh_from_db()
         self.assertEqual(self.line.invoiced_quantity, D("0"))
+
+    def _legacy_invoice(self, **fields):
+        values = {"payment_method": SalesInvoice.PaymentMethod.CREDIT, **fields}
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_order=self.order,
+            invoice_date=date.today(),
+            **values,
+        )
+        log_action(
+            user=self.user,
+            company=self.company,
+            branch=self.branch,
+            action="create",
+            resource_type="sales_invoice",
+            object_id=invoice.pk,
+            details={"source": "sales_order", "order": self.order.number},
+        )
+        return invoice
+
+    def test_ambiguous_legacy_cancellation_warns_without_unlocking_any_quantity(self):
+        duplicate = SalesOrderLine.objects.create(
+            order=self.order,
+            product=self.product,
+            quantity=D("1"),
+            unit_price=D("1"),
+            invoiced_quantity=D("1"),
+        )
+        invoice = self._legacy_invoice(status=SalesInvoice.Status.APPROVED)
+        SalesInvoiceLine.objects.create(invoice=invoice, product=self.product, quantity=D("1"), unit_price=D("1"))
+        client = APIClient()
+        client.force_authenticate(user=self.approver)
+        response = client.post(f"/api/retail/invoices/{invoice.pk}/cancel/", {"reason": "اختبار قديم"}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn("لم يُحرَّر", response.data["order_reservation_warning"])
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.status, SalesInvoice.Status.CANCELLED)
+        duplicate.refresh_from_db()
+        self.line.refresh_from_db()
+        self.assertEqual((duplicate.invoiced_quantity, self.line.invoiced_quantity), (D("1"), D("0")))
+        warning = AuditLog.objects.get(
+            company=self.company, resource_type="sales_order", object_id=self.order.pk, action="warn"
+        )
+        self.assertEqual(warning.details["invoice_id"], invoice.pk)
+
+    def test_ambiguous_legacy_draft_delete_retains_order_audit_even_after_invoice_is_gone(self):
+        invoice = self._legacy_invoice()
+        SalesInvoiceLine.objects.create(invoice=invoice, product=self.product, quantity=D("1"), unit_price=D("1"))
+        self.line.invoiced_quantity = D("2")
+        self.line.save(update_fields=["invoiced_quantity"])
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        response = client.delete(f"/api/retail/invoices/{invoice.pk}/")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn("لم يُحرَّر", response.data["order_reservation_warning"])
+        self.line.refresh_from_db()
+        self.assertEqual(self.line.invoiced_quantity, D("2"))
+        self.assertFalse(SalesInvoice.objects.filter(pk=invoice.pk).exists())
+        self.assertTrue(
+            AuditLog.objects.filter(
+                company=self.company, resource_type="sales_order", object_id=self.order.pk, action="warn"
+            ).exists()
+        )
+
+    def test_legacy_fx_reserved_discount_uses_original_posted_rate_not_mutable_metadata(self):
+        usd, _ = Currency.objects.get_or_create(code="USD", defaults={"name_ar": "دولار"})
+        self.assertNotEqual(usd, self.company.currency)
+        journal = JournalEntry.objects.create(
+            company=self.company,
+            branch=self.branch,
+            entry_date=date.today(),
+            currency=usd,
+            exchange_rate=D("40"),
+            status=JournalEntry.Status.POSTED,
+        )
+        invoice = self._legacy_invoice(
+            status=SalesInvoice.Status.POSTED,
+            currency=usd,
+            exchange_rate=D("99"),
+            discount_total=D("0.20"),
+            journal_entry=journal,
+        )
+        SalesInvoiceLine.objects.create(
+            invoice=invoice, product=self.product, quantity=D("1"), unit_price=D("1"), discount_amount=D("0.01")
+        )
+        self.line.invoiced_quantity = D("1")
+        self.line.discount_amount = D("0.60")
+        self.line.save(update_fields=["invoiced_quantity", "discount_amount", "line_total"])
+        self.order.discount_total = D("0.50")
+        compute_order_totals(self.order)
+        self.order.save()
+        replacement = self._convert("2")
+        self.assertEqual(self._discounts([replacement]), [(D("0.30"), D("0.20"))])
+
+    def test_reload_locks_concrete_fields_without_replacing_model_state(self):
+        invoice = self._convert()
+        state = invoice._state
+        SalesInvoice.objects.filter(pk=invoice.pk).update(notes="تحديث أحدث")
+        _reload_locked_sales_invoice(invoice)
+        self.assertIs(invoice._state, state)
+        self.assertEqual(invoice.notes, "تحديث أحدث")
 
 
 class ConcurrentOrderConversionReservationTests(TransactionTestCase):

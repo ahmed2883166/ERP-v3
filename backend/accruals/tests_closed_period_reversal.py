@@ -1,8 +1,10 @@
 """ACC-02: عكس الاستحقاق/الاستهلاك حين فترة القيد الأصلي مقفلة.
 
-السياسة: بلا تاريخ صريح يُرحَّل العكس أول يوم في أول فترة مفتوحة
-لاحقة، والتاريخ الصريح يجب أن يكون داخل فترة مفتوحة، وبلا فترة
-مفتوحة لاحقة يُرفض العكس بوضوح وبلا أي قيد.
+السياسة (بعد تعديل ١٨ ديسمبر): بلا تاريخ صريح يُرحَّل العكس بتاريخ
+التنفيذ (اليوم) لا بتاريخ القيد الأصلي، فلا تُعاد كتابة فترة سابقة
+أُصدرت تقاريرها؛ وإن كانت فترة اليوم مقفلة فرحّل أول يوم في أول فترة
+مفتوحة تبدأ بعده. التاريخ الصريح يجب أن يكون داخل فترة مفتوحة، وبلا
+فترة مفتوحة مناسبة يُرفض العكس بوضوح وبلا أي قيد.
 """
 
 import datetime
@@ -110,7 +112,18 @@ class ClosedPeriodReversalTests(TestCase):
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("0"))
 
-    def test_reverse_amortization_in_closed_period_posts_in_first_open_period(self):
+    def test_reversal_dated_today_keeps_earlier_ledger_intact(self):
+        """L-003: العكس لا يعيد كتابة فترة سابقة — الميزان حتى تاريخ القيد
+        الأصلي لا يتغير، وأثر العكس يظهر في تاريخ التنفيذ وحده."""
+        accrual = self._record_accrual(record_date=datetime.date(2026, 12, 5))
+        before = gl_balance(self.company, "6000", through=datetime.date(2026, 12, 5))
+
+        reverse_accrual(accrual.pk)
+
+        self.assertEqual(gl_balance(self.company, "6000", through=datetime.date(2026, 12, 5)), before)
+        self.assertEqual(gl_balance(self.company, "6000", through=datetime.date.today()), Decimal("0"))
+
+    def test_reverse_amortization_in_closed_period_posts_on_execution_date(self):
         row = self._record_amortization()
         self.assertEqual(row.journal_entry.entry_date, datetime.date(2026, 11, 30))
         self._close_month(2026, 11)
@@ -119,7 +132,8 @@ class ClosedPeriodReversalTests(TestCase):
 
         reversal = JournalEntry.objects.get(reversal_of=row.journal_entry)
         self.assertEqual(reversed_row.status, Amortization.Status.REVERSED)
-        self.assertEqual(reversal.entry_date, datetime.date(2026, 12, 1))
+        # شهر القسط (نوفمبر) مقفل، والعكس بتاريخ التنفيذ في فترة مفتوحة.
+        self.assertEqual(reversal.entry_date, datetime.date.today())
         self.assertEqual(gl_balance(self.company, "6000", through=datetime.date(2026, 11, 30)), Decimal("1000"))
         self.assertEqual(gl_balance(self.company, "1300", through=datetime.date(2026, 11, 30)), Decimal("11000"))
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
@@ -197,7 +211,9 @@ class AccrualRecordPeriodCoverageTests(TestCase):
 
         reversal = JournalEntry.objects.get(reversal_of=accrual.record_journal)
         self.assertEqual(reversed_accrual.status, Accrual.Status.REVERSED)
-        self.assertEqual(reversal.entry_date, datetime.date(2026, 12, 5))
+        # العكس بتاريخ التنفيذ لا بتاريخ القيد الأصلي (فلا تُعاد كتابة فترة
+        # سابقة أُصدرت تقاريرها)، ولا يسبق تاريخ القيد الأصلي.
+        self.assertEqual(reversal.entry_date, datetime.date.today())
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("0"))
 
@@ -205,8 +221,8 @@ class AccrualRecordPeriodCoverageTests(TestCase):
 class TreasuryReversalDateTests(TestCase):
     """AC-02: عكس الدفعة وعكس المقدم بتاريخ مطابق لسياسة عكس الاستحقاق.
 
-    حركة الخزينة العكسية تُؤرَّخ بتاريخ الحركة الأصلية إن كانت فترته
-    مفتوحة، وإلا بأول يوم في أول فترة مفتوحة لاحقة — لا بتاريخ اليوم.
+    حركة الخزينة العكسية تُؤرَّخ بتاريخ التنفيذ (اليوم) كما في العهد
+    والشيكات، وأول يوم في أول فترة مفتوحة لو كان اليوم داخل فترة مقفلة.
     """
 
     def setUp(self):
@@ -264,15 +280,15 @@ class TreasuryReversalDateTests(TestCase):
             record_date=datetime.date(2026, 3, 1),
         )
 
-    def test_payment_reversal_uses_original_payment_date_in_open_period(self):
+    def test_payment_reversal_uses_execution_date_in_open_period(self):
         payment = self._paid_accrual()
 
         reverse_accrual_payment(payment.pk)
 
         payment.refresh_from_db()
         counter = payment.reversal_transaction
-        self.assertEqual(counter.transaction_date, datetime.date(2026, 3, 5))
-        self.assertEqual(counter.journal_entry.entry_date, datetime.date(2026, 3, 5))
+        self.assertEqual(counter.transaction_date, datetime.date.today())
+        self.assertEqual(counter.journal_entry.entry_date, datetime.date.today())
 
     def test_payment_reversal_in_closed_period_posts_in_first_open_period(self):
         payment = self._paid_accrual()
@@ -282,10 +298,10 @@ class TreasuryReversalDateTests(TestCase):
 
         payment.refresh_from_db()
         counter = payment.reversal_transaction
-        self.assertEqual(counter.transaction_date, datetime.date(2026, 4, 1))
-        self.assertEqual(counter.journal_entry.entry_date, datetime.date(2026, 4, 1))
+        self.assertEqual(counter.transaction_date, datetime.date.today())
+        self.assertEqual(counter.journal_entry.entry_date, datetime.date.today())
 
-    def test_prepayment_reversal_uses_original_record_date_in_open_period(self):
+    def test_prepayment_reversal_uses_execution_date_in_open_period(self):
         prep = self._prepayment()
 
         reverse_prepayment(prep.pk)
@@ -294,7 +310,7 @@ class TreasuryReversalDateTests(TestCase):
             company=self.company, kind=TreasuryTransaction.Kind.RECEIPT
         ).exclude(pk=self.funding.pk)
         self.assertEqual(counter.count(), 1)
-        self.assertEqual(counter.get().transaction_date, datetime.date(2026, 3, 1))
+        self.assertEqual(counter.get().transaction_date, datetime.date.today())
 
     def test_prepayment_reversal_in_closed_period_posts_in_first_open_period(self):
         prep = self._prepayment()
@@ -306,4 +322,4 @@ class TreasuryReversalDateTests(TestCase):
             company=self.company, kind=TreasuryTransaction.Kind.RECEIPT
         ).exclude(pk=self.funding.pk)
         self.assertEqual(counter.count(), 1)
-        self.assertEqual(counter.get().transaction_date, datetime.date(2026, 4, 1))
+        self.assertEqual(counter.get().transaction_date, datetime.date.today())

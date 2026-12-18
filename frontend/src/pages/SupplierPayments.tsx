@@ -355,6 +355,7 @@ export default function SupplierPaymentsPage() {
                           <th>الإجمالي</th>
                           <th>المتبقي</th>
                           <th>المبلغ المخصص</th>
+                          <th>المبلغ بالأجنبي</th>
                         </tr>
                       </thead>
                       <tbody>

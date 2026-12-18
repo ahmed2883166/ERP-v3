@@ -782,7 +782,21 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     "لا تُعدَّل بيانات السلفة المصروفة (الموظف/الأصل/الأقساط/تاريخ الإصدار/الحساب)؛ الأقساط المرحّلة مبنية عليها."
                 )
-        return super().update(instance, validated_data)
+        # قبل الصرف فقط، وعندما يتغير أساس الرصيد فعلًا (الأصل أو تاريخ
+        # الإصدار): تعديل الملاحظات أو غيره لا يعيد الرصيد إلى الأصل بعد
+        # أن خُصم منه قسط. سلفة ملغاة أو مسددة لا يُستعاد رصيدها أبدًا.
+        recompute = (
+            instance.status == EmployeeLoan.Status.ACTIVE
+            and not (instance.disbursed_at or instance.disbursement_transaction_id)
+            and any(name in validated_data for name in ("principal", "issue_date"))
+        )
+        instance = super().update(instance, validated_data)
+        if recompute:
+            issue_date = instance.issue_date
+            balance = Decimal("0") if issue_date is not None and issue_date > clock_today() else instance.principal
+            EmployeeLoan.objects.filter(pk=instance.pk).update(outstanding_balance=balance)
+            instance.outstanding_balance = balance
+        return instance
 
 
 class TaxTableSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

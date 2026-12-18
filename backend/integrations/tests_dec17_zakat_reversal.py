@@ -66,4 +66,5 @@ class ZakatPaymentReversalTests(TestCase):
         self.zakat.refresh_from_db()
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)
         self.assertIsNotNone(self.zakat.payment_entry_id)
-        self.assertEqual(TreasuryAccount.objects.get(pk=self.bank.pk).current_balance, Decimal("78750"))
+        # 100,000 − 20,049.44 (الزكاة بالنسبة المحسوبة من أيام الفترة)
+        self.assertEqual(TreasuryAccount.objects.get(pk=self.bank.pk).current_balance, Decimal("79950.56"))

@@ -10,6 +10,7 @@ import uuid
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
@@ -188,13 +189,38 @@ class ZakatReturn(models.Model):
     fixed_assets = models.DecimalField("الأصول الثابتة (تُخصم)", default=Decimal("0"), **MONEY)
     long_term_investments = models.DecimalField("استثمارات طويلة الأجل (تُخصم)", default=Decimal("0"), **MONEY)
     adjustments = models.DecimalField("تسويات أخرى (+/-)", default=Decimal("0"), **MONEY)
+    # إجمالي الأصول كما في الدفاتر: يحتاجه الحد الأدنى للوعاء (المادة 27)
+    # لأن الأصول غير المحسومة = إجمالي الأصول − الأصول المحسومة.
+    total_assets = models.DecimalField("إجمالي الأصول", default=Decimal("0"), **MONEY)
+    # الربح الدفتري للفترة والمعدَّل الزكوي (المادة 23/3). المعدَّل = الدفتري
+    # + مجموع سطور التعديل، ويُعاد حسابه في compute_zakat من السطور نفسها
+    # فلا يُقبل رقم معدَّل بلا تفسير.
+    book_profit = models.DecimalField("صافي الربح الدفتري", default=Decimal("0"), **MONEY)
+    adjusted_profit = models.DecimalField("صافي الربح المعدّل", default=Decimal("0"), **MONEY)
+    # الوعاء قبل تطبيق الحد الأدنى (المادة 27) — يُعرض للمحاسب ليرى أثر
+    # القاعدة، وللتدقيق في الإقرار المعتمد.
+    raw_base = models.DecimalField("الوعاء قبل الحد الأدنى", default=Decimal("0"), **MONEY)
+    # المادة 29/2/ب: زيادة الالتزامات المتداولة على الأصول المتداولة. تُحسب
+    # وتُعرض، ولا تُضاف إلى الوعاء: نص اللائحة لا يحسم هل «الفرق» هو الزيادة
+    # كاملة أم الجزء المموِّل للأصول المحسومة (الفرق بين القراءتين مليون في
+    # مثال واحد)، فتُترك للهيئة ويُعلَن نقصها في الشاشة.
+    current_liability_excess = models.DecimalField(
+        "زيادة الالتزامات المتداولة (غير محسوبة)", default=Decimal("0"), **MONEY
+    )
+    minimum_applied = models.BooleanField("طُبّق الحد الأدنى", default=False)
     base = models.DecimalField("الوعاء الزكوي", default=Decimal("0"), **MONEY)
     # النسبة مقيدة: سالبة كانت تُنتج زكاة سالبة تُعتمد وتُسدَّد بلا قيد،
-    # وفوق 100% ليست نسبة زكاة. النسب الشائعة 2.5% (ومالها 2.577%).
+    # وفوق 100% ليست نسبة زكاة.
+    # النسبة المخزَّنة **للعرض فقط** (6 خانات ليراها المحاسب ويتحقق منها).
+    # المبلغ يُحسب من الكسر مباشرة (المادة 15/2) لا من هذه النسبة المقرَّبة:
+    #   الزكاة = الوعاء × 2.5 × أيام الفترة ÷ (354 × 100)
+    # أيام الفترة المثبَّتة لحظة الإنشاء: النسبة والمبلغ يُحسبان منها ولا
+    # يُعاد اشتقاقهما من التواريخ بعد ذلك.
+    rate_days = models.PositiveIntegerField("أيام الفترة المثبَّتة", default=0)
     rate = models.DecimalField(
         "النسبة %",
-        max_digits=5,
-        decimal_places=2,
+        max_digits=9,
+        decimal_places=6,
         default=Decimal("2.5"),
         validators=[MinValueValidator(Decimal("0.01")), MaxValueValidator(Decimal("100"))],
     )
@@ -237,6 +263,110 @@ class ZakatReturn(models.Model):
                 fields=["company", "period_start", "period_end"], name="uq_zakat_return_period_per_company"
             ),
         ]
+
+    @property
+    def period_days(self):
+        """أيام الفترة شاملة الطرفين: 1 يناير ← 31 ديسمبر = 365 يومًا."""
+        return (self.period_end - self.period_start).days + 1
+
+
+class ZakatReturnAdjustment(models.Model):
+    """سطر تعديل على نتيجة النشاط (المادة 23/3 والفصل السادس).
+
+    الفرق بين صافي الربح المعدّل والدفتري عنصر إضافة إلى الوعاء موجبًا أو
+    سالبًا. كل سطر بسبب مكتوب: رقم معدَّل بلا تفسير لا يصلح أساسًا لإقرار.
+    """
+
+    zakat_return = models.ForeignKey(
+        ZakatReturn, on_delete=models.CASCADE, verbose_name="الإقرار", related_name="adjustment_lines"
+    )
+    reason = models.CharField("السبب", max_length=255)
+    amount = models.DecimalField("المبلغ (+/-)", **MONEY)
+    created_at = models.DateTimeField("تاريخ الإضافة", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سطر تعديل زكوي"
+        verbose_name_plural = "سطور التعديل الزكوي"
+        ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(amount=0), name="ck_zakat_adjustment_nonzero"),
+        ]
+
+    def __str__(self):
+        return f"{self.reason}: {self.amount}"
+
+
+class ZakatAccountRole(models.Model):
+    """دور حساب في الوعاء الزكوي لشركة — بديل الأكواد المثبتة في الكود.
+
+    ترقيم دليل الحسابات يختلف من شركة لأخرى (نفس مبدأ تقارير reports/
+    services.py)، فالدور يُخزَّن على الحساب نفسه بدل قراءة 1400/1410/15xx/
+    2300/2320 من الكود. غياب الخريطة كلها يعني «غير مضبوطة»، فيُرفض الحساب
+    من الدفاتر برسالة صريحة تسمّي الناقص بدل إرجاع مكوّنات صفرية.
+    """
+
+    class Role(models.TextChoices):
+        FIXED_ASSET = "fixed_asset", "أصول ثابتة تُحسم"
+        DEDUCTED_INVESTMENT = "deducted_investment", "استثمارات تُحسم"
+        LONG_TERM_LIABILITY = "long_term_liability", "التزامات غير متداولة"
+        PROVISION = "provision", "مخصصات"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="zakat_account_roles"
+    )
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.CASCADE, verbose_name="الحساب", related_name="zakat_roles"
+    )
+    role = models.CharField("الدور", max_length=32, choices=Role.choices)
+    created_at = models.DateTimeField("تاريخ الإضافة", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دور حساب زكوي"
+        verbose_name_plural = "أدوار الحسابات الزكوية"
+        ordering = ["account__code"]
+        constraints = [
+            models.UniqueConstraint(fields=["company", "account"], name="uq_zakat_role_per_account"),
+        ]
+
+    def clean(self):
+        if self.account_id and self.account.company_id != self.company_id:
+            raise ValidationError({"account": "الحساب لا يتبع نفس الشركة."})
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.account} — {self.get_role_display()}"
+
+
+class ZakatCompanySettings(models.Model):
+    """حالة خريطة الحسابات الزكوية للشركة.
+
+    وجود الأدوار وحده لا يكفي: شركة بلا أصول ثابتة ولا التزامات طويلة
+    الأجل مشروع ألا تُربط لها حسابات، فلا بد من تأكيد صريح للخريطة كي لا
+    تدور الشاشة في رسالة «الخريطة ناقصة» بلا مخرج.
+    """
+
+    company = models.OneToOneField(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="zakat_settings"
+    )
+    mapping_confirmed_at = models.DateTimeField("تأكيد الخريطة", null=True, blank=True)
+    mapping_confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أكّدها",
+        related_name="+",
+    )
+
+    class Meta:
+        verbose_name = "إعدادات الزكاة"
+        verbose_name_plural = "إعدادات الزكاة"
+
+    def __str__(self):
+        return f"إعدادات زكاة {self.company_id}"
 
 
 class AttendanceSettings(models.Model):

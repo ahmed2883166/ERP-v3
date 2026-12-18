@@ -12,6 +12,7 @@ from .models import (
     IntegrationSettings,
     RawPunch,
     ZakatReturn,
+    ZakatReturnAdjustment,
 )
 
 
@@ -158,8 +159,23 @@ class EInvoiceSubmissionSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         read_only_fields = fields
 
 
+class ZakatReturnAdjustmentSerializer(serializers.ModelSerializer):
+    """سطر تعديل على نتيجة النشاط (المادة 23/3) — سبب مكتوب لكل مبلغ."""
+
+    class Meta:
+        model = ZakatReturnAdjustment
+        fields = ["id", "reason", "amount", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+    def validate_amount(self, value):
+        if Decimal(value) == 0:
+            raise serializers.ValidationError("مبلغ التعديل لا يكون صفرًا.")
+        return value
+
+
 class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    adjustment_lines = ZakatReturnAdjustmentSerializer(many=True, read_only=True)
 
     class Meta:
         model = ZakatReturn
@@ -174,9 +190,17 @@ class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "fixed_assets",
             "long_term_investments",
             "adjustments",
+            "total_assets",
+            "book_profit",
+            "adjusted_profit",
+            "raw_base",
+            "minimum_applied",
+            "current_liability_excess",
             "base",
             "rate",
+            "rate_days",
             "amount",
+            "adjustment_lines",
             "status",
             "status_display",
             "journal_entry",
@@ -184,8 +208,23 @@ class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "notes",
             "created_at",
         ]
-        read_only_fields = ["company", "base", "amount", "status", "journal_entry", "payment_entry", "created_at"]
+        read_only_fields = [
+            "company",
+            "adjusted_profit",
+            "raw_base",
+            "minimum_applied",
+            "base",
+            "rate_days",
+            "amount",
+            "adjustment_lines",
+            "status",
+            "journal_entry",
+            "payment_entry",
+            "created_at",
+        ]
         # النسبة السالبة كانت تُنتج زكاة سالبة تُعتمد وتُسدَّد بلا أي قيد.
+        # المدخل يُتحقق منه ويُرفض إن كان خارج المدى، لكن **المخزَّن** هو
+        # النسبة المحسوبة من أيام الفترة (المادة 15/2): المستخدم لا يحددها.
         extra_kwargs = {"rate": {"min_value": Decimal("0.01"), "max_value": Decimal("100")}}
 
     def validate(self, attrs):

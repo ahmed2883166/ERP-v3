@@ -89,6 +89,7 @@ class ZakatConcurrencyTests(TransactionTestCase):
         self.assertEqual(JournalEntry.objects.filter(company=self.company, source_type="zakat_return").count(), 1)
         self.assertEqual(JournalEntry.objects.filter(company=self.company, source_type="zakat_payment").count(), 1)
         self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, Decimal("78750.00"))
+        # 100,000 − 20,049.44 (الزكاة بالنسبة المحسوبة من أيام الفترة)
+        self.assertEqual(self.cash.current_balance, Decimal("79950.56"))
         self.zakat.refresh_from_db()
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)

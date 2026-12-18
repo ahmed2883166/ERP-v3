@@ -51,7 +51,9 @@ class ZakatTreasuryControlTests(TestCase):
         self.zakat.save()
         approve_zakat(self.zakat, user=self.approver)
         self.zakat.refresh_from_db()
-        self.assertEqual(self.zakat.amount, Decimal("21250.00"))
+        # الوعاء 850,000 × 2.5 × 334 يومًا ÷ (354 × 100) = 20,049.44
+        # (قبل 18 ديسمبر كان 2.5% ثابتة على أي فترة = 21,250.00)
+        self.assertEqual(self.zakat.amount, Decimal("20049.44"))
 
     def _paid_api(self, account, **extra):
         return self.client.post(
@@ -65,7 +67,7 @@ class ZakatTreasuryControlTests(TestCase):
         self.zakat.refresh_from_db()
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)
         txn = TreasuryTransaction.objects.get(company=self.company, kind=TreasuryTransaction.Kind.PAYMENT)
-        self.assertEqual(txn.amount, Decimal("21250.00"))
+        self.assertEqual(txn.amount, Decimal("20049.44"))
         self.assertEqual(txn.journal_entry_id, self.zakat.payment_entry_id)
         entry = JournalEntry.objects.get(pk=self.zakat.payment_entry_id)
         # الوسم محفوظ: اختبار التزامن يعتمد عليه، وهو نفس مصدر السداد القديم.
@@ -73,10 +75,10 @@ class ZakatTreasuryControlTests(TestCase):
         self.assertEqual(entry.source_id, str(self.zakat.pk))
         self.assertEqual(entry.branch_id, self.branch.pk)
         by_code = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
-        self.assertEqual(by_code["2220"], (Decimal("21250.00"), Decimal("0.00")))
-        self.assertEqual(by_code[self.bank.account.code], (Decimal("0.00"), Decimal("21250.00")))
+        self.assertEqual(by_code["2220"], (Decimal("20049.44"), Decimal("0.00")))
+        self.assertEqual(by_code[self.bank.account.code], (Decimal("0.00"), Decimal("20049.44")))
         balance_after = TreasuryAccount.objects.get(pk=self.bank.pk).current_balance
-        self.assertEqual(balance_before - balance_after, Decimal("21250.00"))
+        self.assertEqual(balance_before - balance_after, Decimal("20049.44"))
 
     # -- ضوابط الخزينة -------------------------------------------------------
     def test_inactive_account_is_rejected_by_api(self):
@@ -111,7 +113,7 @@ class ZakatTreasuryControlTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.zakat.refresh_from_db()
         self.assertEqual(self.zakat.status, ZakatReturn.Status.PAID)
-        self.assertEqual(TreasuryAccount.objects.get(pk=self.bank.pk).current_balance, Decimal("-20250.00"))
+        self.assertEqual(TreasuryAccount.objects.get(pk=self.bank.pk).current_balance, Decimal("-19049.44"))
 
     # -- فرع حساب الخزينة ----------------------------------------------------
     def test_other_branch_account_is_rejected(self):

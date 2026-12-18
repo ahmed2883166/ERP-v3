@@ -671,34 +671,252 @@ def process_submission(submission):
 # الزكاة السعودية
 # ---------------------------------------------------------------------------
 
+# المادة 15/1: نسبة الزكاة اثنان ونصف في المئة للسنة الهجرية.
+# المادة 15/2: إذا اختلف العام الزكوي عن السنة الهجرية:
+#   النسبة = (2.5 ÷ أيام السنة الهجرية) × أيام السنة المالية.
+ZAKAT_RATE_PERCENT = Decimal("2.5")
+HIJRI_YEAR_DAYS = Decimal("354")
+# النسبة المخزَّنة للعرض فقط، بست خانات عشرية ليراها المحاسب ويتحقق منها.
+ZAKAT_RATE_PLACES = Decimal("0.000001")
+
+
+class ZakatMappingMissing(ValueError):
+    """خريطة الحسابات الزكوية غير مضبوطة أو غير مؤكَّدة لهذه الشركة.
+
+    المكوّنات الصفرية بصمت أسوأ من رسالة: شركة بدليل حسابات مخصص كانت
+    تحصل على وعاء صفر بلا أي تحذير (راجع reports/services.py:3221 — نفس
+    المبدأ: لا تصنيف بالكود لأن الترقيم يختلف من شركة لأخرى).
+    """
+
+    def __init__(self, missing_roles):
+        self.missing_roles = list(missing_roles)
+        names = "، ".join(self.missing_roles) if self.missing_roles else "كل الأدوار"
+        super().__init__(
+            "خريطة الحسابات الزكوية غير مضبوطة لهذه الشركة — لا يوجد حساب مربوط بـ: "
+            f"{names}. اضبط الخريطة من شاشة الزكاة (أو أكّدها لو الشركة لا تملك هذه البنود) ثم أعد المحاولة."
+        )
+
+
+def zakat_period_days(period_start, period_end) -> int:
+    """أيام الفترة شاملة الطرفين: 1 يناير ← 31 ديسمبر = 365 يومًا."""
+    return (period_end - period_start).days + 1
+
+
+def zakat_rate_for_days(days) -> Decimal:
+    """النسبة المعروضة (المادة 15/2) — للعرض فقط، لا يدخل تقريبها في المبلغ."""
+    return (ZAKAT_RATE_PERCENT * Decimal(days) / HIJRI_YEAR_DAYS).quantize(ZAKAT_RATE_PLACES, rounding=ROUND_HALF_UP)
+
+
+def zakat_amount_for_base(base, days) -> Decimal:
+    """الزكاة من الكسر مباشرة: الوعاء × 2.5 × أيام ÷ (354 × 100).
+
+    تقريب واحد في الآخر: ضرب الوعاء في نسبة معروضة مقرَّبة إلى ست خانات
+    كان يُنتج فرقًا يعترض عليه العميل على وعاء كبير.
+    """
+    amount = Decimal(base) * ZAKAT_RATE_PERCENT * Decimal(days) / (HIJRI_YEAR_DAYS * Decimal("100"))
+    return _money(amount)
+
+
+def zakat_roles_by_account(company) -> dict:
+    """خريطة {account_id: role} للشركة."""
+    from .models import ZakatAccountRole
+
+    return dict(ZakatAccountRole.objects.filter(company=company).values_list("account_id", "role"))
+
+
+def zakat_mapping_confirmed(company) -> bool:
+    from .models import ZakatCompanySettings
+
+    settings_row = ZakatCompanySettings.objects.filter(company=company).first()
+    return bool(settings_row and settings_row.mapping_confirmed_at)
+
+
+def confirm_zakat_mapping(company, user=None):
+    """تأكيد الخريطة (ولو بلا حسابات مربوطة) — مخرج شركة لا تملك بنودًا محسومة."""
+    from django.utils import timezone as _tz
+
+    from .models import ZakatCompanySettings
+
+    settings_row, _created = ZakatCompanySettings.objects.get_or_create(company=company)
+    settings_row.mapping_confirmed_at = _tz.now()
+    settings_row.mapping_confirmed_by = user
+    settings_row.save(update_fields=["mapping_confirmed_at", "mapping_confirmed_by"])
+    return settings_row
+
+
+# الأدوار التي تُسمّى في رسالة النقص حين لا تكون الخريطة مضبوطة.
+ZAKAT_ROLE_LABELS = {
+    "fixed_asset": "أصول ثابتة تُحسم",
+    "deducted_investment": "استثمارات تُحسم",
+    "long_term_liability": "التزامات غير متداولة",
+    "provision": "مخصصات",
+}
+
+
+def _default_chart_codes():
+    from accounting.services import DEFAULT_CHART
+
+    return {code for code, _name, _kind in DEFAULT_CHART}
+
+
+def seed_zakat_roles(company) -> int:
+    """بذر أدوار الزكاة لشركة على **الدليل الافتراضي وحده**.
+
+    البذر لا يخمّن: يشترط أن تكون أكواد دليل الشركة مطابقة تمامًا لأكواد
+    الدليل الافتراضي، وأن يطابق اسم الحساب ونوعه ما في الدليل. أي اختلاف
+    (دليل مخصص أو كود أُعيد استخدامه لطبيعة أخرى) يوقف البذر كله، فتبقى
+    الشركة «غير مضبوطة» وتأخذ رسالة صريحة بدل خريطة مغلوطة تعدّي بصمت.
+    """
+    from accounting.models import ChartOfAccount
+    from accounting.services import DEFAULT_CHART
+
+    from .models import ZakatAccountRole
+
+    from .models import ZakatCompanySettings
+
+    expected = {code: (name, kind) for code, name, kind in DEFAULT_CHART}
+    accounts = list(ChartOfAccount.objects.filter(company=company))
+    if not accounts:
+        return 0
+
+    def _mark_checked():
+        """تسجيل أن الخريطة فُحصت ولم تُبذر — فلا تُعاد المحاولة كل طلب."""
+        ZakatCompanySettings.objects.get_or_create(company=company)
+
+    if {account.code for account in accounts} != set(expected):
+        _mark_checked()
+        return 0
+    for account in accounts:
+        name, kind = expected[account.code]
+        if account.name_ar != name or account.kind != kind:
+            _mark_checked()
+            return 0
+    if ZakatAccountRole.objects.filter(company=company).exists():
+        return 0
+    # 1400/1410 فقط: صافي الأصول الثابتة (المادة 49).
+    # 2300 (محجوز ضمان مقاولي الباطن) و2320 (تأمين أصحاب العربيات) **لا
+    # يُربطان**: التزامان تشغيليان متداولان، والمادة 29/2 لا تسمح بإضافتهما.
+    role_by_code = {
+        "1400": ZakatAccountRole.Role.FIXED_ASSET,
+        "1410": ZakatAccountRole.Role.FIXED_ASSET,
+    }
+    by_code = {account.code: account for account in accounts}
+    created = ZakatAccountRole.objects.bulk_create(
+        [
+            ZakatAccountRole(company=company, account=by_code[code], role=role)
+            for code, role in role_by_code.items()
+            if code in by_code
+        ],
+        ignore_conflicts=True,
+    )
+    confirm_zakat_mapping(company)
+    return len(created)
+
 
 def compute_zakat(obj: ZakatReturn) -> ZakatReturn:
-    base = (
-        Decimal(obj.equity)
-        + Decimal(obj.long_term_liabilities)
-        + Decimal(obj.provisions)
-        - Decimal(obj.fixed_assets)
-        - Decimal(obj.long_term_investments)
-        + Decimal(obj.adjustments)
-    )
+    """يحسب الوعاء والمستحق من المكوّنات المخزَّنة.
+
+    النسبة تُثبَّت لحظة الإنشاء (`rate_days`) ولا تُقرأ من التواريخ بعدها:
+    تعديل تاريخي الفترة على إقرار قائم لا يغيّر مبلغه. المكوّنات تبقى
+    حيّة: تعديل أي مكوّن يعيد حساب الوعاء والمبلغ بنفس الأيام المثبَّتة.
+    """
+    if not obj.rate_days:
+        obj.rate_days = zakat_period_days(obj.period_start, obj.period_end)
+    obj.rate = zakat_rate_for_days(obj.rate_days)
+
+    equity = Decimal(obj.equity)
+    long_term_liabilities = Decimal(obj.long_term_liabilities)
+    provisions = Decimal(obj.provisions)
+    fixed_assets = Decimal(obj.fixed_assets)
+    long_term_investments = Decimal(obj.long_term_investments)
+    adjustments = Decimal(obj.adjustments)
+    book_profit = Decimal(obj.book_profit)
+
+    # المادة 23/3: المعدّل = الدفتري + الفرق بين المعدّل والدفتري، ويُجمع
+    # من سطور التعديل نفسها لا من رقم مكتوب بلا تفسير.
+    adjustment_lines = obj.adjustment_lines.all() if obj.pk else []
+    adjusted_profit = book_profit + sum((Decimal(line.amount) for line in adjustment_lines), Decimal("0"))
+    obj.adjusted_profit = _money(adjusted_profit)
+
+    raw_base = equity + long_term_liabilities + provisions - fixed_assets - long_term_investments + adjustments
+    obj.raw_base = _money(raw_base)
+
+    # المادة 27: الحد الأدنى للوعاء. يُنتقل إليه فقط إذا نقص الوعاء عن
+    # صافي الربح المعدّل، ويكون الأقل بين:
+    #   (الأصول غير المحسومة + الفرق بين المعدّل والدفتري) أو (الربح المعدّل).
+    base = raw_base
+    obj.minimum_applied = False
+    if adjusted_profit > 0 and base < adjusted_profit:
+        non_deducted_assets = Decimal(obj.total_assets) - (fixed_assets + long_term_investments)
+        candidate = non_deducted_assets + (adjusted_profit - book_profit)
+        base = min(candidate, adjusted_profit)
+        obj.minimum_applied = True
+
     obj.base = _money(max(base, Decimal("0")))
-    obj.amount = _money(obj.base * Decimal(obj.rate) / Decimal(100))
+    obj.amount = zakat_amount_for_base(obj.base, obj.rate_days)
     return obj
 
 
-def zakat_components_from_books(company, as_of):
-    """مكوّنات الوعاء من الدفاتر حتى تاريخ — نقطة بداية قابلة للتعديل."""
+def zakat_book_profit(company, period_start, period_end) -> Decimal:
+    """صافي ربح الفترة الدفتري: إيرادات − مصروفات، بلا قيود الإقفال.
+
+    قيد الإقفال يصفّر الإيرادات والمصروفات، فاحتسابه كان يُرجع صفرًا لكل
+    سنة مقفلة.
+    """
     from accounting.models import ChartOfAccount
     from accounting.services import effective_journal_lines
     from django.db.models import Sum
 
     rows = (
         effective_journal_lines(company)
-        .filter(entry__entry_date__lte=as_of)
-        .values("account__code", "account__kind", "account__name_ar")
+        .filter(entry__entry_date__gte=period_start, entry__entry_date__lte=period_end)
+        .exclude(entry__source_type="closing")
+        .filter(account__kind__in=[ChartOfAccount.Kind.REVENUE, ChartOfAccount.Kind.EXPENSE])
+        .values("account__kind")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     )
-    equity = lt_liab = provisions = fixed = lt_inv = Decimal("0")
+    profit = Decimal("0")
+    for row in rows:
+        debit = Decimal(row["debit"] or 0)
+        credit = Decimal(row["credit"] or 0)
+        if row["account__kind"] == ChartOfAccount.Kind.REVENUE:
+            profit += credit - debit
+        else:
+            profit -= debit - credit
+    return _money(profit)
+
+
+def zakat_components_from_books(company, as_of, period_start=None):
+    """مكوّنات الوعاء من الدفاتر حتى تاريخ — نقطة بداية قابلة للتعديل.
+
+    التصنيف من خريطة الحسابات الزكوية للشركة (`ZakatAccountRole`)، لا من
+    أكواد مثبتة: دليل حسابات مختلف كان يُرجع مكوّنات صفرية بصمت.
+    """
+    from accounting.models import ChartOfAccount
+    from accounting.services import effective_journal_lines
+    from django.db.models import Sum
+
+    from .models import ZakatCompanySettings
+
+    # أول استخدام لبذر تلقائي: شركة على الدليل الافتراضي تُبذر لها الأدوار
+    # وتُؤكَّد خريطتها بلا خطوة يدوية؛ شركة بدليل مخصص تُسجَّل «مفدوحة»
+    # وتأخذ رسالة صريحة بدل مكوّنات صفرية.
+    if not ZakatCompanySettings.objects.filter(company=company).exists():
+        seed_zakat_roles(company)
+
+    roles = zakat_roles_by_account(company)
+    if not zakat_mapping_confirmed(company):
+        missing = [label for role, label in ZAKAT_ROLE_LABELS.items() if role not in set(roles.values())]
+        raise ZakatMappingMissing(missing)
+
+    rows = (
+        effective_journal_lines(company)
+        .filter(entry__entry_date__lte=as_of)
+        .values("account_id", "account__kind")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    equity = provisions = fixed = lt_inv = lt_liab = total_assets = Decimal("0")
+    current_assets = current_liabilities = Decimal("0")
     # ربح السنة غير المقفلة: إيرادات − مصروفات حتى التاريخ. لا يجلس في
     # حقوق الملكية إلا بعد الإقفال، فكان الوعاء الزكوي يتجاهل ربح السنة
     # الجارية كلها. في سنة مقفلة تصفَّر الإيرادات والمصروفات بقيد الإقفال
@@ -707,28 +925,51 @@ def zakat_components_from_books(company, as_of):
     for row in rows:
         debit = Decimal(row["debit"] or 0)
         credit = Decimal(row["credit"] or 0)
-        code, kind, name = row["account__code"], row["account__kind"], row["account__name_ar"] or ""
+        kind = row["account__kind"]
+        role = roles.get(row["account_id"])
         if kind == ChartOfAccount.Kind.REVENUE:
             unclosed_profit += credit - debit
         elif kind == ChartOfAccount.Kind.EXPENSE:
             unclosed_profit -= debit - credit
+        if kind == ChartOfAccount.Kind.ASSET:
+            total_assets += debit - credit
+            if role not in ("fixed_asset", "deducted_investment"):
+                current_assets += debit - credit
+        if kind == ChartOfAccount.Kind.LIABILITY and role not in ("long_term_liability", "provision"):
+            current_liabilities += credit - debit
         if kind == ChartOfAccount.Kind.EQUITY:
             equity += credit - debit
-        elif code in {"2300", "2320"}:
-            lt_liab += credit - debit
-        elif "مخصص" in name:
-            provisions += credit - debit
-        elif code in {"1400", "1410"}:
+        if role == "fixed_asset":
             fixed += debit - credit
-        elif code.startswith("15"):
+        elif role == "deducted_investment":
             lt_inv += debit - credit
+        elif role == "provision":
+            provisions += credit - debit
+        elif role == "long_term_liability":
+            lt_liab += credit - debit
+
+    if period_start is None:
+        from core.models import FiscalYear
+
+        fiscal_year = (
+            FiscalYear.objects.filter(company=company, start_date__lte=as_of, end_date__gte=as_of)
+            .order_by("-start_date")
+            .first()
+        )
+        period_start = fiscal_year.start_date if fiscal_year is not None else None
+    book_profit = zakat_book_profit(company, period_start, as_of) if period_start else unclosed_profit
+
     return {
         "equity": _money(equity + unclosed_profit),
+        # المادة 29/2/ب: تُعرض ولا تُضاف (انظر تعليق الحقل في النموذج).
+        "current_liability_excess": _money(max(current_liabilities - current_assets, Decimal("0"))),
         "unclosed_profit": _money(unclosed_profit),
         "long_term_liabilities": _money(lt_liab),
         "provisions": _money(provisions),
         "fixed_assets": _money(fixed),
         "long_term_investments": _money(lt_inv),
+        "total_assets": _money(total_assets),
+        "book_profit": _money(book_profit),
     }
 
 
@@ -747,11 +988,14 @@ def approve_zakat(obj: ZakatReturn, user=None):
     if obj.period_end >= timezone.localdate():
         raise ValueError(f"لا يُعتمد إقرار عن فترة لم تنته بعد (تنتهي في {obj.period_end}).")
     assert_not_self_approval(obj.company_id, obj.created_by_id, user)
-    compute_zakat(obj)
-    # وعاء صفري/سالب لا يُعتمد ولا يُسدَّد: كان يُعلَّم «معتمد» ثم «مسدد»
-    # بلا أي قيد ولا حركة خزينة، فيبدو مسددًا وهو لم يُحسب.
-    if obj.amount <= 0:
-        raise ValueError("الوعاء الزكوي صفر أو سالب — لا زكاة مستحقة. عدّل المكوّنات أو النسبة قبل الاعتماد.")
+    # الاعتماد يعتمد **المخزَّن**: النسبة والمبلغ ثُبِّتا عند الإنشاء،
+    # وإعادة الحساب هنا كانت تُعيد تسعير إقرار قائم لو تغيّر مكوّن أو
+    # تاريخ. الاستثناء الوحيد إقرار قديم بلا أيام مثبَّتة (قبل الهجرة).
+    if not obj.rate_days:
+        compute_zakat(obj)
+    # وعاء صفري أو سالب: الإقرار يُعتمد **بمبلغ صفر** بلا قيد استحقاق
+    # (المادة 27/3: لا وعاء يُحاسب عليه)، ولا يُسدَّد. الرفض كان يترك
+    # الإقرار مسودة للأبد، فلا توجد في السجل حالة «مستحق صفر» أصلًا.
     if obj.amount > 0:
         from accounting.services import get_or_create_account, post_journal
 
@@ -814,7 +1058,7 @@ def pay_zakat(
     if obj.status != ZakatReturn.Status.APPROVED:
         raise ValueError("اعتمد الإقرار قبل السداد.")
     if obj.amount <= 0:
-        raise ValueError("لا مبلغ مستحق على الإقرار — لا سداد بلا استحقاق.")
+        raise ValueError("الإقرار معتمد بمبلغ صفر — لا يوجد مستحق للسداد.")
     if treasury_account.company_id != obj.company_id:
         raise ValueError("حساب الخزينة لا يتبع نفس الشركة.")
     # السداد بتاريخه الفعلي (لا تاريخ اليوم دائمًا): سداد زكاة أقيم في

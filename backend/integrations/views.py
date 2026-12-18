@@ -22,7 +22,19 @@ from core.permissions import (
     company_from_request,
 )
 
-from .models import DeviceToken, EInvoiceRecord, EInvoiceSubmission, RawPunch, ZakatReturn
+from django.db import transaction
+
+from accounting.models import ChartOfAccount
+
+from .models import (
+    DeviceToken,
+    EInvoiceRecord,
+    EInvoiceSubmission,
+    RawPunch,
+    ZakatAccountRole,
+    ZakatReturn,
+    ZakatReturnAdjustment,
+)
 from .serializers import (
     AttendanceSettingsSerializer,
     DeviceTokenSerializer,
@@ -30,6 +42,7 @@ from .serializers import (
     EInvoiceSubmissionSerializer,
     IntegrationSettingsSerializer,
     RawPunchSerializer,
+    ZakatReturnAdjustmentSerializer,
     ZakatReturnSerializer,
 )
 from .services import (
@@ -52,8 +65,24 @@ from .services import (
     process_submission,
     queue_submission,
     unmatched_punch_codes,
+    ZAKAT_ROLE_LABELS,
+    ZakatMappingMissing,
+    confirm_zakat_mapping,
     zakat_components_from_books,
+    zakat_mapping_confirmed,
+    zakat_roles_by_account,
 )
+
+# الحقول التي تُحسب آليًا على الإقرار وتُحفظ معه بعد كل حساب.
+ZAKAT_COMPUTED_FIELDS = [
+    "rate_days",
+    "rate",
+    "adjusted_profit",
+    "raw_base",
+    "minimum_applied",
+    "base",
+    "amount",
+]
 
 TAX_READ = ("tax", "view")
 TAX_MANAGE = ("tax", "manage")
@@ -561,6 +590,9 @@ class ZakatReturnViewSet(
         "pay": TAX_MANAGE,
         "report": TAX_READ,
         "from_books": TAX_READ,
+        # سطور التعديل وخريطة الحسابات تغيّر رقم الإقرار: tax:manage.
+        "adjustments": TAX_MANAGE,
+        "mapping": TAX_MANAGE,
     }
 
     def perform_create(self, serializer):
@@ -579,7 +611,7 @@ class ZakatReturnViewSet(
                 )
         obj = serializer.save(company=company, created_by=self.request.user)
         compute_zakat(obj)
-        obj.save(update_fields=["base", "amount"])
+        obj.save(update_fields=ZAKAT_COMPUTED_FIELDS)
         self.log_audit("create", obj)
 
     def perform_destroy(self, instance):
@@ -602,7 +634,7 @@ class ZakatReturnViewSet(
         before = audit_values(serializer.instance, self.audit_fields)
         obj = serializer.save()
         compute_zakat(obj)
-        obj.save(update_fields=["base", "amount"])
+        obj.save(update_fields=ZAKAT_COMPUTED_FIELDS)
         self.log_audit("update", obj, before=before)
 
     @action(detail=True, methods=["post"])
@@ -677,7 +709,108 @@ class ZakatReturnViewSet(
             as_of = datetime.date.fromisoformat(request.query_params.get("as_of", ""))
         except ValueError:
             return Response({"detail": "as_of بصيغة YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response({k: str(v) for k, v in zakat_components_from_books(company, as_of).items()})
+        period_start = None
+        raw_start = request.query_params.get("period_start", "")
+        if raw_start:
+            try:
+                period_start = datetime.date.fromisoformat(raw_start)
+            except ValueError:
+                return Response({"detail": "period_start بصيغة YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            components = zakat_components_from_books(company, as_of, period_start)
+        except ZakatMappingMissing as exc:
+            return Response(
+                {"detail": str(exc), "missing_roles": exc.missing_roles}, status=status.HTTP_400_BAD_REQUEST
+            )
+        return Response({k: str(v) for k, v in components.items()})
+
+    @action(detail=True, methods=["post"])
+    def adjustments(self, request, pk=None):
+        """استبدال سطور تعديل نتيجة النشاط (المادة 23/3) لإقرار مسودة.
+
+        المعدّل = الدفتري + مجموع السطور، ويُعاد حساب الوعاء والمبلغ بعده.
+        """
+        self.assert_company_wide_write("تعديل سطور تعديل زكوي")
+        obj = self.get_object()
+        if obj.status != ZakatReturn.Status.DRAFT:
+            return Response(
+                {"detail": "لا يمكن تعديل سطور إقرار معتمد أو مسدد — اعكسه أولًا."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        lines = request.data.get("lines")
+        if not isinstance(lines, list):
+            return Response({"detail": "أرسل السطور في قائمة lines."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = ZakatReturnAdjustmentSerializer(data=lines, many=True)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            obj.adjustment_lines.all().delete()
+            ZakatReturnAdjustment.objects.bulk_create(
+                [ZakatReturnAdjustment(zakat_return=obj, **row) for row in serializer.validated_data]
+            )
+            compute_zakat(obj)
+            obj.save(update_fields=ZAKAT_COMPUTED_FIELDS)
+        self.log_audit("update", obj)
+        return Response(ZakatReturnSerializer(obj).data)
+
+    @action(detail=False, methods=["get", "post"], url_path="mapping")
+    def mapping(self, request):
+        """خريطة الحسابات الزكوية للشركة: قراءة الأدوار وضبطها وتأكيدها."""
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        if request.method == "GET":
+            return Response(self._mapping_payload(company))
+
+        self.assert_company_wide_write("ضبط خريطة الحسابات الزكوية")
+        roles = request.data.get("roles")
+        if roles is not None:
+            if not isinstance(roles, dict):
+                return Response({"detail": "أرسل الأدوار في كائن roles."}, status=status.HTTP_400_BAD_REQUEST)
+            valid = set(ZakatAccountRole.Role.values)
+            account_ids = []
+            for key, role in roles.items():
+                try:
+                    account_ids.append(int(key))
+                except (TypeError, ValueError):
+                    return Response({"detail": f"حساب غير صالح: {key}"}, status=status.HTTP_400_BAD_REQUEST)
+                if role and role not in valid:
+                    return Response({"detail": f"دور غير معروف: {role}"}, status=status.HTTP_400_BAD_REQUEST)
+            accounts = {a.pk: a for a in ChartOfAccount.objects.filter(company=company, pk__in=account_ids)}
+            if len(accounts) != len(set(account_ids)):
+                return Response({"detail": "حساب لا يتبع نفس الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+            with transaction.atomic():
+                for account_id, role in roles.items():
+                    account = accounts[int(account_id)]
+                    if role:
+                        ZakatAccountRole.objects.update_or_create(
+                            company=company, account=account, defaults={"role": role}
+                        )
+                    else:
+                        ZakatAccountRole.objects.filter(company=company, account=account).delete()
+        if request.data.get("confirm"):
+            confirm_zakat_mapping(company, request.user)
+        return Response(self._mapping_payload(company))
+
+    def _mapping_payload(self, company):
+        roles = zakat_roles_by_account(company)
+        accounts = ChartOfAccount.objects.filter(
+            company=company, kind__in=[ChartOfAccount.Kind.ASSET, ChartOfAccount.Kind.LIABILITY]
+        ).order_by("code")
+        return {
+            "confirmed": zakat_mapping_confirmed(company),
+            "roles": [{"value": value, "label": label} for value, label in ZakatAccountRole.Role.choices],
+            "missing_roles": [label for role, label in ZAKAT_ROLE_LABELS.items() if role not in set(roles.values())],
+            "accounts": [
+                {
+                    "id": account.pk,
+                    "code": account.code,
+                    "name": account.name_ar,
+                    "kind": account.kind,
+                    "role": roles.get(account.pk, ""),
+                }
+                for account in accounts
+            ],
+        }
 
 
 class AttendanceSettingsView(APIView):

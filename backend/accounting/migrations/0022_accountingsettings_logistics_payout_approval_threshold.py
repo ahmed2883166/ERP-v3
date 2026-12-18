@@ -6,15 +6,21 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0021_chartofaccount_control_role'),
+        ("accounting", "0021_chartofaccount_control_role"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='logistics_payout_approval_threshold',
-            field=models.DecimalField(decimal_places=2, default=Decimal('50000'), help_text='صرف أو شطب نقل بمبلغ يساوي هذا الحد أو يزيده يحتاج طلب اعتماد مالي معتمدًا قبل الترحيل. صفر = البوابة مطفية.', max_digits=14, validators=[django.core.validators.MinValueValidator(Decimal('0'))], verbose_name='حد اعتماد صرف النقل'),
+            model_name="accountingsettings",
+            name="logistics_payout_approval_threshold",
+            field=models.DecimalField(
+                decimal_places=2,
+                default=Decimal("50000"),
+                help_text="صرف أو شطب نقل بمبلغ يساوي هذا الحد أو يزيده يحتاج طلب اعتماد مالي معتمدًا قبل الترحيل. صفر = البوابة مطفية.",
+                max_digits=14,
+                validators=[django.core.validators.MinValueValidator(Decimal("0"))],
+                verbose_name="حد اعتماد صرف النقل",
+            ),
         ),
     ]

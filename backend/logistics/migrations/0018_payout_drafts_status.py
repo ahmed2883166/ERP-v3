@@ -4,7 +4,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("logistics", "0017_remove_ownerclaimsettlement_uq_owner_claim_settlement_posted"),
     ]

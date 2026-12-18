@@ -4,15 +4,29 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('approvals', '0004_m074_gate'),
+        ("approvals", "0004_m074_gate"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='financialapprovalrequest',
-            name='doc_type',
-            field=models.CharField(choices=[('SALES_INVOICE', 'فاتورة بيع'), ('PURCHASE_INVOICE', 'فاتورة شراء'), ('PURCHASE_ORDER', 'أمر شراء'), ('SUPPLIER_PAYMENT', 'دفعة مورّد'), ('TREASURY_MOVEMENT', 'حركة خزينة'), ('TREASURY_TRANSFER', 'تحويل خزينة'), ('ASSET_PURCHASE', 'شراء أصول'), ('OWNER_CLAIM_SETTLEMENT', 'تسوية مطالبة مشحون له'), ('INSURANCE_RELEASE', 'صرف تأمين صاحب العربية'), ('OWNER_ADVANCE', 'دفعة مقدمة لصاحب العربية')], max_length=24, verbose_name='نوع المستند'),
+            model_name="financialapprovalrequest",
+            name="doc_type",
+            field=models.CharField(
+                choices=[
+                    ("SALES_INVOICE", "فاتورة بيع"),
+                    ("PURCHASE_INVOICE", "فاتورة شراء"),
+                    ("PURCHASE_ORDER", "أمر شراء"),
+                    ("SUPPLIER_PAYMENT", "دفعة مورّد"),
+                    ("TREASURY_MOVEMENT", "حركة خزينة"),
+                    ("TREASURY_TRANSFER", "تحويل خزينة"),
+                    ("ASSET_PURCHASE", "شراء أصول"),
+                    ("OWNER_CLAIM_SETTLEMENT", "تسوية مطالبة مشحون له"),
+                    ("INSURANCE_RELEASE", "صرف تأمين صاحب العربية"),
+                    ("OWNER_ADVANCE", "دفعة مقدمة لصاحب العربية"),
+                ],
+                max_length=24,
+                verbose_name="نوع المستند",
+            ),
         ),
     ]

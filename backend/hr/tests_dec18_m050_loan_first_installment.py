@@ -61,16 +61,12 @@ class LoanFirstInstallmentTests(HrTestBase):
         employee, _loan, _dues = self._loan()
         january = self._cycle(period=JAN_2027)
         calculate_payroll_cycle(january, actor=self.user)
-        january_lines = PayrollResultLine.objects.filter(
-            result__cycle_id=january, code_snapshot__startswith="LOAN-"
-        )
+        january_lines = PayrollResultLine.objects.filter(result__cycle_id=january, code_snapshot__startswith="LOAN-")
         self.assertEqual(january_lines.count(), 0, "خصم قسط سلفة في شهر الصرف نفسه")
 
         february = self._cycle(period=FEB_2027, payment="2027-03-05")
         calculate_payroll_cycle(february, actor=self.user)
-        february_lines = PayrollResultLine.objects.filter(
-            result__cycle_id=february, code_snapshot__startswith="LOAN-"
-        )
+        february_lines = PayrollResultLine.objects.filter(result__cycle_id=february, code_snapshot__startswith="LOAN-")
         self.assertEqual(february_lines.count(), 1)
         self.assertEqual(sum(line.amount for line in february_lines), Decimal("1000.00"))
         self.assertTrue(PayrollResultLine.objects.filter(result__cycle_id=february, result__employee=employee).exists())

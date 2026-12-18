@@ -3784,9 +3784,9 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                     raw = lines["tax"][0].calculation_snapshot.get("taxable_base")
                     taxable = Decimal(str(raw)) if raw is not None else None
                 employees_seen.add(result.employee_id)
-                settlement_lines = [
-                    line for line in result.lines.all() if line.code_snapshot == "TAX-SETTLE"
-                ]
+                # سطور النتيجة تُقرأ مرة واحدة وتُستخدم للاستحقاقات وللتسوية.
+                result_lines = list(result.lines.all())
+                settlement_lines = [line for line in result_lines if line.code_snapshot == "TAX-SETTLE"]
                 refund = sum(
                     (line.amount for line in settlement_lines if line.kind_snapshot == "earning"),
                     Decimal("0"),

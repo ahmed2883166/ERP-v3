@@ -1216,6 +1216,10 @@ class PayrollCycle(CompanyScopedModel):
                 condition=Q(payment_date__gte=models.F("period_start")),
                 name="ck_hr_cycle_payment_date",
             ),
+            models.UniqueConstraint(
+                fields=("company", "period_start", "period_end"),
+                name="uq_hr_cycle_period",
+            ),
         ]
 
     def clean(self):

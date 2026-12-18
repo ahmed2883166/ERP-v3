@@ -587,6 +587,61 @@ def preview_payroll_cycle(cycle_id, actor=None):
 
 
 @transaction.atomic
+def annual_tax_adjustment(cycle, employee, current_base, current_tax, tax_config):
+    """فرق التسوية الضريبية السنوية عن السنة **الميلادية** — None لو لا تسوية.
+
+    الحساب الشهري يطبّق الشرائح على الوعاء السنوي المكافئ (الشهري × 12)،
+    فموظف بدأ في ديسمبر تُخصم منه ضريبة سنة كاملة، ومن يأخذ مكافأة أو ينتهي
+    في نصف السنة لا يُصحَّح له شيء. التسوية تقارن الضريبة السنوية على الوعاء
+    التراكمي الفعلي بالمخصوم فعلًا. المصدر دورات **مرحّلة أو مصروفة** فقط.
+    """
+    year_start = date(cycle.period_end.year, 1, 1)
+    year_end = date(cycle.period_end.year, 12, 31)
+    if not tax_config:
+        return None
+    if (
+        PayrollResult.objects.filter(
+            cycle__company=cycle.company,
+            cycle__period_end__range=(year_start, year_end),
+            cycle__period_end__lt=cycle.period_start,
+            cycle__status=PayrollCycle.Status.CALCULATED,
+            employee=employee,
+        )
+        .exclude(cycle=cycle)
+        .exists()
+    ):
+        raise ValidationError(
+            "لهذا الموظف دورة مرتبات محسوبة وغير مرحّلة في نفس السنة الميلادية؛ "
+            "رحّلها (أو اعكسها) قبل التسوية الضريبية السنوية — التسوية على أرقام مرحلة فقط."
+        )
+    # كل أكواد الضريبة في السنة بإشارتها: TAX وTAX-BONUS وTAX-SETTLE.
+    prior_lines = (
+        PayrollResultLine.objects.filter(
+            result__employee=employee,
+            result__cycle__company=cycle.company,
+            result__cycle__period_end__range=(year_start, year_end),
+            result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+            code_snapshot__startswith="TAX",
+        )
+        .exclude(result__cycle=cycle)
+        .only("amount", "calculation_snapshot", "kind_snapshot", "code_snapshot")
+    )
+    prior_base = Decimal("0")
+    prior_tax = Decimal("0")
+    for line in prior_lines:
+        amount = Decimal(str(line.amount or 0))
+        prior_tax += -amount if line.kind_snapshot == "earning" else amount
+        if line.code_snapshot == "TAX":
+            prior_base += Decimal(str((line.calculation_snapshot or {}).get("taxable_base") or 0))
+    exemption = _config_decimal(tax_config, "annual_personal_exemption")
+    annual_base = max(Decimal("0"), prior_base + current_base - exemption)
+    annual_base = (annual_base / Decimal("10")).to_integral_value(rounding=ROUND_DOWN) * Decimal("10")
+    due = annual_income_tax(annual_base, tax_config)
+    paid = prior_tax + current_tax
+    adjustment = money(due - paid)
+    return adjustment if adjustment != 0 else None
+
+
 def calculate_payroll_cycle(cycle_id, actor=None):
     """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين.
 
@@ -1350,6 +1405,55 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             )
             for component, code, name, kind, amount, display_only, snapshot in lines
         ]
+        # تسوية ضريبة سنوية تراكمية: في ديسمبر أو في دورة انتهاء الخدمة.
+        tax_line = next((line for line in lines if line[1] == "TAX"), None)
+        service_end = [
+            day
+            for day in (employee.termination_date, employee.pension_date)
+            if day and cycle.period_start <= day <= cycle.period_end
+        ]
+        if tax_line is not None and (cycle.period_end.month == 12 or service_end):
+            tax_config = (rule_configuration or {}).get("tax") or {}
+            adjustment = annual_tax_adjustment(
+                cycle,
+                employee,
+                Decimal(str((tax_line[6] or {}).get("taxable_base") or 0)),
+                Decimal(str(tax_line[4] or 0)),
+                tax_config,
+            )
+            if adjustment is not None:
+                is_deduction = adjustment > 0
+                amount = money(abs(adjustment))
+                pending_lines.append(
+                    PayrollResultLine(
+                        result=result,
+                        code_snapshot="TAX-SETTLE",
+                        name_snapshot="تسوية ضريبية (خصم/ردّ)",
+                        kind_snapshot="deduction" if is_deduction else "earning",
+                        amount=amount,
+                        display_only=False,
+                        calculation_snapshot={
+                            "annual_settlement": True,
+                            "annual_year": cycle.period_end.year,
+                            "taxable_base": str((tax_line[6] or {}).get("taxable_base") or 0),
+                            "annual_adjustment": str(adjustment),
+                            "payable_account_id": (
+                                tax_line[0].payable_account_id if tax_line[0] is not None else None
+                            ),
+                        },
+                    )
+                )
+                if is_deduction:
+                    deductions += amount
+                else:
+                    earnings += amount
+                result.earnings_total = money(earnings)
+                result.employee_deductions_total = money(deductions)
+                result.net_pay = money(earnings - deductions)
+                result.company_cost = money(earnings + employer_share)
+                result.save(
+                    update_fields=("earnings_total", "employee_deductions_total", "net_pay", "company_cost")
+                )
         # لقطة حسابات العنصر وطريقته: الترحيل يقرأها لا الحسابات الحالية،
         # فتغيير حساب/نوع عنصر بعد الاعتماد لا يغيّر قيدًا محسوبًا.
         for line in pending_lines:
@@ -1591,7 +1695,33 @@ def post_payroll_cycle(cycle_id, actor=None):
                 component = line.component
                 if line.code_snapshot in ("EMPLOYER_SHARE_DISPLAY", "EMPLOYER_SHARE_OFFSET"):
                     continue
-                if line.kind_snapshot == "earning" and not line.display_only:
+                if line.code_snapshot == "TAX-SETTLE" and not line.display_only:
+                    # التسوية على حساب الضريبة المستحقة وحده: استقطاع دائن
+                    # وردّ مدين، والصافي أصلاً يشمل الردّ/الخصم.
+                    tax_payable = (
+                        _snapshot_account(line, "payable_account_id")
+                        or (component.payable_account if component else None)
+                        or accounts["tax_payable"]
+                    )
+                    if line.kind_snapshot == "earning":
+                        lines.append(
+                            {
+                                "account": tax_payable,
+                                "debit": line.amount,
+                                "credit": Decimal("0"),
+                                "description": line.name_snapshot,
+                            }
+                        )
+                    else:
+                        lines.append(
+                            {
+                                "account": tax_payable,
+                                "debit": Decimal("0"),
+                                "credit": line.amount,
+                                "description": line.name_snapshot,
+                            }
+                        )
+                elif line.kind_snapshot == "earning" and not line.display_only:
                     account = (
                         _snapshot_account(line, "expense_account_id")
                         or (component.expense_account if component and component.expense_account_id else None)

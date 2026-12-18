@@ -440,6 +440,13 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             "المخزن العابر مخصص للبضاعة في الطريق — لا يُستخدم مصدرًا ولا وجهة في تحويل المخازن. "
             "استخدم مسار الشحن والاستلام بين المخازن."
         )
+    # المخزن العابر مخصص للبضاعة في الطريق بين مخزنين (تحويل شحن/استلام)؛
+    # تحويل مخازن إليه أو منه يحبس الكمية في العابر بلا مسار استلام.
+    if transfer.from_warehouse.is_transit or transfer.to_warehouse.is_transit:
+        raise ValueError(
+            "المخزن العابر مخصص للبضاعة في الطريق — لا يُستخدم مصدرًا ولا وجهة في تحويل المخازن. "
+            "استخدم مسار الشحن والاستلام بين المخازن."
+        )
     if transfer.from_warehouse.branch_id != transfer.branch_id:
         raise ValueError("مخزن المصدر لا ينتمي إلى فرع التحويل.")
     lines = list(transfer.lines.select_related("product").all())
@@ -729,12 +736,30 @@ def _restore_reversed_layer_dates(transfer) -> None:
 
     العكس كان يُنشئ طبقات في مخزن المصدر بتاريخ اليوم، فتعود الكمية
     كأحدث طبقة: صرف لاحق يستهلك الطبقات الأقدم الباقية قبلها، وترتيب
-    FIFO في المخزن لا يعود كما كان قبل التحويل. الخطة محفوظة على بند
-    التحويل الأصلي (source_layer_dates) وتُنسخ على طبقات العكس بالترتيب.
+    FIFO في المخزن لا يعود كما كان قبل التحويل.
+
+    الخطة محفوظة على بند التحويل الأصلي (source_layer_dates) وتُنسخ على
+    طبقات العكس **بند بند**: المطابقة بالصنف ورقم التشغيلة، لا بالصنف
+    وحده — تحويل ببندين لنفس الصنف في تشغيلتين مختلفتين كان بند ثانٍ
+    يأخذ تواريخ الأول فتتكرر التواريخ على الطبقات ويبوظ ترتيب FIFO.
     """
     from retail.models import StockCostLayer
 
-    for original_line in transfer.reverses.lines.all():
+    original_lines = list(transfer.reverses.lines.select_related("batch", "product").all())
+    matched = set()
+    for reversal_line in transfer.lines.select_related("batch", "product").all():
+        batch_number = reversal_line.batch.batch_number if reversal_line.batch_id else None
+        original_line = None
+        for candidate in original_lines:
+            if candidate.pk in matched:
+                continue
+            candidate_number = candidate.batch.batch_number if candidate.batch_id else None
+            if candidate.product_id == reversal_line.product_id and candidate_number == batch_number:
+                original_line = candidate
+                break
+        if original_line is None:
+            continue
+        matched.add(original_line.pk)
         plan = [dict(row) for row in (original_line.source_layer_dates or []) if row.get("received_date")]
         if not plan:
             continue
@@ -742,11 +767,16 @@ def _restore_reversed_layer_dates(transfer) -> None:
             company=transfer.company,
             branch=transfer.to_warehouse.branch,
             warehouse=transfer.to_warehouse,
-            product=original_line.product,
+            product=reversal_line.product,
             source_type="warehouse_transfer",
             source_id=transfer.number,
-        ).order_by("id")
-        for new_layer in new_layers:
+        )
+        # طبقات البند وحده: بنفس التشغيلة إن حُددت، وبلا تشغيلة إن لم تُحدد.
+        if batch_number is None:
+            new_layers = new_layers.filter(batch__isnull=True)
+        else:
+            new_layers = new_layers.filter(batch__batch_number=batch_number)
+        for new_layer in new_layers.order_by("id"):
             needed = new_layer.quantity
             applied = False
             while needed > 0 and plan:

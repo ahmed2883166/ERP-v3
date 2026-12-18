@@ -9,6 +9,7 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from retail.models import Product, SalesOrder, SalesOrderLine
 from retail.services import compute_order_totals, convert_order_to_invoice
@@ -70,6 +71,14 @@ class PartialOrderConversionTests(TestCase):
         order, line = self._order()
         with self.assertRaisesMessage(ValueError, "تتجاوز المتبقي"):
             convert_order_to_invoice(order, created_by=self.user, quantities={line.pk: Decimal("11")})
+
+    def test_api_empty_lines_list_is_rejected_not_treated_as_full_conversion(self):
+        order, _line = self._order()
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        resp = client.post(f"/api/retail/orders/{order.pk}/convert_to_invoice/", {"lines": []}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("لا بنود", str(resp.data))
 
     def test_line_not_in_order_is_rejected(self):
         order, _line = self._order()

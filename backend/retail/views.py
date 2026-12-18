@@ -1233,7 +1233,9 @@ class SalesOrderViewSet(
         try:
             payload = _validated(SalesOrderConvertSerializer, request)
             quantities = None
-            if payload.get("lines"):
+            # is not None لا truthiness: lines: [] طلب صريح بلا بنود
+            # يُرفض في الخدمة، ولا يسقط إلى «فوتر الأمر كله».
+            if payload.get("lines") is not None:
                 quantities = {row["line"]: row["quantity"] for row in payload["lines"]}
             invoice = convert_order_to_invoice(
                 order,

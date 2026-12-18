@@ -38,17 +38,25 @@ class ConvertOrderDiscountTests(TestCase):
             status=SalesOrder.Status.CONFIRMED,
             discount_total=Decimal(discount),
         )
+        created = []
         for quantity, invoiced, price, tax_rate in lines:
-            SalesOrderLine.objects.create(
-                order=order,
-                product=self.product,
-                quantity=Decimal(quantity),
-                invoiced_quantity=Decimal(invoiced),
-                unit_price=Decimal(price),
-                tax_rate=Decimal(tax_rate),
+            created.append(
+                SalesOrderLine.objects.create(
+                    order=order,
+                    product=self.product,
+                    quantity=Decimal(quantity),
+                    unit_price=Decimal(price),
+                    tax_rate=Decimal(tax_rate),
+                )
             )
         compute_order_totals(order)
         order.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+        # «نصف مفوتر» يُصنع بتحويل حقيقي لا بكتابة invoiced_quantity مباشرة:
+        # الحارس يطابق المحجوز على فواتير التحويل المثبتة، فالكتابة اليدوية
+        # تُنتج حالة لا وجود لها في التطبيق.
+        for line, (_, invoiced, _, _) in zip(created, lines):
+            if Decimal(invoiced) > 0:
+                convert_order_to_invoice(order, quantities={line.pk: Decimal(invoiced)})
         return order
 
     def test_full_conversion_keeps_full_discount_in_both_fields(self):
@@ -92,7 +100,8 @@ class ConvertOrderDiscountTests(TestCase):
             sale_price=Decimal("10"),
             tax_rate=Decimal("0"),
         )
-        order = self._order(discount="1000", lines=[("10", "10", "900", "0")])
+        order = self._order(discount="1000", lines=[("10", "0", "900", "0")])
+        expensive = order.lines.get()
         SalesOrderLine.objects.create(
             order=order,
             product=other,
@@ -101,6 +110,9 @@ class ConvertOrderDiscountTests(TestCase):
         )
         compute_order_totals(order)
         order.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+        # البند الغالي فُوتر كله أولًا بتحويل حقيقي — الحارس يطابق المحجوز
+        # على فواتير التحويل المثبتة، فالكتابة اليدوية تُنتج حالة غير موجودة.
+        convert_order_to_invoice(order, quantities={expensive.pk: Decimal("10")}, created_by=self.user)
         invoice = convert_order_to_invoice(order, created_by=self.user)
         invoice.refresh_from_db()
         # القيمة الكلية 10000 والمتبقي 1000، فالحصة 100.

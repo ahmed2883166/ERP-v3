@@ -166,8 +166,11 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
 
         r = subprocess.run([services._pg_tool("pg_restore"), "-l", str(self.enc)], capture_output=True)
         self.assertNotEqual(r.returncode, 0)
-        # لا مجلد نص صريح مؤقت متبقٍّ بجوار الملف.
-        self.assertEqual([p.name for p in self.dir.iterdir()], [self.enc.name])
+        # لا مجلد نص صريح مؤقت متبقٍّ بجوار الملف — فقط النسخة وبصمتها المسجّلة.
+        self.assertEqual(
+            sorted(p.name for p in self.dir.iterdir()),
+            sorted([self.enc.name, services.backup_checksum_path(self.enc).name]),
+        )
         ok, reason = services.validate_backup(self.enc)
         self.assertTrue(ok, reason)
         self._assert_restores(self.enc)
@@ -288,9 +291,13 @@ class SecondaryDestinationEncryptedTests(TestCase):
         for blob in (primary, secondary):
             self.assertTrue(blob.startswith(crypto.MAGIC))
             self.assertNotIn(b"SECRET-PAYROLL", blob)
-        # لا ملفات صريحة أو مؤقتة متبقية في أي من الوجهتين.
-        for d in (self.primary, self.secondary):
-            self.assertEqual([p.name for p in d.iterdir()], [name])
+        # لا ملفات صريحة أو مؤقتة متبقية في أي من الوجهتين — الوجهة
+        # الأساسية تحمل بصمة SHA-256 المسجّلة مع النسخة، والثانية النسخة وحدها.
+        self.assertEqual(
+            sorted(p.name for p in self.primary.iterdir()),
+            sorted([name, services.backup_checksum_path(self.primary / name).name]),
+        )
+        self.assertEqual([p.name for p in self.secondary.iterdir()], [name])
 
     def test_secondary_refuses_plaintext_file(self):
         plain = self.primary / "erp-v3-backup-20261209_000000_000000-abcdef01.dump"

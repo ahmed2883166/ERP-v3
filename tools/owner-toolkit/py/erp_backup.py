@@ -10,6 +10,7 @@
 
 الاستخدام:
     python erp_backup.py selftest
+    python erp_backup.py init-key [path]
     python erp_backup.py info    <file>
     python erp_backup.py encrypt <in> <out>
     python erp_backup.py decrypt <in> <out>
@@ -121,6 +122,22 @@ def cmd_selftest() -> int:
     return 0
 
 
+def cmd_init_key(args: list[str]) -> int:
+    """تجهيز مفتاح تشفير النسخ في تثبيت جديد — بلا طباعة المفتاح نفسه."""
+    crypto = load_crypto_module()
+    root = find_app_root()
+    target = Path(args[0]) if args else root / "backups" / "backup_encryption.key"
+    try:
+        _text, created = crypto.ensure_backup_key(path=target, env_path=root / ".env")
+    except Exception as exc:  # noqa: BLE001 — رسالة البرنامج نفسها تُعرض كما هي
+        return _fail(f"تعذّر تجهيز مفتاح النسخ: {exc}")
+    if created:
+        print(f"OK أُنشئ مفتاح نسخ في {target} — احتفظ به مع النسخ: بدونه لا تُستعاد.")
+    else:
+        print(f"OK مفتاح النسخ موجود وصالح في {target}.")
+    return 0
+
+
 def cmd_info(target: str) -> int:
     crypto = load_crypto_module()
     path = Path(target)
@@ -197,6 +214,8 @@ def main(argv: list[str]) -> int:
     command, args = argv[1], argv[2:]
     if command == "selftest":
         return cmd_selftest()
+    if command == "init-key" and len(args) <= 1:
+        return cmd_init_key(args)
     if command == "info" and len(args) == 1:
         return cmd_info(args[0])
     if command == "encrypt" and len(args) == 2:

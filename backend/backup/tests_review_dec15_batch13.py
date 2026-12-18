@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from backup import services
 
@@ -20,6 +20,7 @@ def _touch(directory, name, mtime):
     return path
 
 
+@override_settings(BACKUP_RETENTION_DAYS=0)  # اختبار تقليم بالعدد لا بالعمر
 class PruneUnlabeledBackupsTests(TestCase):
     """D7: تقليم شركة لا يحذف ملف نسخة بلا وسم قد يكون لشركة أخرى."""
 

@@ -37,7 +37,10 @@ def _load_env_file(path):
     بقيمة الملف — فالملف افتراضي للجهاز المحلي لا سيّد عليه.
     """
     try:
-        raw = path.read_text(encoding="utf-8")
+        # utf-8-sig: عميل يحفظ .env من Notepad كـ«UTF-8 with BOM» كان أول
+        # مفتاح يستلم البايت الزائد فيصير اسمه غير معروف ويُبلَّغ أن
+        # DATABASE_URL مفقود وهو موجود. utf-8-sig يقرأ الحالتين.
+        raw = path.read_text(encoding="utf-8-sig")
     except (FileNotFoundError, IsADirectoryError, PermissionError):
         return
     for line in raw.splitlines():
